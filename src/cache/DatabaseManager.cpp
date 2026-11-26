@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QPointer>
@@ -16,6 +17,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTimer>
 #include <QVariant>
 #include <QVector>
 
@@ -30,6 +32,16 @@ class DatabaseWorker final : public QObject {
     Q_OBJECT
 
 public:
+    DatabaseWorker()
+    {
+        m_accessTimer.setInterval(5000);
+        m_accessTimer.setSingleShot(true);
+        connect(&m_accessTimer, &QTimer::timeout, this, [this] {
+            if (!flushCacheAccesses() && !m_pendingAccesses.isEmpty())
+                m_accessTimer.start();
+        });
+    }
+
     bool initialize(const QString& cachePath)
     {
         QElapsedTimer timer;
@@ -119,7 +131,8 @@ public:
         query.addBindValue(key);
         const QString text = value.toString();
         query.addBindValue(text.isNull() ? QStringLiteral("") : text);
-        query.exec();
+        if (!query.exec())
+            qWarning() << "database: setting write failed" << query.lastError().text();
     }
 
     void setValues(const QVariantMap& values)
@@ -154,7 +167,9 @@ private:
     static bool prepareConnection(QSqlDatabase& database)
     {
         QSqlQuery query(database);
-        return quickCheck(database) && query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+        return query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+            && query.exec(QStringLiteral("PRAGMA synchronous = NORMAL"))
+            && query.exec(QStringLiteral("PRAGMA temp_store = MEMORY"))
             && query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
     }
 
@@ -186,7 +201,7 @@ private:
     bool openState(const QString& path)
     {
         if (!ensureConnection(m_database, QStringLiteral("spool_native_state_") + m_connectionId, path)
-            || !prepareConnection(m_database))
+            || !quickCheck(m_database) || !prepareConnection(m_database))
             return false;
         secureDatabaseFiles(path);
         QSqlQuery query(m_database);
@@ -267,7 +282,11 @@ private:
             qWarning() << "database: cache schema creation failed" << query.lastError().text();
             return false;
         }
-        return true;
+        // The access index gives a cheap high-water mark even for a large cache.
+        if (!query.exec(QStringLiteral("SELECT accessed_at FROM cache_entries ORDER BY accessed_at DESC LIMIT 1")))
+            return false;
+        m_lastAccessTime = query.next() ? query.value(0).toLongLong() : 0;
+        return !query.lastError().isValid();
     }
 
     static void closeForRecovery(QSqlDatabase& database)
@@ -312,6 +331,8 @@ private:
 
     bool recoverCache(const QString& path)
     {
+        m_accessTimer.stop();
+        m_pendingAccesses.clear();
         closeForRecovery(m_cacheDatabase);
         if (preserveBrokenDatabase(path) && openCache(path))
             return true;
@@ -326,24 +347,105 @@ private:
         return openState(QStringLiteral(":memory:")) && openCache(QStringLiteral(":memory:"));
     }
 
+    // Millisecond wall time can tie (or move backwards). Keep each touch strictly
+    // ordered, including writes, so batching never changes the eviction order.
+    qint64 nextAccessTime()
+    {
+        m_lastAccessTime = std::max(QDateTime::currentMSecsSinceEpoch(), m_lastAccessTime + 1);
+        return m_lastAccessTime;
+    }
+
+    void cacheError(const QSqlError& error)
+    {
+        qWarning() << "database: cache query failed" << error.text();
+        // Qt exposes SQLite's extended error codes; their low byte is the
+        // primary code (SQLITE_CORRUPT / SQLITE_NOTADB).
+        const int code = error.nativeErrorCode().toInt() & 0xff;
+        if (code != 11 && code != 26)
+            return;
+        const QString path = m_cacheDatabase.databaseName();
+        if (!recoverCache(path))
+            qWarning() << "database: cache rebuild failed";
+    }
+
+    bool runCacheQuery(QSqlQuery& query, const QString& sql, const QVariantList& arguments = {})
+    {
+        bool ok = query.prepare(sql);
+        if (ok) {
+            for (const QVariant& argument : arguments)
+                query.addBindValue(argument);
+            ok = query.exec();
+        }
+        if (!ok) {
+            const QSqlError error = query.lastError();
+            query = QSqlQuery(); // Finalize before closing/rebuilding its connection.
+            cacheError(error);
+        }
+        return ok;
+    }
+
+    bool nextCacheRow(QSqlQuery& query)
+    {
+        if (query.next())
+            return true;
+        if (query.lastError().isValid()) {
+            const QSqlError error = query.lastError();
+            query = QSqlQuery();
+            cacheError(error);
+        }
+        return false;
+    }
+
+    bool flushCacheAccesses()
+    {
+        m_accessTimer.stop();
+        if (m_pendingAccesses.isEmpty())
+            return true;
+        if (!m_cacheDatabase.transaction()) {
+            cacheError(m_cacheDatabase.lastError());
+            return false;
+        }
+        QSqlQuery query(m_cacheDatabase);
+        bool ok = query.prepare(QStringLiteral("UPDATE cache_entries SET accessed_at = ? "
+                                               "WHERE namespace = ? AND key = ?"));
+        for (auto it = m_pendingAccesses.cbegin(); ok && it != m_pendingAccesses.cend(); ++it) {
+            query.bindValue(0, it.value());
+            query.bindValue(1, it.key().first);
+            query.bindValue(2, it.key().second);
+            ok = query.exec();
+        }
+        QSqlError error = query.lastError();
+        query = QSqlQuery();
+        if (ok) {
+            ok = m_cacheDatabase.commit();
+            error = m_cacheDatabase.lastError();
+        }
+        if (!ok) {
+            m_cacheDatabase.rollback();
+            cacheError(error);
+            return false;
+        }
+        m_pendingAccesses.clear();
+        return true;
+    }
+
 public:
     QJsonObject homePayload(const QString& key, int schemaVersion)
     {
         QSqlQuery query(m_cacheDatabase);
-        query.prepare(QStringLiteral("SELECT payload FROM home_payload "
-                                     "WHERE key = ? AND schema_version = ?"));
-        query.addBindValue(key);
-        query.addBindValue(schemaVersion);
-        if (!query.exec() || !query.next())
+        if (!runCacheQuery(query,
+                QStringLiteral("SELECT payload FROM home_payload "
+                               "WHERE key = ? AND schema_version = ?"),
+                { key, schemaVersion })
+            || !nextCacheRow(query))
             return {};
         QJsonParseError error;
         const QJsonDocument document = QJsonDocument::fromJson(query.value(0).toByteArray(), &error);
         if (error.error == QJsonParseError::NoError && document.isObject())
             return document.object();
+        query = QSqlQuery();
         QSqlQuery remove(m_cacheDatabase);
-        remove.prepare(QStringLiteral("DELETE FROM home_payload WHERE key = ?"));
-        remove.addBindValue(key);
-        remove.exec();
+        runCacheQuery(remove, QStringLiteral("DELETE FROM home_payload WHERE key = ?"), { key });
         return {};
     }
 
@@ -353,23 +455,19 @@ public:
         if (encoded.isEmpty() || key.isEmpty())
             return;
         QSqlQuery query(m_cacheDatabase);
-        query.prepare(QStringLiteral("INSERT INTO home_payload(key, schema_version, payload, saved_at) "
-                                     "VALUES(?, ?, ?, ?) "
-                                     "ON CONFLICT(key) DO UPDATE SET "
-                                     "schema_version = excluded.schema_version, "
-                                     "payload = excluded.payload, saved_at = excluded.saved_at"));
-        query.addBindValue(key);
-        query.addBindValue(schemaVersion);
-        query.addBindValue(encoded);
-        query.addBindValue(QDateTime::currentMSecsSinceEpoch());
-        if (!query.exec())
-            qWarning() << "database: home payload write failed" << query.lastError().text();
+        runCacheQuery(query,
+            QStringLiteral("INSERT INTO home_payload(key, schema_version, payload, saved_at) "
+                           "VALUES(?, ?, ?, ?) "
+                           "ON CONFLICT(key) DO UPDATE SET "
+                           "schema_version = excluded.schema_version, "
+                           "payload = excluded.payload, saved_at = excluded.saved_at"),
+            { key, schemaVersion, encoded, QDateTime::currentMSecsSinceEpoch() });
     }
 
     int schemaVersion()
     {
         QSqlQuery query(m_cacheDatabase);
-        if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next())
+        if (!runCacheQuery(query, QStringLiteral("PRAGMA user_version")) || !nextCacheRow(query))
             return 0;
         return query.value(0).toInt();
     }
@@ -378,11 +476,11 @@ public:
     {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         QSqlQuery query(m_cacheDatabase);
-        query.prepare(QStringLiteral("SELECT value, updated_at, expires_at FROM cache_entries "
-                                     "WHERE namespace = ? AND key = ?"));
-        query.addBindValue(nameSpace);
-        query.addBindValue(key);
-        if (!query.exec() || !query.next())
+        if (!runCacheQuery(query,
+                QStringLiteral("SELECT value, updated_at, expires_at FROM cache_entries "
+                               "WHERE namespace = ? AND key = ?"),
+                { nameSpace, key })
+            || !nextCacheRow(query))
             return {};
 
         const qint64 updatedAt = query.value(1).toLongLong();
@@ -390,19 +488,15 @@ public:
         const bool expired = expiresAt > 0 && expiresAt <= now;
         const bool stale = maxAgeMs >= 0 && updatedAt < now - maxAgeMs;
         if (expired || stale) {
+            query = QSqlQuery();
             removeCacheValue(nameSpace, key);
             return {};
         }
 
-        const QByteArray result = query.value(0).toByteArray();
-        QSqlQuery touch(m_cacheDatabase);
-        touch.prepare(QStringLiteral("UPDATE cache_entries SET accessed_at = ? "
-                                     "WHERE namespace = ? AND key = ?"));
-        touch.addBindValue(now);
-        touch.addBindValue(nameSpace);
-        touch.addBindValue(key);
-        touch.exec();
-        return result;
+        m_pendingAccesses.insert({ nameSpace, key }, nextAccessTime());
+        if (!m_accessTimer.isActive())
+            m_accessTimer.start();
+        return query.value(0).toByteArray();
     }
 
     void setCacheValue(const QString& nameSpace, const QString& key, const QByteArray& value, qint64 ttlMs)
@@ -412,66 +506,71 @@ public:
         if (ttlMs > 0)
             expiresAt = now + ttlMs;
         QSqlQuery query(m_cacheDatabase);
-        query.prepare(QStringLiteral("INSERT INTO cache_entries(namespace, key, value, updated_at, "
-                                     "accessed_at, expires_at) VALUES(?, ?, ?, ?, ?, ?) "
-                                     "ON CONFLICT(namespace, key) DO UPDATE SET "
-                                     "value = excluded.value, updated_at = excluded.updated_at, "
-                                     "accessed_at = excluded.accessed_at, expires_at = excluded.expires_at"));
-        query.addBindValue(nameSpace);
-        query.addBindValue(key);
-        query.addBindValue(value);
-        query.addBindValue(now);
-        query.addBindValue(now);
-        query.addBindValue(expiresAt);
-        if (!query.exec())
-            qWarning() << "database: cache write failed" << query.lastError().text();
+        if (runCacheQuery(query,
+                QStringLiteral("INSERT INTO cache_entries(namespace, key, value, updated_at, "
+                               "accessed_at, expires_at) VALUES(?, ?, ?, ?, ?, ?) "
+                               "ON CONFLICT(namespace, key) DO UPDATE SET "
+                               "value = excluded.value, updated_at = excluded.updated_at, "
+                               "accessed_at = excluded.accessed_at, expires_at = excluded.expires_at"),
+                { nameSpace, key, value, now, nextAccessTime(), expiresAt }))
+            m_pendingAccesses.remove({ nameSpace, key });
     }
 
     void removeCacheValue(const QString& nameSpace, const QString& key)
     {
         QSqlQuery query(m_cacheDatabase);
-        query.prepare(QStringLiteral("DELETE FROM cache_entries WHERE namespace = ? AND key = ?"));
-        query.addBindValue(nameSpace);
-        query.addBindValue(key);
-        query.exec();
+        if (runCacheQuery(
+                query, QStringLiteral("DELETE FROM cache_entries WHERE namespace = ? AND key = ?"), { nameSpace, key }))
+            m_pendingAccesses.remove({ nameSpace, key });
     }
 
     void invalidateCacheNamespace(const QString& nameSpace)
     {
         QSqlQuery query(m_cacheDatabase);
-        query.prepare(QStringLiteral("DELETE FROM cache_entries WHERE namespace = ?"));
-        query.addBindValue(nameSpace);
-        query.exec();
+        if (runCacheQuery(query, QStringLiteral("DELETE FROM cache_entries WHERE namespace = ?"), { nameSpace })) {
+            for (auto it = m_pendingAccesses.begin(); it != m_pendingAccesses.end();) {
+                if (it.key().first == nameSpace)
+                    it = m_pendingAccesses.erase(it);
+                else
+                    ++it;
+            }
+        }
     }
 
     void evictCacheEntries(int maximumEntries)
     {
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        QSqlQuery expired(m_cacheDatabase);
-        expired.prepare(QStringLiteral("DELETE FROM cache_entries WHERE expires_at IS NOT NULL "
-                                       "AND expires_at <= ?"));
-        expired.addBindValue(now);
-        expired.exec();
-
-        const int limit = std::max(0, maximumEntries);
-        QSqlQuery countQuery(m_cacheDatabase);
-        if (!countQuery.exec(QStringLiteral("SELECT COUNT(*) FROM cache_entries")) || !countQuery.next()) {
+        // Never choose victims using stale access times, even if a flush fails.
+        if (!flushCacheAccesses()) {
+            if (!m_pendingAccesses.isEmpty())
+                m_accessTimer.start();
             return;
         }
-        const int removeCount = countQuery.value(0).toInt() - limit;
+        QSqlQuery expired(m_cacheDatabase);
+        if (!runCacheQuery(expired,
+                QStringLiteral("DELETE FROM cache_entries WHERE expires_at IS NOT NULL "
+                               "AND expires_at <= ?"),
+                { QDateTime::currentMSecsSinceEpoch() }))
+            return;
+
+        QSqlQuery countQuery(m_cacheDatabase);
+        if (!runCacheQuery(countQuery, QStringLiteral("SELECT COUNT(*) FROM cache_entries"))
+            || !nextCacheRow(countQuery))
+            return;
+        const int removeCount = countQuery.value(0).toInt() - std::max(0, maximumEntries);
+        countQuery = QSqlQuery();
         if (removeCount <= 0)
             return;
 
         QSqlQuery victims(m_cacheDatabase);
-        victims.prepare(QStringLiteral("SELECT namespace, key FROM cache_entries "
-                                       "ORDER BY accessed_at ASC LIMIT ?"));
-        victims.addBindValue(removeCount);
-        if (!victims.exec())
+        if (!runCacheQuery(victims,
+                QStringLiteral("SELECT namespace, key FROM cache_entries "
+                               "ORDER BY accessed_at ASC LIMIT ?"),
+                { removeCount }))
             return;
-
         QVector<QPair<QString, QString>> keys;
-        while (victims.next())
+        while (nextCacheRow(victims))
             keys.push_back({ victims.value(0).toString(), victims.value(1).toString() });
+        victims = QSqlQuery();
         for (const auto& [nameSpace, key] : keys)
             removeCacheValue(nameSpace, key);
     }
@@ -497,6 +596,7 @@ public:
 
     void close()
     {
+        flushCacheAccesses();
         closeDatabase(m_cacheDatabase);
         closeDatabase(m_database);
     }
@@ -515,6 +615,9 @@ private:
     const QString m_connectionId = QString::number(s_nextConnectionId.fetch_add(1, std::memory_order_relaxed));
     QSqlDatabase m_database;
     QSqlDatabase m_cacheDatabase;
+    QTimer m_accessTimer { this };
+    QHash<QPair<QString, QString>, qint64> m_pendingAccesses;
+    qint64 m_lastAccessTime = 0;
     QString m_recoveryNotice;
 };
 
