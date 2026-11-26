@@ -310,6 +310,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/UserErrorFormatter.cpp
+    src/common/UserErrorFormatter.h
     src/common/TlsTrust.cpp
     src/common/TlsTrust.h
     src/common/VariantUtils.cpp
@@ -906,6 +908,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TESTS_common
         request-generation tests/common/RequestGenerationTest.cpp
         diagnostic-redaction tests/common/DiagnosticRedactionTest.cpp
+        user-error-formatter tests/common/UserErrorFormatterTest.cpp
         tls-trust tests/common/TlsTrustTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp

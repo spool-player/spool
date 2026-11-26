@@ -169,7 +169,7 @@ AppController::AppController(
     });
     connect(m_player, &PlayerController::localEntryEnded, this, [this](const QString&, qint64, bool) {
         if (!m_player->errorText().isEmpty())
-            showToast(m_player->errorText());
+            showToast(Diagnostics::userError(m_player->errorText(), UserErrorFormatter::Context::Playback));
     });
     m_settings = new SettingsController(database, player, artwork, this);
     const auto applyWatchedThreshold = [this] {
@@ -889,7 +889,7 @@ void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
     m_settings->preparePlayback({});
     m_player->playLocalFiles(urls);
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
-        showToast(m_player->errorText());
+        showToast(Diagnostics::userError(m_player->errorText(), UserErrorFormatter::Context::Playback));
 }
 
 void AppController::playQueueNext()
@@ -1665,7 +1665,7 @@ void AppController::clearError()
 void AppController::clearLogs()
 {
     emit clearLogsRequested();
-    emit toastMessage(QStringLiteral("Logs cleared."));
+    showToast(QStringLiteral("Logs cleared."));
 }
 QString AppController::diagnosticsPreview() const
 {
@@ -1683,13 +1683,13 @@ QString AppController::saveDiagnosticsReport()
 {
     const QString path = Diagnostics::saveSupportReport();
     if (path.isEmpty()) {
-        emit toastMessage(QStringLiteral("Could not save diagnostics."));
+        showToast(QStringLiteral("Could not save diagnostics."));
         return {};
     }
 #ifdef SPOOL_ANDROID
     emit diagnosticsReportSaved(path);
 #else
-    emit toastMessage(QStringLiteral("Diagnostics saved to %1").arg(path));
+    showToast(QStringLiteral("Diagnostics saved."));
 #endif
     return path;
 }
@@ -1705,17 +1705,27 @@ void AppController::setBusy(bool busy, const QString& busyText)
 
 void AppController::setErrorText(const QString& errorText)
 {
-    if (m_errorText == errorText)
+    const QString message = Diagnostics::userError(errorText);
+    if (m_errorText == message)
         return;
-    m_errorText = errorText;
+    m_errorText = message;
     emit errorTextChanged();
 }
 
 void AppController::showToast(const QString& message)
 {
-    if (message.trimmed().isEmpty())
-        return;
-    emit toastMessage(message);
+    const QString safe = Diagnostics::userError(message);
+    if (!safe.isEmpty())
+        emit toastMessage(safe);
+}
+
+void AppController::showProblem(const QString& message, bool background)
+{
+    const QString safe = Diagnostics::userError(message);
+    QElapsedTimer now;
+    now.start();
+    if (!safe.isEmpty() && (!background || m_problemCooldown.shouldShow(safe, now.msecsSinceReference())))
+        emit toastMessage(safe);
 }
 
 bool AppController::hasMissingSourceLibraries() const

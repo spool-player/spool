@@ -2,6 +2,7 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/RequestGeneration.h"
+#include "../common/UserErrorFormatter.h"
 #include "../media/MediaTypes.h"
 #include "../models/LibraryListModel.h"
 #include "../models/MovieGridModel.h"
@@ -182,6 +183,10 @@ public:
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE QString diagnosticsPreview() const;
     Q_INVOKABLE QString saveDiagnosticsReport();
+    // All external feedback passes the formatter; background provider problems
+    // also share a cooldown. Explicit actions bypass it for immediate retry.
+    void showToast(const QString& message);
+    void showProblem(const QString& message, bool background = false);
 
     // Quality picker for the player overlay. Row zero is Auto and carries a
     // description of where the automatic ceiling came from; the rest are fixed
@@ -215,7 +220,6 @@ private:
     int claimInstanceSlot();
     void setBusy(bool busy, const QString& busyText = {});
     void setErrorText(const QString& errorText);
-    void showToast(const QString& message);
     QCoro::Task<void> initializeAsync();
     void resetApplicationState();
     void resetVisibleModels();
@@ -340,6 +344,7 @@ private:
     bool m_initialized = false;
     QString m_busyText;
     QString m_errorText;
+    ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
     RequestGeneration m_libraryFilterOptionsGeneration;
     LibraryQueryPlan m_libraryQueryPlan;

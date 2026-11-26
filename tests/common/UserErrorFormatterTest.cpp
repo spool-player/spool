@@ -1,0 +1,183 @@
+#include "common/UserErrorFormatter.h"
+#include "TestMain.h"
+#include "TestRequire.h"
+#include "app/AppController.h"
+#include "cache/DatabaseManager.h"
+#include "diagnostics/Diagnostics.h"
+#include "media/MediaTypes.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/ProviderStore.h"
+#include "provider/SourceHub.h"
+
+#include <QCoreApplication>
+#include <QDebug>
+#include <QStringList>
+
+using Spool::ToastCooldown;
+using Spool::UserErrorFormatter;
+using SpoolTests::require;
+
+namespace {
+QString diagnostic;
+void capture(QtMsgType, const QMessageLogContext&, const QString& message)
+{
+    if (message.startsWith(QLatin1String("ui message:")))
+        diagnostic = message;
+}
+} // namespace
+
+SPOOL_TEST_MAIN("user-error-formatter")
+{
+    QCoreApplication app(argc, argv);
+    using Context = UserErrorFormatter::Context;
+    const QString generic = UserErrorFormatter::format(QStringLiteral("internal_error"));
+    require(generic.contains(QStringLiteral("Spool")) && generic.contains(QStringLiteral("Try again")),
+        "unknown technical errors need product copy and a recovery action");
+    require(UserErrorFormatter::format({}).isEmpty() && UserErrorFormatter::format(QStringLiteral(" \n\t")).isEmpty(),
+        "clearing an error must not create a new error");
+
+    const QStringList unsafe { QStringLiteral("<html><body>nginx upstream failed</body></html>"),
+        QStringLiteral("<html broken error response"),
+        QStringLiteral(R"({"message":"Choose another profile","password":"private"})"),
+        QStringLiteral(R"(response was {"error": ["unfinished)"),
+        QStringLiteral(R"(launch failed: {\"item\":\"\u0041\",\"token\":\"private\"})"),
+        QStringLiteral(R"(Unable to open \u0022payload\u0022)"),
+        QStringLiteral("System.InvalidOperationException at Server.Start()\n at Server.Run()"),
+        QStringLiteral("Traceback (most recent call last)\n File private.py, line 42"),
+        QStringLiteral("Failed at /home/user/private.cpp line 42"),
+        QStringLiteral("Jellyfin returned an internal server error"), QStringLiteral("Internal Server Error"),
+        QStringLiteral("HTTP 500 Service Unavailable"),
+        QStringLiteral("Please visit https://alice:private@server.example/path?token=private#secret"),
+        QStringLiteral("Could not load www.server.example?api_key=private"),
+        QStringLiteral("Authorization: Bearer private"), QStringLiteral("The password is private"),
+        QStringLiteral("This text has a hidden \u202e control"), QStringLiteral("Use &lt;server&gt; &amp; retry"),
+        QStringLiteral("An error occurred\nwith extra details"),
+        QStringLiteral("An error occurred\twith extra details"),
+        QStringLiteral("Failure ") + QString(200, QLatin1Char('x')), QString(1024 * 1024, QLatin1Char('x')) };
+    for (const QString& input : unsafe) {
+        const QString message = UserErrorFormatter::format(input);
+        require(message == generic, "raw server data, implementation detail and unbounded text must be rejected whole");
+        require(message.size() <= UserErrorFormatter::MaximumLength, "every toast must fit the viewing-distance bound");
+        require(UserErrorFormatter::format(message) == message, "formatting at two boundaries must be idempotent");
+    }
+
+    struct Case {
+        QString detail;
+        QString expected;
+    };
+    const Case cases[] {
+        { QStringLiteral("http_401"), QStringLiteral("Sign in again") },
+        { QStringLiteral("HTTP/1.1 401"), QStringLiteral("Sign in again") },
+        { QStringLiteral("HTTP 403: {\"error\":\"private\"}"), QStringLiteral("Sign in again") },
+        { QStringLiteral("401 Unauthorized"), QStringLiteral("Sign in again") },
+        { QStringLiteral("auth_required"), QStringLiteral("Sign in again") },
+        { QStringLiteral("invalid_token"), QStringLiteral("Sign in again") },
+        { QStringLiteral("Session expired"), QStringLiteral("Sign in again") },
+        { QStringLiteral("HTTP 400: {\"errors\":{\"launch\":\"\\u0022private\\u0022\"}}"),
+            QStringLiteral("Check your choices") },
+        { QStringLiteral("http_422"), QStringLiteral("Check your choices") },
+        { QStringLiteral("Status code 422: rejected"), QStringLiteral("Check your choices") },
+        { QStringLiteral("Validation failed: internal launch parameters"), QStringLiteral("Check your choices") },
+        { QStringLiteral("network_error"), QStringLiteral("Check your connection") },
+        { QStringLiteral("server_unreachable"), QStringLiteral("Check your connection") },
+        { QStringLiteral("Connection refused https://user:private@host/?token=private"),
+            QStringLiteral("Check your connection") },
+        { QStringLiteral("Host not found"), QStringLiteral("Check your connection") },
+        { QStringLiteral("operation_timeout"), QStringLiteral("too long") },
+        { QStringLiteral("Connection timed out"), QStringLiteral("too long") },
+        { QStringLiteral("TLS handshake failed"), QStringLiteral("certificate") },
+        { QStringLiteral("SSL certificate expired"), QStringLiteral("certificate") },
+        { QStringLiteral("http_404"), QStringLiteral("no longer available") },
+        { QStringLiteral("media_unavailable"), QStringLiteral("no longer available") },
+        { QStringLiteral("Failed to open decoder h264"), QStringLiteral("another quality") },
+        { QStringLiteral("Rendering failed in video output"), QStringLiteral("another quality") },
+        { QStringLiteral("Unsupported codec"), QStringLiteral("another quality") },
+        { QStringLiteral("update_check_failed"), QStringLiteral("check for updates") },
+        { QStringLiteral("Failed to check for updates: <html>private</html>"), QStringLiteral("check for updates") },
+        { QStringLiteral("update_failed"), QStringLiteral("complete the update") },
+    };
+    for (const auto& entry : cases) {
+        const QString message = UserErrorFormatter::format(entry.detail);
+        require(message.contains(entry.expected), "known failures must provide the appropriate actionable explanation");
+        require(!message.contains(QStringLiteral("private")) && !message.contains(QStringLiteral("http"))
+                && !message.contains(QLatin1Char('{')) && message.size() <= UserErrorFormatter::MaximumLength,
+            "classified failures must never echo technical data or credentials");
+        require(
+            UserErrorFormatter::format(message) == message, "classified messages must survive the final toast guard");
+    }
+
+    for (const QString& safe :
+        { QStringLiteral("This folder is read-only. Choose another folder."),
+            QStringLiteral("That PIN wasn't accepted. Try again."), QStringLiteral("Sign in to Carol again"),
+            QStringLiteral("No spool-provider.json was found there"),
+            QString::fromUtf8("Ce dossier est indisponible. Réessayez."), QStringLiteral("Try again.").repeated(18) }) {
+        require(UserErrorFormatter::format(safe) == safe, "bounded readable explanations should be preserved");
+    }
+    require(UserErrorFormatter::format(QStringLiteral("internal_error"), Context::Playback)
+                .contains(QStringLiteral("start playback")),
+        "unknown playback errors must offer a playback-specific retry");
+    require(UserErrorFormatter::format(QStringLiteral("<html>private</html>"), Context::Update)
+                .contains(QStringLiteral("complete the update")),
+        "unknown updater responses must explain which operation failed");
+
+    // Inspect only synthetic data, never a real account or log file. Detail is
+    // retained before classification and cannot bypass redaction via URL opt-in.
+    const auto previous = qInstallMessageHandler(capture);
+    Spool::setDiagnosticUrlsUnredacted(true);
+    const QString raw = QStringLiteral("HTTP 400: {\"reason\":\"validation failed\",\"password\":\"private-password\"} "
+                                       "https://alice:private-auth@server.example/path?token=private-token");
+    const QString displayed = Spool::Diagnostics::userError(raw);
+    Spool::setDiagnosticUrlsUnredacted(false);
+    qInstallMessageHandler(previous);
+    require(displayed.contains(QStringLiteral("Check your choices")), "diagnostic boundaries return formatted copy");
+    require(diagnostic.contains(QStringLiteral("HTTP 400")) && diagnostic.contains(QStringLiteral("validation failed")),
+        "redacted diagnostics must retain the cause that the toast omits");
+    require(!diagnostic.contains(QStringLiteral("private")) && !diagnostic.contains(QStringLiteral("alice"))
+            && !diagnostic.contains(QStringLiteral("server.example")),
+        "diagnostic detail must redact passwords, URL credentials and tokens even with URL disclosure enabled");
+
+    ToastCooldown cooldown;
+    const QString update = UserErrorFormatter::format(QStringLiteral("update_check_failed"));
+    require(!cooldown.shouldShow({}, 0), "empty problems never toast");
+    require(cooldown.shouldShow(update, 0), "the first background failure must remain visible");
+    require(!cooldown.shouldShow(update, 1000), "identical repeated background failures must not spam playback");
+    require(cooldown.shouldShow(QStringLiteral("A different problem"), 2000), "a distinct failure must not be hidden");
+    require(
+        !cooldown.shouldShow(update, ToastCooldown::DurationMs - 1), "interleaved failures cannot reset deduplication");
+    require(cooldown.shouldShow(update, ToastCooldown::DurationMs), "cooldown expiry is based on the last shown toast");
+    require(!cooldown.shouldShow(update, ToastCooldown::DurationMs + 1), "expiry starts a new cooldown");
+    require(cooldown.shouldShow(update, 0), "a restarted monotonic clock must not suppress problems forever");
+    for (int i = 0; i < 100; ++i)
+        require(cooldown.shouldShow(QString::number(i), i), "many distinct errors still remain visible");
+    require(cooldown.shouldShow(update, 100), "the bounded cache evicts the oldest entry under sustained failures");
+    // Exercise the real signal boundary without initializing an account, mpv,
+    // or a window. Cross-source background errors share one cooldown, while
+    // explicit user retries remain visible immediately.
+    Spool::DatabaseManager database;
+    Spool::ProviderRegistry registry(&database);
+    Spool::ProviderStore store(&registry, &database, nullptr, {}, Spool::ProviderSources::Bundled);
+    Spool::SourceHub hub(&registry);
+    Spool::PlayerController player(nullptr, hub.playback(), nullptr, {});
+    Spool::AppController controller(&database, &hub, nullptr, &player);
+    QStringList toasts;
+    QObject::connect(&controller, &Spool::AppController::toastMessage,
+        [&toasts](const QString& message) { toasts.append(message); });
+    QObject::connect(&registry, &Spool::ProviderRegistry::problem, &controller, &Spool::AppController::showProblem);
+    QObject::connect(&store, &Spool::ProviderStore::problem, &controller, &Spool::AppController::showProblem);
+    registry.problem(raw, true);
+    store.problem(raw, true);
+    require(toasts == QStringList { displayed },
+        "all provider problem routes must sanitize and deduplicate before emitting a toast");
+    controller.showToast(raw);
+    store.problem(raw);
+    require(toasts.size() == 3 && toasts.last() == displayed,
+        "explicit retries bypass background deduplication but remain sanitized");
+    hub.errorOccurred(raw);
+    require(controller.property("errorText").toString() == displayed,
+        "the persistent error surface must use the same guard");
+    hub.errorOccurred({});
+    require(controller.property("errorText").toString().isEmpty(),
+        "the persistent error surface must still clear normally");
+    std::cout << "User error classification, redaction, bounds and cooldown checks passed\n";
+    return EXIT_SUCCESS;
+}

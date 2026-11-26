@@ -117,13 +117,15 @@ signals:
     void busyChanged();
     void inspectedPackageChanged();
     void installed(const QString& id, const QString& name);
-    void problem(const QString& message);
+    void problem(const QString& message, bool background = false);
     void filesClassified(
         const QString& requestId, const QVariantList& packages, const QVariantList& media, const QString& error);
     void fileInspectionFinished(const QString& requestId, const QVariantMap& preview, const QString& error);
     void fileInstallationFinished(const QString& token, const QString& moduleId, const QString& error);
 
 private:
+    void reportProblem(const QString& detail, bool background = false);
+    void update(const QString& id, bool background);
     struct Origin {
         QString channel; // official, community, url or file
         QUrl feed;
@@ -160,11 +162,12 @@ private:
     QCoro::Task<void> loadOrigins();
     QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {});
     QCoro::Task<QVariantList> fetchCatalog(QString name);
-    QCoro::Task<void> installEntry(QVariantMap entry, Origin origin, quint64 updateRevision = 0);
+    QCoro::Task<void> installEntry(
+        QVariantMap entry, Origin origin, quint64 updateRevision = 0, bool background = false);
     QHash<QString, quint64> installedRevisions() const;
     Origin updateOrigin(const QString& id) const;
     bool canUpdate(const Update& candidate) const;
-    void startUpdate(const Update& candidate);
+    void startUpdate(const Update& candidate, bool background = false);
     bool allows(const Origin& origin) const;
     QCoro::Task<void> checkAsync(QString policy);
     QVariantList annotate(const QVariantList& entries, const QString& channel, const Catalog& catalog) const;

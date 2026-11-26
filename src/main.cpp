@@ -1052,8 +1052,8 @@ int main(int argc, char **argv)
             settings->retainServerOverrides(ids);
         });
     QObject::connect(
-        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::toastMessage);
-    QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::toastMessage);
+        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
+    QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // Settings own the update preference; platform installers own installation.
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
@@ -1236,9 +1236,9 @@ int main(int argc, char **argv)
     QObject::connect(controller.get(), &Spool::AppController::diagnosticsReportSaved, &applicationHooks,
         &Spool::ApplicationHooks::diagnosticsReportSaved);
     QObject::connect(&applicationHooks, &Spool::ApplicationHooks::toastRequested, controller.get(),
-        &Spool::AppController::toastMessage);
+        &Spool::AppController::showToast);
     QObject::connect(
-        &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::toastMessage);
+        &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::showToast);
     Spool::PlatformApplicationServices platformServices(app, window, applicationHooks, *router);
     platformServices.start();
     QQmlPropertyMap *platformInfo = QQmlPropertyMap::create(&app);
