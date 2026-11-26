@@ -9,13 +9,70 @@
 
 #include <QByteArray>
 #include <QDir>
+#include <QFile>
 #include <QFontDatabase>
+#include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtQuickTest/quicktest.h>
 #include <vector>
+
+// Real Loaders and temporary QML sources exercise synchronous failures,
+// asynchronous incubation and repairs without starting the application's shell.
+class RouteStackTestSupport final : public QObject {
+    Q_OBJECT
+public:
+    explicit RouteStackTestSupport(QQmlEngine *engine)
+        : QObject(engine)
+        , m_engine(engine)
+    {
+    }
+
+    Q_INVOKABLE QUrl source(const QString& name) const
+    {
+        return QUrl::fromLocalFile(m_sources.filePath(name + QStringLiteral(".qml")));
+    }
+
+    Q_INVOKABLE bool writePage(const QString& name, const QString& contents)
+    {
+        QFile file(source(name).toLocalFile());
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        const auto bytes = contents.toUtf8();
+        const bool written = file.write(bytes) == bytes.size();
+        file.close();
+        m_engine->clearComponentCache();
+        return written;
+    }
+
+    Q_INVOKABLE int beginUiTransition(const QString& name, const QString& from, const QString& to, const QString& cache)
+    {
+        m_transitions.append(QVariantMap { { "name", name }, { "from", from }, { "to", to }, { "cache", cache } });
+        return m_transitions.size();
+    }
+
+    Q_INVOKABLE void mark(int token, const QString& stage)
+    {
+        m_marks[token].append(stage);
+    }
+    Q_INVOKABLE QVariantList transitions() const
+    {
+        return m_transitions;
+    }
+    Q_INVOKABLE QStringList marks(int token) const
+    {
+        return m_marks.value(token);
+    }
+
+private:
+    QQmlEngine *m_engine;
+    QTemporaryDir m_sources;
+    QVariantList m_transitions;
+    QHash<int, QStringList> m_marks;
+};
 
 class QmlTestSetup final : public QObject {
     Q_OBJECT
@@ -23,6 +80,17 @@ class QmlTestSetup final : public QObject {
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        if (qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST")) {
+            auto *support = new RouteStackTestSupport(engine);
+            engine->rootContext()->setContextProperty("RouteStackTest", support);
+            engine->rootContext()->setContextProperty("InputLatency", support);
+            auto *nativeWindow = QQmlPropertyMap::create(engine);
+            nativeWindow->insert("systemMemoryBytes", 0);
+            engine->rootContext()->setContextProperty("NativeWindow", nativeWindow);
+            auto *providers = QQmlPropertyMap::create(engine);
+            providers->insert("hasAccounts", false);
+            engine->rootContext()->setContextProperty("Providers", providers);
+        }
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             m_integration = new ExtensionIntegration(this);
             m_integration->expose(engine);
@@ -41,7 +109,10 @@ public slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, m_settings.path());
         m_latency = new Spool::InputLatencyMonitor(this);
-        qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
+        // RouteStack's fixture records every transition even without a real
+        // window attached to the input-latency monitor.
+        if (!qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST"))
+            qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
         const auto& capabilities = Spool::platformCapabilities();
         m_platform->insert(QStringLiteral("isTV"), capabilities.isTV);
         m_platform->insert(QStringLiteral("isWebOS"), capabilities.isWebOS);
