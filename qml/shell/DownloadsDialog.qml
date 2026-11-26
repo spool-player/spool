@@ -12,31 +12,36 @@ OverlayDialog {
     preferredHeight: 680
     padding: 20
 
+    property var downloads: Downloads
+    property var sources: Sources
+    property var app: App
     property bool destinationExpanded: false
     property bool inputActive: true
     property bool choosingAgain: false
     property string selectedJobId: ""
     property var deletionJob: null
     property bool cancelling: false
-    readonly property string itemId: Downloads.selectionItemId
+    readonly property string itemId: root.downloads.selectionItemId
     readonly property var itemStatus: {
-        const jobs = Downloads.jobs
-        return itemId ? Downloads.statusFor(itemId) : ({})
+        const jobs = root.downloads.jobs
+        return itemId ? root.downloads.statusFor(itemId) : ({})
     }
-    readonly property bool selecting: Downloads.enabled && !!itemId && (!itemStatus.id || choosingAgain)
-    readonly property var options: selecting ? Sources.downloadOptions(itemId) : []
-    readonly property var visibleJobs: itemId ? Downloads.jobs.filter(job => job.itemId === itemId) : Downloads.jobs
+    readonly property bool selecting: root.downloads.enabled && !!itemId && (!itemStatus.id || choosingAgain)
+    readonly property var options: selecting ? root.sources.downloadOptions(itemId) : []
+    readonly property var visibleJobs: itemId ? root.downloads.jobs.filter(job => job.itemId === itemId) :
+                                                root.downloads.jobs
     readonly property var selectedJob: visibleJobs.find(job => job.id === selectedJobId) || visibleJobs[Math.max(0,
                                                                                                                  list.currentIndex)]
                                        || ({})
     readonly property bool activeJob: selectedJob.state === "preparing" || selectedJob.state === "downloading"
+    readonly property bool pendingJob: activeJob || selectedJob.state === "queued" || selectedJob.state === "paused"
     readonly property string selectedState: String(selectedJob.state || "")
-    readonly property bool folderControls: Downloads.enabled && Downloads.canChooseFolder && (!Downloads.mobile
-                                                                                              || destinationExpanded)
+    readonly property bool folderControls: root.downloads.enabled && root.downloads.canChooseFolder && (
+                                               !root.downloads.mobile || destinationExpanded)
     readonly property bool editingDestination: destinationExpanded && folderControls
     readonly property bool folderBrowsing: editingDestination && Platform.isWebOS
-    readonly property var rows: folderBrowsing ? Downloads.folderEntries(folderPath.text) : selecting ? options :
-                                                                                                        visibleJobs
+    readonly property var rows: folderBrowsing ? root.downloads.folderEntries(folderPath.text) : selecting ? options :
+                                                                                                             visibleJobs
 
     property bool reconcilingRows: false
 
@@ -93,6 +98,10 @@ OverlayDialog {
     function statusText(job) {
         const received = bytes(job.received)
         switch (job.state) {
+        case "queued":
+            return "Queued · Waiting for a download slot"
+        case "paused":
+            return "Paused · " + received + (Number(job.total) > 0 ? " of " + bytes(job.total) : " received")
         case "preparing":
             return "Preparing download…"
         case "downloading":
@@ -130,19 +139,25 @@ OverlayDialog {
     function focusJobAction() {
         if (!inputActive)
             return
-        InputKeys.focus(activeJob ? cancelButton : selectedJob.state === "complete" ? playButton : Downloads.enabled && (
-                                                                                          selectedJob.state
-                                                                                          === "failed"
-                                                                                          || selectedJob.state
-                                                                                          === "cancelled")
-                                                                                      ? retryButton : closeButton)
+        if (pauseButton.visible)
+            InputKeys.focus(pauseButton)
+        else if (resumeButton.visible)
+            InputKeys.focus(resumeButton)
+        else if (cancelButton.visible)
+            InputKeys.focus(cancelButton)
+        else if (playButton.visible)
+            InputKeys.focus(playButton)
+        else if (retryButton.visible)
+            InputKeys.focus(retryButton)
+        else
+            InputKeys.focus(closeButton)
     }
 
     function chooseDestination() {
-        if (!Downloads.canChooseFolder)
+        if (!root.downloads.canChooseFolder)
             return
-        if (Downloads.mobile) {
-            Downloads.chooseFolder()
+        if (root.downloads.mobile) {
+            root.downloads.chooseFolder()
         } else if (Platform.isWebOS) {
             destinationExpanded = true
             Qt.callLater(() => folderPath.focusRow())
@@ -155,8 +170,8 @@ OverlayDialog {
 
     function savePath() {
         const path = folderPath.text.trim()
-        Downloads.setDestination(path.startsWith("/") ? "file://" + path.split("/").map(encodeURIComponent).join("/") :
-                                                        path)
+        root.downloads.setDestination(path.startsWith("/") ? "file://" + path.split("/").map(encodeURIComponent).join(
+                                                                 "/") : path)
     }
 
     function routeKey(key, phase, repeat) {
@@ -220,7 +235,7 @@ OverlayDialog {
             destinationExpanded = false
             Qt.callLater(focusEntry)
         } else {
-            Downloads.close()
+            root.downloads.close()
         }
         return true
     }
@@ -235,7 +250,8 @@ OverlayDialog {
     })
     onSelectedStateChanged: {
         const current = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (current === cancelButton || current === retryButton || current === playButton)
+        if (current === cancelButton || current === retryButton || current === playButton || current === pauseButton
+                || current === resumeButton)
             Qt.callLater(focusJobAction)
     }
     Component.onCompleted: {
@@ -255,18 +271,18 @@ OverlayDialog {
         text: root.editingDestination ? Platform.isWebOS
                                         ? "Choose a folder on a USB drive, such as /media/usb/Spool. Avoid the TV's own storage and check free space. Changes apply only to new downloads." :
                                           "Folder changes apply only to new downloads. Existing files stay where they are." :
-                                          !Downloads.enabled
+                                          !root.downloads.enabled
                                           ? "Downloads are off. Enable Allow downloads in Settings → Downloads to save new files. Existing files remain available offline." :
                                             root.selecting
                                             ? "Choose the version to save. Converted versions are prepared by your server." :
-                                              "Keep Spool open to finish downloads. Downloaded files are available offline."
+                                              "Downloads can be paused and resumed, including after restarting Spool. Downloaded files are available offline."
         wrapMode: Text.WordWrap
     }
 
     SecondaryText {
         Layout.fillWidth: true
-        visible: !!Downloads.problem
-        text: root.conciseError(Downloads.problem)
+        visible: !!root.downloads.problem
+        text: root.conciseError(root.downloads.problem)
         color: Theme.errorText
         wrapMode: Text.WordWrap
         maximumLineCount: 2
@@ -276,12 +292,12 @@ OverlayDialog {
 
     SecondaryText {
         Layout.fillWidth: true
-        visible: !Downloads.mobile || root.destinationExpanded
-        text: "Save new downloads to: " + Downloads.destination
+        visible: !root.downloads.mobile || root.destinationExpanded
+        text: "Save new downloads to: " + root.downloads.destination
         wrapMode: Text.WrapAnywhere
         maximumLineCount: 2
         elide: Text.ElideMiddle
-        Accessible.name: "Save new downloads to " + Downloads.destination
+        Accessible.name: "Save new downloads to " + root.downloads.destination
     }
 
     SecondaryText {
@@ -297,14 +313,14 @@ OverlayDialog {
         text: "Download"
         kind: "primary"
         onClicked: {
-            Downloads.start(root.itemId, root.options[0])
+            root.downloads.start(root.itemId, root.options[0])
             root.choosingAgain = false
         }
     }
 
     SecondaryText {
         Layout.fillWidth: true
-        visible: Downloads.mobile && !Downloads.canChooseFolder
+        visible: root.downloads.mobile && !root.downloads.canChooseFolder
         text: "Stored in Spool on this device."
         wrapMode: Text.WordWrap
     }
@@ -322,7 +338,7 @@ OverlayDialog {
         ActionButton {
             text: "Use default folder"
             kind: "flat"
-            onClicked: Downloads.resetDestination()
+            onClicked: root.downloads.resetDestination()
         }
     }
 
@@ -332,7 +348,7 @@ OverlayDialog {
         visible: root.folderControls && root.destinationExpanded && Platform.isWebOS
         label: "Download folder path"
         placeholderText: "/media/usb/Spool"
-        text: Downloads.destination
+        text: root.downloads.destination
         inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
         onAccepted: root.savePath()
     }
@@ -345,18 +361,19 @@ OverlayDialog {
     }
 
     Repeater {
-        model: root.folderControls && root.destinationExpanded && Downloads.mobile ? Downloads.destinationChoices : []
+        model: root.folderControls && root.destinationExpanded && root.downloads.mobile
+               ? root.downloads.destinationChoices : []
         delegate: ActionButton {
             required property var modelData
             Layout.fillWidth: true
             text: String(modelData.label)
-            onClicked: Downloads.setDestination(modelData.url)
+            onClicked: root.downloads.setDestination(modelData.url)
         }
     }
 
     SecondaryText {
         Layout.fillWidth: true
-        visible: root.destinationExpanded && Downloads.mobile
+        visible: root.destinationExpanded && root.downloads.mobile
         text: "Folder changes apply only to new downloads. App storage is removed when you uninstall Spool."
         wrapMode: Text.WordWrap
     }
@@ -408,7 +425,7 @@ OverlayDialog {
                     list.currentIndex = 0
                     Qt.callLater(() => InputKeys.focus(list))
                 } else if (root.selecting) {
-                    Downloads.start(root.itemId, modelData)
+                    root.downloads.start(root.itemId, modelData)
                     root.choosingAgain = false
                 } else {
                     root.selectedJobId = modelData.id
@@ -479,29 +496,46 @@ OverlayDialog {
         Layout.fillWidth: true
         spacing: Metrics.scaled(8)
         ActionButton {
+            id: pauseButton
+            objectName: "pauseDownloadButton"
+            visible: !root.editingDestination && !root.selecting && (root.activeJob || root.selectedJob.state
+                                                                     === "queued")
+            text: "Pause"
+            onClicked: root.downloads.pause(root.selectedJob.id)
+        }
+        ActionButton {
+            id: resumeButton
+            objectName: "resumeDownloadButton"
+            visible: root.downloads.enabled && !root.editingDestination && !root.selecting && root.selectedJob.state
+                     === "paused"
+            text: "Resume"
+            onClicked: root.downloads.resume(root.selectedJob.id)
+        }
+        ActionButton {
             id: cancelButton
-            visible: !root.editingDestination && !root.selecting && root.activeJob
+            objectName: "cancelDownloadButton"
+            visible: !root.editingDestination && !root.selecting && root.pendingJob
             text: "Cancel download"
             onClicked: {
                 if (Number(root.selectedJob.received) > 0) {
                     root.cancelling = true
                     root.deletionJob = root.selectedJob
                 } else {
-                    Downloads.cancel(root.selectedJob.id)
+                    root.downloads.cancel(root.selectedJob.id)
                 }
             }
         }
         ActionButton {
             id: retryButton
-            visible: Downloads.enabled && !root.editingDestination && !root.selecting && (root.selectedJob.state
-                                                                                          === "failed"
-                                                                                          || root.selectedJob.state
-                                                                                          === "cancelled")
+            visible: root.downloads.enabled && !root.editingDestination && !root.selecting && (root.selectedJob.state
+                                                                                               === "failed"
+                                                                                               || root.selectedJob.state
+                                                                                               === "cancelled")
             text: "Retry"
-            onClicked: Downloads.retry(root.selectedJob.id)
+            onClicked: root.downloads.retry(root.selectedJob.id)
         }
         ActionButton {
-            visible: Downloads.enabled && !root.editingDestination && !root.selecting && !!root.itemId
+            visible: root.downloads.enabled && !root.editingDestination && !root.selecting && !!root.itemId
                      && root.selectedJob.state === "failed"
             text: "Choose another version"
             onClicked: root.choosingAgain = true
@@ -514,16 +548,16 @@ OverlayDialog {
             iconName: "play_arrow"
             kind: "primary"
             onClicked: {
-                const offlineId = Downloads.offlineItemId(root.selectedJob.id)
+                const offlineId = root.downloads.offlineItemId(root.selectedJob.id)
                 if (offlineId) {
-                    Downloads.close()
-                    App.playItemId(offlineId)
+                    root.downloads.close()
+                    root.app.playItemId(offlineId)
                 }
             }
         }
         ActionButton {
             id: removeButton
-            visible: !root.editingDestination && !root.selecting && !!root.selectedJob.id && !root.activeJob
+            visible: !root.editingDestination && !root.selecting && !!root.selectedJob.id && !root.pendingJob
             text: root.selectedJob.state === "complete" ? "Delete downloaded file" : "Remove"
             kind: root.selectedJob.state === "complete" ? "danger" : "flat"
             onClicked: {
@@ -531,7 +565,7 @@ OverlayDialog {
                     root.cancelling = false
                     root.deletionJob = root.selectedJob
                 } else {
-                    Downloads.remove(root.selectedJob.id)
+                    root.downloads.remove(root.selectedJob.id)
                     Qt.callLater(root.focusEntry)
                 }
             }
@@ -545,7 +579,7 @@ OverlayDialog {
                     root.destinationExpanded = false
                     Qt.callLater(root.focusEntry)
                 } else {
-                    Downloads.close()
+                    root.downloads.close()
                 }
             }
         }
@@ -564,7 +598,7 @@ OverlayDialog {
     Connections {
         target: folderDialog.item
         function onFolderSelected(folder) {
-            Downloads.setDestination(folder)
+            root.downloads.setDestination(folder)
             root.focusEntry()
         }
         function onDismissed() {
@@ -588,9 +622,9 @@ OverlayDialog {
             destructive: true
             onAccepted: {
                 if (root.cancelling)
-                    Downloads.cancel(root.deletionJob.id)
+                    root.downloads.cancel(root.deletionJob.id)
                 else
-                    Downloads.remove(root.deletionJob.id)
+                    root.downloads.remove(root.deletionJob.id)
                 root.deletionJob = null
                 Qt.callLater(root.focusEntry)
             }
