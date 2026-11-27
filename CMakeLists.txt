@@ -872,6 +872,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TEST_GROUPS app cache common diagnostics platform player providers)
 
     set(SPOOL_TESTS_app
+        movie-grid-model tests/models/MovieGridModelTest.cpp
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
