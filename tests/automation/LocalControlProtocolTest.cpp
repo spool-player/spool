@@ -138,7 +138,9 @@ SPOOL_TEST_MAIN("spoolet-protocol")
         for (int mode = 0; mode < 3; ++mode) {
             std::promise<quint16> listening;
             auto ready = listening.get_future();
-            std::thread peer([&listening, endpoint, mode, tcpTransport] {
+            std::promise<void> requestFinished;
+            auto finished = requestFinished.get_future();
+            std::thread peer([&listening, &finished, endpoint, mode, tcpTransport] {
                 QLocalServer local;
                 QTcpServer tcp;
                 local.setSocketOptions(QLocalServer::UserAccessOption);
@@ -157,7 +159,10 @@ SPOOL_TEST_MAIN("spoolet-protocol")
                 }
                 const QJsonObject request = QJsonDocument::fromJson(bytes.trimmed()).object();
                 if (mode == 2) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    // Keep the peer silent until the client actually returns,
+                    // rather than guessing how long its timeout takes.
+                    require(finished.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+                        "silent peer observes client completion");
                     return;
                 }
                 const QJsonObject response { { QStringLiteral("id"),
@@ -168,6 +173,8 @@ SPOOL_TEST_MAIN("spoolet-protocol")
                 const QByteArray frame = QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n';
                 socket->write(frame.left(frame.size() / 2));
                 socket->waitForBytesWritten(1000);
+                // Deliberate fragmentation stimulus, not a readiness wait: the
+                // client must have a chance to read only the first half-frame.
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 socket->write(frame.mid(frame.size() / 2));
                 socket->waitForBytesWritten(1000);
@@ -186,6 +193,7 @@ SPOOL_TEST_MAIN("spoolet-protocol")
             const QJsonObject reply
                 = Spool::LocalControl::request(peerDescriptor, QStringLiteral("status"), {}, mode == 2 ? 80 : 1000);
             const qint64 duration = elapsed.elapsed();
+            requestFinished.set_value();
             peer.join();
             if (mode == 0)
                 require(reply.value(QStringLiteral("ok")).toBool()
@@ -262,14 +270,15 @@ SPOOL_TEST_MAIN("spoolet-protocol")
     QFile ssh(sshPath);
     require(ssh.open(QIODevice::WriteOnly), "create external SSH transport fixture");
     const QByteArray fixture = R"PY(#!/usr/bin/env python3
-import json, os, select, sys, time
+import json, os, select, sys
 token = "b" * 64
 assert all(token not in argument for argument in sys.argv)
 mode = os.environ.get("SPOOL_TEST_SSH_MODE", "")
 if mode == "silent":
     with open(os.environ["SPOOL_TEST_SSH_PID"], "w") as file:
         file.write(str(os.getpid()))
-    time.sleep(20)
+    # Wait for peer EOF, not a guessed duration; the CLI owns cancellation.
+    sys.stdin.buffer.read()
 elif mode == "failure":
     sys.stderr.write(token)
     sys.exit(1)

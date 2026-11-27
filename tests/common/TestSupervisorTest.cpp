@@ -2,7 +2,6 @@
 #include "TestRequire.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -10,7 +9,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QtCore/qtestsupport_core.h>
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
@@ -110,14 +109,7 @@ QString status(const QJsonObject& rows, const QString& name)
 }
 template <typename Predicate> bool waitUntil(Predicate predicate, int timeout = 10000)
 {
-    QElapsedTimer deadline;
-    deadline.start();
-    do {
-        if (predicate())
-            return true;
-        QThread::msleep(10);
-    } while (!deadline.hasExpired(timeout));
-    return false;
+    return QTest::qWaitFor(predicate, timeout);
 }
 bool alive(qint64 pid)
 {

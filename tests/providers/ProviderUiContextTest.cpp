@@ -2,13 +2,13 @@
 #include "ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "diagnostics/Diagnostics.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
 #include "provider/ProviderRegistry.h"
 
-#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QPersistentModelIndex>
@@ -18,6 +18,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QtCore/qtestsupport_core.h>
 
 #include <functional>
 #include <iostream>
@@ -29,15 +30,9 @@ using SpoolTests::require;
 
 void waitFor(const std::function<bool()>& condition, std::source_location where = std::source_location::current())
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < 15000) {
-        QCoreApplication::processEvents();
-        QThread::msleep(1);
-    }
     const auto failure
         = QByteArrayLiteral("provider UI action did not complete at test line ") + QByteArray::number(where.line());
-    require(condition(), failure.constData());
+    require(SpoolTests::waitForEvent(condition), failure.constData());
 }
 }
 
@@ -130,7 +125,9 @@ SPOOL_TEST_MAIN("provider-ui-context")
         return engine.globalObject().property("privateLoginDone").toBool() && !privateAccount.isEmpty()
             && registry.sourceRunning(privateAccount);
     });
-    waitFor([&] { return CredentialStore::load(privateAccount).contains("ui-private-token"); });
+    // The credential worker writes the store without notifying the GUI event loop.
+    require(QTest::qWaitFor([&] { return CredentialStore::load(privateAccount).contains("ui-private-token"); }, 5000),
+        "private login credentials reach the store");
     require(!engine.globalObject().property("publicLoginResult").toString().contains("ui-private-token")
             && !completedLogin.contains("configuration")
             && !QJsonDocument::fromVariant(registry.accounts()).toJson().contains("ui-private-token")
@@ -139,7 +136,9 @@ SPOOL_TEST_MAIN("provider-ui-context")
     QCoro::waitFor(registry.callSource(privateAccount, "setupPrivate",
         { { "account", "ui-linked" }, { "group", "other-server" }, { "label", "Private" },
             { "configuration", QVariantMap { { "token", "rotated-private-token" } } } }));
-    waitFor([&] { return CredentialStore::load(privateAccount).contains("rotated-private-token"); });
+    require(
+        QTest::qWaitFor([&] { return CredentialStore::load(privateAccount).contains("rotated-private-token"); }, 5000),
+        "rotated credentials reach the store");
     require(!forwardedEvents.contains("configuration")
             && !QJsonDocument::fromVariant(forwardedPayloads).toJson().contains("rotated-private-token"),
         "live credential updates stay private instead of reaching forwarded account events");

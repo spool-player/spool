@@ -46,7 +46,8 @@ TestCase {
         currentModel = null
         testCase.width = 1000
         row.cardKind = "landscape"
-        wait(10)
+        tryCompare(row, "count", 0)
+        tryVerify(() => imageCard(row) === null)
     }
     function test_firstDataAndResize() {
         currentModel = ArtworkModel
@@ -62,7 +63,8 @@ TestCase {
         verifyPicture()
         testCase.width = 650
         currentModel = null
-        wait(10)
+        tryCompare(row, "count", 0)
+        tryVerify(() => imageCard(row) === null)
         currentModel = [Object.assign({}, item)]
         verifyPicture()
         row.cardKind = "poster"

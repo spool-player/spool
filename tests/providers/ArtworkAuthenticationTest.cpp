@@ -1,5 +1,6 @@
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestWait.h"
 #include "app/ArtworkService.h"
 #include "app/TrickplayService.h"
 #include "cache/DatabaseManager.h"
@@ -7,7 +8,6 @@
 #include "provider/SourceHub.h"
 
 #include <QBuffer>
-#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
 #include <QQuickImageResponse>
@@ -15,7 +15,6 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <cstdlib>
 #include <functional>
@@ -32,13 +31,7 @@ void require(bool condition, const char *message)
 }
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer deadline;
-    deadline.start();
-    while (!condition() && deadline.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition), message);
 }
 QByteArray png(QColor color)
 {
