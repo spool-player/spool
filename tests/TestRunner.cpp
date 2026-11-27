@@ -654,6 +654,8 @@ int supervise(QCoreApplication& app)
 
 int main(int argc, char **argv)
 {
+    // Retain the shipped catalogs when the core is linked into a static test bundle.
+    Q_INIT_RESOURCE(spool_core_translations);
 #ifdef Q_OS_WIN
     // A crash must become an OS exit result, not an interactive WER dialog
     // that blocks the selector indefinitely on an unattended runner.

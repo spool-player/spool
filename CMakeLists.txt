@@ -553,10 +553,13 @@ set_source_files_properties(
     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
-qt_add_translations(spool
+# Share the shipped catalogs with every core consumer, including native tests.
+qt_add_translations(spool-core
+    SOURCE_TARGETS spool spool-core
     TS_FILES
-        i18n/qtfin_en_US.ts
-        i18n/qtfin_en_GB.ts
+        i18n/spool_en_US.ts
+        i18n/spool_en_GB.ts
+        i18n/spool_en_AU.ts
     RESOURCE_PREFIX /i18n
 )
 
@@ -878,6 +881,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
         artwork-service tests/app/ArtworkServiceTest.cpp
+        localization-manager tests/app/LocalizationManagerTest.cpp
         settings-schema tests/app/SettingsSchemaTest.cpp
         settings-controller tests/app/SettingsControllerTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
