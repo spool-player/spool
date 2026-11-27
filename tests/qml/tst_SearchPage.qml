@@ -1,0 +1,179 @@
+import QtQuick
+import QtTest
+import "../../qml/pages" as Pages
+import "../../qml/theme" as ThemeModule
+import "SurfaceTestUtils.js" as Utils
+
+TestCase {
+    id: testCase
+    name: "SearchPage"
+    width: 1280
+    height: 900
+    visible: true
+    when: windowShown
+    property var page
+    property var field
+    QtObject {
+        id: sources
+        function originOf(item) {
+            return null
+        }
+    }
+    QtObject {
+        id: shellFixture
+        signal navFocused
+        function focusNavBar() {
+            navFocused()
+        }
+    }
+    Component {
+        id: pageComponent
+        Pages.SearchPage {
+            width: testCase.width
+            height: testCase.height
+            shell: shellFixture
+        }
+    }
+    SignalSpy {
+        id: requestSpy
+        target: SurfaceFixture
+        signalName: "searchRequested"
+    }
+    SignalSpy {
+        id: navSpy
+        target: shellFixture
+        signalName: "navFocused"
+    }
+
+    function initTestCase() {
+        SurfaceFixture.install("Sources", sources)
+    }
+    function init() {
+        ThemeModule.Metrics.keyboardFocusActive = true
+        ThemeModule.Theme.reducedMotion = true
+        ThemeModule.Theme.textEntryFollowsFocus = true
+        SurfaceFixture.resetSearch()
+        requestSpy.clear()
+        navSpy.clear()
+        page = createTemporaryObject(pageComponent, testCase)
+        verify(page)
+        field = Utils.find(page, item => item.placeholderText === "Search everything" && item.focusField !== undefined)
+        verify(field)
+        tryVerify(() => field.editing)
+    }
+    function cleanup() {
+        SurfaceFixture.resetSearch()
+    }
+    function typeQuery(value) {
+        for (let i = 0; i < value.length; ++i)
+            keyClick(value[i])
+        compare(field.text, value)
+        compare(Search.query, value)
+    }
+    function start(query) {
+        page.setQuery(query)
+        Search.submit()
+        tryCompare(requestSpy, "count", 1)
+        verify(page.searchBusy)
+    }
+
+    function test_initialAndSingleCharacterHint() {
+        verify(Utils.text(page, "Start typing"))
+        typeQuery("a")
+        compare(requestSpy.count, 0)
+        verify(!page.searchBusy)
+        compare(page.resultCount, 0)
+        verify(Utils.text(page, "Enter at least two characters."))
+    }
+
+    function test_typingDebouncesToOneLatestRequest() {
+        typeQuery("matrix")
+        // Key delivery is synchronous; the real controller owns the timer.
+        compare(requestSpy.count, 0)
+        tryCompare(requestSpy, "count", 1)
+        compare(requestSpy.signalArguments[0][0], "matrix")
+        verify(page.searchBusy)
+        verify(Utils.find(page, item => item.running === true && item.visible))
+        verify(!Utils.text(page, "No Results"))
+        verify(SurfaceFixture.finishSearch("matrix", "empty"))
+        tryVerify(() => !page.searchBusy)
+        tryVerify(() => Utils.text(page, "No Results") !== null)
+    }
+
+    function test_enterSubmitsBeforeDebounce() {
+        typeQuery("film")
+        compare(requestSpy.count, 0)
+        keyClick(Qt.Key_Return)
+        tryCompare(requestSpy, "count", 1)
+        compare(requestSpy.signalArguments[0][0], "film")
+        verify(SurfaceFixture.finishSearch("film"))
+        tryCompare(page, "resultCount", 4)
+        tryVerify(() => !page.searchBusy)
+        compare(requestSpy.count, 1)
+        verify(!Utils.text(page, "No Results"))
+        tryVerify(() => Utils.text(page, "film Movie") !== null)
+        verify(Utils.text(page, "Movies"))
+        compare(Search.movieResults.get(0).title, "film Movie")
+        compare(Search.seriesResults.get(0).title, "film Series")
+        compare(Search.episodeResults.get(0).title, "film Episode")
+        compare(Search.otherResults.get(0).title, "film Audio")
+    }
+
+    function test_failureRetryAndBackToInput() {
+        start("broken")
+        verify(SurfaceFixture.finishSearch("broken", "error"))
+        tryVerify(() => page.showSearchFailure)
+        verify(Utils.text(page, "Couldn't search"))
+        verify(!Utils.text(page, "No Results"))
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        const retry = Utils.find(page, item => item.text === "Try again" && item.clicked !== undefined)
+        verify(retry && retry.activeFocus)
+        verify(page.back())
+        verify(field.editing)
+        verify(!page.back())
+        page.routeKey(Qt.Key_Down, "press", false)
+        page.activate()
+        tryCompare(requestSpy, "count", 2)
+        verify(field.editing)
+        verify(!page.showSearchFailure)
+        verify(SurfaceFixture.finishSearch("broken", "empty"))
+        tryVerify(() => !page.searchBusy)
+        tryVerify(() => Utils.text(page, "No Results") !== null)
+    }
+
+    function test_resultFocusAndBackNavigation() {
+        start("focus")
+        verify(SurfaceFixture.finishSearch("focus"))
+        tryCompare(page, "resultCount", 4)
+        // Wait for the rendered row before dispatching one navigation event.
+        tryVerify(() => Utils.text(page, "focus Movie") !== null)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        tryVerify(() => !field.editing)
+        compare(page.currentMediaItem().movieId, "focusMovie")
+        verify(page.back())
+        verify(field.editing)
+        verify(!page.back())
+        // TV text entry has a non-editing row stop; Up leaves for the rail.
+        ThemeModule.Theme.textEntryFollowsFocus = false
+        field.focusRow()
+        verify(field.activeFocus && !field.editing)
+        verify(page.routeKey(Qt.Key_Up, "press", false))
+        compare(navSpy.count, 1)
+    }
+
+    function test_staleResponseDoesNotReplaceNewQuery() {
+        start("old")
+        page.setQuery("new")
+        verify(SurfaceFixture.finishSearch("old"))
+        // Explicit submission cancels the debounce and makes the new request
+        // observable without assuming a response-time or frame-time budget.
+        Search.submit()
+        tryCompare(requestSpy, "count", 2)
+        compare(page.query, "new")
+        compare(page.resultCount, 0)
+        verify(SurfaceFixture.finishSearch("new"))
+        tryCompare(page, "resultCount", 4)
+        compare(Search.movieResults.get(0).movieId, "newMovie")
+        verify(!page.showSearchFailure)
+    }
+}

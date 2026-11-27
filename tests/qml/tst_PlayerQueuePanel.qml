@@ -1,0 +1,267 @@
+import QtQuick
+import QtTest
+import Spool
+import "../../qml/pages" as Pages
+import "../../qml/theme" as ThemeModule
+import "SurfaceTestUtils.js" as Utils
+
+TestCase {
+    id: testCase
+    name: "PlayerQueuePanel"
+    width: 1280
+    height: 720
+    visible: true
+    when: windowShown
+    property var panel
+    property var list
+
+    Item {
+        id: returnFocus
+    }
+    QtObject {
+        id: overlayFixture
+        property bool syncPlayActive: false
+        function dp(value) {
+            return value
+        }
+        function formatTime(value) {
+            return String(value)
+        }
+    }
+    QtObject {
+        id: app
+        signal jumped(int row)
+        signal removed(int row)
+        signal committed(int origin, int count, int target)
+        function playQueueItem(row) {
+            PlayQueue.playAt(row)
+            jumped(row)
+        }
+        function removeQueueItem(row) {
+            PlayQueue.removeItem(row)
+            removed(row)
+        }
+        function previewQueueMoveRange(from, count, to) {
+            return PlayQueue.moveRange(from, count, to)
+        }
+        function commitQueueMoveRange(from, count, to) {
+            committed(from, count, to)
+        }
+    }
+    Component {
+        id: panelComponent
+        Pages.PlayerQueuePanel {
+            width: testCase.width
+            height: testCase.height
+            overlay: overlayFixture
+            onDismissed: {
+                visible = false
+                returnFocus.forceActiveFocus()
+            }
+        }
+    }
+    SignalSpy {
+        id: jumpSpy
+        target: app
+        signalName: "jumped"
+    }
+    SignalSpy {
+        id: removeSpy
+        target: app
+        signalName: "removed"
+    }
+    SignalSpy {
+        id: commitSpy
+        target: app
+        signalName: "committed"
+    }
+    SignalSpy {
+        id: dismissSpy
+        signalName: "dismissed"
+    }
+
+    function initTestCase() {
+        SurfaceFixture.install("App", app)
+    }
+    function init() {
+        ThemeModule.Metrics.keyboardFocusActive = true
+        ThemeModule.Theme.reducedMotion = true
+        SurfaceFixture.resetQueue()
+        jumpSpy.clear()
+        removeSpy.clear()
+        commitSpy.clear()
+        dismissSpy.clear()
+        panel = createTemporaryObject(panelComponent, testCase)
+        verify(panel)
+        list = Utils.list(panel)
+        verify(list)
+        tryCompare(list, "count", 4)
+        panel.focusRow(0)
+        tryVerify(() => list.currentItem !== null && list.activeFocus)
+        dismissSpy.target = panel
+    }
+
+    function test_renderJumpAndRemove() {
+        compare(list.currentItem.title, "Queue item 1")
+        verify(list.currentItem.current)
+        verify(Utils.text(list.currentItem, "Queue item 1"))
+        verify(panel.routeKey(Qt.Key_Down, "press", false))
+        compare(list.currentIndex, 1)
+        panel.activate()
+        compare(jumpSpy.signalArguments[0][0], 1)
+        compare(PlayQueue.currentIndex, 1)
+        tryVerify(() => list.currentItem.current)
+        const row = list.currentItem
+        mouseMove(row, row.width / 2, row.height / 2)
+        const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
+        verify(remove)
+        tryVerify(() => remove.visible)
+        mouseClick(remove, remove.width / 2, remove.height / 2)
+        compare(removeSpy.signalArguments[0][0], 1)
+        tryCompare(list, "count", 3)
+        compare(PlayQueue.get(1).movieId, "fixture-2")
+        verify(list.activeFocus)
+    }
+
+    function test_reorderCommitPreservesItemAndFocus() {
+        panel.focusRow(1)
+        verify(panel.longPress())
+        compare(panel.grabbedCount, 1)
+        verify(panel.routeKey(Qt.Key_Down, "press", false))
+        compare(PlayQueue.get(2).movieId, "fixture-1")
+        compare(list.currentIndex, 2)
+        panel.activate()
+        compare(Array.from(commitSpy.signalArguments[0]), [1, 1, 2])
+        verify(!panel.reordering)
+        compare(list.currentIndex, 2)
+        verify(list.activeFocus)
+        compare(jumpSpy.count, 0)
+    }
+
+    function test_backCancelsPreviewBeforeDismissing() {
+        panel.focusRow(1)
+        verify(panel.longPress())
+        panel.routeKey(Qt.Key_Down, "press", false)
+        verify(panel.back())
+        compare(PlayQueue.get(1).movieId, "fixture-1")
+        compare(list.currentIndex, 1)
+        verify(list.activeFocus)
+        compare(dismissSpy.count, 0)
+        compare(commitSpy.count, 0)
+        verify(panel.back())
+        compare(dismissSpy.count, 1)
+        verify(returnFocus.activeFocus)
+    }
+
+    function test_escapeAndRemoteBack_data() {
+        return [
+                    {
+                        tag: "escape",
+                        key: Qt.Key_Escape
+                    },
+                    {
+                        tag: "remote",
+                        key: Qt.Key_Back
+                    }
+                ]
+    }
+    function test_escapeAndRemoteBack(data) {
+        // A repeated Back must not close a sheet opened by the same hold.
+        panel.routeKey(data.key, "press", true)
+        compare(dismissSpy.count, 0)
+        verify(panel.routeKey(data.key, "press", false))
+        compare(dismissSpy.count, 1)
+        verify(returnFocus.activeFocus)
+    }
+
+    function test_addButtonAndUpRestoreLastRow() {
+        panel.focusRow(3)
+        panel.routeKey(Qt.Key_Down, "press", false)
+        const add = Utils.find(panel, item => item.text === "Add to queue" && item.clicked !== undefined)
+        verify(add)
+        verify(add.activeFocus)
+        keyClick(Qt.Key_Up)
+        tryVerify(() => list.activeFocus)
+        compare(list.currentIndex, 3)
+    }
+
+    function test_foldedGroupUsesSourceIndices() {
+        SurfaceFixture.resetQueue(true)
+        tryVerify(() => list.count < PlayQueue.count)
+        const group = PlayQueue.outline.rowForSourceRow(8)
+        list.currentIndex = group
+        tryVerify(() => list.currentItem && list.currentItem.folded)
+        panel.activate()
+        compare(jumpSpy.count, 0)
+        tryCompare(list, "count", 9)
+        compare(list.currentIndex, group)
+        verify(list.activeFocus)
+        panel.focusRow(8)
+        panel.activate()
+        compare(jumpSpy.signalArguments[0][0], 8)
+    }
+
+    function test_foldedGroupReorderMovesWholeBlockAndCancels() {
+        SurfaceFixture.resetQueue(true)
+        tryVerify(() => list.count < PlayQueue.count)
+        const group = PlayQueue.outline.rowForSourceRow(8)
+        list.currentIndex = group
+        tryVerify(() => list.currentItem && list.currentItem.folded)
+        const span = panel.spanAt(group)
+        verify(Number(span.count) > 1)
+        verify(panel.longPress())
+        compare(panel.grabbedCount, Number(span.count))
+        panel.routeKey(Qt.Key_Up, "press", false)
+        compare(PlayQueue.get(panel.grabbedRow).movieId, "fixture-" + span.first)
+        verify(panel.back())
+        for (let i = 0; i < PlayQueue.count; ++i)
+            compare(PlayQueue.get(i).movieId, "fixture-" + i)
+        compare(list.currentIndex, group)
+        verify(list.activeFocus)
+        compare(dismissSpy.count, 0)
+        compare(commitSpy.count, 0)
+    }
+
+    function test_emptyQueueStillAllowsAddAndDismiss() {
+        PlayQueue.clear()
+        tryCompare(list, "count", 0)
+        verify(!panel.longPress())
+        panel.activate()
+        compare(jumpSpy.count, 0)
+        verify(Utils.text(panel, "Add to queue"))
+        panel.back()
+        compare(dismissSpy.count, 1)
+    }
+
+    function test_repeatAndShuffleKeepCurrentMarker_data() {
+        return [
+                    {
+                        tag: "off",
+                        mode: "RepeatNone",
+                        shuffled: false
+                    },
+                    {
+                        tag: "all-shuffled",
+                        mode: "RepeatAll",
+                        shuffled: true
+                    },
+                    {
+                        tag: "one",
+                        mode: "RepeatOne",
+                        shuffled: false
+                    }
+                ]
+    }
+    function test_repeatAndShuffleKeepCurrentMarker(data) {
+        // The sheet displays source order and the current marker; repeat is
+        // selected in playback settings, not in this sheet.
+        PlayQueue.repeatMode = data.mode
+        PlayQueue.shuffled = data.shuffled
+        panel.focusRow(PlayQueue.currentIndex)
+        tryVerify(() => list.currentItem && list.currentItem.current)
+        compare(list.currentItem.title, "Queue item 1")
+        compare(PlayQueue.repeatMode, data.mode)
+        compare(PlayQueue.shuffled, data.shuffled)
+        verify(list.activeFocus)
+    }
+}
