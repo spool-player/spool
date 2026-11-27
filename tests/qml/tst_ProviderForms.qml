@@ -280,7 +280,7 @@ TestCase {
                                                                                          || focused) : "null"))
         const error = accessibleItem(view, view.error)
         verify(error)
-        compare(error.Accessible.role, Accessible.StaticText)
+        compare(error.Accessible.role, Accessible.AlertMessage)
         compare(error.Accessible.focusable, false)
         const caption = error.children.find(child => typeof child.lineCount === "number" && child.text === view.error)
         verify(caption)

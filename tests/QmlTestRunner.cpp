@@ -7,6 +7,7 @@
 #include "ArtworkIntegration.h"
 #include "ExtensionIntegration.h"
 
+#include <QAccessible>
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
@@ -74,6 +75,51 @@ private:
     QHash<int, QStringList> m_marks;
 };
 
+// Observe the actual Qt accessibility output, including announcements that
+// cannot be inspected through the QML attached properties alone.
+class QmlAccessibilityProbe final : public QObject {
+    Q_OBJECT
+
+public:
+    QmlAccessibilityProbe()
+    {
+        s_instance = this;
+        m_previousHandler = QAccessible::installUpdateHandler(&record);
+        QAccessible::setActive(true);
+    }
+
+    ~QmlAccessibilityProbe() override
+    {
+        QAccessible::installUpdateHandler(m_previousHandler);
+        s_instance = nullptr;
+    }
+
+    Q_INVOKABLE QVariantMap inspect(QObject *object) const
+    {
+        const auto *iface = QAccessible::queryAccessibleInterface(object);
+        if (!iface)
+            return {};
+        return { { "role", int(iface->role()) }, { "name", iface->text(QAccessible::Name) },
+            { "description", iface->text(QAccessible::Description) }, { "focusable", bool(iface->state().focusable) },
+            { "childCount", iface->childCount() } };
+    }
+
+signals:
+    void announcement(QObject *source, const QString& message, int politeness);
+
+private:
+    static void record(QAccessibleEvent *event)
+    {
+        if (s_instance && event->type() == QAccessible::Announcement) {
+            const auto *announcement = static_cast<QAccessibleAnnouncementEvent *>(event);
+            emit s_instance->announcement(event->object(), announcement->message(), int(announcement->politeness()));
+        }
+    }
+
+    inline static QmlAccessibilityProbe *s_instance = nullptr;
+    QAccessible::UpdateHandler m_previousHandler = nullptr;
+};
+
 class QmlTestSetup final : public QObject {
     Q_OBJECT
 
@@ -91,6 +137,12 @@ public slots:
             providers->insert("hasAccounts", false);
             engine->rootContext()->setContextProperty("Providers", providers);
         }
+        if (m_accessibility) {
+            engine->rootContext()->setContextProperty("accessibilityProbe", m_accessibility.get());
+            auto *providers = QQmlPropertyMap::create(engine);
+            providers->insert(QStringLiteral("modules"), QVariantList {});
+            engine->rootContext()->setContextProperty("Providers", providers);
+        }
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             m_integration = new ExtensionIntegration(this);
             m_integration->expose(engine);
@@ -101,6 +153,8 @@ public slots:
 
     void applicationAvailable()
     {
+        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST"))
+            m_accessibility = std::make_unique<QmlAccessibilityProbe>();
         const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
         for (const auto& file : fonts.entryList({ "*.ttf", "*.otf" }, QDir::Files))
             if (QFontDatabase::addApplicationFont(fonts.filePath(file)) < 0)
@@ -134,6 +188,7 @@ public slots:
     }
 
 private:
+    std::unique_ptr<QmlAccessibilityProbe> m_accessibility;
     ExtensionIntegration *m_integration = nullptr;
     std::unique_ptr<ArtworkIntegration> m_artwork;
     std::unique_ptr<Spool::ArtworkService> m_componentArtwork;
