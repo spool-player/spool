@@ -382,6 +382,12 @@ SPOOL_TEST_MAIN("local-provider")
 
     const auto byIds = QCoro::waitFor(catalog->fetchItemsByIds({ mkv.id, QStringLiteral("nope.mkv") }));
     require(byIds.size() == 1 && byIds.front().id == mkv.id, "lookup by ids skips unknown ones");
+    {
+        LocalProvider starting(QStringLiteral("starting-account"), { fixtures });
+        const auto restored = QCoro::waitFor(starting.fetchItemsByIds({ mkv.id, QStringLiteral("gone") }));
+        require(restored.size() == 1 && restored.front().id == mkv.id,
+            "queue restoration waits for the initial folder scan before pruning saved IDs");
+    }
     require(QCoro::waitFor(catalog->fetchLatestItems({}, 2)).size() == 2, "latest items honour the limit");
     require(QCoro::waitFor(catalog->fetchResumeItems()).empty(), "nothing is resumable before anything played");
 

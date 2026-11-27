@@ -7,12 +7,18 @@
 #include "PlayQueueOutlineModel.h"
 
 #include <QAbstractListModel>
+#include <QCoroTask>
+#include <QPointer>
+#include <QStringList>
+#include <QTimer>
 #include <QVariantMap>
 
+#include <functional>
 #include <vector>
 
 namespace Spool {
 class PlaybackSource;
+class DatabaseManager;
 
 class PlayQueueController final : public QAbstractListModel {
     Q_OBJECT
@@ -69,6 +75,15 @@ public:
     };
 
     explicit PlayQueueController(PlaybackSource *api = nullptr, QObject *parent = nullptr);
+
+    // Durable local state only. External queues may use the model, but never
+    // replace the saved local queue, even after external control ends.
+    void setPersistenceDatabase(DatabaseManager *database);
+    void setPersistenceEnabled(bool enabled);
+    void flushPersistence();
+    void discardPersistedQueue();
+    using ItemResolver = std::function<QCoro::Task<std::vector<MovieItem>>(QStringList)>;
+    QCoro::Task<void> restorePersistedQueue(ItemResolver resolve);
 
     PlayQueueOutlineModel *outline() const
     {
@@ -185,6 +200,12 @@ private:
     QString m_repeatMode = QStringLiteral("RepeatNone");
     quint64 m_successorGeneration = 0;
     QString m_successorItemId;
+    QPointer<DatabaseManager> m_database;
+    QTimer m_saveTimer;
+    quint64 m_persistenceGeneration = 0;
+    bool m_persistenceEnabled = true;
+    bool m_localQueue = true;
+    bool m_persistenceDirty = false;
 };
 
 } // namespace Spool

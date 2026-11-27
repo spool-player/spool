@@ -348,12 +348,16 @@ void profileStartupChoices()
         require(registry.setStartupChoice(carol, QStringLiteral("ask")), "another server can ask at startup");
         const QString frank = signIn(registry, QStringLiteral("frank"), QStringLiteral("server-4"), {},
             QVariantMap { { QStringLiteral("signOutDelay"), 60000 } });
+        bool removedIdentityRevoked = false;
+        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, &registry,
+            [&](const QString& id) { removedIdentityRevoked |= id == frank; });
         registry.removeAccount(frank);
         require(row(registry, frank).value(QStringLiteral("removing")).toBool(),
             "an active profile immediately shows removal while sign-out is pending");
         require(!registry.setStartupChoice(frank, QStringLiteral("always")),
             "a removing profile cannot become the startup default");
         waitUntil([&] { return row(registry, frank).isEmpty(); }, "unresponsive sign-out settles local removal");
+        require(removedIdentityRevoked, "removing a non-activation account revokes its saved queue identity too");
     }
     {
         ProviderRegistry registry(&database);
@@ -588,7 +592,14 @@ SPOOL_TEST_MAIN("provider-registry")
     ProviderRegistry registry(&database);
     registry.setInstallDirectory(installs);
     registry.loadModules();
+    bool startupReady = false;
+    QObject::connect(&registry, &ProviderRegistry::startupSourcesReady, &registry, [&] {
+        require(registry.sourceRunning(alice) && registry.sourceRunning(carol),
+            "startup readiness waits for all enabled source attempts");
+        startupReady = true;
+    });
     QCoro::waitFor(registry.restore());
+    require(startupReady, "restore announces that sources are ready for local queue restoration");
     require(registry.accountList().size() == 3, "accounts are restored");
     const ProviderAccount *bob = find(registry, QStringLiteral("Bob"));
     require(

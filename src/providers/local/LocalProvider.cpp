@@ -3,6 +3,7 @@
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
 #include "../../common/VariantUtils.h"
+#include <QCoroFuture>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -263,6 +264,7 @@ void LocalProvider::finishScan()
 
 void LocalProvider::setRecords(ScanResult result)
 {
+    m_initialScanApplied = true;
     // Mutations made while the worker scanned win over its disk snapshot.
     for (auto it = result.states.constBegin(); it != result.states.constEnd(); ++it) {
         if (!m_states.contains(it.key()))
@@ -675,6 +677,21 @@ QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString librar
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList itemIds)
 {
+    // Queue restoration can precede the first contentChanged notification.
+    // Await the background scan before deciding that saved local IDs are gone.
+    if (!m_initialScanApplied && !m_shutdown) {
+        if (!m_scanWatcher)
+            rescan();
+        if (m_scanWatcher) {
+            const QPointer<LocalProvider> guard(this);
+            const QFuture<void> scan = m_scanWatcher->future();
+            co_await scan;
+            if (!guard || m_shutdown)
+                co_return std::vector<MovieItem> {};
+            if (!m_initialScanApplied && m_scanWatcher && m_scanWatcher->isFinished())
+                finishScan();
+        }
+    }
     std::vector<MovieItem> found;
     for (const QString& itemId : itemIds) {
         if (const Record *entry = record(itemId))

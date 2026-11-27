@@ -10,8 +10,11 @@ Open **Playback settings → Repeat** while local audio or video is playing:
 
 Repeat queue follows the queue's playback order, including shuffle and manual
 reordering. A one-item queue can repeat. Clearing the queue resets repeat to Off;
-replacing it keeps the chosen mode. The setting lasts for this app session and is
-reset on logout.
+replacing it keeps the chosen mode. Local queues, their current selection,
+shuffle order and repeat mode survive app restarts. Restoration waits for saved
+sources to finish starting, drops unavailable items, and never starts playback.
+Clearing the queue or logging out clears its saved state. Group, remote-target
+and native file-playlist queues are never saved or restored.
 
 Remote repeat commands and the local menu change the same state. Playback
 start/progress reports publish that state along with the current queue and

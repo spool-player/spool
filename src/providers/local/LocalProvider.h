@@ -11,6 +11,7 @@
 
 #include <QDateTime>
 #include <QFileSystemWatcher>
+#include <QFuture>
 #include <QFutureWatcher>
 #include <QHash>
 #include <QJsonObject>
@@ -133,6 +134,7 @@ private:
     QString m_stateRoot;
     QString m_libraryName;
     std::vector<Record> m_records;
+    bool m_initialScanApplied = false;
     QHash<QString, size_t> m_index;
     QJsonObject m_states;
     QJsonObject m_pendingStates;
