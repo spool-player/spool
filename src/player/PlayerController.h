@@ -61,6 +61,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
     Q_PROPERTY(int bufferingPercent READ bufferingPercent NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool debugOsdVisible READ debugOsdVisible NOTIFY playbackStateChanged)
     Q_PROPERTY(bool embeddedVideoOutput READ embeddedVideoOutput NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 decoderDroppedFrames READ decoderDroppedFrames NOTIFY performanceStatsChanged)
@@ -148,6 +149,10 @@ public:
     }
     int bufferingPercent() const;
     bool seeking() const;
+    bool seekable() const
+    {
+        return m_sessionActive && m_seekable;
+    }
     bool debugOsdVisible() const;
     bool embeddedVideoOutput() const;
     qint64 decoderDroppedFrames() const;
@@ -542,6 +547,7 @@ private:
     bool m_buffering = false;
     int m_bufferingPercent = 0;
     bool m_seeking = false;
+    bool m_seekable = false;
     bool m_pendingSeek = false;
     double m_pendingSeekTargetSeconds = 0.0;
     QByteArray m_pendingSeekFlags;

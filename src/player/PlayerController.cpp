@@ -1011,6 +1011,7 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "paused-for-cache", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "cache-buffering-state", MPV_FORMAT_INT64);
     mpv_observe_property(handle, 0, "seeking", MPV_FORMAT_FLAG);
+    mpv_observe_property(handle, 0, "seekable", MPV_FORMAT_FLAG);
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "volume", MPV_FORMAT_DOUBLE);
@@ -1693,6 +1694,7 @@ void PlayerController::playSession(
         m_positionTracker.setDuration(static_cast<double>(session.runtimeTicks) / 10000000.0);
     m_paused = startPaused;
     m_fileLoaded = false;
+    m_seekable = false;
     m_seekDispatchReady = false;
     m_buffering = false;
     m_bufferingPercent = 0;
@@ -3115,6 +3117,7 @@ void PlayerController::resetPlaybackUiState()
     m_buffering = false;
     m_bufferingPercent = 0;
     m_seeking = false;
+    m_seekable = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_positionTracker.clear();
@@ -3586,6 +3589,14 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     return;
                 current = count;
                 emit performanceStatsChanged();
+            });
+        } else if (strcmp(property->name, "seekable") == 0 && property->format == MPV_FORMAT_FLAG) {
+            const bool seekable = *static_cast<int *>(property->data);
+            postMpvEvent(generation, [this, seekable]() {
+                if (m_seekable == seekable)
+                    return;
+                m_seekable = seekable;
+                notifyPlaybackStateChanged();
             });
         } else if (strcmp(property->name, "seeking") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool seeking = *static_cast<int *>(property->data);
