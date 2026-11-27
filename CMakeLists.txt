@@ -240,6 +240,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/ArtworkConcurrency.h
     src/app/ArtworkService.cpp
     src/app/ArtworkService.h
+    src/app/ArtworkScheduling.cpp
+    src/app/ArtworkScheduling.h
     src/app/TrickplayDecoder.cpp
     src/app/TrickplayDecoder.h
     src/app/TrickplayService.cpp
@@ -875,6 +877,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
+        artwork-service tests/app/ArtworkServiceTest.cpp
         settings-schema tests/app/SettingsSchemaTest.cpp
         settings-controller tests/app/SettingsControllerTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
