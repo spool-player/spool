@@ -937,6 +937,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         script-runtime tests/providers/ScriptRuntimeTest.cpp
         provider-logging tests/providers/ProviderLoggingTest.cpp
         script-runtime-network tests/providers/ScriptRuntimeNetworkTest.cpp
+        script-bridge tests/providers/ScriptBridgeTest.cpp
+        portable-provider tests/providers/PortableProviderTest.cpp
         provider-media-page tests/providers/ProviderMediaPageTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
