@@ -105,9 +105,9 @@ Item {
                 return
             surfaceTap = root.overlay.touchscreenControls && !root.overlay.audioSyncVisible &&
                     !root.overlay.subtitleSettingsVisible && !root.overlay.queuePanelVisible &&
-                    !root.overlay.browsePanelVisible && !root.overlay.isMenuOpen() && !root.syncPlayMenuOpen &&
-                    !root.containsControl(backButton, point.position) && !root.containsControl(hud, point.position) &&
-                    !root.containsControl(skipSegment, point.position)
+                    !root.overlay.chaptersPanelVisible && !root.overlay.browsePanelVisible && !root.overlay.isMenuOpen(
+                        ) && !root.syncPlayMenuOpen && !root.containsControl(backButton, point.position) && !root.containsControl(
+                        hud, point.position) && !root.containsControl(skipSegment, point.position)
             if (root.overlay.touchscreenControls)
                 return
             if (root.syncPlayMenuOpen) {
@@ -325,7 +325,9 @@ Item {
         // Shorten beside the queue rather than sliding under it. The seek bar
         // and transport row already fill their width, so they simply narrow.
         anchors.rightMargin: sideMargin + (root.overlay.queuePanelVisible ? root.overlay.queuePanelWidth + root.dp(24) :
-                                                                            0)
+                                                                            root.overlay.chaptersPanelVisible
+                                                                            ? root.overlay.chaptersPanelWidth + root.dp(
+                                                                                  24) : 0)
         anchors.bottomMargin: root.dp(52)
         height: root.overlay.audioOnly ? root.dp(176) : root.dp(276)
         // Below this there is no transport bar left worth drawing, only a

@@ -594,6 +594,8 @@ qt_add_qml_module(spool
         qml/pages/PlayerOverlayInput.qml
         qml/pages/PlayerOverlayPage.qml
         qml/pages/PlayerQueuePanel.qml
+        qml/pages/PlayerChaptersPanel.qml
+        qml/pages/ChapterNavigation.js
         qml/pages/PlayerQueueRow.qml
         qml/pages/PlayerSeekBar.qml
         qml/pages/PlayerSkipSegmentCard.qml
@@ -1272,6 +1274,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             atomic-view-reveal tests/qml/tst_AtomicViewReveal.qml
             input-latency-warning tests/qml/tst_InputLatencyWarning.qml
             player-seek-bar-hover tests/qml/tst_PlayerSeekBarHover.qml
+            player-chapters-panel tests/qml/tst_PlayerChaptersPanel.qml
             list-scroll-bar tests/qml/tst_ListScrollBar.qml
             letter-scroll-bar tests/qml/tst_LetterScrollBar.qml
             inline-slider tests/qml/tst_InlineSlider.qml
@@ -1311,6 +1314,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
+                tests/qml/tst_PlayerChaptersPanel.qml
                 tests/qml/tst_OptionPickerInput.qml
                 tests/qml/tst_LetterScrollBar.qml
                 tests/qml/tst_DownloadsDialog.qml
@@ -1324,7 +1328,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")

@@ -11,7 +11,7 @@ FocusScope {
     readonly property bool directionRelease: true
     readonly property bool modalInputActive: playerOverlay.subtitleSettingsVisible || playerOverlay.audioSyncVisible
                                              || playerOverlay.queuePanelVisible || playerOverlay.browsePanelVisible
-                                             || playerOverlay.isMenuOpen()
+                                             || playerOverlay.chaptersPanelVisible || playerOverlay.isMenuOpen()
     readonly property bool titlebarVisible: !active || playerOverlay.controlsVisible
     onTitlebarVisibleChanged: {
         if (Qt.platform.os === "osx")
@@ -149,7 +149,8 @@ FocusScope {
             id: inputShield
             anchors.fill: parent
             visible: root.active
-            enabled: visible && !playerOverlay.subtitleSettingsVisible && !playerOverlay.queuePanelVisible
+            enabled: visible && !playerOverlay.subtitleSettingsVisible && !playerOverlay.queuePanelVisible &&
+                     !playerOverlay.chaptersPanelVisible
             focus: enabled
             z: 3
 
