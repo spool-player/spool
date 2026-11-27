@@ -462,6 +462,13 @@ FocusScope {
         addListFilter(entries, "Status", "Favorite", "filters", "IsFavorite")
         addListFilter(entries, "Status", "Continue watching", "filters", "IsResumable")
 
+        const itemTypes = dynamicList("itemTypes")
+        if (itemTypes.length > 0) {
+            addSection(entries, "Media type")
+            for (let i = 0; i < itemTypes.length; ++i)
+                addListFilter(entries, "Media type", itemTypes[i].label, "includeItemTypes", itemTypes[i].value)
+        }
+
         if (collectionType === "movies")
             addListFilter(entries, "Status", "Collections", "includeItemTypes", "BoxSet")
         if (isMovieLikeLibrary()) {

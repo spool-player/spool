@@ -1,6 +1,8 @@
 #include "LocalProvider.h"
 
+#include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/VariantUtils.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -10,6 +12,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QSet>
+#include <QStandardPaths>
 #include <QUrl>
 
 #include <algorithm>
@@ -40,7 +43,13 @@ namespace {
 
     bool titleLess(const MovieItem& left, const MovieItem& right)
     {
-        return left.title.localeAwareCompare(right.title) < 0;
+        const QString leftLabel = BrowseIndex::labelFor(left.title);
+        const QString rightLabel = BrowseIndex::labelFor(right.title);
+        if (leftLabel != rightLabel)
+            return leftLabel < rightLabel;
+        const QString leftKey = BrowseIndex::sortKey(left.title);
+        const QString rightKey = BrowseIndex::sortKey(right.title);
+        return leftKey == rightKey ? left.id < right.id : leftKey < rightKey;
     }
 
 }
@@ -116,21 +125,77 @@ LocalProvider::LocalProvider(
             throw std::runtime_error("A selected media folder is unavailable.");
     }
     m_roots.removeDuplicates();
-    m_libraryName = !m_stateRoot.isEmpty() ? QStringLiteral("Downloads")
-        : m_roots.size() == 1              ? QDir(m_roots.front()).dirName()
-                                           : QStringLiteral("Local files");
-    // A large folder takes a while to walk; do it off the GUI thread and
-    // announce the library once it is known.
-    auto *watcher = new QFutureWatcher<std::vector<Record>>(this);
-    connect(watcher, &QFutureWatcher<std::vector<Record>>::finished, this, [this, watcher] {
-        setRecords(watcher->result());
-        watcher->deleteLater();
-        emit contentChanged({});
+    const bool downloads = m_roots.isEmpty();
+    if (m_stateRoot.isEmpty()) {
+        const QString key
+            = QString::fromLatin1(QCryptographicHash::hash(m_accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
+        m_stateRoot = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+                          .filePath(QStringLiteral("local-state/") + key);
+    }
+    m_libraryName = downloads ? QStringLiteral("Downloads")
+        : m_roots.size() == 1 ? QDir(m_roots.front()).dirName()
+                              : QStringLiteral("Local files");
+    m_rescanTimer.setSingleShot(true);
+    m_rescanTimer.setInterval(200);
+    connect(&m_rescanTimer, &QTimer::timeout, this, &LocalProvider::rescan);
+    connect(&m_filesystem, &QFileSystemWatcher::directoryChanged, this, [this] { m_rescanTimer.start(); });
+    connect(&m_filesystem, &QFileSystemWatcher::fileChanged, this, [this] { m_rescanTimer.start(); });
+    m_pollTimer.setInterval(30000);
+    connect(&m_pollTimer, &QTimer::timeout, this, &LocalProvider::rescan);
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(500);
+    connect(&m_saveTimer, &QTimer::timeout, this, &LocalProvider::savePendingStates);
+    connect(&m_saveWatcher, &QFutureWatcher<bool>::finished, this, [this] {
+        if (!m_saveInFlight)
+            return;
+        m_saveInFlight = false;
+        if (!m_saveWatcher.result()) {
+            m_stateDirty = true;
+            m_pendingStates = m_states;
+            emit errorOccurred(QStringLiteral("Could not save local playback progress."));
+        }
+        if (m_stateDirty)
+            m_saveTimer.start();
     });
-    watcher->setFuture(Async::background([roots = m_roots] { return LocalProvider::scanFolders(roots); }));
+    // The registry prepares replacements before shutting down the old source.
+    // Wait one event turn so its shutdown flush precedes our first disk read.
+    QTimer::singleShot(0, this, [this] {
+        if (!m_scanStarted)
+            rescan();
+    });
 }
 
-LocalProvider::~LocalProvider() = default;
+LocalProvider::~LocalProvider()
+{
+    // Scan jobs own their inputs and may finish after this provider is gone.
+    shutdown();
+}
+
+void LocalProvider::shutdown()
+{
+    m_shutdown = true;
+    m_rescanTimer.stop();
+    m_pollTimer.stop();
+    m_saveTimer.stop();
+    // An older snapshot must finish before the final snapshot replaces it.
+    if (m_saveWatcher.future().isValid())
+        m_saveWatcher.waitForFinished();
+    const bool failed = m_saveWatcher.future().isValid() && !m_saveWatcher.result();
+    const bool needsFlush = m_stateDirty || (m_saveInFlight && failed);
+    // Ignore a queued completion after this synchronous flush, including on
+    // a retired source waiting for deleteLater(). Shutdown is idempotent.
+    m_saveInFlight = false;
+    if (needsFlush) {
+        if (!saveStates(m_stateRoot, failed ? m_states : m_pendingStates)) {
+            m_stateDirty = true;
+            m_pendingStates = m_states;
+            emit errorOccurred(QStringLiteral("Could not save local playback progress."));
+        } else {
+            m_stateDirty = false;
+            m_pendingStates = {};
+        }
+    }
+}
 
 QString LocalProvider::id() const
 {
@@ -144,8 +209,7 @@ QString LocalProvider::displayName() const
 
 Provider::Capabilities LocalProvider::capabilities() const
 {
-    return m_stateRoot.isEmpty() ? Capabilities(Search | UserItemState)
-                                 : Capabilities(Search | UserItemState | PlaybackReporting);
+    return Capabilities(Search | UserItemState | PlaybackReporting);
 }
 
 PlaybackSource *LocalProvider::playback()
@@ -155,15 +219,192 @@ PlaybackSource *LocalProvider::playback()
 
 void LocalProvider::scan()
 {
-    setRecords(scanFolders(m_roots));
+    if (!m_scanWatcher)
+        rescan();
+    while (m_scanWatcher) {
+        m_scanWatcher->waitForFinished();
+        finishScan();
+    }
 }
 
-void LocalProvider::setRecords(std::vector<Record> records)
+void LocalProvider::rescan()
 {
+    if (m_shutdown)
+        return;
+    m_scanStarted = true;
+    m_rescanTimer.stop();
+    if (m_scanWatcher) {
+        m_rescanPending = true;
+        return;
+    }
+    m_scanWatcher = new QFutureWatcher<ScanResult>(this);
+    auto *watcher = m_scanWatcher;
+    connect(watcher, &QFutureWatcher<ScanResult>::finished, this, [this, watcher] {
+        if (m_scanWatcher == watcher)
+            finishScan();
+    });
+    watcher->setFuture(Async::background([roots = m_roots, downloads = m_downloadedFiles, stateRoot = m_stateRoot] {
+        return scanFolders(roots, downloads, stateRoot);
+    }));
+}
+
+void LocalProvider::finishScan()
+{
+    auto *watcher = m_scanWatcher;
+    m_scanWatcher = nullptr;
+    watcher->deleteLater();
+    if (m_shutdown)
+        return;
+    setRecords(watcher->result());
+    if (std::exchange(m_rescanPending, false))
+        rescan();
+    emit contentChanged({});
+}
+
+void LocalProvider::setRecords(ScanResult result)
+{
+    // Mutations made while the worker scanned win over its disk snapshot.
+    for (auto it = result.states.constBegin(); it != result.states.constEnd(); ++it) {
+        if (!m_states.contains(it.key()))
+            m_states.insert(it.key(), it.value());
+    }
+    m_records = std::move(result.records);
+    m_index.clear();
+    for (size_t index = 0; index < m_records.size(); ++index) {
+        auto& item = m_records[index].item;
+        if (m_states.contains(item.id))
+            restoreState(item, m_states.value(item.id).toObject());
+        m_index.insert(item.id, index);
+    }
+    // Re-arm file watches after atomic replacements and remove stale paths.
+    const QStringList previous = m_filesystem.directories() + m_filesystem.files();
+    if (!previous.isEmpty())
+        m_filesystem.removePaths(previous);
+    const bool missed = !result.watchPaths.isEmpty() && !m_filesystem.addPaths(result.watchPaths).isEmpty();
+    if (result.watchOverflow || missed)
+        m_pollTimer.start();
+    else
+        m_pollTimer.stop();
+}
+
+void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
+{
+    item.resumeTicks = state.value(QStringLiteral("resumeTicks")).toString().toLongLong();
+    item.played = state.value(QStringLiteral("played")).toBool();
+    item.favorite = state.value(QStringLiteral("favorite")).toBool();
+    item.playCount = state.value(QStringLiteral("playCount")).toInt();
+}
+
+void LocalProvider::persistState(const Record& record)
+{
+    const auto& item = record.item;
+    m_states.insert(item.id,
+        QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
+            { QStringLiteral("played"), item.played }, { QStringLiteral("favorite"), item.favorite },
+            { QStringLiteral("playCount"), item.playCount } });
+    m_pendingStates.insert(item.id, m_states.value(item.id));
+    m_stateDirty = true;
+    // A fixed batch window also saves during uninterrupted progress reports.
+    if (!m_saveTimer.isActive())
+        m_saveTimer.start();
+}
+
+void LocalProvider::savePendingStates()
+{
+    if (!m_stateDirty || m_saveInFlight)
+        return;
+    m_stateDirty = false;
+    m_saveInFlight = true;
+    m_saveWatcher.setFuture(Async::background(
+        [root = m_stateRoot, states = std::exchange(m_pendingStates, {})] { return saveStates(root, states); }));
+}
+
+bool LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& states)
+{
+    if (!QDir().mkpath(stateRoot))
+        return false;
+    for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
+        const QByteArray data = QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact);
+        QSaveFile file(QDir(stateRoot).filePath(it.key() + QStringLiteral(".json")));
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+            return false;
+    }
+    return true;
+}
+
+LocalProvider::ScanResult LocalProvider::scanFolders(
+    const QStringList& folders, const QVariantList& downloads, const QString& stateRoot)
+{
+    ScanResult result;
+    QSet<QString> seen;
+    // Bound native watch handles. A periodic scan covers paths beyond the cap
+    // and platforms that refuse more handles; explicit refresh is always available.
+    constexpr qsizetype maxWatches = 512;
+    QSet<QString> watched;
+    const auto watch = [&](const QString& path) {
+        if (watched.contains(path))
+            return;
+        if (result.watchPaths.size() >= maxWatches) {
+            result.watchOverflow = true;
+            return;
+        }
+        watched.insert(path);
+        result.watchPaths.push_back(path);
+    };
+    for (const QString& folder : folders) {
+        // Renaming a directory may leave its native watch attached to the old
+        // inode without reporting removal. Its parent observes both moves.
+        watch(QFileInfo(folder).absolutePath());
+        watch(folder);
+    }
+    for (const QString& folder : folders) {
+        QDirIterator directories(
+            folder, QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDirIterator::Subdirectories);
+        while (directories.hasNext())
+            watch(directories.next());
+    }
+    for (const QString& folder : folders) {
+        QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            const QFileInfo info(files.next());
+            const QString suffix = info.suffix().toLower();
+            const bool video = videoSuffixes().contains(suffix);
+            if (!video && !audioSuffixes().contains(suffix))
+                continue;
+            Record record;
+            record.path = info.canonicalFilePath();
+            if (record.path.isEmpty() || seen.contains(record.path))
+                continue;
+            seen.insert(record.path);
+            watch(record.path);
+            record.modified = info.lastModified();
+            MovieItem& item = record.item;
+            item.id = QString::fromLatin1(
+                QCryptographicHash::hash(record.path.toUtf8(), QCryptographicHash::Sha256).toHex());
+            item.title = info.completeBaseName();
+            item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
+            item.path = record.path;
+            item.dateCreated = record.modified.toString(Qt::ISODate);
+            if (video) {
+                item.posterTag = QString::number(info.size()) + QLatin1Char('-')
+                    + QString::number(record.modified.toMSecsSinceEpoch());
+                item.thumbTag = item.posterTag;
+            }
+            MediaSourceInfo source;
+            source.id = item.id;
+            source.name = info.fileName();
+            source.path = record.path;
+            source.container = suffix;
+            source.protocol = QStringLiteral("File");
+            source.size = info.size();
+            item.mediaSources.push_back(source);
+            result.records.push_back(std::move(record));
+        }
+    }
     QSet<QString> existing;
-    for (const Record& record : records)
+    for (const Record& record : result.records)
         existing.insert(record.path);
-    for (const QVariant& value : m_downloadedFiles) {
+    for (const QVariant& value : downloads) {
         const QVariantMap file = value.toMap();
         QString path = file.value(QStringLiteral("path")).toString();
         const QUrl url(path);
@@ -196,96 +437,23 @@ void LocalProvider::setRecords(std::vector<Record> records)
         source.container = meta.value(QStringLiteral("container"), QFileInfo(path).suffix()).toString();
         source.size = file.value(QStringLiteral("size")).toLongLong();
         item.mediaSources.push_back(source);
-        restoreState(record);
-        records.push_back(std::move(record));
+        result.records.push_back(std::move(record));
         existing.insert(path);
     }
-    m_records = std::move(records);
-    m_index.clear();
-    for (size_t index = 0; index < m_records.size(); ++index)
-        m_index.insert(m_records[index].item.id, index);
-}
-
-void LocalProvider::restoreState(Record& record) const
-{
-    if (m_stateRoot.isEmpty())
-        return;
-    QFile file(QDir(m_stateRoot).filePath(record.item.id + QStringLiteral(".json")));
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 4096)
-        return;
-    const auto data = QJsonDocument::fromJson(file.readAll()).object();
-    record.item.resumeTicks = data.value(QStringLiteral("resumeTicks")).toString().toLongLong();
-    record.item.played = data.value(QStringLiteral("played")).toBool();
-    record.item.favorite = data.value(QStringLiteral("favorite")).toBool();
-    record.item.playCount = data.value(QStringLiteral("playCount")).toInt();
-}
-
-void LocalProvider::persistState(const Record& record) const
-{
-    if (m_stateRoot.isEmpty())
-        return;
-    QDir().mkpath(m_stateRoot);
-    const auto& item = record.item;
-    const QByteArray data
-        = QJsonDocument(QJsonObject { { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) },
-                            { QStringLiteral("played"), item.played }, { QStringLiteral("favorite"), item.favorite },
-                            { QStringLiteral("playCount"), item.playCount } })
-              .toJson(QJsonDocument::Compact);
-    QSaveFile file(QDir(m_stateRoot).filePath(item.id + QStringLiteral(".json")));
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-        emit const_cast<LocalProvider *>(this)->errorOccurred(
-            QStringLiteral("Could not save offline playback progress."));
-}
-
-std::vector<LocalProvider::Record> LocalProvider::scanFolders(const QStringList& folders)
-{
-    std::vector<Record> records;
-    QSet<QString> seen;
-    for (const QString& folder : folders) {
-        QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-        while (files.hasNext()) {
-            const QFileInfo info(files.next());
-            const QString suffix = info.suffix().toLower();
-            const bool video = videoSuffixes().contains(suffix);
-            if (!video && !audioSuffixes().contains(suffix))
-                continue;
-            Record record;
-            record.path = info.canonicalFilePath();
-            if (record.path.isEmpty() || seen.contains(record.path))
-                continue;
-            seen.insert(record.path);
-            record.modified = info.lastModified();
-            MovieItem& item = record.item;
-            item.id = QString::fromLatin1(
-                QCryptographicHash::hash(record.path.toUtf8(), QCryptographicHash::Sha256).toHex());
-            item.title = info.completeBaseName();
-            item.itemType = video ? QStringLiteral("Movie") : QStringLiteral("Audio");
-            item.path = record.path;
-            item.dateCreated = record.modified.toString(Qt::ISODate);
-            if (video) {
-                item.posterTag = QString::number(info.size()) + QLatin1Char('-')
-                    + QString::number(record.modified.toMSecsSinceEpoch());
-                item.thumbTag = item.posterTag;
-            }
-            MediaSourceInfo source;
-            source.id = item.id;
-            source.name = info.fileName();
-            source.path = record.path;
-            source.container = suffix;
-            source.protocol = QStringLiteral("File");
-            source.size = info.size();
-            item.mediaSources.push_back(source);
-            records.push_back(std::move(record));
-        }
-    }
-    std::sort(records.begin(), records.end(),
+    std::sort(result.records.begin(), result.records.end(),
         [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
-    return records;
+    // Keep the durable format; both reads and batched writes stay on workers.
+    for (const Record& record : result.records) {
+        QFile file(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")));
+        if (file.open(QIODevice::ReadOnly) && file.size() <= 4096)
+            result.states.insert(record.item.id, QJsonDocument::fromJson(file.readAll()).object());
+    }
+    return result;
 }
 
 QString LocalProvider::libraryScopeKey() const
 {
-    return QStringLiteral("local:2:") + m_roots.join(QLatin1Char('\n'));
+    return QStringLiteral("local:4:") + m_roots.join(QLatin1Char('\n'));
 }
 
 const LocalProvider::Record *LocalProvider::record(const QString& itemId) const
@@ -310,9 +478,61 @@ std::vector<MovieItem> LocalProvider::items(int startIndex, int limit) const
     return page;
 }
 
-QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(
-    BrowseDescriptor descriptor, int startIndex, int limit, QVariantMap, std::optional<QString>)
+std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QVariantMap& options) const
 {
+    const QStringList filters = stringListFromVariantMap(options, QStringLiteral("filters"));
+    const QStringList types = stringListFromVariantMap(options, QStringLiteral("includeItemTypes"));
+    const QString alphabet = options.value(QStringLiteral("alphabet")).toString();
+    std::vector<const Record *> selected;
+    for (const Record& entry : m_records) {
+        const MovieItem& item = entry.item;
+        if ((!types.isEmpty() && !types.contains(item.itemType)
+                && !(types.contains(QStringLiteral("Video")) && item.itemType != QStringLiteral("Audio")))
+            || (filters.contains(QStringLiteral("IsPlayed")) && !item.played)
+            || (filters.contains(QStringLiteral("IsUnplayed")) && item.played)
+            || (filters.contains(QStringLiteral("IsFavorite")) && !item.favorite)
+            || (filters.contains(QStringLiteral("IsResumable")) && (item.resumeTicks <= 0 || item.played))
+            || (!alphabet.isEmpty() && BrowseIndex::labelFor(item.title) != alphabet.toUpper()))
+            continue;
+        selected.push_back(&entry);
+    }
+    const QString sortBy = options.value(QStringLiteral("sortBy"), QStringLiteral("SortName")).toString();
+    const bool descending = options.value(QStringLiteral("sortOrder")).toString() == QLatin1String("Descending");
+    if (sortBy != QLatin1String("DateCreated") && sortBy != QLatin1String("DateLastContentAdded")
+        && sortBy != QLatin1String("PlayCount") && sortBy != QLatin1String("Runtime")
+        && sortBy != QLatin1String("Random")) {
+        if (descending)
+            std::reverse(selected.begin(), selected.end());
+        return selected;
+    }
+    const auto compare = [](const auto& left, const auto& right) { return (left > right) - (left < right); };
+    std::sort(selected.begin(), selected.end(), [&](const Record *left, const Record *right) {
+        int compared = 0;
+        if (sortBy == QLatin1String("DateCreated") || sortBy == QLatin1String("DateLastContentAdded"))
+            compared = compare(left->modified, right->modified);
+        else if (sortBy == QLatin1String("PlayCount"))
+            compared = compare(left->item.playCount, right->item.playCount);
+        else if (sortBy == QLatin1String("Runtime"))
+            compared = compare(left->item.runtimeTicks, right->item.runtimeTicks);
+        else if (sortBy == QLatin1String("Random"))
+            // Stable across pages and refreshes; never reshuffle while paging.
+            compared = QString::compare(left->item.id, right->item.id);
+        if (compared != 0)
+            return descending ? compared > 0 : compared < 0;
+        return descending ? titleLess(right->item, left->item) : titleLess(left->item, right->item);
+    });
+    return selected;
+}
+
+QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(
+    BrowseDescriptor descriptor, int startIndex, int limit, QVariantMap queryOptions, std::optional<QString> cursor)
+{
+    if (cursor) {
+        bool valid = false;
+        const int offset = cursor->toInt(&valid);
+        if (valid)
+            startIndex = offset;
+    }
     startIndex = std::max(0, startIndex);
     limit = std::max(1, limit);
     PagedMovieItems page;
@@ -323,8 +543,11 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(
     // nothing behind it here.
     const bool wholeLibrary = descriptor.kind == BrowseKind::Library && descriptor.id == QLatin1String(kLibraryId);
     if (wholeLibrary || descriptor.kind == BrowseKind::FolderChildren) {
-        page.items = items(startIndex, limit);
-        page.totalRecordCount = static_cast<int>(m_records.size());
+        const auto selected = browseRecords(queryOptions);
+        page.totalRecordCount = static_cast<int>(selected.size());
+        const int endIndex = startIndex + std::min(limit, std::max(0, page.totalRecordCount - startIndex));
+        for (int index = startIndex; index < endIndex; ++index)
+            page.items.push_back(selected[static_cast<size_t>(index)]->item);
         const int end = startIndex + static_cast<int>(page.items.size());
         page.exhausted = end >= page.totalRecordCount;
         if (!page.exhausted)
@@ -414,14 +637,40 @@ QCoro::Task<std::vector<LibraryItem>> LocalProvider::fetchLibraries()
     co_return std::vector<LibraryItem> { library };
 }
 
-QCoro::Task<std::vector<BrowseIndexEntry>> LocalProvider::fetchBrowseIndex(BrowseDescriptor, QVariantMap)
+QCoro::Task<std::vector<BrowseIndexEntry>> LocalProvider::fetchBrowseIndex(
+    BrowseDescriptor descriptor, QVariantMap options)
 {
-    co_return {};
+    if (descriptor.kind != BrowseKind::Library || descriptor.id != QLatin1String(kLibraryId))
+        co_return {};
+    // The host derives row offsets from ascending letter counts, including
+    // when browsing descending. Use exactly the same filtered population.
+    options.insert(QStringLiteral("sortBy"), QStringLiteral("SortName"));
+    options.insert(QStringLiteral("sortOrder"), QStringLiteral("Ascending"));
+    std::vector<BrowseIndexEntry> entries;
+    for (const Record *record : browseRecords(options)) {
+        const QString label = BrowseIndex::labelFor(record->item.title);
+        if (entries.empty() || entries.back().label != label)
+            entries.push_back({ label, 0 });
+        ++entries.back().count;
+    }
+    co_return entries;
 }
 
-QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString, QString)
+QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString libraryId, QString)
 {
-    co_return {};
+    if (libraryId != QLatin1String(kLibraryId))
+        co_return {};
+    co_return QVariantMap { { QStringLiteral("supported"),
+                                QStringList { QStringLiteral("includeItemTypes:Video"),
+                                    QStringLiteral("includeItemTypes:Movie"), QStringLiteral("includeItemTypes:Audio"),
+                                    QStringLiteral("alphabet"), QStringLiteral("filters:IsPlayed"),
+                                    QStringLiteral("filters:IsUnplayed"), QStringLiteral("filters:IsFavorite"),
+                                    QStringLiteral("filters:IsResumable") } },
+        { QStringLiteral("itemTypes"),
+            QVariantList { QVariantMap { { QStringLiteral("label"), QStringLiteral("Video") },
+                               { QStringLiteral("value"), QStringLiteral("Video") } },
+                QVariantMap { { QStringLiteral("label"), QStringLiteral("Audio") },
+                    { QStringLiteral("value"), QStringLiteral("Audio") } } } } };
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList itemIds)

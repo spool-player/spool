@@ -21,8 +21,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSemaphore>
 #include <QSet>
 #include <QTemporaryDir>
+#include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 
 #include <clocale>
@@ -42,6 +47,257 @@ bool hasTitle(const std::vector<Spool::MovieItem>& items, const QString& title)
     return false;
 }
 
+template <typename Predicate> void waitUntil(Predicate predicate, const char *message)
+{
+    QElapsedTimer timeout;
+    timeout.start();
+    while (!predicate() && timeout.elapsed() < 10000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    require(predicate(), message);
+}
+
+void writeMedia(const QString& path, const QByteArray& bytes = "fixture")
+{
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly), "media fixture opens");
+    require(file.write(bytes) == bytes.size(), "media fixture writes");
+}
+
+QJsonObject storedStates(const QString& root)
+{
+    QJsonObject states;
+    for (const QString& name : QDir(root).entryList({ "*.json" }, QDir::Files)) {
+        QFile file(QDir(root).filePath(name));
+        if (file.open(QIODevice::ReadOnly))
+            states.insert(QFileInfo(name).completeBaseName(), QJsonDocument::fromJson(file.readAll()).object());
+    }
+    return states;
+}
+
+void persistentFoldersAndBrowsing()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const QString media = fixture.filePath("media");
+    const QString state = fixture.filePath("state");
+    require(QDir().mkpath(media + "/nested"), "nested library exists");
+    for (const QString& file : { QString("1 intro.mp4"), QString("Alpha.mp4"), QString("Alpine.mp4"),
+             QString("Bravo.flac"), QString("nested/Delta.mkv"), QString("Zulu.mp4"), QString::fromUtf8("Éclair.mp4") })
+        writeMedia(QDir(media).filePath(file));
+    const auto library = BrowseDescriptor::library("local", "movies");
+    QString alphaId;
+    QString bravoId;
+    {
+        LocalProvider local("durable-folders", { media }, nullptr, {}, state);
+        local.scan();
+        require(
+            local.capabilities().testFlag(Provider::PlaybackReporting), "folders report playback with durable state");
+        const auto all = QCoro::waitFor(local.fetchBrowsePage(library, 0, 30, {}, std::nullopt));
+        require(all.totalRecordCount == 7 && all.items.size() == 7, "nested video and audio are indexed");
+        require(all.items[0].title == "1 intro" && all.items[1].title == "Alpha"
+                && all.items[5].title == QString::fromUtf8("Éclair"),
+            "title order matches alphabet buckets and folds accents");
+        alphaId = all.items[1].id;
+        bravoId = all.items[3].id;
+        QCoro::waitFor(local.setItemFavorite(alphaId, true));
+        QCoro::waitFor(local.setItemPlayed(alphaId, true));
+        QCoro::waitFor(
+            local.playback()->reportPlaybackProgress(local.playbackSession(bravoId), 76543210, false, 1.0, 0, false));
+        require(QCoro::waitFor(local.fetchLibraries())[0].name == "media",
+            "a folder with a state store retains its folder name");
+        require(storedStates(state).isEmpty(), "mutations are batched rather than writing inline");
+        const auto options = QCoro::waitFor(local.fetchLibraryFilterOptions("local"));
+        const auto supported = options.value("supported").toStringList();
+        require(supported.contains("filters:IsUnplayed") && supported.contains("filters:IsFavorite")
+                && supported.contains("includeItemTypes:Movie") && supported.contains("includeItemTypes:Audio"),
+            "options advertise watched, favorites and both supported media types");
+        const auto types = options.value("itemTypes").toList();
+        require(types.size() == 2 && types[0].toMap().value("label") == "Video"
+                && types[1].toMap().value("value") == "Audio",
+            "media type choices use readable labels and query values");
+        require(
+            QCoro::waitFor(local.fetchLibraryFilterOptions("missing")).isEmpty(), "unknown libraries have no options");
+        const auto browse = [&](QVariantMap query, int start = 0, int limit = 30, std::optional<QString> cursor = {}) {
+            return QCoro::waitFor(local.fetchBrowsePage(library, start, limit, query, cursor));
+        };
+        const auto audio = browse({ { "includeItemTypes", QStringList { "Audio" } } });
+        require(audio.totalRecordCount == 1 && audio.items[0].id == bravoId, "audio filtering uses filtered totals");
+        require(browse({ { "includeItemTypes", QVariantList { "Movie" } } }).totalRecordCount == 6,
+            "video filtering accepts QML list values");
+        require(browse({ { "filters", QStringList { "IsUnplayed" } } }).totalRecordCount == 6,
+            "unwatched excludes played items");
+        const auto favorites = browse({ { "filters", QStringList { "IsFavorite", "IsPlayed" } } });
+        require(favorites.totalRecordCount == 1 && favorites.items[0].id == alphaId, "status filters intersect");
+        require(browse({ { "filters", QStringList { "IsResumable" } } }).items[0].id == bravoId,
+            "resume filtering matches progress");
+        require(browse({ { "filters", QStringList { "IsFavorite" } }, { "includeItemTypes", QStringList { "Audio" } } })
+                    .items.empty(),
+            "empty intersections have empty pages");
+        require(browse({ { "alphabet", "e" } }).items[0].title == QString::fromUtf8("Éclair"),
+            "alphabet filtering folds accents");
+        const auto reverse = browse({ { "sortOrder", "Descending" } }, 0, 2);
+        require(reverse.items[0].title == "Zulu" && reverse.items[1].title == QString::fromUtf8("Éclair")
+                && reverse.nextCursor == "2",
+            "descending sort precedes pagination");
+        const auto continued = browse({ { "sortOrder", "Descending" } }, 0, 2, reverse.nextCursor);
+        require(continued.items[0].title == "Delta", "cursor offsets address the sorted population");
+        require(browse({}, 100).items.empty() && browse({}, 100).exhausted, "past-end pages are terminal");
+        require(browse({ { "sortBy", "PlayCount" }, { "sortOrder", "Descending" } }).items[0].id == alphaId,
+            "play count sorting uses persisted user state");
+        const auto randomQuery = QVariantMap { { "sortBy", "Random" } };
+        const auto randomAll = browse(randomQuery);
+        const auto randomPage = browse(randomQuery, 2, 2);
+        require(randomPage.items[0].id == randomAll.items[2].id, "random ordering remains stable across pages");
+        const auto index = QCoro::waitFor(local.fetchBrowseIndex(library, {}));
+        const std::vector<BrowseIndexEntry> expected { { "#", 1 }, { "A", 2 }, { "B", 1 }, { "D", 1 }, { "E", 1 },
+            { "Z", 1 } };
+        require(index == expected, "exact index counts give A-Z offsets over the sorted records");
+        int offset = 0;
+        for (const auto& entry : index) {
+            const auto jumped = browse({}, offset, entry.count);
+            require(static_cast<int>(jumped.items.size()) == entry.count, "letter count addresses a complete bucket");
+            offset += entry.count;
+        }
+        require(QCoro::waitFor(local.fetchBrowseIndex(library, { { "filters", QStringList { "IsFavorite" } } }))
+                == std::vector<BrowseIndexEntry> { { "A", 1 } },
+            "index uses the filtered population");
+        require(QCoro::waitFor(local.fetchBrowseIndex(BrowseDescriptor::person("none"), {})).empty(),
+            "unsupported indexes are empty");
+    }
+    require(storedStates(state).size() == 2, "destructor flush writes all dirty items");
+    {
+        LocalProvider reloaded("durable-folders", { media }, nullptr, {}, state);
+        reloaded.scan();
+        const auto alpha = QCoro::waitFor(reloaded.fetchItemDetails(alphaId));
+        const auto bravo = QCoro::waitFor(reloaded.fetchItemDetails(bravoId));
+        require(alpha.played && alpha.favorite && alpha.playCount == 1 && alpha.resumeTicks == 0,
+            "folder watched, favorite and play count survive restart");
+        require(bravo.resumeTicks == 76543210 && !bravo.played, "folder progress survives restart");
+        require(reloaded.playbackSession(bravoId).startTimeTicks == bravo.resumeTicks,
+            "reloaded playback resumes at durable position");
+    }
+    {
+        LocalProvider defaultStore("default-store", { media });
+        defaultStore.scan();
+        QCoro::waitFor(defaultStore.setItemPlaybackPosition(bravoId, 12345));
+    }
+    {
+        LocalProvider defaultStore("default-store", { media });
+        defaultStore.scan();
+        require(QCoro::waitFor(defaultStore.fetchItemDetails(bravoId)).resumeTicks == 12345,
+            "folder accounts persist even without an explicit state path");
+        LocalProvider otherAccount("separate-store", { media });
+        otherAccount.scan();
+        require(QCoro::waitFor(otherAccount.fetchItemDetails(bravoId)).resumeTicks == 0,
+            "default state paths isolate different accounts over the same folders");
+    }
+}
+
+void backgroundBatchesAndWatcher()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const QString media = fixture.filePath("media");
+    const QString state = fixture.filePath("state");
+    require(QDir().mkpath(media + "/nested"), "live library exists");
+    writeMedia(media + "/Alpha.mp4");
+    QString id;
+    {
+        auto local
+            = std::make_unique<LocalProvider>("live-folders", QStringList { media }, nullptr, QVariantList {}, state);
+        local->scan();
+        id = QCoro::waitFor(local->searchItems("Alpha"))[0].id;
+        auto *pool = QThreadPool::globalInstance();
+        pool->waitForDone();
+        const int previousThreads = pool->maxThreadCount();
+        pool->setMaxThreadCount(1);
+        QSemaphore entered;
+        QSemaphore release;
+        pool->start([&] {
+            entered.release();
+            release.acquire();
+        });
+        require(entered.tryAcquire(1, 5000), "background worker gate starts");
+        local->rescan();
+        for (int tick = 1; tick <= 100; ++tick)
+            QCoro::waitFor(local->setItemPlaybackPosition(id, tick));
+        bool windowElapsed = false;
+        QTimer::singleShot(700, local.get(), [&] { windowElapsed = true; });
+        waitUntil([&] { return windowElapsed; }, "GUI event loop remains responsive while disk workers are blocked");
+        require(
+            storedStates(state).isEmpty(), "save I/O queues behind worker work instead of running on the GUI thread");
+        require(QCoro::waitFor(local->fetchItemDetails(id)).resumeTicks == 100,
+            "progress remains immediately visible while I/O is queued");
+        release.release();
+        pool->setMaxThreadCount(previousThreads);
+        waitUntil([&] { return storedStates(state).value(id).toObject().value("resumeTicks").toString() == "100"; },
+            "one background batch eventually persists the latest tick");
+        require(QDir(state).entryList({ "*.json" }, QDir::Files).size() == 1,
+            "one dirty item produces one state file despite one hundred progress ticks");
+        waitUntil([&] { return !pool->activeThreadCount(); }, "background scan and batch complete");
+        QCoreApplication::processEvents();
+        require(QCoro::waitFor(local->fetchItemDetails(id)).resumeTicks == 100,
+            "a concurrent rescan cannot overwrite newer progress");
+        int changes = 0;
+        QObject::connect(local.get(), &Provider::contentChanged, [&] { ++changes; });
+        writeMedia(media + "/nested/Bravo.flac");
+        waitUntil([&] { return QCoro::waitFor(local->searchItems("Bravo")).size() == 1; },
+            "watcher discovers nested file additions");
+        require(changes > 0, "live updates emit contentChanged");
+        const auto oldTag = QCoro::waitFor(local->fetchItemDetails(id)).posterTag;
+        writeMedia(media + "/Alpha.mp4", "changed media bytes");
+        waitUntil([&] { return QCoro::waitFor(local->fetchItemDetails(id)).posterTag != oldTag; },
+            "file watch refreshes modified media revisions");
+        require(QFile::remove(media + "/nested/Bravo.flac"), "live file is removed");
+        waitUntil([&] { return QCoro::waitFor(local->searchItems("Bravo")).empty(); }, "watcher removes deleted files");
+        require(QDir(media).mkpath("new/deep"), "new subdirectories exist");
+        writeMedia(media + "/new/deep/Charlie.mkv");
+        waitUntil([&] { return QCoro::waitFor(local->searchItems("Charlie")).size() == 1; },
+            "watcher discovers new subdirectories");
+        writeMedia(media + "/new/deep/Delta.mp4");
+        waitUntil([&] { return QCoro::waitFor(local->searchItems("Delta")).size() == 1; },
+            "newly discovered subdirectories are watched");
+        require(QDir().rename(media, fixture.filePath("away")), "library root can temporarily disappear");
+        waitUntil([&] { return QCoro::waitFor(local->searchItems("Alpha")).empty(); },
+            "watcher removes files when the root disappears");
+        require(QDir().rename(fixture.filePath("away"), media), "library root returns");
+        waitUntil([&] { return QCoro::waitFor(local->searchItems("Alpha")).size() == 1; },
+            "watcher detects a root returning through its parent");
+        require(QCoro::waitFor(local->fetchItemDetails(id)).resumeTicks == 100,
+            "temporarily missing media retains its user state");
+        const int before = changes;
+        local->rescan();
+        waitUntil([&] { return changes > before; }, "explicit rescan completes asynchronously and announces content");
+        pool->waitForDone();
+        pool->setMaxThreadCount(1);
+        pool->start([&] {
+            entered.release();
+            release.acquire();
+        });
+        require(entered.tryAcquire(1, 5000), "final save gate starts");
+        QCoro::waitFor(local->setItemPlaybackPosition(id, 111));
+        windowElapsed = false;
+        QTimer::singleShot(700, local.get(), [&] { windowElapsed = true; });
+        waitUntil([&] { return windowElapsed; }, "an older save snapshot queues on the worker");
+        QCoro::waitFor(local->setItemPlaybackPosition(id, 987654321));
+        local->rescan();
+        release.release();
+        // No event processing: shutdown must order the queued save before the final flush.
+        local->shutdown();
+        const int retiredChanges = changes;
+        local->rescan();
+        pool->waitForDone();
+        QCoreApplication::processEvents();
+        require(changes == retiredChanges, "a retired source never publishes or restarts a queued scan");
+        local.reset();
+        pool->setMaxThreadCount(previousThreads);
+    }
+    LocalProvider reloaded("live-folders", { media }, nullptr, {}, state);
+    reloaded.scan();
+    require(QCoro::waitFor(reloaded.fetchItemDetails(id)).resumeTicks == 987654321,
+        "shutdown flushes final pending progress without an event loop");
+}
+
 } // namespace
 
 // The folder-of-files provider against the media fixtures: the one library,
@@ -50,6 +306,8 @@ bool hasTitle(const std::vector<Spool::MovieItem>& items, const QString& title)
 SPOOL_TEST_MAIN("local-provider")
 {
     QCoreApplication app(argc, argv);
+    QTemporaryDir profile;
+    qputenv("XDG_DATA_HOME", profile.path().toUtf8());
     // Match the application's libmpv startup requirement.
     std::setlocale(LC_NUMERIC, "C");
     using namespace Spool;
@@ -60,8 +318,8 @@ SPOOL_TEST_MAIN("local-provider")
     QObject::connect(&provider, &Provider::contentChanged, &app, [&scanned] { scanned = true; });
     require(provider.id() == QStringLiteral("local-account"), "the provider is named after its account");
     require(provider.ready(), "a folder needs no sign-in");
-    require(provider.capabilities() == (Provider::Search | Provider::UserItemState),
-        "a folder searches and remembers item state, nothing more");
+    require(provider.capabilities() == (Provider::Search | Provider::UserItemState | Provider::PlaybackReporting),
+        "a folder searches, remembers state and reports progress");
     require(
         provider.catalog() && provider.playback() && provider.artwork() && provider.search() && provider.itemState(),
         "the required and the claimed optional interfaces are served");
@@ -235,6 +493,10 @@ SPOOL_TEST_MAIN("local-provider")
     require(
         registry.accountList().size() == 1 && activeLocal, "explicit folder confirmation activates one local account");
     const QString localAccount = registry.accountList().front().id;
+    activeLocal->scan();
+    const auto beforeDisable = QCoro::waitFor(activeLocal->fetchLatestItems());
+    for (const auto& item : beforeDisable)
+        QCoro::waitFor(activeLocal->setItemPlaybackPosition(item.id, 24680));
     registry.setAccountEnabled(localAccount, false);
     auto *settings = qobject_cast<ProviderUiContext *>(registry.openSettings(localAccount));
     require(
@@ -251,7 +513,21 @@ SPOOL_TEST_MAIN("local-provider")
     require(reconfigured.size() == 1
             && reconfigured.front().path == QFileInfo(combined.filePath("two/same.mp4")).canonicalFilePath(),
         "reenabling uses only the newly selected folder set");
+    require(reconfigured.front().resumeTicks == 24680,
+        "registry shutdown flushes progress before replacement construction and deferred deletion");
+    auto *liveSettings = qobject_cast<ProviderUiContext *>(registry.openSettings(localAccount));
+    require(liveSettings, "enabled account settings opens");
+    QCoro::waitFor(activeLocal->setItemPlaybackPosition(reconfigured.front().id, 13579));
+    liveSettings->complete(
+        { { "configuration", QVariantMap { { "folders", QStringList { combined.filePath("two") } } } } });
+    bool replacementReady = false;
+    QObject::connect(activeLocal, &Provider::contentChanged, &app, [&] { replacementReady = true; });
+    waitUntil([&] { return replacementReady; }, "replacement performs its deferred initial background scan");
+    require(QCoro::waitFor(activeLocal->fetchLatestItems())[0].resumeTicks == 13579,
+        "active account replacement reads progress only after the old source shuts down");
 
+    persistentFoldersAndBrowsing();
+    backgroundBatchesAndWatcher();
     std::cout << "local provider ok\n";
     return 0;
 }

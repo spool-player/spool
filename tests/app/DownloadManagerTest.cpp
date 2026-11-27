@@ -649,18 +649,21 @@ export function createSource(config, sourceHost) {
         DownloadManager restarted(&hub, root.filePath("ledger"));
         require(restarted.statusFor(movie).value("state").toString() == "complete",
             "completed download persists across restart without the account");
-        LocalProvider local("spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
-        local.scan();
-        hub.addSource(&local);
         const QString offline = restarted.offlineItemId(completedId);
-        const MovieItem item = QCoro::waitFor(hub.fetchItemDetails(offline));
-        require(item.title == "Offline movie", "offline metadata preserves remote title without a remote request");
-        const auto session = QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
-        require(QUrl(session.url).isLocalFile() && hub.playback()->mediaRequestHeaders().isEmpty(),
-            "offline playback uses only the local file with no stale account headers");
-        decodeOffline(session.url);
-        QCoro::waitFor(hub.setItemPlaybackPosition(offline, 5000000));
-        hub.removeSource("spool-downloads");
+        {
+            LocalProvider local(
+                "spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
+            local.scan();
+            hub.addSource(&local);
+            const MovieItem item = QCoro::waitFor(hub.fetchItemDetails(offline));
+            require(item.title == "Offline movie", "offline metadata preserves remote title without a remote request");
+            const auto session = QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
+            require(QUrl(session.url).isLocalFile() && hub.playback()->mediaRequestHeaders().isEmpty(),
+                "offline playback uses only the local file with no stale account headers");
+            decodeOffline(session.url);
+            QCoro::waitFor(hub.setItemPlaybackPosition(offline, 5000000));
+            hub.removeSource("spool-downloads");
+        }
         LocalProvider second("spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
         second.scan();
         const auto details = QCoro::waitFor(second.fetchItemDetails(SourceHub::rawId(offline)));

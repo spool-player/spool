@@ -13,6 +13,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSurfaceFormat>
@@ -159,6 +161,20 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
         QThread::msleep(1);
     }
     require(condition(), message);
+}
+
+void waitForStoredState(const QTemporaryDir& directory, const MovieItem& expected)
+{
+    waitUntil(
+        [&] {
+            QFile file(directory.filePath(expected.id + QStringLiteral(".json")));
+            if (!file.open(QIODevice::ReadOnly))
+                return false;
+            const auto state = QJsonDocument::fromJson(file.readAll()).object();
+            return !state.isEmpty() && state.value(QStringLiteral("played")).toBool() == expected.played
+                && state.value(QStringLiteral("resumeTicks")).toString().toLongLong() == expected.resumeTicks;
+        },
+        "debounced watched and resume state reaches disk before a concurrent reader opens");
 }
 
 void processFor(int milliseconds)
@@ -356,6 +372,7 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         const MovieItem stored = details();
         require(stored.resumeTicks == (observedQualifies ? 0 : stoppedTicks),
             "watched clears resume only after the stopped report; unwatched near-end progress stays honest");
+        waitForStoredState(stateDirectory, stored);
         LocalProvider restored(QStringLiteral("restored-watched-test"), {}, nullptr, inventory, stateDirectory.path());
         restored.scan();
         const MovieItem reloaded = QCoro::waitFor(restored.fetchItemDetails(item.id));
@@ -454,6 +471,7 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
             "both same-item stopped reports drain and persist the newest watched operation");
         processFor(100);
         require(details().resumeTicks == 0, "older same-item stopped report cannot resurrect cleared watched progress");
+        waitForStoredState(stateDirectory, details());
         LocalProvider restored(QStringLiteral("restored-repeat-test"), {}, nullptr, inventory, stateDirectory.path());
         restored.scan();
         const MovieItem stored = QCoro::waitFor(restored.fetchItemDetails(item.id));
