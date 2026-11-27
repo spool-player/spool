@@ -885,6 +885,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         library-query tests/app/LibraryQueryTest.cpp
         library-list-model tests/app/LibraryListModelTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
+        home-model-controller tests/app/HomeModelControllerTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
@@ -1099,7 +1100,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     target_sources(spool-tests PRIVATE sdk/provider-contract-runner.cpp ${SPOOL_TEST_PLATFORM_SOURCES})
     if(TARGET spoolet)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
-            tests/automation/LocalControlAdmissionTest.cpp src/automation/LocalControlProtocol.cpp
+            tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp
+            src/automation/LocalControlProtocol.cpp
             src/automation/LocalCommandServer.cpp)
         add_dependencies(spool-tests spoolet)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TEST_SPOOLET="$<TARGET_FILE:spoolet>")
