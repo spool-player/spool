@@ -891,6 +891,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         search-controller tests/app/SearchControllerTest.cpp
         group-clock tests/app/GroupClockTest.cpp
         group-playback-policy tests/app/GroupPlaybackPolicyTest.cpp
+        group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
@@ -958,6 +959,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     endif()
     set(SPOOL_TESTS_player
         playback-timeline tests/player/PlaybackTimelineTest.cpp
+        playback-reporter tests/player/PlaybackReporterTest.cpp
         playback-track-parser tests/player/PlaybackTrackParserTest.cpp
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
@@ -972,6 +974,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(ANDROID OR SPOOL_APPLE_MOBILE)
         # Keep the existing mobile audio/stop owner in its traditional bundle.
         list(APPEND SPOOL_TESTS_player player-controller tests/player/PlayerControllerTest.cpp)
+    endif()
+    if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+        # Exercise the updater with an injected network transport and without
+        # a device installer. Android/webOS own the real install integration.
+        list(APPEND SPOOL_TESTS_platform update-controller tests/platform/UpdateControllerTest.cpp)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_platform
@@ -1081,6 +1088,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TEST_PLATFORM_SOURCES ${SPOOL_APP_SOURCES})
     list(FILTER SPOOL_TEST_PLATFORM_SOURCES INCLUDE REGEX "/[A-Za-z]+PlatformCapabilities\\.cpp$")
     add_executable(spool-tests tests/TestRunner.cpp tests/TestVariants.cpp ${SPOOL_TRADITIONAL_TEST_SOURCES})
+    if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+        target_sources(spool-tests PRIVATE src/platform/UpdateController.cpp src/platform/UpdateController.h)
+        target_compile_definitions(spool-tests PRIVATE SPOOL_VERSION="${PROJECT_VERSION}")
+    endif()
     target_include_directories(spool-tests PRIVATE tests src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(spool-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         SPOOL_TEST_RUNNER=1)
