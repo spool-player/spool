@@ -179,6 +179,8 @@ QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString tra
     });
     if (!transferId.isEmpty()) {
         connect(reply, &QNetworkReply::downloadProgress, this, [this, transferId](qint64 received, qint64 total) {
+            if (m_busy.value(transferId) != QStringLiteral("downloading"))
+                return;
             auto progress = m_transferProgress.value(transferId).toMap();
             progress.insert(QStringLiteral("received"), received);
             progress.insert(QStringLiteral("total"), total);
@@ -407,15 +409,20 @@ void ProviderStore::addFromUrl(const QString& input)
         return;
     }
     const auto add = [](ProviderStore *self, QUrl feed) -> QCoro::Task<void> {
+        QPointer<ProviderStore> guard(self);
         self->setBusy(QStringLiteral("url"), QStringLiteral("downloading"));
         try {
             const QByteArray data = co_await self->fetch(feed, kCatalogLimit);
+            if (!guard)
+                co_return;
             const QVariantMap entry = QJsonDocument::fromJson(data).object().toVariantMap();
             if (!validEntry(entry))
                 throw std::runtime_error("invalid_feed");
             self->setBusy(QStringLiteral("url"), {});
             co_await self->installEntry(entry, { QStringLiteral("url"), feed });
         } catch (const std::exception& error) {
+            if (!guard)
+                co_return;
             self->setBusy(QStringLiteral("url"), {});
             emit self->problem(QByteArray(error.what()) == "not_found"
                     ? QStringLiteral("No spool-provider.json was found there")
@@ -748,6 +755,9 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
     const quint64 revision = inspection->registryRevision;
     const quint64 generation = inspection->generation;
     const Origin origin = inspection->origin;
+    qint64 totalBytes = 0;
+    for (const QByteArray& bytes : inspection->package.files)
+        totalBytes += bytes.size();
     const auto admitted = [guard, revision, generation, id, origin] {
         return guard && guard->m_registry && guard->linksAllowed() && guard->m_registryRevision == revision
             && guard->m_inspectionGeneration == generation && guard->permitsFileReplacement(id)
@@ -773,6 +783,15 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
         co_await m_registry->install(std::move(inspection->package), admitted, progress);
         if (!guard)
             co_return;
+        // A completed future may resume inline, ahead of queued worker progress.
+        auto row = m_transferProgress.value(id).toMap();
+        if (row.value(QStringLiteral("received")).toLongLong() != totalBytes
+            || row.value(QStringLiteral("total")).toLongLong() != totalBytes) {
+            row.insert(QStringLiteral("received"), totalBytes);
+            row.insert(QStringLiteral("total"), totalBytes);
+            m_transferProgress.insert(id, row);
+            emit busyChanged();
+        }
         m_origins.insert(id, { QStringLiteral("file"), {} });
         saveOrigins();
         m_fileInstalling = false;
@@ -833,6 +852,10 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin)
         const QByteArray archive = co_await fetch(QUrl(text(entry, "url")), kPackageLimit, id);
         if (!guard)
             co_return;
+        auto progress = m_transferProgress.value(id).toMap();
+        progress.insert(QStringLiteral("received"), archive.size());
+        progress.insert(QStringLiteral("total"), archive.size());
+        m_transferProgress.insert(id, progress);
         setBusy(id, QStringLiteral("installing"));
         const QString expected = text(entry, "sha256");
         // Hashing and unpacking stay off the GUI thread.
@@ -882,24 +905,30 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
 {
     QPointer<ProviderStore> guard(this);
     co_await loadOrigins();
-    if (!guard)
+    if (!guard || !m_registry)
         co_return;
     const bool wantsCommunity = std::any_of(m_origins.begin(), m_origins.end(),
         [](const Origin& origin) { return origin.channel == QStringLiteral("community"); });
     // One small file for first-party providers; the full index only when
     // something from it is installed.
     try {
-        m_official = co_await fetchCatalog(QStringLiteral("official.json"));
-        if (wantsCommunity && guard)
-            m_community = co_await fetchCatalog(QStringLiteral("index.json"));
+        auto official = co_await fetchCatalog(QStringLiteral("official.json"));
+        if (!guard || !m_registry)
+            co_return;
+        m_official = std::move(official);
+        if (wantsCommunity) {
+            auto community = co_await fetchCatalog(QStringLiteral("index.json"));
+            if (!guard || !m_registry)
+                co_return;
+            m_community = std::move(community);
+        }
     } catch (const std::exception&) {
         co_return; // Offline: nothing to offer, nothing to report.
     }
-    if (!guard)
+    if (!guard || !m_registry)
         co_return;
     QVariantList updates;
     for (const QString& id : m_registry->moduleIds()) {
-        const ProviderModule *module = m_registry->module(id);
         const Origin origin = m_origins.value(id, { QStringLiteral("official"), {} });
         QVariantMap latest;
         if (!allows(origin))
@@ -910,16 +939,22 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
             try {
                 latest = QJsonDocument::fromJson(co_await fetch(origin.feed, kCatalogLimit)).object().toVariantMap();
             } catch (const std::exception&) {
+                if (!guard || !m_registry)
+                    co_return;
                 continue;
             }
-            if (!guard)
+            if (!guard || !m_registry)
                 co_return;
+            const Origin current = m_origins.value(id);
+            if (current.channel != origin.channel || current.feed != origin.feed)
+                continue;
         } else {
             for (const QVariant& value : origin.channel == QStringLiteral("community") ? m_community : m_official) {
                 if (text(value.toMap(), "id") == id)
                     latest = value.toMap();
             }
         }
+        const ProviderModule *module = m_registry->module(id);
         if (module && validEntry(latest) && latest.value(QStringLiteral("format")).toInt() == 3
             && ProviderPackage::compareVersions(text(latest, "version"), module->manifest.version) > 0)
             updates.append(latest);
