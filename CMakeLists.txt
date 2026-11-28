@@ -869,7 +869,7 @@ target_link_libraries(spool PRIVATE
 if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     # Registry sources are shared by host binaries and real emulator bundles.
     # Each phase links once; selectors run in isolated instances of that binary.
-    set(SPOOL_TEST_GROUPS app cache common diagnostics platform player providers)
+    set(SPOOL_TEST_GROUPS app cache common diagnostics media platform player providers)
 
     set(SPOOL_TESTS_app
         movie-grid-model tests/models/MovieGridModelTest.cpp
@@ -914,6 +914,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         input-latency-monitor tests/diagnostics/InputLatencyMonitorTest.cpp
         route-transition-timing tests/diagnostics/RouteTransitionTimingTest.cpp
         system-performance-monitor tests/diagnostics/SystemPerformanceMonitorTest.cpp
+    )
+    set(SPOOL_TESTS_media
+        media-types tests/media/MediaTypesTest.cpp
     )
     set(SPOOL_TESTS_platform
         screensaver-inhibitor tests/platform/ScreenSaverInhibitorTest.cpp
