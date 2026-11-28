@@ -602,7 +602,8 @@ SPOOL_TEST_MAIN("source-hub")
         homeHub.setPlaybackActive(true);
         QCoro::waitFor(homeRegistry.restore());
         LibraryPrefetchController homePrefetch(&homeHub);
-        HomeModelController home(nullptr, &homeHub, &homePrefetch);
+        LibraryListModel libraries;
+        HomeModelController home(nullptr, &homeHub, &homePrefetch, libraries);
         const auto addHomeAccount = [&](const QString& key, const QString& module = QStringLiteral("fixture.test")) {
             const QString id = homeRegistry.finishSetup({},
                 { { QStringLiteral("module"), module }, { QStringLiteral("account"), key },
@@ -615,6 +616,8 @@ SPOOL_TEST_MAIN("source-hub")
         const QString retainedAccount = addHomeAccount(QStringLiteral("home-retained"));
         const QString otherAccount = addHomeAccount(QStringLiteral("home-other"), QStringLiteral("fixture.other"));
         waitUntil([&] { return homeHub.sources().size() == 3; }, "all homepage accounts start");
+        libraries.setLibraries(QCoro::waitFor(homeHub.fetchLibraries()));
+        require(home.libraries()->rowCount() == 3, "all active accounts contribute a Home library");
         const QString globalScope = homeHub.libraryScopeKey();
         const auto excludedFeeds = [&] {
             return QCoro::waitFor(homeHub.call(otherAccount, QStringLiteral("batchStats")))
@@ -632,6 +635,13 @@ SPOOL_TEST_MAIN("source-hub")
                 && homeHub.libraryScopeKey() == globalScope && homeRegistry.sourceRunning(otherAccount),
             "Home scope does not request excluded feeds or change global browsing/account state");
         require(home.setProviderShown(QStringLiteral("fixture.other"), false), "turning off one of two providers");
+        const auto homeLibraryModel = home.libraries();
+        require(homeLibraryModel->rowCount() == 2 && libraries.rowCount() == 3,
+            "the Home library projection filters independently of the global library model");
+        for (int row = 0; row < homeLibraryModel->rowCount(); ++row)
+            require(homeHub.accountOf(homeLibraryModel->get(row).value(QStringLiteral("libraryId")).toString())
+                    != otherAccount,
+                "the Home library projection excludes the deselected provider");
         require(!home.setProviderShown(QStringLiteral("fixture.test"), false)
                 && home.hiddenProviderIds() == QStringList { QStringLiteral("fixture.other") },
             "the last provider that can fill Home cannot be turned off");
@@ -697,6 +707,10 @@ SPOOL_TEST_MAIN("source-hub")
         require(signInRejected, "real provider sign-in rejection is delivered");
         waitUntil([&] { return !home.loading() && hasAccount(home.resumeItems(), otherAccount); },
             "auth withdrawal falls back even when the expired source remains running");
+        require(homeLibraryModel->rowCount() == 1
+                && homeHub.accountOf(homeLibraryModel->get(0).value(QStringLiteral("libraryId")).toString())
+                    == otherAccount,
+            "the Home library projection follows the authorized fallback scope");
         require(!homeHub.containsHomeItem(selected, homeHub.scoped(retainedAccount, QStringLiteral("0")))
                 && QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)).empty()
                 && !hasAccount(home.resumeItems(), retainedAccount) && !home.providerScopeMessage().isEmpty(),

@@ -19,11 +19,8 @@ FocusScope {
                                                                                                              && !account.needsSignIn
                                                                                                              && account.connectionState
                                                                                                              === "starting")
-    readonly property bool hasHomeContent: homeLibraries.length > 0 || Home.resumeItems.count > 0
-                                           || Home.nextUpItems.count > 0 || Home.latestLibraryRows.some(row
-                                                                                                        => row.model
-                                                                                                           && row.model.count
-                                                                                                           > 0)
+    readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
+                                           > 0 || latestRows.some(row => row.model && row.model.count > 0)
     readonly property bool initialLoading: pendingContent && !hasHomeContent
     readonly property string connectionWarning: Providers.accounts.filter(account => account.enabled && (
                                                                                          account.needsSignIn
@@ -40,45 +37,47 @@ FocusScope {
                                                     "\n")
     // An all-hidden library row has management controls instead of cards.
     readonly property bool contentReady: initialLoading || rows.firstRowReady || !Providers.hasAccounts || (
-                                             homeLibraries.length === 0 && !pendingContent)
-    property int libraryRevision: 0
-    readonly property var homeLibraries: {
-        // Read the signals' properties so scoped identity/visibility changes
-        // rebuild the array without mutating the global Libraries model.
-        const hiddenProviders = Home.hiddenProviderIds
-        const filterActive = Home.providerFilterActive
-        const revision = libraryRevision
-        const accounts = Providers.accounts
-        const hidden = Libraries.hiddenLibraries
-        const result = []
-        for (let index = 0; index < Libraries.count; ++index) {
-            const library = Libraries.get(index)
-            if (Home.includesItem(String(library.libraryId || "")))
-                result.push(library)
-        }
-        return result
-    }
-    readonly property var homeHiddenLibraries: {
-        const hiddenProviders = Home.hiddenProviderIds
-        const filterActive = Home.providerFilterActive
-        const accounts = Providers.accounts
-        return Libraries.hiddenLibraries.filter(library => Home.includesItem(String(library.libraryId || "")))
-    }
+                                             Home.libraries.count === 0 && !pendingContent)
 
-    function libraryIndex(id) {
-        for (let index = 0; index < Libraries.count; ++index) {
-            if (String(Libraries.get(index).libraryId) === String(id))
-                return index
+    readonly property var latestRows: Home.latestLibraryRows
+    readonly property var hiddenLibraryIds: new Set(Libraries.hiddenLibraryIds)
+    readonly property bool hasHiddenLibraries: Home.libraries.hasHiddenLibraries
+    readonly property var librarySection: {
+        const multiple = Sources.multipleSources
+        // Account names and badges can change without changing the library model.
+        if (multiple)
+            Providers.accounts
+        return {
+            "key": "libraries",
+            "title": "Libraries",
+            "model": Home.libraries,
+            "kind": "library",
+            "moveItem": (from, to) => Home.libraries.moveLibrary(from, to),
+            "contextMenu": (library, anchor, context) => root.shell ? root.shell.openLibraryMenu(library, anchor,
+                                                                                                 context) : false,
+            "reserveWhenEmpty": hasHiddenLibraries,
+            "headerActionText": "Show hidden libraries",
+            "headerAction": hasHiddenLibraries ? (() => root.shell ? root.shell.openLibraryMenu(null, null, {
+                                                                                                    "showHidden": true
+                                                                                                }) : false) : null,
+            "cardBadge": multiple ? (library => root.sourceBadge(library.libraryId, true)) : null
         }
-        return -1
     }
-
-    function moveHomeLibrary(from, to) {
-        const source = homeLibraries[from]
-        const destination = homeLibraries[to]
-        return source && destination ? Libraries.moveLibrary(libraryIndex(source.libraryId), libraryIndex(
-                                                                 destination.libraryId)) : false
-    }
+    readonly property var resumeSection: ({
+                                              "key": "resumeItems",
+                                              "title": "Continue Watching",
+                                              "model": Home.resumeItems,
+                                              "kind": "landscape",
+                                              "reserveWhileLoading": true
+                                          })
+    readonly property var nextUpSection: ({
+                                              "key": "nextUpItems",
+                                              "title": "Next Up",
+                                              "model": Home.nextUpItems,
+                                              "kind": "landscape",
+                                              "reserveWhileLoading": latestRows.some(row => row.collectionType
+                                                                                            === "tvshows")
+                                          })
 
     focus: true
 
@@ -97,58 +96,21 @@ FocusScope {
 
     function buildSections() {
         const multiple = Sources.multipleSources
-        const hidden = homeHiddenLibraries
-        const sections = [
-                  {
-                      "key": "libraries",
-                      "title": "Libraries",
-                      "model": homeLibraries,
-                      "kind": "library",
-                      "moveItem": (from, to) => root.moveHomeLibrary(from, to),
-                      "contextMenu": (library, anchor, context) => root.shell ? root.shell.openLibraryMenu(library,
-                                                                                                           anchor, context) :
-                                                                                false,
-                      "reserveWhenEmpty": hidden.length > 0,
-                      "headerActionText": "Show hidden libraries",
-                      "headerAction": hidden.length > 0 ? (() => root.shell ? root.shell.openLibraryMenu(null, null, {
-                                                                                                             "showHidden":
-                                                                                                             true
-                                                                                                         }) : false) :
-                                                          null,
-                      "cardBadge": multiple ? (library => root.sourceBadge(library.libraryId, true)) : null
-                  }
-              ]
-        sections.push({
-                          "key": "resumeItems",
-                          "title": "Continue Watching",
-                          "model": Home.resumeItems,
-                          "kind": "landscape",
-                          "reserveWhileLoading": true
-                      }, {
-                          "key": "nextUpItems",
-                          "title": "Next Up",
-                          "model": Home.nextUpItems,
-                          "kind": "landscape",
-                          "reserveWhileLoading": (Home.latestLibraryRows || []).some(row => row.collectionType
-                                                                                            === "tvshows")
-                      })
-        const latest = Home.latestLibraryRows || []
-        for (let index = 0; index < latest.length; ++index) {
-            const row = latest[index]
-            const rowIndex = Number(row && row.rowIndex !== undefined ? row.rowIndex : index)
+        const sections = [librarySection, resumeSection, nextUpSection]
+        for (const row of latestRows) {
             sections.push({
                               "key": "latestLibrary:" + String(row.libraryId),
                               "title": row && row.title ? row.title : "Recently Added",
                               "model": row && row.model ? row.model : null,
                               "kind": row && row.kind ? row.kind : "poster",
-                              "enabled": !Libraries.isHidden(String(row && row.libraryId || "")),
+                              "enabled": !hiddenLibraryIds.has(row.libraryId),
                               "reserveWhileLoading": true,
-                              "headerBadge": multiple && row ? root.sourceBadge(row.libraryId, false) : null,
+                              "headerBadge": multiple ? root.sourceBadge(row.libraryId, false) : null,
                               "useSeriesPoster": true,
                               "preferEpisodeTitle": true,
                               // The row's position is part of its identity for
                               // route restoration, so it rides in the context.
-                              "contextSource": "latestLibrary:" + rowIndex
+                              "contextSource": "latestLibrary:" + row.rowIndex
                           })
         }
         return sections
@@ -219,11 +181,10 @@ FocusScope {
             }
             return true
         }
-        if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || (homeLibraries.length === 0
+        if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || (Home.libraries.count === 0
                                                                                       && Home.resumeItems.count === 0
                                                                                       && Home.nextUpItems.count === 0
-                                                                                      && Home.latestLibraryRows.length
-                                                                                      === 0))) {
+                                                                                      && latestRows.length === 0))) {
             edgeUp()
             return true
         }
@@ -256,16 +217,6 @@ FocusScope {
     function currentMediaItem() {
         return rows.activeFocus ? rows.currentItem() : ({})
     }
-    Connections {
-        target: Libraries
-        function onModelReset() {
-            root.libraryRevision += 1
-        }
-        function onRowsMoved() {
-            root.libraryRevision += 1
-        }
-    }
-
     Component.onCompleted: rows.reset()
 
     Connections {

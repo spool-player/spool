@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QCoroFuture>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QPromise>
 #include <QThread>
 
@@ -28,6 +29,7 @@ public:
     }
     QCoro::Task<std::vector<MovieItem>> searchItems(QString query, int) override
     {
+        ++requestCount;
         auto pending = std::make_shared<QPromise<std::vector<MovieItem>>>();
         pending->start();
         requests[query] = pending;
@@ -71,6 +73,7 @@ public:
         require(completions >= count, "controlled search response must settle");
     }
     int completions = 0;
+    int requestCount = 0;
     std::map<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> requests;
 };
 }
@@ -96,6 +99,13 @@ SPOOL_TEST_MAIN("search-controller")
     require(controller.resultCount() == 1 && controller.movieResults()->get(0).title == "beta",
         "the current query publishes its results");
 
+    const int requestCount = source.requestCount;
+    controller.setQuery(" beta ");
+    QEventLoop debounceWindow;
+    QTimer::singleShot(350, &debounceWindow, &QEventLoop::quit);
+    debounceWindow.exec();
+    require(source.requestCount == requestCount, "an unchanged normalized query does not start another search");
+
     controller.search("gamma");
     controller.setQuery("delta");
     source.complete("gamma", true);
@@ -109,5 +119,10 @@ SPOOL_TEST_MAIN("search-controller")
     source.waitForCompletion(4);
     require(controller.resultCount() == 0 && controller.query().isEmpty() && !controller.busy(),
         "clearing search suppresses late completion");
+    int emptyResets = 0;
+    QObject::connect(controller.movieResults(), &QAbstractItemModel::modelReset, &app, [&] { ++emptyResets; });
+    controller.setQuery("x");
+    controller.clear();
+    require(emptyResets == 0, "short queries and repeated clears leave empty result models intact");
     return 0;
 }

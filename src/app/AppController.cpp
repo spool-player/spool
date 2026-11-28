@@ -183,7 +183,7 @@ AppController::AppController(
     });
     m_prefetch = new LibraryPrefetchController(m_catalog, artwork, this);
     m_browse = new BrowseSessionController(m_prefetch, this);
-    m_home = new HomeModelController(database, m_catalog, m_prefetch, this);
+    m_home = new HomeModelController(database, m_catalog, m_prefetch, m_libraries, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);

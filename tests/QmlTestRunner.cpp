@@ -8,6 +8,7 @@
 
 #include "ArtworkIntegration.h"
 #include "ExtensionIntegration.h"
+#include "HomeSearchFixture.h"
 
 #include <QByteArray>
 #include <QDir>
@@ -76,6 +77,10 @@ public slots:
         }
         if (m_artwork)
             m_artwork->expose(engine);
+        if (qEnvironmentVariableIsSet("SPOOL_HOME_SEARCH_FIXTURE")) {
+            m_homeSearch = std::make_unique<HomeSearchFixture>();
+            m_homeSearch->expose(engine);
+        }
     }
 
     void applicationAvailable()
@@ -122,6 +127,7 @@ public slots:
 private:
     ExtensionIntegration *m_integration = nullptr;
     std::unique_ptr<ArtworkIntegration> m_artwork;
+    std::unique_ptr<HomeSearchFixture> m_homeSearch;
     std::unique_ptr<Spool::ArtworkService> m_componentArtwork;
     QQmlPropertyMap *m_platform = QQmlPropertyMap::create(this);
     QTemporaryDir m_settings;
