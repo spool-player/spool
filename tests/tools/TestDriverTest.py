@@ -9,8 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from apple import simulator
 
 
 class TestPhaseDriver(unittest.TestCase):
@@ -66,6 +70,116 @@ sys.exit(2)
             self.assertLessEqual(journal["phases"][0]["finished"], journal["phases"][1]["started"])
             self.assertTrue((root / "slow-finished").is_file(), result.stdout)
             self.assertTrue((root / "failure-finished").is_file(), result.stdout)
+
+
+class TestSimulatorRecovery(unittest.TestCase):
+    def setUp(self):
+        self.sim = simulator.Simulator("device-id", "ios")
+        self.executable = Path("/simulator/test.app/test")
+        self.timeout = subprocess.TimeoutExpired(["xcrun", "simctl", "launch"], 120, output=b"")
+        self.success = subprocess.CompletedProcess([], 0, "test.bundle: 123\n")
+
+    def launch(self, started=lambda: False):
+        return self.sim.launch("test.bundle", self.executable, ["--list"], 180, observed=started)
+
+    def test_boot_verifies_a_running_home_screen_and_application_registry(self):
+        with (patch.object(self.sim, "call", side_effect=[
+                subprocess.CompletedProcess([], 0, "Finished"),
+                subprocess.CompletedProcess([], 0, "- 0 com.apple.SpringBoard\n"),
+                subprocess.CompletedProcess([], 0, "12 0 com.apple.SpringBoard\n"),
+                subprocess.CompletedProcess([], 0, "{}")]) as run,
+              patch.object(simulator.time, "monotonic", return_value=100),
+              patch.object(simulator.time, "sleep") as sleep):
+            self.sim.wait_ready()
+        self.assertEqual(run.call_args_list, [call("bootstatus", "-b", timeout=480),
+                                             call("spawn", "launchctl", "list", timeout=30),
+                                             call("spawn", "launchctl", "list", timeout=30),
+                                             call("listapps", timeout=30)])
+        sleep.assert_called_once_with(1)
+
+    def test_container_timeout_recovers_service_and_reboots_before_retrying(self):
+        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}):
+            steps = Mock()
+            steps.run.side_effect = [subprocess.TimeoutExpired(["get_app_container"], 30),
+                                     self.success, subprocess.CompletedProcess([], 0, path)]
+            with (patch.object(self.sim, "call", steps.run), patch.object(self.sim, "wait_ready", steps.ready),
+                  patch.object(simulator, "restart_service", steps.restart)):
+                self.assertEqual(self.sim.container("test.bundle", "app"), Path(path))
+        self.assertEqual(steps.mock_calls, [call.run("get_app_container", "test.bundle", "app"), call.restart(),
+                                           call.run("shutdown", check=False, timeout=60), call.ready(),
+                                           call.run("get_app_container", "test.bundle", "app")])
+
+    def test_silent_launch_retries_once_after_correlated_control_plane_timeout(self):
+        for second in (self.success, self.timeout):
+            with (self.subTest(second=type(second)),
+                  patch.object(simulator, "console_launch", side_effect=[self.timeout, second]) as launch,
+                  patch.object(self.sim, "call", side_effect=self.timeout) as probe,
+                  patch.object(simulator, "consumer_seen", return_value=False) as consumer,
+                  patch.object(self.sim, "recover") as recover):
+                if isinstance(second, Exception):
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        self.launch()
+                else:
+                    self.assertIs(self.launch(), self.success)
+                self.assertEqual(launch.call_count, 2)
+                probe.assert_called_once_with("get_app_container", "test.bundle", "app", timeout=15)
+                self.assertEqual(consumer.call_count, 2)
+                recover.assert_called_once()
+
+    def test_evidence_published_during_recovery_prevents_relaunch(self):
+        with (patch.object(simulator, "console_launch", side_effect=self.timeout) as launch,
+              patch.object(self.sim, "call", side_effect=self.timeout), patch.object(self.sim, "recover") as recover,
+              patch.object(simulator, "consumer_seen", side_effect=[False, True])):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.launch()
+            launch.assert_called_once()
+            recover.assert_called_once()
+
+    def test_observed_consumer_timeout_cannot_relaunch(self):
+        console = subprocess.TimeoutExpired([], 180, output=b"test.bundle: 123\n")
+        running = subprocess.TimeoutExpired([], 180)
+        running.consumer_started = True
+        for error, started in ((console, False), (running, False), (self.timeout, True)):
+            with (self.subTest(error=error, started=started),
+                  patch.object(simulator, "console_launch", side_effect=error) as launch,
+                  patch.object(self.sim, "call") as probe, patch.object(self.sim, "recover") as recover):
+                with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                    self.launch(lambda: started)
+                self.assertIs(failure.exception, error)
+                launch.assert_called_once()
+                probe.assert_not_called()
+                recover.assert_not_called()
+
+    def test_responsive_control_plane_or_native_process_evidence_vetoes_retry(self):
+        for probe, seen in ((self.success, False), (self.timeout, True)):
+            with (self.subTest(probe=probe, seen=seen),
+                  patch.object(simulator, "console_launch", side_effect=self.timeout) as launch,
+                  patch.object(self.sim, "call", side_effect=[probe]),
+                  patch.object(simulator, "consumer_seen", return_value=seen),
+                  patch.object(self.sim, "recover") as recover):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.launch()
+                launch.assert_called_once()
+                recover.assert_not_called()
+
+    def test_native_crash_and_failure_codes_pass_through_once(self):
+        for code in (-6, 1):
+            result = subprocess.CompletedProcess([], code, "test.bundle: 123\n")
+            with (self.subTest(code=code), patch.object(simulator, "console_launch", return_value=result) as launch,
+                  patch.object(self.sim, "recover") as recover):
+                self.assertIs(self.launch(), result)
+                launch.assert_called_once()
+                recover.assert_not_called()
+
+    def test_container_rejection_and_recovery_failure_do_not_retry(self):
+        rejected = subprocess.CalledProcessError(2, ["get_app_container"])
+        for initial in (rejected, self.timeout):
+            with (self.subTest(initial=initial), patch.object(self.sim, "call", side_effect=initial) as run,
+                  patch.object(self.sim, "recover", side_effect=RuntimeError("unready")) as recover):
+                with self.assertRaises(subprocess.CalledProcessError if initial is rejected else RuntimeError):
+                    self.sim.container("test.bundle", "app")
+                run.assert_called_once()
+                self.assertEqual(recover.call_count, int(initial is self.timeout))
 
 
 class TestSimulatorCrashReport(unittest.TestCase):

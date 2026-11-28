@@ -204,11 +204,10 @@ public:
             require(!device.isEmpty(), "Apple journey requires an explicit private simulator UUID");
             tool = executable("SPOOL_E2E_XCRUN", QStandardPaths::findExecutable("xcrun"));
             bundle = qEnvironmentVariable("SPOOL_E2E_TVOS_BUNDLE", "com.sachk.spool");
-            container = QString::fromUtf8(runTool({ "get_app_container", device, bundle, "data" })).trimmed();
+            container = ownership("prepare").value("container").toString();
             require(QDir::isAbsolutePath(container) && QDir(container).exists(),
                 "installed actual Apple app data container is unavailable");
             remoteScreenshot = container + "/Library/Caches/journey-frame.png";
-            ownership("prepare");
         }
         assertDefaultAutomationOff(instance + "-default", ocr);
         launchProduct({ "--automation-port=0", "--instance=" + instance, "--provider-store=" + origin + '/' });
