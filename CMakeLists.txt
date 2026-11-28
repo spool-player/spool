@@ -201,6 +201,8 @@ set(SPOOL_PLATFORM_SOURCES
 
 # libmpv facade and playback state.
 set(SPOOL_PLAYER_SOURCES
+    src/player/AndroidZeroCopyPolicy.cpp
+    src/player/AndroidZeroCopyPolicy.h
     src/player/MpvLifecycle.cpp
     src/player/MpvLifecycle.h
     src/player/MpvOptionProfile.cpp
@@ -968,6 +970,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
+        android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
         render-target-profile tests/player/RenderTargetProfileTest.cpp
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
