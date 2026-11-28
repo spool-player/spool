@@ -321,6 +321,7 @@ SPOOL_TEST_MAIN("script-runtime-network")
     int requests = 0;
     constexpr qsizetype probeConcurrency = 4;
     QList<QTcpSocket *> dripSockets;
+    QList<QTimer *> dripTimers;
     std::function<void()> onDripBatch;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (auto *socket = server.nextPendingConnection()) {
@@ -328,7 +329,7 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 if (!socket->property("drip").toBool())
                     socket->deleteLater();
             });
-            QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            const auto readRequest = [&, socket] {
                 QByteArray request = socket->property("request").toByteArray() + socket->readAll();
                 socket->setProperty("request", request);
                 if (!request.contains("\r\n\r\n") || socket->property("answered").toBool())
@@ -337,15 +338,19 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 ++requests;
                 require(!request.contains("Cookie:") && !request.contains("Authorization:"),
                     "probe never sends credentials or cached cookies");
-                if (request.startsWith("GET /drip ")) {
+                const bool drip = request.startsWith("GET /drip ");
+                if (drip || request.startsWith("GET /hold ")) {
                     socket->setProperty("drip", true);
                     dripSockets.append(socket);
                     require(dripSockets.size() <= probeConcurrency, "incomplete replies occupy at most four slots");
                     socket->write("HTTP/1.1 200 OK\r\nContent-Length: 10000\r\n\r\nx");
-                    auto *timer = new QTimer(socket);
-                    QObject::connect(timer, &QTimer::timeout, socket, [socket] { socket->write("x"); });
-                    QObject::connect(socket, &QTcpSocket::disconnected, timer, &QTimer::stop);
-                    timer->start(40);
+                    if (drip) {
+                        auto *timer = new QTimer(socket);
+                        dripTimers.append(timer);
+                        QObject::connect(timer, &QTimer::timeout, socket, [socket] { socket->write("x"); });
+                        QObject::connect(socket, &QTcpSocket::disconnected, timer, &QTimer::stop);
+                        timer->start(40);
+                    }
                     if (dripSockets.size() == probeConcurrency) {
                         require(std::all_of(dripSockets.cbegin(), dripSockets.cend(),
                                     [](const QTcpSocket *peer) {
@@ -375,7 +380,10 @@ SPOOL_TEST_MAIN("script-runtime-network")
                 socket->write("HTTP/1.1 " + status + "\r\n" + extra
                     + "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
                 socket->disconnectFromHost();
-            });
+            };
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, readRequest);
+            if (socket->bytesAvailable())
+                readRequest();
         }
     });
 
@@ -508,12 +516,22 @@ SPOOL_TEST_MAIN("script-runtime-network")
         "wall deadline aborts incomplete drip feeds and retains unstarted targets for continuation");
     const auto requireDrained = [&](const char *message) {
         require(dripSockets.size() == probeConcurrency, "each cleanup case reaches a full batch of incomplete replies");
+        // Deadline needs active traffic; the close check does not. Stop writes so
+        // observing EOF cannot race the fixture writing into an already closed peer.
+        for (auto *timer : std::exchange(dripTimers, {}))
+            timer->stop();
         const auto disconnected = [&] {
             return std::all_of(dripSockets.cbegin(), dripSockets.cend(),
                 [](const QTcpSocket *socket) { return socket->state() == QAbstractSocket::UnconnectedState; });
         };
         if (!disconnected()) {
             QEventLoop loop;
+            const auto quitIfDrained = [&] {
+                if (disconnected())
+                    loop.quit();
+            };
+            for (auto *socket : std::as_const(dripSockets))
+                QObject::connect(socket, &QTcpSocket::disconnected, &loop, quitIfDrained);
             QTimer check;
             QObject::connect(&check, &QTimer::timeout, &loop, [&] {
                 // Probe readiness directly as well as dispatching socket notifications.
@@ -522,8 +540,7 @@ SPOOL_TEST_MAIN("script-runtime-network")
                     if (socket->state() == QAbstractSocket::ConnectedState)
                         socket->waitForDisconnected(0);
                 }
-                if (disconnected())
-                    loop.quit();
+                quitIfDrained();
             });
             check.start(20);
             QTimer::singleShot(std::chrono::seconds(5), Qt::PreciseTimer, &loop, &QEventLoop::quit);
@@ -548,6 +565,8 @@ SPOOL_TEST_MAIN("script-runtime-network")
     probe["cursor"] = stale;
     rejects(runtime.call("draft", "probe", probe), "invalid_cursor");
     probe.remove("cursor");
+    // Cancellation only needs incomplete replies, not ongoing writes.
+    probe["path"] = "/hold";
     onDripBatch = [&] { runtime.cancelScope("draft", "lan"); };
     rejects(runtime.call("draft", "probe", probe, "lan"), "action_cancelled");
     requireDrained("scope cancellation closes every incomplete LAN reply");
