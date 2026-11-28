@@ -4,12 +4,13 @@
 
 #include <QCoreApplication>
 #include <QDebug>
-#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QSettings>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QTimer>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <random>
@@ -106,25 +107,46 @@ struct FakeServer {
         QObject::connect(&session, &BrowseSessionController::blockRequested, &session,
             [this](int start) { requests.push_back(start); });
     }
-    // A view that jumped waits a moment for its next move before asking.
-    void waitForRequests(int timeoutMs = 400)
+    // Wait for the actual debounce/retry signal, not elapsed polling time.
+    // Let the event loop dispatch a due controller timer even after a host stall.
+    void awaitRequest()
     {
-        QElapsedTimer waited;
-        waited.start();
-        while (requests.empty() && waited.elapsed() < timeoutMs) {
-            QCoreApplication::processEvents();
-            QThread::msleep(5);
-        }
+        if (!requests.empty())
+            return;
+        QEventLoop loop;
+        QObject::connect(&session, &BrowseSessionController::blockRequested, &loop, &QEventLoop::quit);
+        QTimer::singleShot(std::chrono::seconds(5), Qt::PreciseTimer, &loop, &QEventLoop::quit);
+        loop.exec();
+        require(!requests.empty(), "expected a sparse block request");
     }
+
     void deliverAll()
     {
-        waitForRequests();
         while (!requests.empty()) {
             const int start = requests.front();
             requests.pop_front();
             ++served;
             session.applyBlock(start, serverPage(titles, start), session.cacheKey());
         }
+    }
+
+    bool rangeLoaded(int first, int last) const
+    {
+        // Checking only the endpoints misses a hole in a multi-block viewport.
+        for (int row = first; row <= last; row = (row / kBlock + 1) * kBlock) {
+            if (!session.items()->isLoaded(row))
+                return false;
+        }
+        return true;
+    }
+
+    void loadViewport(int first, int last)
+    {
+        session.prefetchVisibleRange(first, last);
+        if (!rangeLoaded(first, last))
+            awaitRequest();
+        deliverAll();
+        require(rangeLoaded(first, last), "the viewport is always loaded after its blocks arrive");
     }
 };
 
@@ -151,8 +173,10 @@ int seek(FakeServer& server, const QString& prefix, int *fetches)
           });
     const int before = server.served;
     require(server.session.seekPrefix(prefix), "name-sorted sparse listing seeks");
-    for (int guard = 0; guard < 50 && server.session.seeking(); ++guard)
+    if (server.session.seeking()) {
+        server.awaitRequest();
         server.deliverAll();
+    }
     QObject::disconnect(connection);
     require(!server.session.seeking(), "seek settles");
     *fetches = server.served - before;
@@ -205,7 +229,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
         // Jumping deep asks for the rows on screen first.
         session.prefetchVisibleRange(1210, 1245);
-        server.waitForRequests();
+        server.awaitRequest();
         require(!server.requests.empty() && server.requests.front() == 1200, "viewport block requested first");
         server.deliverAll();
         require(session.items()->movieAt(1222).title == titles[1222], "block lands on its own rows");
@@ -217,10 +241,7 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         // Scrolling through the library keeps memory to the budget.
         session.setLoadedRowBudget(400);
         for (int first = 300; first < kRows - 40; first += 230) {
-            session.prefetchVisibleRange(first, first + 35);
-            server.deliverAll();
-            require(session.items()->isLoaded(first) && session.items()->isLoaded(first + 35),
-                "the viewport is always loaded after its blocks arrive");
+            server.loadViewport(first, first + 35);
             require(session.items()->loadedCount() <= 400 + 2 * kBlock, "loaded rows stay near the budget");
         }
         require(session.items()->isLoaded(0), "the opening block is kept for the warm cache");
@@ -235,10 +256,9 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
 
         // Once every row has been seen the estimates are the truth.
         session.setLoadedRowBudget(kRows);
-        for (int first = 0; first < kRows; first += kBlock * 3) {
-            session.prefetchVisibleRange(first, std::min(kRows - 1, first + kBlock * 3 - 1));
-            server.deliverAll();
-        }
+        for (int first = 0; first < kRows; first += kBlock * 3)
+            server.loadViewport(first, std::min(kRows - 1, first + kBlock * 3 - 1));
+        require(session.items()->loadedCount() == kRows, "every block contributes to the learned alphabet");
         for (const QVariant& value : session.alphabet()) {
             const QVariantMap letter = value.toMap();
             const QString label = letter.value(QStringLiteral("label")).toString();
@@ -260,12 +280,12 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         QObject::connect(
             &session, &BrowseSessionController::blockAbandoned, [&abandoned](int start) { abandoned.insert(start); });
         session.prefetchVisibleRange(1210, 1245);
-        server.waitForRequests();
+        server.awaitRequest();
         const std::deque<int> left = std::exchange(server.requests, {});
         require(left.size() == 3, "a jump fills every fetch slot");
         session.prefetchVisibleRange(2210, 2245);
         require(abandoned == std::set<int>(left.begin(), left.end()), "every fetch for the old jump is given up");
-        server.waitForRequests();
+        server.awaitRequest();
         require(!server.requests.empty() && server.requests.front() == 2200, "the new viewport is fetched at once");
         // The given-up fetches report back as failures, as cancelled ones do.
         for (const int start : left)
@@ -282,10 +302,10 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         FakeServer server(session, titles);
         openLibrary(session, titles, false);
         session.prefetchVisibleRange(1210, 1245);
-        server.waitForRequests();
+        server.awaitRequest();
         for (const int start : std::exchange(server.requests, {}))
             session.blockFailed(start);
-        server.waitForRequests(1500);
+        server.awaitRequest();
         require(!server.requests.empty() && server.requests.front() == 1200,
             "the failed block on screen is fetched again first");
         server.deliverAll();
