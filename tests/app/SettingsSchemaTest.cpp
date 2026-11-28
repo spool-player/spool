@@ -540,6 +540,19 @@ void buttonChoicesAndLabelsExposePlayerActions()
     }
 }
 
+void segmentSettingsDefaultToPromptAndCanBeSynced()
+{
+    for (const QString& key :
+        { QStringLiteral("playback/autoSkipIntro"), QStringLiteral("playback/autoSkipCredits") }) {
+        const auto& spec = requiredSpec(key);
+        const auto row = schemaRow(key);
+        require(spec.persisted && row.value(QStringLiteral("type")).toString() == QStringLiteral("toggle")
+                && row.value(QStringLiteral("categoryId")).toString() == QStringLiteral("playback")
+                && settingDefaultValue(spec) == QVariant(false) && settingAcceptsRemoteValue(spec, true),
+            QStringLiteral("segment auto-skip must be an opt-in playback preference"));
+    }
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("settings-schema")
@@ -556,5 +569,6 @@ SPOOL_TEST_MAIN("settings-schema")
     subtitleChoicesExplainTheirBehavior();
     systemLanguageLabelNamesResolvedLanguage();
     buttonChoicesAndLabelsExposePlayerActions();
+    segmentSettingsDefaultToPromptAndCanBeSynced();
     return EXIT_SUCCESS;
 }

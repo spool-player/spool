@@ -55,8 +55,11 @@ FocusScope {
     readonly property int actionTargetSize: Math.max(Metrics.touchTargetPx, dp(audioOnly ? 54 : 68))
     readonly property var audioSyncSteps: [1, 5, 10, 100]
     readonly property bool audioSelectable: hasPlayer && player.audioTracks.length > 1
-    readonly property bool hasActiveSegment: hasPlayer && player.activeSegmentType.length > 0
+    readonly property bool hasActiveSegment: ProviderCapabilities.segments && hasPlayer
                                              && player.activeSegmentEndSeconds > 0
+    readonly property bool segmentPromptVisible: hasActiveSegment && !scrubbing && !remoteScrubbing &&
+                                                 !subtitleSettingsVisible && !audioSyncVisible && !queuePanelVisible &&
+                                                 !browsePanelVisible && !isMenuOpen() && !syncPlayWaiting
     // Nothing hides over a now playing stage, and the controls that only make
     // sense against a picture are left out of it.
     readonly property bool audioOnly: hasPlayer && player.mediaKind === "audio"
@@ -888,10 +891,22 @@ FocusScope {
     }
 
     function skipActiveSegment() {
-        if (!hasActiveSegment)
+        if (!segmentPromptVisible)
             return false
-        seekTo(player.activeSegmentEndSeconds)
+        if (syncPlayActive)
+            seekTo(player.activeSegmentEndSeconds)
+        else
+            player.skipActiveSegment()
         showControls("timeline")
+        return true
+    }
+
+    function dismissActiveSegment() {
+        if (!segmentPromptVisible)
+            return false
+        player.dismissActiveSegment()
+        if (controlsVisible)
+            showControls("timeline")
         return true
     }
 
@@ -987,6 +1002,8 @@ FocusScope {
             closeMenu()
             return true
         }
+        if (input.segmentFocused && dismissActiveSegment())
+            return true
 
         if (touchscreenControls)
             return stopPlayback("overlay-back")
@@ -1061,10 +1078,8 @@ FocusScope {
             stopPlayback("overlay-back")
             return
         }
-        if (focusZone === "skip") {
-            skipActiveSegment()
+        if (input.activateSegment())
             return
-        }
         if (focusZone === "timeline") {
             if (!commitScrub() && hasPlayer)
                 togglePlayback()
@@ -1099,8 +1114,8 @@ FocusScope {
     }
     onScrubbingChanged: if (!scrubbing)
                             maybeRestartAutohide()
-    onHasActiveSegmentChanged: if (!hasActiveSegment && focusZone === "skip")
-                                   focusZone = "timeline"
+    onSegmentPromptVisibleChanged: if (!segmentPromptVisible && input.segmentFocused)
+                                       focusZone = "timeline"
 
     Connections {
         target: syncPlay

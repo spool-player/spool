@@ -29,6 +29,7 @@ TestCase {
         id: overlayStub
         property bool hasPlayer: true
         property bool controlsVisible: true
+        property bool segmentPromptVisible: false
         property string focusZone: "timeline"
         property int actionIndex: 1
         property var actions: ["back", "pause", "forward"]

@@ -276,7 +276,13 @@ export interface DownloadArgs {
     variantId?: string;
 }
 
-export interface Segment { type: 'Intro' | 'Outro' | 'Recap' | 'Preview' | 'Commercial'; startTicks: number | string; endTicks: number | string }
+/** Half-open source-relative bounds in 100 ns ticks. Use decimal strings for large values. */
+export interface Segment {
+    id?: string;
+    type: 'Intro' | 'Outro' | 'Credits' | 'Recap' | 'Preview' | 'Commercial';
+    startTicks: number | string;
+    endTicks: number | string;
+}
 
 // Optional catalogue operations.
 export interface ItemAction {

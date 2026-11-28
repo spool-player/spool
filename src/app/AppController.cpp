@@ -239,6 +239,7 @@ AppController::AppController(
             m_playQueue->nowPlayingQueue(), inGroup() ? QString() : m_playQueue->repeatMode(), m_playQueue->shuffled());
     });
     connect(m_group, &GroupPlaybackController::groupChanged, this, [this]() {
+        m_player->setGroupPlaybackActive(inGroup());
         // The server owns group repetition; local modes must not leak out of it.
         if (inGroup()) {
             cancelSleepTimer();
@@ -1564,8 +1565,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     const QString itemId = playItem.id;
     Async::runScoped(
         this, m_playback->fetchMediaSegments(itemId),
-        [this, itemId](const std::vector<MediaSegment>& segments) {
-            if (m_player && !segments.empty())
+        [this, itemId, generation](const std::vector<MediaSegment>& segments) {
+            if (m_playbackLoadGeneration.isCurrent(generation) && m_player && !segments.empty())
                 m_player->setMediaSegments(itemId, segments);
         },
         [itemId](const std::exception_ptr& error) {

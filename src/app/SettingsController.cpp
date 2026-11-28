@@ -495,6 +495,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     }
     applyArtworkEncoding();
     applyPlaybackPreferences();
+    applySegmentPreferences();
     if (m_player)
         m_player->setSubtitlePreferences(m_subtitlePreferences);
 
@@ -640,6 +641,7 @@ QCoro::Task<void> SettingsController::applyValues(
     bool subtitleEffects = false;
     bool artworkEffects = false;
     bool streamingEffects = false;
+    bool segmentEffects = false;
     for (auto it = immediate.cbegin(); it != immediate.cend(); ++it) {
         const auto& spec = *findSettingSpec(it.key());
         subtitleEffects |= it.key().startsWith(QStringLiteral("subtitles/")) || trackDefault(spec);
@@ -647,6 +649,7 @@ QCoro::Task<void> SettingsController::applyValues(
         streamingEffects |= spec.target == SettingTarget::MaxStreamingHeight
             || spec.target == SettingTarget::ManualStreamingBitrate || spec.target == SettingTarget::MaxStreamingBitrate
             || spec.target == SettingTarget::UnlimitedLocalBitrate || spec.target == SettingTarget::PreferRemux;
+        segmentEffects |= spec.target == SettingTarget::AutoSkipIntro || spec.target == SettingTarget::AutoSkipCredits;
     }
     if (subtitleEffects)
         applySubtitlePreferencesToPlayer();
@@ -654,6 +657,8 @@ QCoro::Task<void> SettingsController::applyValues(
         applyArtworkEncoding();
     if (streamingEffects)
         applyPlaybackPreferences();
+    if (segmentEffects)
+        applySegmentPreferences();
 
     const bool userCommit = origin == ChangeOrigin::User && !changed.isEmpty();
     if (userCommit && m_sync) {
@@ -1110,6 +1115,8 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         }
         break;
     case SettingTarget::RememberSeriesAudioTrack:
+    case SettingTarget::AutoSkipIntro:
+    case SettingTarget::AutoSkipCredits:
         break;
     case SettingTarget::SubtitleLanguage:
         m_subtitlePreferences.language = value.toString();
@@ -1322,6 +1329,13 @@ void SettingsController::applyPlaybackPreferences()
     const qint64 manualBitrate
         = m_manualStreamingBitrate ? static_cast<qint64>(m_maxStreamingBitrateMbps) * 1'000'000 : 0;
     emit playbackPreferencesChanged(manualBitrate, m_unlimitedLocalBitrate, m_preferRemux, m_maxStreamingHeight);
+}
+
+void SettingsController::applySegmentPreferences()
+{
+    if (m_player)
+        m_player->setAutoSkipSegments(m_values.value(QStringLiteral("playback/autoSkipIntro")).toBool(),
+            m_values.value(QStringLiteral("playback/autoSkipCredits")).toBool());
 }
 
 void SettingsController::applyAudioDelayToPlayer()

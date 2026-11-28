@@ -9,6 +9,7 @@ Item {
     property int seekKey: 0
     property int downRepeats: 0
     readonly property bool previewing: seekKey !== 0
+    readonly property bool segmentFocused: overlay.focusZone === "skip" || overlay.focusZone === "skipDismiss"
     property alias seekHold: seekHold
 
     // A tap nudges by tapSeconds. A held key picks up where the tap left off
@@ -83,26 +84,28 @@ Item {
     }
 
     function handleControlsKey(key) {
+        const zone = overlay.focusZone
         if (key === Qt.Key_Up) {
-            overlay.focusZone = overlay.focusZone === "actions" ? "timeline" : overlay.focusZone === "timeline"
-                                                                  && overlay.hasActiveSegment ? "skip" : "back"
-            overlay.showControls(overlay.focusZone)
+            overlay.showControls(zone === "actions" ? "timeline" : zone === "timeline" && overlay.segmentPromptVisible
+                                                      ? "skip" : "back")
             return true
         }
         if (key === Qt.Key_Down) {
-            if (overlay.focusZone === "actions" && overlay.actions[overlay.actionIndex] === "pause") {
+            if (zone === "actions" && overlay.actions[overlay.actionIndex] === "pause") {
                 overlay.openAudioSync()
                 return true
             }
-            if (overlay.focusZone === "timeline")
+            if (zone === "timeline")
                 overlay.actionIndex = overlay.pauseActionIndex
-            overlay.focusZone = overlay.focusZone === "back" ? (overlay.hasActiveSegment ? "skip" : "timeline") :
-                                                               overlay.focusZone === "skip" ? "timeline" : "actions"
-            overlay.showControls(overlay.focusZone)
+            overlay.showControls(zone === "back" && overlay.segmentPromptVisible ? "skip" : zone === "back"
+                                                                                   || segmentFocused ? "timeline" :
+                                                                                                       "actions")
             return true
         }
         if (key === Qt.Key_Left) {
-            if (overlay.focusZone === "timeline") {
+            if (overlay.focusZone === "skipDismiss") {
+                overlay.focusZone = "skip"
+            } else if (overlay.focusZone === "timeline") {
                 overlay.seekBy(-10)
             } else if (overlay.focusZone === "actions") {
                 const moved = overlay.actionIndex > 0
@@ -115,13 +118,23 @@ Item {
             return true
         }
         if (key === Qt.Key_Right) {
-            if (overlay.focusZone === "timeline")
+            if (overlay.focusZone === "skip")
+                overlay.focusZone = "skipDismiss"
+            else if (overlay.focusZone === "timeline")
                 overlay.seekBy(10)
             else if (overlay.focusZone === "actions")
                 overlay.actionIndex = Math.min(overlay.actions.length - 1, overlay.actionIndex + 1)
             overlay.showControls(overlay.focusZone)
             return true
         }
+        return false
+    }
+
+    function activateSegment() {
+        if (overlay.focusZone === "skip")
+            return overlay.skipActiveSegment()
+        if (overlay.focusZone === "skipDismiss")
+            return overlay.dismissActiveSegment()
         return false
     }
 
@@ -204,16 +217,14 @@ Item {
         }
         if (overlay.controlsVisible && handleControlsKey(key))
             return true
-        if (key === Qt.Key_T && overlay.hasActiveSegment) {
-            overlay.skipActiveSegment()
-            return true
-        }
+        if (key === Qt.Key_T)
+            return overlay.skipActiveSegment()
         if (key === Qt.Key_F && overlay.hasPlayer) {
             overlay.toggleFullScreen()
             return true
         }
         if (!overlay.controlsVisible && (key === Qt.Key_Up || key === Qt.Key_Down)) {
-            overlay.showControls("timeline")
+            overlay.showControls(key === Qt.Key_Up && overlay.segmentPromptVisible ? "skip" : "timeline")
             return true
         }
         if (key === Qt.Key_Meta || key === Qt.Key_Control || key === Qt.Key_Alt || key === Qt.Key_Shift)

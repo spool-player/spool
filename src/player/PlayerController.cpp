@@ -1647,7 +1647,16 @@ void PlayerController::playSession(
         qInfo() << "player: audio-only playback does not request a video surface";
     }
 
+    const bool sameItem = m_sessionActive && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
+    if (!sameItem)
+        m_segmentTracker.reset();
+    auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();
     m_session = session;
+    if (m_session.segments.empty())
+        m_session.segments = std::move(previousSegments);
+    m_segmentTracker.setSegments(m_session.segments);
+    m_segmentPrompt.reset();
+    m_segmentSeekFrom.reset();
     m_networkMetrics.clear();
     m_streamingPerformanceMetrics.clear();
     m_networkQueryPending = false;
@@ -2026,6 +2035,9 @@ void PlayerController::beginLocalEntry(qint64 entryId)
         break;
     }
     m_timeline.setSession(m_session);
+    m_segmentTracker.reset();
+    setSegmentPrompt({});
+    m_segmentSeekFrom.reset();
     m_positionTracker.reset(0);
     m_fileLoaded = false;
     m_seekDispatchReady = false;
@@ -2108,10 +2120,22 @@ void PlayerController::setMediaSegments(const QString& itemId, const std::vector
         return;
 
     m_session.segments = segments;
-    m_timeline.setSession(m_session);
-    m_timeline.updatePosition(m_positionTracker.position());
-    qInfo() << "player: media segments updated" << itemId << "count=" << segments.size();
-    emit segmentsChanged();
+    m_segmentTracker.setSegments(m_session.segments);
+    updateMediaSegment();
+}
+
+void PlayerController::setAutoSkipSegments(bool intro, bool credits)
+{
+    m_segmentTracker.setAutoSkip(intro, credits);
+    updateMediaSegment();
+}
+
+void PlayerController::setGroupPlaybackActive(bool active)
+{
+    if (m_groupPlaybackActive == active)
+        return;
+    m_groupPlaybackActive = active;
+    updateMediaSegment();
 }
 
 void PlayerController::togglePause()
@@ -2475,13 +2499,16 @@ void PlayerController::stepChapter(int delta)
     // Where a chapter step lands is mpv's to say, so the position stands until
     // it says so -- but it is still a seek, and the samples on the way to it
     // belong to where playback was, not to where it is going.
+    m_segmentSeekFrom = m_positionTracker.position();
     m_positionTracker.beginBlindSeek();
+    setSegmentPrompt({});
     updateUiPositionTimer();
     m_seekWatchdogTimer.start();
     if (mpvCommand({ QByteArrayLiteral("add"), QByteArrayLiteral("chapter"), QByteArray::number(delta) }))
         return;
     m_seekWatchdogTimer.stop();
     m_positionTracker.abandonSeeks();
+    m_segmentSeekFrom.reset();
 }
 
 void PlayerController::nextChapter()
@@ -3121,6 +3148,9 @@ void PlayerController::resetPlaybackUiState()
     m_debugOsdVisible = false;
     resetRenderStrain();
     m_timeline.clear();
+    m_segmentTracker.reset();
+    m_segmentPrompt.reset();
+    m_segmentSeekFrom.reset();
     m_statusText = QStringLiteral("Ready");
     m_mediaKind = QStringLiteral("none");
     if (m_tracks.clearChapters()) {
@@ -3162,7 +3192,14 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         return false;
 
     const double clampedTarget = clampedPosition(targetSeconds);
+    // A keyframe seek can land before its requested target. Use the settled
+    // position to decide which segments the viewer is replaying.
+    const double seekFrom = m_segmentSeekFrom.value_or(m_positionTracker.position());
+    m_segmentSeekFrom = clampedTarget < seekFrom ? std::optional(seekFrom) : std::nullopt;
+    setSegmentPrompt({});
     if (!m_timeline.containsPosition(clampedTarget)) {
+        m_segmentTracker.noteSeek(seekFrom, clampedTarget);
+        m_segmentSeekFrom.reset();
         emit playbackSeekOutsideStream(m_session.itemId, secondsToTicks(clampedTarget));
         return true;
     }
@@ -3196,6 +3233,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     m_seeking = false;
     m_seekWatchdogTimer.stop();
     m_positionTracker.abandonSeeks();
+    m_segmentSeekFrom.reset();
     notifyPlaybackStateChanged();
     return false;
 }
@@ -3227,6 +3265,7 @@ void PlayerController::flushPendingSeek()
     m_seeking = false;
     m_seekWatchdogTimer.stop();
     m_positionTracker.abandonSeeks();
+    m_segmentSeekFrom.reset();
     notifyPlaybackStateChanged();
 }
 
@@ -3305,6 +3344,15 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 }
             }
             notifyPlaybackStateChanged();
+        });
+        break;
+    case MPV_EVENT_SEEK:
+        postMpvEvent(generation, [this]() {
+            // A command forwarded to mpv can seek without a Spool target.
+            if (!m_segmentSeekFrom && m_positionTracker.hasPlaybackPosition()) {
+                m_segmentSeekFrom = m_positionTracker.position();
+                setSegmentPrompt({});
+            }
         });
         break;
     case MPV_EVENT_SET_PROPERTY_REPLY: {
@@ -3606,8 +3654,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const double seconds = *static_cast<double *>(property->data);
             postMpvEvent(generation, [this, seconds]() {
                 m_positionTracker.setDuration(m_timeline.sourceDuration(seconds));
-                if (m_timeline.updatePosition(m_positionTracker.position()))
-                    emit segmentsChanged();
+                updateMediaSegment();
                 emit positionChanged();
             });
         } else if (strcmp(property->name, "volume") == 0 && property->format == MPV_FORMAT_DOUBLE) {
@@ -3930,17 +3977,44 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
     // sample, explicit refresh, or changed frozen position remains immediate.
     if (publishImmediately || firstSample || (changed && !m_uiPositionTimer.isActive()))
         emit positionChanged();
-    if (m_timeline.updatePosition(m_positionTracker.position()))
-        emit segmentsChanged();
+    if (!m_seeking && m_segmentSeekFrom) {
+        m_segmentTracker.noteSeek(*m_segmentSeekFrom, m_positionTracker.position());
+        m_segmentSeekFrom.reset();
+    }
+    updateMediaSegment();
+}
+
+void PlayerController::updateMediaSegment()
+{
+    std::optional<MediaSegmentTracker::Action> action;
+    if (m_sessionActive && m_fileLoaded && m_seekDispatchReady && !m_seeking && !m_segmentSeekFrom
+        && m_positionTracker.hasPlaybackPosition()) {
+        action = m_segmentTracker.action(
+            m_positionTracker.position(), m_positionTracker.duration(), !m_paused && !m_groupPlaybackActive);
+    }
+    if (action && action->mode == MediaSegmentTracker::Mode::AutoSkip) {
+        m_segmentTracker.dismiss(m_positionTracker.position(), m_positionTracker.duration());
+        beginSeekCommand(action->endSeconds, QByteArrayLiteral("absolute+exact"));
+        return;
+    }
+    setSegmentPrompt(std::move(action));
+}
+
+void PlayerController::setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt)
+{
+    if (m_segmentPrompt == prompt)
+        return;
+    m_segmentPrompt = std::move(prompt);
+    emit segmentsChanged();
 }
 
 QString PlayerController::activeSegmentType() const
 {
-    return m_timeline.activeSegmentType();
+    return m_segmentPrompt ? m_segmentPrompt->type : QString();
 }
 double PlayerController::activeSegmentEndSeconds() const
 {
-    return m_timeline.activeSegmentEndSeconds();
+    return m_segmentPrompt ? m_segmentPrompt->endSeconds : 0.0;
 }
 bool PlayerController::trickplayAvailable() const
 {
@@ -3949,9 +4023,19 @@ bool PlayerController::trickplayAvailable() const
 
 void PlayerController::skipActiveSegment()
 {
-    if (activeSegmentType().isEmpty() || activeSegmentEndSeconds() <= 0.0)
+    if (!m_segmentPrompt)
         return;
-    seek(activeSegmentEndSeconds());
+    const double target = m_segmentPrompt->endSeconds;
+    dismissActiveSegment();
+    seek(target);
+}
+
+void PlayerController::dismissActiveSegment()
+{
+    if (!m_segmentPrompt)
+        return;
+    m_segmentTracker.dismiss(m_positionTracker.position(), m_positionTracker.duration());
+    setSegmentPrompt({});
 }
 
 void PlayerController::applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive)

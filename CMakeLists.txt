@@ -217,6 +217,8 @@ set(SPOOL_PLAYER_SOURCES
     src/player/PlaybackPositionTracker.h
     src/player/PlaybackReporter.cpp
     src/player/PlaybackReporter.h
+    src/player/MediaSegmentTracker.cpp
+    src/player/MediaSegmentTracker.h
     src/player/PlaybackTimeline.cpp
     src/player/PlaybackTimeline.h
     src/player/PlaybackTrackParser.cpp
@@ -956,6 +958,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             stremio-addon-provider tests/providers/StremioAddonTest.cpp)
     endif()
     set(SPOOL_TESTS_player
+        media-segment-tracker tests/player/MediaSegmentTrackerTest.cpp
         playback-timeline tests/player/PlaybackTimelineTest.cpp
         playback-track-parser tests/player/PlaybackTrackParserTest.cpp
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
@@ -1250,6 +1253,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             row-stack-view tests/qml/tst_RowStackView.qml
             key-router tests/qml/tst_KeyRouter.qml
             player-overlay-input tests/qml/tst_PlayerOverlayInput.qml
+            player-skip-segment tests/qml/tst_PlayerSkipSegment.qml
             popup-menu-input tests/qml/tst_PopupMenuInput.qml
             option-picker-input tests/qml/tst_OptionPickerInput.qml
             media-row tests/qml/tst_MediaRow.qml
@@ -1310,6 +1314,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
+                tests/qml/tst_PlayerSkipSegment.qml
                 tests/qml/tst_OptionPickerInput.qml
                 tests/qml/tst_LetterScrollBar.qml
         )
@@ -1322,7 +1327,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
+            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-skip-segment|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")

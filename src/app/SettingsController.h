@@ -174,6 +174,7 @@ private:
     void applySchemaValue(const SettingSpec& spec, const QVariant& value, bool apply);
     void emitBatchSignals(const QVariantMap& values);
     void applyPlaybackPreferences();
+    void applySegmentPreferences();
     void applyArtworkEncoding();
     void applyAudioDelayToPlayer();
     void loadCurrentAudioDelay();

@@ -68,6 +68,8 @@ enum class SettingTarget {
     ArtworkDownloads,
     AudioTrackMode,
     RememberSeriesAudioTrack,
+    AutoSkipIntro,
+    AutoSkipCredits,
     SubtitleLanguage,
     SubtitleMode,
     SubtitleStyling,

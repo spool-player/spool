@@ -4,6 +4,7 @@
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
 #include "../platform/PlatformSystemProbes.h"
+#include "MediaSegmentTracker.h"
 #include "MpvLifecycle.h"
 #include "MpvOptionProfile.h"
 #include "PlaybackPositionTracker.h"
@@ -204,6 +205,7 @@ public:
     double activeSegmentEndSeconds() const;
     bool trickplayAvailable() const;
     Q_INVOKABLE void skipActiveSegment();
+    Q_INVOKABLE void dismissActiveSegment();
     Q_INVOKABLE QVariantMap trickplayForSeconds(double seconds) const;
     void setTrickplayService(TrickplayService *service);
     // Tell the transport that the host is fetching other network data.
@@ -225,6 +227,8 @@ public:
     bool moveLocalPlaylistRange(int from, int count, int to);
     void removeLocalPlaylistEntry(const QString& entryId);
     void setMediaSegments(const QString& itemId, const std::vector<MediaSegment>& segments);
+    void setAutoSkipSegments(bool intro, bool credits);
+    void setGroupPlaybackActive(bool active);
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE bool forwardMpvKey(int key, int modifiers, const QString& text, bool pressed, bool repeat);
     Q_INVOKABLE void releaseMpvKeys();
@@ -438,6 +442,8 @@ private:
     void updatePlaybackStatusText();
     void notifyPlaybackStateChanged();
     void setPositionSeconds(double seconds, bool publishImmediately = false);
+    void updateMediaSegment();
+    void setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt);
     bool positionAdvancing() const;
     void updateUiPositionTimer();
     void requestMpvPositionRefresh(const char *reason);
@@ -631,6 +637,10 @@ private:
     QByteArray m_targetTransfer;
     PlaybackPositionTracker m_positionTracker;
     PlaybackTimeline m_timeline;
+    MediaSegmentTracker m_segmentTracker;
+    std::optional<MediaSegmentTracker::Action> m_segmentPrompt;
+    std::optional<double> m_segmentSeekFrom;
+    bool m_groupPlaybackActive = false;
 };
 
 } // namespace Spool

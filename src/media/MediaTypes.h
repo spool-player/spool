@@ -328,11 +328,20 @@ struct MediaSegment {
     Q_PROPERTY(qint64 endTicks MEMBER endTicks)
 
 public:
+    enum class Kind { Intro, Outro, Recap, Preview, Commercial };
+
     QString id;
-    QString type; // "Intro", "Outro", "Recap", "Preview", "Commercial"
+    QString type; // Provider wire name; "Credits" is accepted as "Outro".
     qint64 startTicks = 0;
     qint64 endTicks = 0;
+
+    std::optional<Kind> kind() const;
+    bool sameRange(const MediaSegment& other) const;
 };
+
+// Source-relative, half-open ranges. Earlier starts take priority; when
+// starts match, the longest range wins. Provider IDs are optional.
+std::vector<MediaSegment> sanitizeMediaSegments(std::vector<MediaSegment> segments);
 
 // A per-playback sprite manifest or a whole-sequence BIF index.
 struct TrickplayInfo {
