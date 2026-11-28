@@ -318,8 +318,9 @@ void logLine(const char *fmt, ...)
 
     va_list ap;
     va_start(ap, fmt);
-    const QByteArray message = QString::vasprintf(fmt, ap).toUtf8();
+    const QString formatted = QString::vasprintf(fmt, ap);
     va_end(ap);
+    const QByteArray message = Spool::sanitizedLogMessage(formatted).toUtf8();
     const QByteArray line = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7)
         + QByteArrayLiteral(" ms] ") + message + '\n';
 
@@ -448,7 +449,7 @@ void qtMessageHandler(QtMsgType type, const QMessageLogContext& context, const Q
         break;
     }
 
-    const QByteArray local = Spool::sanitizedLogMessage(message).toLocal8Bit();
+    const QByteArray local = Spool::sanitizedLogMessage(message).toUtf8();
 #ifdef SPOOL_WEBOS
     recordWebOSPlaybackDiagnostic(local);
 #endif
@@ -464,7 +465,7 @@ void qtMessageHandler(QtMsgType type, const QMessageLogContext& context, const Q
 void logQmlWarnings(const QList<QQmlError>& warnings)
 {
     for (const QQmlError& warning : warnings)
-        logLine("[qml] %s", qPrintable(warning.toString()));
+        logLine("[qml] %s", qUtf8Printable(Spool::sanitizedLogMessage(warning.toString(), false)));
 }
 
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)

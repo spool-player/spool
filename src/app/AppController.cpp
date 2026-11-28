@@ -1147,8 +1147,8 @@ void AppController::loadBrowseIndex()
     Async::runLatest(
         this, m_catalog->fetchBrowseIndex(descriptor, std::move(query)), m_libraryLoadGeneration, loadGeneration,
         [this, cacheKey](const std::vector<BrowseIndexEntry>& entries) { m_browse->setExactIndex(entries, cacheKey); },
-        [this, cacheKey](const std::exception_ptr& error) {
-            qWarning() << "browse index failed" << exceptionMessage(error);
+        [this, cacheKey](const std::exception_ptr&) {
+            qWarning("browse index failed");
             m_browse->indexFailed(cacheKey);
         });
 }
@@ -1215,10 +1215,10 @@ void AppController::queueEpisodicContainer(const QString& seriesId, const QStrin
             if (!m_playQueue->addToQueue(episodes, next))
                 setErrorText(QStringLiteral("This item cannot be queued."));
         },
-        [this, destination](const std::exception_ptr& error) {
+        [this, destination](const std::exception_ptr&) {
             if (!destinationIsCurrent(destination))
                 return;
-            qWarning() << "queue: episode lookup failed" << exceptionMessage(error);
+            qWarning("queue: episode lookup failed");
             setErrorText(QStringLiteral("Could not reach the server to queue that."));
         });
 }
@@ -1440,10 +1440,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
         Async::runScoped(
             this, m_catalog->fetchItemDetails(itemId),
             [this, itemId](const MovieItem& details) { m_playQueue->updatePeople(itemId, details.people); },
-            [itemId](const std::exception_ptr& error) {
-                qInfo() << "app: movie credits unavailable for" << itemId << ":" << exceptionMessage(error);
-            },
-            "movie credits");
+            [](const std::exception_ptr&) { qInfo("app: movie credits unavailable"); }, "movie credits");
     }
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
@@ -1577,9 +1574,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             if (m_player && !segments.empty())
                 m_player->setMediaSegments(itemId, segments);
         },
-        [itemId](const std::exception_ptr& error) {
-            qInfo() << "app: media segments unavailable for" << itemId << ":" << exceptionMessage(error);
-        });
+        [](const std::exception_ptr&) { qInfo("app: media segments unavailable"); });
 }
 
 void AppController::onMemoryPressure(const QString& level)
@@ -1628,9 +1623,7 @@ void AppController::clearLogs()
 QString AppController::diagnosticsPreview() const
 {
 #ifdef SPOOL_ANDROID
-    return QStringLiteral(
-        "Creates a ZIP containing the app log, mpv log, rotated logs, and a system report, then opens Android’s "
-        "share menu. Logs are intended for private support channels; review the recipient before sending.\n\n%1")
+    return QStringLiteral("Creates a ZIP containing this system report and opens Android’s share menu.\n\n%1")
         .arg(Diagnostics::supportReportPreview());
 #else
     return Diagnostics::supportReportPreview();
@@ -1724,10 +1717,10 @@ void AppController::loadLibraryFilterOptions(RequestGeneration::Token generation
                 return;
             m_browse->setFilterOptions(options);
         },
-        [this, library](const std::exception_ptr& error) {
+        [this, library](const std::exception_ptr&) {
             if (library.id != m_browse->libraryId())
                 return;
-            qWarning() << "library filters: failed" << library.name << exceptionMessage(error);
+            qWarning("library filters: failed");
             m_browse->clearFilterOptions();
         });
 }

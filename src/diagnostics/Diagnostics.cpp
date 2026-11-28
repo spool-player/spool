@@ -14,6 +14,8 @@
 #include <QLoggingCategory>
 #include <QMutex>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextStream>
@@ -60,16 +62,6 @@ namespace {
         return kDiagnosticsEnabled && qEnvironmentVariableIntValue("SPOOL_DIAGNOSTICS") == 1;
     }
 
-    bool credentialKey(const QString& key)
-    {
-        const QString normalized = key.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
-        return normalized == QStringLiteral("secret") || normalized == QStringLiteral("code")
-            || normalized == QStringLiteral("password") || normalized == QStringLiteral("pw")
-            || normalized == QStringLiteral("apikey") || normalized == QStringLiteral("accesstoken")
-            || normalized == QStringLiteral("token") || normalized == QStringLiteral("xembytoken")
-            || normalized == QStringLiteral("authorization");
-    }
-
     bool personalDataKey(const QString& key)
     {
         const QString normalized = key.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
@@ -78,17 +70,21 @@ namespace {
             || normalized.contains(QStringLiteral("userid")) || normalized.contains(QStringLiteral("itemid"))
             || normalized.contains(QStringLiteral("profileid")) || normalized.contains(QStringLiteral("cachekey"))
             || normalized.contains(QStringLiteral("response")) || normalized.contains(QStringLiteral("header"))
-            || normalized.contains(QStringLiteral("cookie")) || normalized.contains(QStringLiteral("path"));
+            || normalized.contains(QStringLiteral("path")) || normalized.contains(QStringLiteral("query"))
+            || normalized.contains(QStringLiteral("configuration")) || normalized.contains(QStringLiteral("payload"))
+            || normalized == QStringLiteral("body") || normalized == QStringLiteral("cmdline");
     }
 
     QJsonValue sanitizedValue(const QString& key, const QJsonValue& value)
     {
-        if (credentialKey(key))
+        if (isDiagnosticCredentialKey(key))
             return QStringLiteral("<redacted:credential>");
+        if (key.compare(QLatin1String("error"), Qt::CaseInsensitive) == 0 && value.isString())
+            return QStringLiteral("<redacted:error>");
         if (personalDataKey(key))
             return QStringLiteral("<redacted:personal>");
         if (value.isString())
-            return sanitizedLogMessage(value.toString());
+            return sanitizedLogMessage(value.toString(), false);
         if (value.isArray()) {
             QJsonArray result;
             for (const QJsonValue& child : value.toArray())
@@ -176,8 +172,8 @@ namespace {
         object.insert(QStringLiteral("uptimeMs"), uptimeMs());
         object.insert(QStringLiteral("pid"), QCoreApplication::applicationPid());
         object.insert(QStringLiteral("instanceId"), state().instanceId);
-        object.insert(QStringLiteral("category"), category);
-        object.insert(QStringLiteral("event"), event);
+        object.insert(QStringLiteral("category"), sanitizedLogMessage(category, false));
+        object.insert(QStringLiteral("event"), sanitizedLogMessage(event, false));
         return object;
     }
 
@@ -202,10 +198,6 @@ namespace {
         QJsonObject object;
         const QString root = QStringLiteral("/proc/%1").arg(pid);
         object.insert(QStringLiteral("pid"), pid);
-        object.insert(QStringLiteral("cmdline"),
-            QString::fromLocal8Bit(readSmallFile(root + QStringLiteral("/cmdline")))
-                .replace(QLatin1Char('\0'), QLatin1Char(' '))
-                .trimmed());
         object.insert(
             QStringLiteral("status"), QString::fromLocal8Bit(readSmallFile(root + QStringLiteral("/status"))));
         object.insert(
@@ -246,7 +238,7 @@ namespace {
         object.insert(QStringLiteral("instanceId"), state().instanceId);
         object.insert(QStringLiteral("appId"), state().appId);
         object.insert(QStringLiteral("pid"), QCoreApplication::applicationPid());
-        object.insert(QStringLiteral("state"), stateName);
+        object.insert(QStringLiteral("state"), sanitizedLogMessage(stateName, false));
         object.insert(QStringLiteral("ts"), timestamp());
         object.insert(QStringLiteral("uptimeMs"), uptimeMs());
         object.insert(QStringLiteral("diagnosticsRoot"), QStringLiteral("<redacted:personal>"));
@@ -294,7 +286,8 @@ namespace {
         object.insert(QStringLiteral("processes"), findMatchingProcesses());
         const QByteArray previous = readSmallFile(jsonPath(QStringLiteral("current-instance.json")));
         if (!previous.isEmpty())
-            object.insert(QStringLiteral("previousCurrentInstance"), QJsonDocument::fromJson(previous).object());
+            object.insert(QStringLiteral("previousCurrentInstance"),
+                sanitizedValue({}, QJsonDocument::fromJson(previous).object()));
         writeJsonFile(jsonPath(QStringLiteral("stale-processes.json")), object);
         logEvent(QStringLiteral("lifecycle"), QStringLiteral("previous_instance_scan"),
             { { QStringLiteral("matches"), object.value(QStringLiteral("processes")).toArray().size() } });
@@ -358,7 +351,7 @@ QString supportReportPreview()
 QString saveSupportReport()
 {
 #ifdef Q_OS_ANDROID
-    QString directory = qEnvironmentVariable("SPOOL_LOG_DIR");
+    QString directory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
 #else
     QString directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
 #endif
@@ -366,15 +359,13 @@ QString saveSupportReport()
         directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (directory.isEmpty() || !QDir().mkpath(directory))
         return {};
-    QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-
     const QString path = QDir(directory).filePath(QStringLiteral("Spool-Diagnostics-%1.json")
-            .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-hhmmss"))));
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-hhmmsszzz"))));
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
         return {};
-    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    if (file.write(supportReportPreview().toUtf8()) < 0)
+    const QByteArray report = supportReportPreview().toUtf8();
+    if (file.write(report) != report.size() || !file.commit())
         return {};
     return path;
 }
@@ -424,7 +415,8 @@ void dumpDiagnostics(const QString& reason)
 {
     if (!diagnosticsEnabled() || state().root.isEmpty())
         return;
-    const QString safeReason = reason.isEmpty() ? QStringLiteral("manual") : reason;
+    static const QRegularExpression reasonPattern(QStringLiteral("\\A[a-z][a-z0-9-]{0,63}\\z"));
+    const QString safeReason = reasonPattern.match(reason).hasMatch() ? reason : QStringLiteral("manual");
     const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-hhmmsszzz"));
     const QString procPath = state().root + QStringLiteral("/proc/%1-%2.json").arg(stamp, safeReason);
     QJsonObject proc;
@@ -439,14 +431,16 @@ void dumpDiagnostics(const QString& reason)
     if (kStackDumpEnabled) {
 #if defined(Q_OS_UNIX) && QT_CONFIG(process)
         const QString output = state().root + QStringLiteral("/stackdump/%1-%2.gdb.txt").arg(stamp, safeReason);
-        QStringList args;
-        args << QStringLiteral("-batch") << QStringLiteral("-ex") << QStringLiteral("set pagination off")
-             << QStringLiteral("-ex") << QStringLiteral("thread apply all bt full") << QStringLiteral("-p")
-             << QString::number(QCoreApplication::applicationPid());
-        QProcess::startDetached(QStringLiteral("sh"),
-            { QStringLiteral("-c"), QStringLiteral("gdb %1 > %2 2>&1").arg(args.join(QLatin1Char(' ')), output) });
-        logEvent(
-            QStringLiteral("watchdog"), QStringLiteral("stackdump_requested"), { { QStringLiteral("path"), output } });
+        QProcess debugger;
+        debugger.setProgram(QStringLiteral("gdb"));
+        debugger.setArguments({ QStringLiteral("-nx"), QStringLiteral("-batch"), QStringLiteral("-ex"),
+            QStringLiteral("set print frame-arguments none"), QStringLiteral("-ex"),
+            QStringLiteral("thread apply all bt"), QStringLiteral("-p"),
+            QString::number(QCoreApplication::applicationPid()) });
+        debugger.setProcessChannelMode(QProcess::MergedChannels);
+        debugger.setStandardOutputFile(output);
+        if (debugger.startDetached())
+            logEvent(QStringLiteral("watchdog"), QStringLiteral("stackdump_requested"));
 #endif
     }
 }
@@ -522,7 +516,7 @@ Task::~Task()
 NetworkRequest::NetworkRequest(QString method, QString url)
     : m_id(QStringLiteral("net-%1-%2").arg(QCoreApplication::applicationPid()).arg(nowMs()))
     , m_method(std::move(method))
-    , m_url(sanitizedDiagnosticUrl(std::move(url)))
+    , m_url(sanitizedLogMessage(std::move(url), false))
     , m_startedMs(nowMs())
 {
     logEvent(QStringLiteral("network"), QStringLiteral("request_begin"),

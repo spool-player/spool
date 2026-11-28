@@ -520,6 +520,10 @@ SPOOL_TEST_MAIN("provider-store")
 
         store.refresh(true);
         waitUntil([&] { return !store.loading(); }, "takeover catalogue loads");
+        require(!registry.module(QStringLiteral("fixture.other"))
+                && inspect(ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.other"))))
+                    .isEmpty(),
+            "a local package cannot claim an identity in the loaded store catalogue before its first install");
         installed.removeAll(QStringLiteral("fixture.other"));
         store.install(QStringLiteral("fixture.other"));
         waitUntil([&] { return installed.contains(QStringLiteral("fixture.other")); }, "community identity exists");
@@ -536,6 +540,18 @@ SPOOL_TEST_MAIN("provider-store")
                     && problems.last().contains(QStringLiteral("unverified local file")),
                 "matching identity and publisher claims never authorize trusted-distribution takeover");
         }
+        const QString relinkedId = QStringLiteral("fixture.linked");
+        const QString linkedVersion = registry.module(relinkedId)->manifest.version;
+        routes.insert("/other-feed.test/spool-provider.json",
+            QJsonDocument(QJsonObject::fromVariantMap(entryFor(linkedV2, relinkedId, QStringLiteral("1.1.0"),
+                              QStringLiteral("https://other-feed.test/linked.tar.zst"))))
+                .toJson());
+        const qsizetype problemCount = problems.size();
+        store.addFromUrl(QStringLiteral("other-feed.test"));
+        waitUntil([&] { return problems.size() > problemCount; }, "the alternate feed is denied");
+        require(registry.module(relinkedId)->manifest.version == linkedVersion
+                && !requested.contains("/other-feed.test/linked.tar.zst"),
+            "an installed URL provider accepts updates only from its own feed");
 
         const QString cancelledId = QStringLiteral("fixture.cancelled");
         const QString cancelled

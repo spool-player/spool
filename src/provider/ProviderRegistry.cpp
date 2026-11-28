@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -372,7 +373,8 @@ void ProviderRegistry::registerPackage(ProviderManifest manifest, QUrl root, boo
     const QString id = manifest.id;
     const auto existing = m_modules.constFind(id);
     if (existing != m_modules.cend()) {
-        if (bundled || ProviderPackage::compareVersions(manifest.version, existing->manifest.version) <= 0)
+        if (bundled || existing->native
+            || ProviderPackage::compareVersions(manifest.version, existing->manifest.version) <= 0)
             return;
     }
     ProviderModule module;
@@ -393,21 +395,23 @@ void ProviderRegistry::loadModules()
         QFile file(path + QStringLiteral("/manifest.json"));
         if (!file.open(QIODevice::ReadOnly))
             continue;
-        if (auto manifest = ProviderManifest::parse(file.readAll()))
+        if (auto manifest = ProviderManifest::parse(file.read(ProviderManifest::maxBytes + 1)))
             registerPackage(std::move(*manifest), QUrl(QStringLiteral("qrc") + path + QLatin1Char('/')), true);
     }
     // A build with no install directory runs only what it bundles.
     const auto installed = m_installDirectory.isEmpty() ? QMap<QString, QString> {}
                                                         : ProviderPackage::installedVersions(m_installDirectory);
     for (auto it = installed.cbegin(); it != installed.cend(); ++it) {
-        QFile file(it.value() + QStringLiteral("/manifest.json"));
-        if (!file.open(QIODevice::ReadOnly))
+        const QString path = it.value() + QStringLiteral("/manifest.json");
+        const QFileInfo info(path);
+        QFile file(path);
+        if (!info.isFile() || info.isSymLink() || !file.open(QIODevice::ReadOnly))
             continue;
-        QString error;
-        if (auto manifest = ProviderManifest::parse(file.readAll(), &error))
+        auto manifest = ProviderManifest::parse(file.read(ProviderManifest::maxBytes + 1));
+        if (manifest && manifest->id == it.key() && manifest->version == QFileInfo(it.value()).fileName())
             registerPackage(std::move(*manifest), QUrl::fromLocalFile(it.value() + QLatin1Char('/')), false);
         else
-            qWarning("providers: skipping %s: %s", qPrintable(it.key()), qPrintable(error));
+            qWarning("providers: skipping an invalid installed manifest");
     }
     emit modulesChanged();
 }
@@ -1326,8 +1330,9 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
         co_await qCoro(previous).result();
     if (!guard || (admission && !admission()))
         throw std::runtime_error("install_cancelled");
-    if (const auto *existing = module(id);
-        existing && ProviderPackage::compareVersions(package.manifest.version, existing->manifest.version) <= 0)
+    if (const auto *existing = module(id); existing
+        && (existing->native
+            || ProviderPackage::compareVersions(package.manifest.version, existing->manifest.version) <= 0))
         throw std::runtime_error("install_version_not_newer");
     // Only inert files are written in the worker. Admission and activation
     // share the registry thread, so a concurrent replacement cannot slip

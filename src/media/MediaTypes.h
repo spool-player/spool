@@ -450,6 +450,7 @@ QString exceptionMessage(const std::exception_ptr& exception);
 QString normalizedAudioOutputMode(const QString& mode);
 void setDiagnosticUrlsUnredacted(bool enabled);
 bool diagnosticUrlsUnredacted();
+bool isDiagnosticCredentialKey(QStringView key);
 QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength = -1);
 // Provider diagnostics pass false: URL disclosure never applies to provider text.
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls = true);

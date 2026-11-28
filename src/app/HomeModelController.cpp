@@ -362,10 +362,7 @@ void HomeModelController::loadCachedPayload()
 {
     Async::runScoped(
         this, loadCachedPayloadAsync(), []() {},
-        [](const std::exception_ptr& error) {
-            qWarning() << "home: warm payload cache failed" << exceptionMessage(error);
-        },
-        "home cache");
+        [](const std::exception_ptr&) { qWarning("home: warm payload cache failed"); }, "home cache");
 }
 
 QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
@@ -449,13 +446,13 @@ void HomeModelController::refresh(const std::vector<LibraryItem>& libraries)
     m_prefetch->stop();
     Async::runScoped(
         this, refreshAsync(std::move(selectedLibraries), generation), []() {},
-        [this, generation](const std::exception_ptr& error) {
+        [this, generation](const std::exception_ptr&) {
             if (!m_generation.isCurrent(generation))
                 return;
             m_refreshInFlight = false;
             emit loadingChanged();
             emit latestLibraryRowsChanged();
-            qWarning() << "home: refresh failed" << exceptionMessage(error);
+            qWarning("home: refresh failed");
         },
         "home refresh");
 }
@@ -783,10 +780,7 @@ void HomeModelController::refreshPlaybackRows()
     const auto generation = m_playbackRowsGeneration.next();
     Async::runScoped(
         this, refreshPlaybackRowsAsync(generation), []() {},
-        [](const std::exception_ptr& error) {
-            qWarning() << "home: playback rows refresh failed" << exceptionMessage(error);
-        },
-        "home playback rows");
+        [](const std::exception_ptr&) { qWarning("home: playback rows refresh failed"); }, "home playback rows");
 }
 
 QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation)

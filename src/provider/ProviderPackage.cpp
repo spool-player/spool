@@ -4,26 +4,30 @@
 #include <zstd.h>
 
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QStringDecoder>
+#include <QTemporaryDir>
+#include <QUrl>
 #include <QUuid>
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace Spool {
 
 namespace {
-    constexpr qsizetype kMaxArchiveBytes = 16 * 1024 * 1024;
     constexpr qsizetype kMaxExpandedBytes = 32 * 1024 * 1024;
     constexpr qsizetype kMaxFileBytes = 8 * 1024 * 1024;
     constexpr int kMaxFiles = 512;
+    constexpr int kMaxTarEntries = 1024;
 
     bool fail(QString *error, const QString& message)
     {
@@ -32,23 +36,86 @@ namespace {
         return false;
     }
 
-    bool validPath(const QString& path)
+    bool validVersion(const QString& version)
+    {
+        static const QRegularExpression pattern(
+            QStringLiteral(R"(\A([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\z)"));
+        const auto parts = pattern.match(version);
+        if (version.size() > 64 || !parts.hasMatch())
+            return false;
+        for (int part = 1; part <= 3; ++part) {
+            bool ok = false;
+            static_cast<void>(parts.capturedView(part).toInt(&ok));
+            if (!ok)
+                return false;
+        }
+        return true;
+    }
+
+    bool validComponent(const QString& part)
+    {
+        static const QRegularExpression reserved(
+            QStringLiteral(R"(\A(?:con|conin\$|conout\$|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|\z))"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression forbidden(QStringLiteral(R"([\\:"<>|?*#%\p{Cc}\p{Cf}])"));
+        return !part.isEmpty() && !part.startsWith(QLatin1Char('.')) && !part.endsWith(QLatin1Char('.'))
+            && !part.endsWith(QLatin1Char(' ')) && !reserved.match(part).hasMatch()
+            && !forbidden.match(part).hasMatch();
+    }
+
+    bool validId(const QString& id)
+    {
+        static const QRegularExpression pattern(QStringLiteral(R"(\A[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+\z)"));
+        return id.size() <= 128 && pattern.match(id).hasMatch() && validComponent(id);
+    }
+
+    bool validPath(const QString& path, bool directory = false)
     {
         static const QSet<QString> extensions { QStringLiteral("mjs"), QStringLiteral("js"), QStringLiteral("qml"),
             QStringLiteral("json"), QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("svg"),
             QStringLiteral("webp"), QStringLiteral("ttf"), QStringLiteral("otf"), QStringLiteral("txt"),
             QStringLiteral("md"), QStringLiteral("map") };
-        if (path.isEmpty() || path.size() > 200 || path.startsWith(QLatin1Char('/')) || path.contains(QLatin1Char('\\'))
-            || path.contains(QLatin1Char(':')))
+        if (path.size() > 200)
             return false;
         for (const QString& part : path.split(QLatin1Char('/'))) {
-            if (part.isEmpty() || part.startsWith(QLatin1Char('.')) || part.endsWith(QLatin1Char(' ')))
+            if (!validComponent(part))
                 return false;
         }
+        if (directory)
+            return true;
         const QFileInfo info(path);
         return extensions.contains(info.suffix().toLower()) || info.fileName() == QStringLiteral("LICENSE")
             || info.fileName() == QStringLiteral("NOTICE");
     }
+
+    struct PackagePaths {
+        struct Node {
+            QString path;
+            bool directory;
+            bool explicitEntry;
+        };
+        QHash<QString, Node> nodes;
+
+        bool insert(const QString& path, bool directory)
+        {
+            qsizetype end = 0;
+            do {
+                end = path.indexOf(QLatin1Char('/'), end);
+                const bool leaf = end < 0;
+                const QString part = leaf ? path : path.first(end++);
+                const bool isDirectory = !leaf || directory;
+                const QString key = part.toCaseFolded().normalized(QString::NormalizationForm_C);
+                auto found = nodes.find(key);
+                if (found == nodes.end())
+                    nodes.insert(key, { part, isDirectory, leaf });
+                else if (found->path != part || found->directory != isDirectory || (leaf && found->explicitEntry))
+                    return false;
+                else if (leaf)
+                    found->explicitEntry = true;
+            } while (end >= 0);
+            return true;
+        }
+    };
 
     bool nativeBinary(const QByteArray& data)
     {
@@ -64,27 +131,35 @@ namespace {
         int i = 0;
         while (i < length && field[i] == ' ')
             ++i;
+        const int firstDigit = i;
         for (; i < length && field[i] >= '0' && field[i] <= '7'; ++i)
             value = value * 8 + (field[i] - '0');
-        if (i < length && field[i] != '\0' && field[i] != ' ')
+        if (i == firstDigit || !std::all_of(field + i, field + length, [](char c) { return c == '\0' || c == ' '; }))
             return std::nullopt;
         return value;
-    }
-
-    QString text(const char *field, int length)
-    {
-        return QString::fromUtf8(field, qstrnlen(field, length));
     }
 
     bool readTar(const QByteArray& tar, QMap<QString, QByteArray>& files, QString *error)
     {
         qsizetype offset = 0;
         qsizetype expanded = 0;
-        QSet<QString> folded;
+        int entries = 0;
+        bool rootEntry = false;
+        PackagePaths paths;
+        QStringDecoder decoder(
+            QStringDecoder::Utf8, QStringConverter::Flag::Stateless | QStringConverter::Flag::ConvertInitialBom);
         while (offset + 512 <= tar.size()) {
             const char *header = tar.constData() + offset;
-            if (std::all_of(header, header + 512, [](char c) { return c == 0; }))
-                return true;
+            const auto zero = [](char c) { return c == 0; };
+            if (std::all_of(header, header + 512, zero))
+                return (tar.size() - offset >= 1024 && tar.size() % 512 == 0
+                           && std::all_of(header, tar.constEnd(), zero))
+                    || fail(error, QStringLiteral("Invalid archive terminator"));
+            if (++entries > kMaxTarEntries)
+                return fail(error, QStringLiteral("Package has too many archive entries"));
+            if (QByteArrayView(header + 257, 8) != QByteArrayView("ustar\00000", 8)
+                && QByteArrayView(header + 257, 8) != QByteArrayView("ustar  \0", 8))
+                return fail(error, QStringLiteral("Package must contain a ustar archive"));
             qint64 checksum = 0;
             for (int i = 0; i < 512; ++i)
                 checksum += (i >= 148 && i < 156) ? ' ' : static_cast<unsigned char>(header[i]);
@@ -92,49 +167,109 @@ namespace {
             const auto size = octal(header + 124, 12);
             if (!stored || *stored != checksum || !size || *size < 0)
                 return fail(error, QStringLiteral("Corrupt archive header"));
-            const QString prefix = text(header + 345, 155);
-            QString name = text(header + 0, 100);
+            const QString prefix = decoder(QByteArrayView(header + 345, qstrnlen(header + 345, 155)));
+            QString name = decoder(QByteArrayView(header, qstrnlen(header, 100)));
+            if (decoder.hasError())
+                return fail(error, QStringLiteral("Invalid UTF-8 in package path"));
             if (!prefix.isEmpty())
                 name = prefix + QLatin1Char('/') + name;
-            if (name.startsWith(QStringLiteral("./")))
-                name = name.mid(2);
             const char type = header[156];
+            const bool directory = type == '5';
+            if (!directory && type != '0' && type != '\0')
+                return fail(error, QStringLiteral("Links and special files are not allowed"));
             offset += 512;
-            if (type == '5') {
-                if (*size != 0)
-                    return fail(error, QStringLiteral("Corrupt directory entry"));
+            if (directory && *size != 0)
+                return fail(error, QStringLiteral("Corrupt directory entry"));
+            if (directory && name == QStringLiteral("./")) {
+                if (std::exchange(rootEntry, true))
+                    return fail(error, QStringLiteral("Duplicate root directory in package"));
                 continue;
             }
-            if (type != '0' && type != '\0')
-                return fail(error, QStringLiteral("Links and special files are not allowed: %1").arg(name));
-            if (!validPath(name))
-                return fail(error, QStringLiteral("Forbidden path in package: %1").arg(name));
+            if (name.startsWith(QStringLiteral("./")))
+                name.remove(0, 2);
+            if (directory && name.endsWith(QLatin1Char('/')))
+                name.chop(1);
+            if (!validPath(name, directory))
+                return fail(error, QStringLiteral("Forbidden path in package"));
+            if (!paths.insert(name, directory))
+                return fail(error, QStringLiteral("Duplicate path or conflicting directory in package"));
+            if (directory)
+                continue;
             if (*size > kMaxFileBytes || (expanded += *size) > kMaxExpandedBytes || files.size() >= kMaxFiles)
                 return fail(error, QStringLiteral("Package is too large"));
             if (offset + *size > tar.size())
                 return fail(error, QStringLiteral("Truncated archive"));
-            if (folded.contains(name.toCaseFolded()))
-                return fail(error, QStringLiteral("Duplicate path in package: %1").arg(name));
-            folded.insert(name.toCaseFolded());
             QByteArray data = tar.mid(offset, *size);
             if (nativeBinary(data))
-                return fail(error, QStringLiteral("Native binaries are not allowed: %1").arg(name));
+                return fail(error, QStringLiteral("Native binaries are not allowed"));
             files.insert(name, std::move(data));
             offset += (*size + 511) / 512 * 512;
         }
         return fail(error, QStringLiteral("Truncated archive"));
     }
 
-    QString string(const QJsonObject& object, const char *key)
+    bool webUrl(const QUrl& url)
     {
-        return object.value(QLatin1String(key)).toString().trimmed();
+        return url.isValid() && (url.scheme() == QLatin1String("https") || url.scheme() == QLatin1String("http"))
+            && !url.host().isEmpty() && !url.authority().contains(QLatin1Char('@'))
+            && !url.host().contains(QLatin1Char('*')) && url.port() != 0;
+    }
+
+    bool displayText(const QString& text, qsizetype limit)
+    {
+        static const QRegularExpression controls(
+            QStringLiteral(R"([\p{Cc}\p{Zl}\p{Zp}\x{061c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}])"));
+        return text.size() <= limit && !controls.match(text).hasMatch();
+    }
+
+    std::optional<ProviderManifest> manifestFor(const QMap<QString, QByteArray>& files, QString *error)
+    {
+        const auto manifest = ProviderManifest::parse(files.value(QStringLiteral("manifest.json")), error);
+        if (!manifest)
+            return std::nullopt;
+        QStringList required { manifest->entry };
+        required += manifest->ui.values();
+        if (!manifest->icon.isEmpty())
+            required.append(manifest->icon);
+        for (const QString& path : std::as_const(required)) {
+            if (!files.contains(path)) {
+                fail(error, QStringLiteral("manifest.json names a missing file"));
+                return std::nullopt;
+            }
+        }
+        return manifest;
+    }
+
+    bool realDirectory(const QString& path)
+    {
+        const QFileInfo info(path);
+        return !info.isSymLink() && !info.isJunction() && info.isDir() && info.canonicalFilePath() == path;
+    }
+
+    bool createPackageDirectories(const QString& staging, const QString& relative)
+    {
+        QString parent = staging;
+        if (!realDirectory(parent))
+            return false;
+        const auto parts = relative.split(QLatin1Char('/'));
+        for (auto it = parts.cbegin(); it != parts.cend() - 1; ++it) {
+            const QDir directory(parent);
+            directory.mkdir(*it);
+            parent = directory.filePath(*it);
+            if (!realDirectory(parent))
+                return false;
+        }
+        return true;
     }
 } // namespace
 
 std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, QString *error)
 {
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(json, &parseError);
+    if (json.size() > maxBytes) {
+        fail(error, QStringLiteral("manifest.json is too large"));
+        return std::nullopt;
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(json);
     const QJsonObject root = document.object();
     if (!document.isObject()) {
         fail(error, QStringLiteral("manifest.json is not a JSON object"));
@@ -145,17 +280,26 @@ std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, 
         fail(error, QStringLiteral("This provider was built for a different version of Spool"));
         return std::nullopt;
     }
-    static const QRegularExpression idPattern(QStringLiteral("^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$"));
-    static const QRegularExpression versionPattern(QStringLiteral("^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.]+)?$"));
     ProviderManifest manifest;
-    manifest.id = string(root, "id");
-    manifest.name = string(root, "name");
-    manifest.version = string(root, "version");
-    manifest.publisher = string(root, "publisher");
-    manifest.summary = string(root, "summary");
-    manifest.icon = string(root, "icon");
-    manifest.entry = string(root, "entry");
-    manifest.homepage = string(root, "homepage");
+    for (const auto& [key, target] : { std::pair { "id", &manifest.id }, { "name", &manifest.name },
+             { "version", &manifest.version }, { "publisher", &manifest.publisher }, { "summary", &manifest.summary },
+             { "icon", &manifest.icon }, { "entry", &manifest.entry }, { "homepage", &manifest.homepage } }) {
+        const QJsonValue value = root.value(QLatin1String(key));
+        if (!value.isUndefined() && !value.isString()) {
+            fail(error, QStringLiteral("manifest.json has an invalid text field"));
+            return std::nullopt;
+        }
+        *target = value.toString();
+    }
+    if (!validId(manifest.id) || !validVersion(manifest.version) || manifest.name.trimmed().isEmpty()
+        || !displayText(manifest.name, 64) || !displayText(manifest.summary, 120)
+        || !displayText(manifest.publisher, 256) || !validPath(manifest.entry)
+        || !manifest.entry.endsWith(QStringLiteral(".mjs")) || (!manifest.icon.isEmpty() && !validPath(manifest.icon))
+        || (!manifest.homepage.isEmpty()
+            && (!displayText(manifest.homepage, 2048) || !webUrl(QUrl(manifest.homepage, QUrl::StrictMode))))) {
+        fail(error, QStringLiteral("manifest.json is missing a required field or has an invalid one"));
+        return std::nullopt;
+    }
     const QJsonValue declared = root.value(QStringLiteral("capabilities"));
     if (!declared.isArray() || declared.toArray().size() > 24) {
         fail(error, QStringLiteral("manifest.capabilities is invalid (invalid_capabilities)"));
@@ -174,27 +318,74 @@ std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, 
         fail(error, QStringLiteral("manifest.capabilities is invalid (invalid_capabilities)"));
         return std::nullopt;
     }
-    for (const QJsonValue& value : root.value(QStringLiteral("origins")).toArray())
-        manifest.origins.append(value.toString());
-    const QJsonObject ui = root.value(QStringLiteral("ui")).toObject();
-    for (auto it = ui.begin(); it != ui.end(); ++it)
-        manifest.ui.insert(it.key(), it.value().toString());
-    for (const QJsonValue& value : root.value(QStringLiteral("actions")).toArray()) {
-        const QJsonObject action = value.toObject();
-        if (!action.value(QStringLiteral("id")).toString().isEmpty()
-            && !action.value(QStringLiteral("label")).toString().isEmpty())
-            manifest.actions.append(action.toVariantMap());
-    }
-
-    const bool pathsValid = std::all_of(manifest.ui.cbegin(), manifest.ui.cend(),
-        [](const QString& path) { return validPath(path) && path.endsWith(QStringLiteral(".qml")); });
-    if (!idPattern.match(manifest.id).hasMatch() || manifest.id.size() > 128 || manifest.name.isEmpty()
-        || manifest.name.size() > 64 || manifest.summary.size() > 120
-        || !versionPattern.match(manifest.version).hasMatch() || !validPath(manifest.entry)
-        || !manifest.entry.endsWith(QStringLiteral(".mjs")) || (!manifest.icon.isEmpty() && !validPath(manifest.icon))
-        || !pathsValid) {
-        fail(error, QStringLiteral("manifest.json is missing a required field or has an invalid one"));
+    const QJsonValue origins = root.value(QStringLiteral("origins"));
+    if (!origins.isUndefined() && (!origins.isArray() || origins.toArray().size() > 128)) {
+        fail(error, QStringLiteral("manifest.origins is invalid"));
         return std::nullopt;
+    }
+    for (const QJsonValue& value : origins.toArray()) {
+        QString origin = value.toString();
+        if (origin != QLatin1String("*")) {
+            QUrl url(origin, QUrl::StrictMode);
+            if (!value.isString() || !displayText(origin, 512) || !webUrl(url) || !url.path().isEmpty()
+                || url.hasQuery() || url.hasFragment()) {
+                fail(error, QStringLiteral("manifest.origins must name HTTP(S) origins or *"));
+                return std::nullopt;
+            }
+            if (url.port() == (url.scheme() == QLatin1String("https") ? 443 : 80))
+                url.setPort(-1);
+            origin = url.toString(QUrl::FullyEncoded);
+        }
+        if (!manifest.origins.contains(origin))
+            manifest.origins.append(origin);
+    }
+    const QJsonValue uiValue = root.value(QStringLiteral("ui"));
+    if (!uiValue.isUndefined() && !uiValue.isObject()) {
+        fail(error, QStringLiteral("manifest.ui is invalid"));
+        return std::nullopt;
+    }
+    const QJsonObject ui = uiValue.toObject();
+    for (auto it = ui.begin(); it != ui.end(); ++it) {
+        const QString path = it.value().toString();
+        if ((it.key() != QLatin1String("login") && it.key() != QLatin1String("settings")
+                && it.key() != QLatin1String("picker"))
+            || !validPath(path) || !path.endsWith(QStringLiteral(".qml"))) {
+            fail(error, QStringLiteral("manifest.ui names an invalid role or file"));
+            return std::nullopt;
+        }
+        manifest.ui.insert(it.key(), it.value().toString());
+    }
+    const QJsonValue actions = root.value(QStringLiteral("actions"));
+    if (!actions.isUndefined() && (!actions.isArray() || actions.toArray().size() > 128)) {
+        fail(error, QStringLiteral("manifest.actions is invalid"));
+        return std::nullopt;
+    }
+    QSet<QString> actionIds;
+    for (const QJsonValue& value : actions.toArray()) {
+        const QJsonObject action = value.toObject();
+        const QString id = action.value(QStringLiteral("id")).toString();
+        const QString label = action.value(QStringLiteral("label")).toString();
+        const QJsonValue icon = action.value(QStringLiteral("icon"));
+        const QJsonValue enabled = action.value(QStringLiteral("enabled"));
+        const QJsonValue reason = action.value(QStringLiteral("reason"));
+        const QJsonValue types = action.value(QStringLiteral("types"));
+        if (id.trimmed().isEmpty() || !displayText(id, 128) || actionIds.contains(id) || label.trimmed().isEmpty()
+            || !displayText(label, 128)
+            || (!icon.isUndefined() && (!icon.isString() || !displayText(icon.toString(), 128)))
+            || (!enabled.isUndefined() && !enabled.isBool())
+            || (!reason.isUndefined() && (!reason.isString() || !displayText(reason.toString(), 256)))
+            || (!types.isUndefined() && (!types.isArray() || types.toArray().size() > 64))) {
+            fail(error, QStringLiteral("manifest.actions contains an invalid or duplicate action"));
+            return std::nullopt;
+        }
+        for (const QJsonValue& type : types.toArray()) {
+            if (!type.isString() || type.toString().isEmpty() || !displayText(type.toString(), 64)) {
+                fail(error, QStringLiteral("manifest.actions contains an invalid item type"));
+                return std::nullopt;
+            }
+        }
+        actionIds.insert(id);
+        manifest.actions.append(action.toVariantMap());
     }
     return manifest;
 }
@@ -203,12 +394,12 @@ namespace ProviderPackage {
 
     std::optional<ProviderPackageContents> read(const QByteArray& archive, QString *error)
     {
-        if (archive.isEmpty() || archive.size() > kMaxArchiveBytes) {
+        if (archive.isEmpty() || archive.size() > maxArchiveBytes) {
             fail(error, QStringLiteral("Package is empty or too large"));
             return std::nullopt;
         }
         // The expanded tar holds every file plus a header per file and padding.
-        const size_t ceiling = kMaxExpandedBytes + (kMaxFiles + 2) * 1024;
+        const size_t ceiling = kMaxExpandedBytes + (kMaxTarEntries + 2) * 1024;
         const auto declared = ZSTD_getFrameContentSize(archive.constData(), archive.size());
         const size_t frameSize = ZSTD_findFrameCompressedSize(archive.constData(), archive.size());
         if (declared == ZSTD_CONTENTSIZE_ERROR || ZSTD_isError(frameSize) || frameSize != size_t(archive.size())
@@ -228,72 +419,90 @@ namespace ProviderPackage {
         ProviderPackageContents package;
         if (!readTar(tar, package.files, error))
             return std::nullopt;
-        const auto manifest = ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")), error);
+        const auto manifest = manifestFor(package.files, error);
         if (!manifest)
             return std::nullopt;
         package.manifest = *manifest;
-        QStringList required { manifest->entry };
-        required += manifest->ui.values();
-        if (!manifest->icon.isEmpty())
-            required.append(manifest->icon);
-        for (const QString& path : std::as_const(required)) {
-            if (!package.files.contains(path)) {
-                fail(error, QStringLiteral("manifest.json names a missing file: %1").arg(path));
-                return std::nullopt;
-            }
-        }
         return package;
     }
 
     StagedPackage::~StagedPackage()
     {
-        if (!m_path.isEmpty())
+        if (!m_path.isEmpty() && realDirectory(m_path))
             QDir(m_path).removeRecursively();
     }
 
     std::shared_ptr<StagedPackage> stage(const ProviderPackageContents& package, const QString& root, QString *error,
         const std::function<void(qint64, qint64)>& progress)
     {
-        const QDir providerDir(QDir(root).filePath(package.manifest.id));
-        const QString target = providerDir.filePath(package.manifest.version);
-        const QString staging
-            = providerDir.filePath(QStringLiteral(".staging-") + QUuid::createUuid().toString(QUuid::Id128));
-        const auto abandon = [&](const QString& message) -> std::shared_ptr<StagedPackage> {
-            QDir(staging).removeRecursively();
+        const auto abandon = [error](const QString& message) -> std::shared_ptr<StagedPackage> {
             fail(error, message);
             return {};
         };
-        if (!QDir().mkpath(staging))
-            return abandon(QStringLiteral("Could not create %1").arg(staging));
-        qint64 written = 0;
+        const auto manifest = manifestFor(package.files, error);
+        if (!manifest)
+            return {};
+        if (*manifest != package.manifest)
+            return abandon(QStringLiteral("Package manifest does not match its files"));
+        if (package.files.size() > kMaxFiles)
+            return abandon(QStringLiteral("Package is too large"));
+        PackagePaths paths;
         qint64 total = 0;
-        if (progress) {
-            for (const QByteArray& file : package.files)
-                total += file.size();
-            progress(0, total);
-        }
         for (auto it = package.files.cbegin(); it != package.files.cend(); ++it) {
-            const QString path = QDir(staging).filePath(it.key());
-            QDir().mkpath(QFileInfo(path).path());
-            QSaveFile file(path);
+            if (!validPath(it.key()) || !paths.insert(it.key(), false) || nativeBinary(it.value()))
+                return abandon(QStringLiteral("Package contains an invalid file"));
+            if (it.value().size() > kMaxFileBytes || (total += it.value().size()) > kMaxExpandedBytes)
+                return abandon(QStringLiteral("Package is too large"));
+        }
+
+        if (root.isEmpty() || !QDir().mkpath(root))
+            return abandon(QStringLiteral("Could not create the provider installation directory"));
+        const QFileInfo rootInfo(root);
+        if (rootInfo.isSymLink() || rootInfo.isJunction() || rootInfo.canonicalFilePath().isEmpty())
+            return abandon(QStringLiteral("Invalid provider installation directory"));
+        const QDir installDir(rootInfo.canonicalFilePath());
+        const QDir providerDir(installDir.filePath(manifest->id));
+        installDir.mkdir(manifest->id);
+        if (!realDirectory(providerDir.path()))
+            return abandon(QStringLiteral("Invalid provider directory"));
+        const QString target = providerDir.filePath(manifest->version);
+        QTemporaryDir temporary(providerDir.filePath(QStringLiteral(".staging-XXXXXX")));
+        if (!temporary.isValid() || !realDirectory(temporary.path()))
+            return abandon(QStringLiteral("Could not create a private staging directory"));
+        auto staged = std::shared_ptr<StagedPackage>(new StagedPackage(temporary.path(), target, manifest->version));
+        temporary.setAutoRemove(false);
+
+        qint64 written = 0;
+        if (progress)
+            progress(0, total);
+        for (auto it = package.files.cbegin(); it != package.files.cend(); ++it) {
+            if (!createPackageDirectories(staged->m_path, it.key()))
+                return abandon(QStringLiteral("Could not create a package file directory"));
+            QSaveFile file(QDir(staged->m_path).filePath(it.key()));
             if (!file.open(QIODevice::WriteOnly) || file.write(it.value()) != it.value().size() || !file.commit())
-                return abandon(QStringLiteral("Could not write %1").arg(it.key()));
+                return abandon(QStringLiteral("Could not write a package file"));
             if (progress)
                 progress(written += it.value().size(), total);
         }
-        return std::shared_ptr<StagedPackage>(new StagedPackage(staging, target, package.manifest.version));
+        return staged;
     }
 
     std::optional<QString> activate(StagedPackage& staged, QString *error)
     {
-        if (staged.m_path.isEmpty()) {
-            fail(error, QStringLiteral("Package staging was already consumed"));
+        if (staged.m_path.isEmpty() || !realDirectory(staged.m_path)) {
+            fail(error, QStringLiteral("Package staging is unavailable"));
             return std::nullopt;
         }
         const QDir providerDir(QFileInfo(staged.m_target).path());
         const QString backup
             = providerDir.filePath(QStringLiteral(".replaced-") + QUuid::createUuid().toString(QUuid::Id128));
-        const bool replacing = QFileInfo::exists(staged.m_target);
+        const QFileInfo destination(staged.m_target);
+        if (destination.isSymLink() || destination.isJunction()
+            || (destination.exists() && !realDirectory(staged.m_target))) {
+            fail(error, QStringLiteral("Invalid installed package directory"));
+            return std::nullopt;
+        }
+        const bool replacing = destination.exists();
         if (replacing && !QDir().rename(staged.m_target, backup)) {
             fail(error, QStringLiteral("Could not preserve the installed package"));
             return std::nullopt;
@@ -308,9 +517,10 @@ namespace ProviderPackage {
         if (replacing)
             QDir(backup).removeRecursively();
         // Uncommitted stages belong to their transactions, never to this one.
-        for (const QString& other : providerDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-            if (other != staged.m_version && !other.startsWith(QLatin1Char('.')))
-                QDir(providerDir.filePath(other)).removeRecursively();
+        for (const QString& other : providerDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
+            const QString path = providerDir.filePath(other);
+            if (other != staged.m_version && validVersion(other) && realDirectory(path))
+                QDir(path).removeRecursively();
         }
         return staged.m_target;
     }
@@ -324,12 +534,20 @@ namespace ProviderPackage {
     QMap<QString, QString> installedVersions(const QString& root)
     {
         QMap<QString, QString> result;
-        const QDir base(root);
-        for (const QString& id : base.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QFileInfo rootInfo(root);
+        const QString canonicalRoot = rootInfo.canonicalFilePath();
+        if (root.isEmpty() || rootInfo.isSymLink() || rootInfo.isJunction() || canonicalRoot.isEmpty())
+            return {};
+        const QDir base(canonicalRoot);
+        constexpr auto directories = QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks;
+        for (const QString& id : base.entryList(directories)) {
             const QDir providerDir(base.filePath(id));
+            if (!validId(id) || !realDirectory(providerDir.path()))
+                continue;
             QString newest;
-            for (const QString& version : providerDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                if (!version.startsWith(QLatin1Char('.')) && (newest.isEmpty() || compareVersions(version, newest) > 0))
+            for (const QString& version : providerDir.entryList(directories)) {
+                if (validVersion(version) && realDirectory(providerDir.filePath(version))
+                    && (newest.isEmpty() || compareVersions(version, newest) > 0))
                     newest = version;
             }
             if (!newest.isEmpty())

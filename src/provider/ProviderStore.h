@@ -166,6 +166,7 @@ private:
     bool canUpdate(const Update& candidate) const;
     void startUpdate(const Update& candidate);
     bool allows(const Origin& origin) const;
+    bool permitsSource(const QString& id, const Origin& origin) const;
     QCoro::Task<void> checkAsync(QString policy);
     QVariantList annotate(const QVariantList& entries, const QString& channel, const Catalog& catalog) const;
     void setBusy(const QString& id, const QString& state);

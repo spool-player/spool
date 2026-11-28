@@ -103,16 +103,6 @@ namespace {
         return {};
     }
 
-    bool credentialField(const QString& key)
-    {
-        const QString normalized = key.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
-        return normalized.contains(QLatin1String("token")) || normalized.contains(QLatin1String("secret"))
-            || normalized.contains(QLatin1String("password")) || normalized.contains(QLatin1String("apikey"))
-            || normalized.contains(QLatin1String("authorization")) || normalized.contains(QLatin1String("cookie"))
-            || normalized == QLatin1String("pw") || normalized == QLatin1String("code")
-            || normalized == QLatin1String("pin");
-    }
-
     bool privateField(const QString& key)
     {
         const QString normalized = key.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
@@ -128,12 +118,16 @@ namespace {
         if (value.metaType().id() == QMetaType::QVariantMap) {
             const auto map = value.toMap();
             for (auto it = map.cbegin(); it != map.cend(); ++it)
-                collectLogSecrets(it.value(), secrets, sensitive || credentialField(it.key()));
+                collectLogSecrets(it.value(), secrets, sensitive || isDiagnosticCredentialKey(it.key()));
         } else if (value.metaType().id() == QMetaType::QVariantList) {
             for (const auto& child : value.toList())
                 collectLogSecrets(child, secrets, sensitive);
         } else if (sensitive && value.metaType().id() == QMetaType::QString && !value.toString().isEmpty()) {
-            secrets.append(value.toString());
+            const QString secret = value.toString();
+            secrets.append(secret);
+            const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(secret));
+            if (encoded != secret)
+                secrets.append(encoded);
         }
     }
 
@@ -751,9 +745,10 @@ void ScriptSourceHost::log(const QString& level, const QJSValue& message, const 
     if (!parsed || !providerLogEnabled(*parsed) || !message.isString())
         return;
     const auto redact = [this](QString text) {
+        text = sanitizedLogMessage(std::move(text), false);
         for (const auto& secret : m_logSecrets)
             text.replace(secret, QStringLiteral("<redacted:credential>"));
-        return sanitizedLogMessage(std::move(text), false);
+        return text;
     };
     const QString text = message.toString();
     QString safe = text.size() <= 2048 ? redact(text) : QStringLiteral("<dropped:message-limit>");
@@ -769,7 +764,7 @@ void ScriptSourceHost::log(const QString& level, const QJSValue& message, const 
             if (!keyPattern.match(key).hasMatch())
                 continue;
             QJsonValue value;
-            if (credentialField(key))
+            if (isDiagnosticCredentialKey(key))
                 value = QStringLiteral("<redacted:credential>");
             else if (privateField(key))
                 value = QStringLiteral("<redacted:personal>");
@@ -808,7 +803,7 @@ void ScriptSourceHost::emitEvent(const QString& type, const QJSValue& payload)
         // Capability availability must fail closed even when decoding the event fails.
         if (type == QStringLiteral("capabilitiesChanged"))
             m_events(type, {});
-        qWarning("provider: dropped an oversized or invalid %s event", qPrintable(type));
+        qWarning("provider: dropped an oversized or invalid event");
     }
 }
 

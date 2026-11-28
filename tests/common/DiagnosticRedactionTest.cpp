@@ -4,10 +4,14 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 
+#include <QCoreApplication>
+#include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 
 #include <cstdlib>
 #include <iostream>
@@ -23,12 +27,13 @@ using SpoolTests::require;
 
 SPOOL_TEST_MAIN("diagnostic-redaction")
 {
+    QCoreApplication app(argc, argv);
     const QString query = sanitizedDiagnosticUrl(
         QStringLiteral("https://server/QuickConnect/Connect?SeCrEt=first%26TOKEN%3Dsecond&api_key=third"));
     require(!query.contains(QStringLiteral("first")), "mixed-case query secret should be removed");
     require(!query.contains(QStringLiteral("second")), "URL-encoded duplicate token should be removed");
     require(!query.contains(QStringLiteral("third")), "duplicate API key should be removed");
-    require(query.contains(QStringLiteral("<redacted:credential>")), "credentials should have a stable marker");
+    require(query == QStringLiteral("<redacted:url>"), "untrusted URL components are removed together");
 
     const QString headers
         = sanitizedDiagnosticUrl(QStringLiteral("Authorization: Bearer auth-secret\nX-Emby-Token=header-secret"));
@@ -70,6 +75,76 @@ SPOOL_TEST_MAIN("diagnostic-redaction")
     require(!optIn.contains(QStringLiteral("private-password")) && !optIn.contains(QStringLiteral("private-auth"))
             && !optIn.contains(QStringLiteral("private-header")),
         "URL disclosure must not expose unrelated password or authorization headers");
+    const QList<std::pair<QString, QStringList>> inputs {
+        { QStringLiteral(
+              "Authorization: Bearer https://example.invalid/private-header-url\n  folded-private-value\nstatus=200"),
+            { "private-header-url", "folded-private-value" } },
+        { QStringLiteral("Authorization:\r\n\tfolded-header-private\nstatus=200"), { "folded-header-private" } },
+        { QStringLiteral("headers={\"Set-Cookie\":[\"id=private-first\",\"renewal=private-second\"]}\nstatus=200"),
+            { "private-first", "private-second" } },
+        { QStringLiteral(
+              R"({"Cookie":"session=private-session; id=private-cookie","refresh_TOKEN":"private-\"quoted","status":200})"),
+            { "private-session", "private-cookie", "private-", "quoted" } },
+        { QStringLiteral(R"(note="{\"Set-Cookie\":\"id=private-escaped-cookie; Secure\",\"status\":200}")"),
+            { "private-escaped-cookie" } },
+        { QStringLiteral("resource=/file?unknown=private-query&other=private-other status=200"),
+            { "private-query", "private-other" } },
+        { QStringLiteral(R"(resource=https:\/\/example.invalid\/segment?custom=private-escaped-url status=200)"),
+            { "example.invalid", "private-escaped-url" } },
+        { QStringLiteral("resource=https%3A%2F%2Fexample.invalid%2Fsegment%3Fname%3Dprivate-encoded-url status=200"),
+            { "example.invalid", "private-encoded-url" } },
+        { QStringLiteral("file=smb://viewer:private-user-info@example.invalid/media/clip status=200"),
+            { "private-user-info", "example.invalid" } },
+        { QStringLiteral("refreshTokens=[sample-private-token, other-private-token]\nstatus=200"),
+            { "sample-private-token", "other-private-token" } },
+    };
+    for (const auto& [input, forbidden] : inputs) {
+        const QString sanitized = sanitizedLogMessage(input);
+        for (const QString& value : forbidden)
+            require(
+                !sanitized.contains(value), "credential and query variants stay private even with local URL opt-in");
+        require(sanitized.contains("status") && sanitized.contains("200"),
+            "redaction retains neighboring diagnostic metadata");
+        require(sanitizedLogMessage(sanitized) == sanitized, "sanitizing at two log boundaries is idempotent");
+    }
+    require(!sanitizedLogMessage(rawUrl, false).contains("url-secret"),
+        "strict provider and diagnostic sinks ignore the local URL opt-in");
+
+    qputenv("SPOOL_DIAGNOSTICS", "1");
+    QTemporaryDir root;
+    require(root.isValid(), "an isolated diagnostics directory is available");
+    if (QJsonDocument::fromJson(Spool::Diagnostics::supportReportPreview().toUtf8())
+            .object()
+            .value("diagnosticsOptIn")
+            .toBool()) {
+        QFile previous(root.filePath("current-instance.json"));
+        require(previous.open(QIODevice::WriteOnly)
+                && previous.write(R"({"cmdline":"legacy-command-private", "refresh_token":"legacy-refresh-private"})")
+                    > 0,
+            "a synthetic previous instance is available");
+        previous.close();
+        Spool::Diagnostics::initialize("org.spool.redaction-test", root.path());
+        Spool::Diagnostics::logEvent("test", "error",
+            { { "status", 401 }, { "error", "opaque-exception-private" }, { "message", rawUrl },
+                { "items",
+                    QJsonArray { QJsonObject { { "RefreshToken", "diagnostic-refresh-private" },
+                        { "Set-Cookie", "diagnostic-cookie-private" },
+                        { "QueryString", "diagnostic-query-private" } } } } });
+        Spool::Diagnostics::shutdown();
+        QFile events(root.filePath("lifecycle.jsonl"));
+        require(events.open(QIODevice::ReadOnly), "structured events reach the isolated diagnostics file");
+        const QByteArray contents = events.readAll();
+        require(contents.contains("\"status\":401") && !contents.contains("diagnostic-refresh-private")
+                && !contents.contains("diagnostic-cookie-private") && !contents.contains("diagnostic-query-private")
+                && !contents.contains("url-secret") && !contents.contains("opaque-exception-private"),
+            "structured diagnostics redact nested credentials and URLs even with local URL opt-in");
+        QFile stale(root.filePath("stale-processes.json"));
+        require(stale.open(QIODevice::ReadOnly) && !stale.readAll().contains("legacy-"),
+            "previous instance diagnostics are sanitized before copying");
+    }
+    const QByteArray preview = Spool::Diagnostics::supportReportPreview().toUtf8();
+    require(!preview.contains("url-secret") && !preview.contains("diagnostic-") && !preview.contains("legacy-"),
+        "support export remains independent of raw diagnostic files and URL disclosure");
     Spool::setDiagnosticUrlsUnredacted(false);
     require(!sanitizedLogMessage(rawUrl).contains(QStringLiteral("192.168.1.25"))
             && !sanitizedLogMessage(rawUrl).contains(QStringLiteral("url-secret")),

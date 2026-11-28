@@ -1444,8 +1444,8 @@ template <typename Fetch> QCoro::Task<std::vector<MovieItem>> SourceHub::gather(
             if (!guard)
                 co_return {};
             lists.push_back(scopedItems(std::move(items), accountId));
-        } catch (const std::exception& error) {
-            qWarning() << "hub:" << accountId.left(kPrefix) << "left out of a merged list:" << error.what();
+        } catch (const std::exception&) {
+            qWarning() << "hub: one account was left out of a merged list";
         }
     }
     if (!guard)
@@ -1626,8 +1626,8 @@ QCoro::Task<std::vector<LibraryItem>> SourceHub::fetchLibraries()
                 library.id = scoped(accountId, library.id);
                 libraries.push_back(std::move(library));
             }
-        } catch (const std::exception& error) {
-            qWarning() << "hub: libraries unavailable from" << accountId.left(kPrefix) << error.what();
+        } catch (const std::exception&) {
+            qWarning() << "hub: libraries unavailable from one account";
         }
     }
     co_return libraries;
@@ -1662,8 +1662,8 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchItemsByIds(QStringList itemI
                 const QString id = item.id;
                 found.insert(id, std::move(item));
             }
-        } catch (const std::exception& error) {
-            qWarning() << "hub:" << accountId.left(kPrefix) << "items unavailable:" << error.what();
+        } catch (const std::exception&) {
+            qWarning() << "hub: items unavailable from one account";
         }
     }
     std::vector<MovieItem> ordered;
@@ -1750,9 +1750,9 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
             co_return;
         run->found[index] = scopedItems(std::move(items), accountId);
         run->update(run->merged());
-    } catch (const std::exception& error) {
+    } catch (const std::exception&) {
         if (guard && run->serial == m_searchSerial)
-            qWarning() << "hub:" << accountId.left(kPrefix) << "left out of search:" << error.what();
+            qWarning() << "hub: one account was left out of search";
     }
 }
 

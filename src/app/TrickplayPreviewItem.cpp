@@ -276,7 +276,7 @@ void TrickplayPreviewItem::setSource(const QUrl& source)
             if (auto *preview = dynamic_cast<TrickplayTextureFactory *>(factory.get()))
                 m_frame = preview->texture;
             else if (!response->errorString().isEmpty())
-                qCDebug(trickplayRender) << response->errorString();
+                qCDebug(trickplayRender, "preview load failed");
             m_response.clear();
             update();
             emit readyChanged();

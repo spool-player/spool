@@ -145,11 +145,11 @@ void SearchController::loadSuggestions()
             setSuggestionsBusy(false);
             emit suggestionsChanged();
         },
-        [this](const std::exception_ptr& error) {
+        [this](const std::exception_ptr&) {
             m_suggestions.clear();
             setSuggestionsBusy(false);
             emit suggestionsChanged();
-            qWarning() << "search: suggestions fetch failed" << exceptionMessage(error);
+            qWarning("search: suggestions fetch failed");
         });
 }
 

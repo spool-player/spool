@@ -30,7 +30,6 @@ namespace Spool {
 namespace {
     const QString kOriginsKey = QStringLiteral("providers/origins/1");
     constexpr qint64 kCatalogLimit = 2 * 1024 * 1024;
-    constexpr qint64 kPackageLimit = 16 * 1024 * 1024;
 
     QString text(const QVariantMap& map, const char *key)
     {
@@ -74,8 +73,10 @@ namespace {
         static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
         const QUrl url(text(entry, "url"));
         return !text(entry, "id").isEmpty() && !text(entry, "name").isEmpty() && !text(entry, "version").isEmpty()
-            && url.scheme() == QStringLiteral("https") && sha.match(text(entry, "sha256")).hasMatch();
+            && url.isValid() && url.scheme() == QStringLiteral("https") && !url.host().isEmpty()
+            && !url.authority().contains(QLatin1Char('@')) && sha.match(text(entry, "sha256")).hasMatch();
     }
+
     QVariantMap catalogEntry(const QVariantList& entries, const QString& id)
     {
         for (const QVariant& value : entries) {
@@ -141,7 +142,7 @@ QCoro::Task<void> ProviderStore::loadOrigins()
 QUrl ProviderStore::feedUrlFor(const QString& input)
 {
     QUrl url = QUrl::fromUserInput(input.trimmed());
-    if (!url.isValid() || url.host().isEmpty())
+    if (!url.isValid() || url.host().isEmpty() || url.authority().contains(QLatin1Char('@')))
         return {};
     url.setScheme(QStringLiteral("https"));
     QString path = url.path();
@@ -184,12 +185,18 @@ QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString tra
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Spool"));
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
     request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(20000);
     QNetworkReply *reply = m_network->get(request);
-    connect(reply, &QNetworkReply::downloadProgress, reply, [reply, limit](qint64 received, qint64) {
-        if (received > limit)
+    reply->setReadBufferSize(64 * 1024);
+    const auto data = std::make_shared<QByteArray>();
+    const auto drain = [reply, data, limit] {
+        if (data->size() <= limit)
+            data->append(reply->read(limit + 1 - data->size()));
+        if (data->size() > limit && !reply->isFinished())
             reply->abort();
-    });
+    };
+    connect(reply, &QIODevice::readyRead, reply, drain);
     if (!transferId.isEmpty()) {
         connect(reply, &QNetworkReply::downloadProgress, this, [this, transferId](qint64 received, qint64 total) {
             if (m_busy.value(transferId) != QStringLiteral("downloading"))
@@ -217,11 +224,12 @@ QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString tra
     }
     if (!pending)
         throw std::runtime_error("download_failed");
+    drain();
     reply->deleteLater();
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (reply->error() != QNetworkReply::NoError || status < 200 || status >= 300)
+    if (data->size() > limit || reply->error() != QNetworkReply::NoError || status < 200 || status >= 300)
         throw std::runtime_error(status == 404 ? "not_found" : "download_failed");
-    co_return reply->readAll();
+    co_return std::move(*data);
 }
 
 QCoro::Task<QVariantList> ProviderStore::fetchCatalog(QString name)
@@ -356,7 +364,6 @@ QVariantList ProviderStore::updates() const
     }
     return entries;
 }
-
 QVariantList ProviderStore::transfers() const
 {
     QVariantList result;
@@ -560,9 +567,12 @@ bool ProviderStore::permitsFileReplacement(const QString& id) const
     if (!m_registry)
         return false;
     const ProviderModule *module = m_registry->module(id);
-    return !module
-        || (!module->native && !module->bundled && !module->overridesBundled
-            && m_origins.value(id).channel == QStringLiteral("file"));
+    const auto origin = m_origins.value(id);
+    if (module)
+        return !module->native && !module->bundled && !module->overridesBundled
+            && origin.channel == QStringLiteral("file");
+    return (origin.channel.isEmpty() || origin.channel == QStringLiteral("file")) && entryFor(m_official, id).isEmpty()
+        && entryFor(m_community, id).isEmpty();
 }
 
 bool ProviderStore::isPackageCandidate(const QUrl& url) const
@@ -710,12 +720,13 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             result.error = QStringLiteral("Couldn't open that provider package");
             return result;
         }
-        if (file.size() <= 0 || file.size() > kPackageLimit) {
+        if (file.size() <= 0 || file.size() > ProviderPackage::maxArchiveBytes) {
             result.error = QStringLiteral("Provider package is empty or exceeds 16 MiB");
             return result;
         }
-        const QByteArray archive = file.read(kPackageLimit + 1);
-        if (file.error() != QFileDevice::NoError || !file.atEnd() || archive.size() > kPackageLimit) {
+        const QByteArray archive = file.read(ProviderPackage::maxArchiveBytes + 1);
+        if (file.error() != QFileDevice::NoError || !file.atEnd()
+            || archive.size() > ProviderPackage::maxArchiveBytes) {
             result.error = QStringLiteral("Couldn't read a bounded provider package");
             return result;
         }
@@ -738,8 +749,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         co_return;
     }
     if (!result.package) {
-        // Decoder details may contain attacker-controlled paths; keep UI errors bounded.
-        failInspection(requestId, QStringLiteral("Invalid provider package: %1").arg(result.error.left(240)));
+        failInspection(requestId, QStringLiteral("Invalid provider package: %1").arg(result.error));
         co_return;
     }
     const auto& manifest = result.package->manifest;
@@ -814,8 +824,7 @@ void ProviderStore::installInspected(const QString& token)
     }
     const QString id = m_inspection->package.manifest.id;
     if (m_inspection->registryRevision != m_registryRevision || !permitsFileReplacement(id)
-        || m_inspection->origin.channel != m_origins.value(id).channel
-        || m_inspection->origin.feed != m_origins.value(id).feed || m_busy.contains(id)) {
+        || m_inspection->origin != m_origins.value(id) || m_busy.contains(id)) {
         cancelInspection();
         const QString error
             = QStringLiteral("Installed providers changed. Inspect the file again before approving it.");
@@ -852,7 +861,7 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
     const auto admitted = [guard, revision, generation, id, origin] {
         return guard && guard->m_registry && guard->linksAllowed() && guard->m_registryRevision == revision
             && guard->m_inspectionGeneration == generation && guard->permitsFileReplacement(id)
-            && guard->m_origins.value(id).channel == origin.channel && guard->m_origins.value(id).feed == origin.feed;
+            && guard->m_origins.value(id) == origin;
     };
     const auto progress = [guard, token, id](qint64 written, qint64 total) {
         QMetaObject::invokeMethod(
@@ -912,18 +921,42 @@ bool ProviderStore::allows(const Origin& origin) const
     case ProviderSources::Curated:
         return origin.channel == QStringLiteral("official") || origin.channel == QStringLiteral("community");
     case ProviderSources::Open:
-        return true;
+        return origin.channel == QStringLiteral("official") || origin.channel == QStringLiteral("community")
+            || origin.channel == QStringLiteral("url");
     }
     return false;
+}
+
+bool ProviderStore::permitsSource(const QString& id, const Origin& origin) const
+{
+    if (!m_registry || !allows(origin))
+        return false;
+    const ProviderModule *module = m_registry->module(id);
+    if (module && module->native)
+        return false;
+    if (module && (module->bundled || module->overridesBundled))
+        return origin.channel == QStringLiteral("official");
+    const auto installed = m_origins.constFind(id);
+    if (installed != m_origins.cend())
+        return *installed == origin;
+    if (module)
+        return false;
+    if (!catalogEntry(m_official.entries, id).isEmpty())
+        return origin.channel == QStringLiteral("official");
+    return origin.channel != QStringLiteral("url") || catalogEntry(m_community.entries, id).isEmpty();
 }
 
 QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, quint64 revision)
 {
     const QString id = text(entry, "id");
     const QString name = text(entry, "name");
-    // Every download comes through here, so this is the one gate.
-    if (!allows(origin)) {
-        qWarning("providers: %s is not from a source this build installs from", qPrintable(id));
+    QPointer<ProviderStore> guard(this);
+    co_await loadOrigins();
+    if (!guard)
+        co_return;
+    if (!permitsSource(id, origin)) {
+        emit problem(
+            QStringLiteral("This provider can't be installed from that source. Use its existing update source."));
         co_return;
     }
     if (m_busy.contains(id)) {
@@ -934,16 +967,16 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
         emit problem(QStringLiteral("%1 needs a different version of Spool").arg(name));
         co_return;
     }
-    QPointer<ProviderStore> guard(this);
     const auto admitted = [guard, id, origin, revision] {
-        return guard && guard->m_registry && (!revision || guard->updateOrigin(id) == origin);
+        return guard && guard->m_registry && guard->permitsSource(id, origin)
+            && (!revision || guard->updateOrigin(id) == origin);
     };
     m_transferProgress.insert(id,
         QVariantMap {
             { QStringLiteral("name"), name }, { QStringLiteral("received"), 0 }, { QStringLiteral("total"), -1 } });
     setBusy(id, QStringLiteral("downloading"));
     try {
-        const QByteArray archive = co_await fetch(QUrl(text(entry, "url")), kPackageLimit, id);
+        const QByteArray archive = co_await fetch(QUrl(text(entry, "url")), ProviderPackage::maxArchiveBytes, id);
         if (!guard)
             co_return;
         if (!admitted() || (revision && m_registry->updateRevision(id) != revision))
@@ -992,8 +1025,11 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
         }
         setBusy(id, {});
         qWarning("providers: installing %s failed: %s", qPrintable(id), error.what());
-        if (revision && QByteArray(error.what()) == "install_cancelled")
-            emit problem(QStringLiteral("%1 changed before the update could be installed").arg(name));
+        if (QByteArray(error.what()) == "install_cancelled")
+            emit problem(revision
+                    ? QStringLiteral("%1 changed before the update could be installed").arg(name)
+                    : QStringLiteral(
+                          "This provider can't be installed from that source. Use its existing update source."));
         else
             emit problem(QByteArray(error.what()) == "package_mismatch"
                     ? QStringLiteral("%1 didn't match what was published, so it wasn't installed").arg(name)
@@ -1043,7 +1079,7 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
         const Origin origin = updateOrigin(id);
         QVariantMap latest;
         const quint64 revision = revisions.value(id);
-        if (!allows(origin) || !revision || m_registry->updateRevision(id) != revision)
+        if (!permitsSource(id, origin) || !revision || m_registry->updateRevision(id) != revision)
             continue;
         if (origin.channel == QStringLiteral("url")) {
             try {

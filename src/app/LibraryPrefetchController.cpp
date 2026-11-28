@@ -178,8 +178,8 @@ void LibraryPrefetchController::startNext()
             m_active = false;
             m_timer.start(2000);
         },
-        [this, request](const std::exception_ptr& error) {
-            qWarning() << "library prefetch: failed" << request.title << request.cacheKey << exceptionMessage(error);
+        [this](const std::exception_ptr&) {
+            qWarning("library prefetch: failed");
             m_active = false;
             m_timer.start(2000);
         });

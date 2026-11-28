@@ -88,8 +88,8 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation, itemId](const std::exception_ptr& error) {
-                qWarning() << "detail rows: seasons fetch failed" << itemId << exceptionMessage(error);
+            [this, generation](const std::exception_ptr&) {
+                qWarning("detail rows: seasons fetch failed");
                 finishDetailRowLoad(generation);
             });
     } else if (loadEpisodes) {
@@ -119,8 +119,8 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation, seriesId](const std::exception_ptr& error) {
-                qWarning() << "detail rows: episodes fetch failed" << seriesId << exceptionMessage(error);
+            [this, generation](const std::exception_ptr&) {
+                qWarning("detail rows: episodes fetch failed");
                 finishDetailRowLoad(generation);
             });
     } else if (loadBoxSet) {
@@ -134,8 +134,8 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation, itemId](const std::exception_ptr& error) {
-                qWarning() << "detail rows: box set children fetch failed" << itemId << exceptionMessage(error);
+            [this, generation](const std::exception_ptr&) {
+                qWarning("detail rows: box set children fetch failed");
                 finishDetailRowLoad(generation);
             });
     } else if (loadAlbum) {
@@ -148,8 +148,8 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation, itemId](const std::exception_ptr& error) {
-                qWarning() << "detail rows: album tracks fetch failed" << itemId << exceptionMessage(error);
+            [this, generation](const std::exception_ptr&) {
+                qWarning("detail rows: album tracks fetch failed");
                 finishDetailRowLoad(generation);
             });
     }
@@ -164,8 +164,8 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation, seriesId](const std::exception_ptr& error) {
-                qWarning() << "detail rows: season options fetch failed" << seriesId << exceptionMessage(error);
+            [this, generation](const std::exception_ptr&) {
+                qWarning("detail rows: season options fetch failed");
                 finishDetailRowLoad(generation);
             });
     }
@@ -182,10 +182,10 @@ void ContentModelController::loadDetailRows(
                     emit detailRowsChanged();
                     finishDetailRowLoad(generation);
                 },
-                [this, generation](const std::exception_ptr& error) {
+                [this, generation](const std::exception_ptr&) {
                     // An unavailable optional shelf must not hide the main
                     // item, its episodes, or other successful detail rows.
-                    qWarning() << "detail rows: related media fetch failed" << exceptionMessage(error);
+                    qWarning("detail rows: related media fetch failed");
                     finishDetailRowLoad(generation);
                 });
         }
@@ -200,8 +200,8 @@ void ContentModelController::loadDetailRows(
             emit detailRowsChanged();
             finishDetailRowLoad(generation);
         },
-        [this, generation, itemId](const std::exception_ptr& error) {
-            qWarning() << "detail rows: similar fetch failed" << itemId << exceptionMessage(error);
+        [this, generation](const std::exception_ptr&) {
+            qWarning("detail rows: similar fetch failed");
             finishDetailRowLoad(generation);
         });
 }
