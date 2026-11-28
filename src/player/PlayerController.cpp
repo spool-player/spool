@@ -2030,6 +2030,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_timeline.setSession(m_session);
     m_positionTracker.reset(0);
     m_fileLoaded = false;
+    m_seekable = false;
     m_seekDispatchReady = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
@@ -3107,6 +3108,7 @@ void PlayerController::resetPlaybackUiState()
     m_visible = false;
     m_sessionActive = false;
     m_fileLoaded = false;
+    m_seekable = false;
     m_seekDispatchReady = false;
     if (m_hdrPlayback) {
         m_hdrPlayback = false;
@@ -3774,6 +3776,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     return;
                 m_localEntryId = -1;
                 m_fileLoaded = false;
+                m_seekable = false;
                 m_seekDispatchReady = false;
                 m_pendingSeek = false;
                 m_seekWatchdogTimer.stop();

@@ -110,6 +110,10 @@ public:
     QString mediaKind() const;
     bool paused() const;
     QString title() const;
+    const QString& playbackItemId() const
+    {
+        return m_session.itemId;
+    }
     QString statusText() const;
     QString errorText() const;
     bool buffering() const;
@@ -535,6 +539,7 @@ private:
     bool m_visible = false;
     bool m_sessionActive = false;
     bool m_fileLoaded = false;
+    bool m_seekable = false;
     int m_watchedThresholdPercent = 90;
     bool m_seekDispatchReady = false;
     bool m_paused = false;
@@ -547,7 +552,6 @@ private:
     bool m_buffering = false;
     int m_bufferingPercent = 0;
     bool m_seeking = false;
-    bool m_seekable = false;
     bool m_pendingSeek = false;
     double m_pendingSeekTargetSeconds = 0.0;
     QByteArray m_pendingSeekFlags;

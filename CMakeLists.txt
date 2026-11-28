@@ -177,11 +177,13 @@ spool_resolve_platform_dependencies()
 
 # Per-OS abstractions. No backend and no UI knowledge.
 set(SPOOL_PLATFORM_SOURCES
+    src/platform/LocalPlaybackMediaSession.h
     src/platform/MpvConfigPolicy.h
     src/platform/PlatformDisplayOutput.h
     src/platform/NativeAppWindow.h
     src/platform/PlatformApplicationServices.h
     src/platform/PlatformCapabilities.h
+    src/platform/PlatformLocalMediaSession.h
     src/platform/PlatformRemoteMediaSession.h
     src/platform/PlatformPaths.h
     src/platform/PlatformPerformanceSampler.h
@@ -193,8 +195,10 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/PlatformSystemProbes.h
     src/platform/PlatformStreamingMemory.cpp
     src/platform/ScreenSaverInhibitor.h
+    src/platform/common/LocalPlaybackMediaSession.cpp
     src/platform/common/NativeAppWindowCommon.cpp
     src/platform/common/PlatformDisplayOutput.cpp
+    src/platform/common/PlatformLocalMediaSession.cpp
     src/platform/common/ScreenSaverInhibitor.cpp
     src/platform/common/PlatformRemoteMediaSession.cpp
 )
@@ -913,6 +917,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         system-performance-monitor tests/diagnostics/SystemPerformanceMonitorTest.cpp
     )
     set(SPOOL_TESTS_platform
+        local-media-session tests/platform/LocalMediaSessionTest.cpp
         screensaver-inhibitor tests/platform/ScreenSaverInhibitorTest.cpp
         native-window-input tests/platform/NativeAppWindowInputTest.cpp
         platform-paths tests/platform/PlatformPathsTest.cpp

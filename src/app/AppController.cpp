@@ -572,8 +572,10 @@ void AppController::revokeAccountIdentity(const QString& accountId)
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
-    if (ownsPending)
+    if (ownsPending) {
         m_playbackLoadGeneration.invalidate();
+        setPlaybackTransition(false);
+    }
     if (m_playingAccountId == accountId)
         m_player->stopWithReason(QStringLiteral("account-identity-changed"));
     if (ownsPending)
@@ -847,6 +849,16 @@ void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
     m_player->playLocalFiles(urls);
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
         showToast(m_player->errorText());
+}
+
+void AppController::stepLocalPlaybackQueue(int direction)
+{
+    if (m_player->localPlaylist())
+        m_player->stepLocalPlaylist(direction);
+    else if (direction > 0)
+        playLocalQueueNext(std::nullopt);
+    else
+        playLocalQueuePrevious(std::nullopt);
 }
 
 void AppController::playQueueNext()

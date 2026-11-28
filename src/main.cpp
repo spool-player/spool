@@ -1212,8 +1212,8 @@ int main(int argc, char **argv)
     applicationHooks.playbackTransition
         = [controller = controller.get()] { return controller->property("playbackTransition").toBool(); };
     applicationHooks.stopPlayback = [controller = controller.get()] { controller->stopPlayback(); };
-    applicationHooks.playNext = [controller = controller.get()] { controller->playQueueNext(); };
-    applicationHooks.playPrevious = [controller = controller.get()] { controller->playQueuePrevious(); };
+    applicationHooks.playNext = [controller = controller.get()] { controller->stepLocalPlaybackQueue(1); };
+    applicationHooks.playPrevious = [controller = controller.get()] { controller->stepLocalPlaybackQueue(-1); };
     QObject::connect(controller.get(), &Spool::AppController::playbackTransitionChanged, &applicationHooks,
         &Spool::ApplicationHooks::playbackTransitionChanged);
     QObject::connect(controller.get(), &Spool::AppController::aggressiveMemoryPressure, &applicationHooks,
