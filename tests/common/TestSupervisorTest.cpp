@@ -108,7 +108,7 @@ QString status(const QJsonObject& rows, const QString& name)
 {
     return rows.value(name).toObject().value(QStringLiteral("status")).toString();
 }
-template <typename Predicate> bool waitUntil(Predicate predicate)
+template <typename Predicate> bool waitUntil(Predicate predicate, int timeout = 10000)
 {
     QElapsedTimer deadline;
     deadline.start();
@@ -116,7 +116,7 @@ template <typename Predicate> bool waitUntil(Predicate predicate)
         if (predicate())
             return true;
         QThread::msleep(10);
-    } while (deadline.elapsed() < 10000);
+    } while (!deadline.hasExpired(timeout));
     return false;
 }
 bool alive(qint64 pid)
@@ -162,12 +162,19 @@ std::vector<qint64> treePids(const QString& root)
 {
     std::vector<qint64> pids;
     for (const auto& selector : { "fixture-hang-tree", "fixture-hang-branch", "fixture-hang-leaf" }) {
-        QFile file(root + QLatin1Char('.') + QString::fromLatin1(selector));
-        require(waitUntil([&] { return file.exists(); }), "actual three-level subprocess tree starts");
-        require(file.open(QIODevice::ReadOnly), "read actual descendant PID");
-        bool valid = false;
-        const qint64 pid = file.readAll().toLongLong(&valid);
-        require(valid && pid > 0, "descendant publishes its own OS PID");
+        const QString path = root + QLatin1Char('.') + QString::fromLatin1(selector);
+        qint64 pid = 0;
+        require(waitUntil(
+                    [&] {
+                        QFile file(path);
+                        if (!file.open(QIODevice::ReadOnly))
+                            return false;
+                        bool valid = false;
+                        pid = file.readAll().toLongLong(&valid);
+                        return valid && pid > 0;
+                    },
+                    20000),
+            "descendant publishes a readable OS PID");
         pids.push_back(pid);
     }
     return pids;
@@ -301,7 +308,7 @@ SPOOL_TEST_MAIN("test-supervisor")
     const QString timeoutPath = temporary.filePath(QStringLiteral("timeout.json"));
     const QString timeoutTree = temporary.filePath(QStringLiteral("timeout-tree"));
     const QStringList hang { QStringLiteral("--filter"), QStringLiteral("fixture-hang-tree"),
-        QStringLiteral("--workers"), QStringLiteral("1"), QStringLiteral("--timeout-ms"), QStringLiteral("3000") };
+        QStringLiteral("--workers"), QStringLiteral("1"), QStringLiteral("--timeout-ms"), QStringLiteral("50") };
     require(run(timeoutPath, hang, timeoutTree) == 1, "actual hung process tree times out as failure");
     require(
         status(journal(timeoutPath).value(QStringLiteral("results")).toObject(), QStringLiteral("fixture-hang-tree"))
