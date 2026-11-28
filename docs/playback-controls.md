@@ -25,6 +25,16 @@ own player-side traversal and ignores queue repeat.
 
 The queue model owns the single repeat state and the wrap decisions.
 
+## Series audio and subtitles
+
+Choose an audio or subtitle track during an episode to use it in later episodes
+of that series. Subtitle **Off** is remembered, and forced tracks are distinct
+from full subtitles in the same language. If the chosen track is unavailable,
+the episode uses its normal track selection without forgetting your choice.
+Other series still use the global defaults. **Remember audio track per series**
+controls audio remembering; subtitle selections are remembered independently.
+Selections stay on this device and are cleared when you remove the account.
+
 ## Sleep timer
 
 Open **Playback settings → Sleep timer** during local audio or video playback.

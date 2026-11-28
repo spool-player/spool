@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SeriesTrackPreferences.h"
+
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -427,6 +429,8 @@ struct PlaybackQueueItem {
 };
 
 struct PlaybackSession {
+    SeriesTrackScope seriesTrackScope;
+    SeriesTrackPreferences seriesTrackPreferences;
     QString itemId;
     QString title;
     QString itemType;

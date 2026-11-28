@@ -23,7 +23,10 @@ public:
     bool hasChapters() const;
     int currentChapter() const;
 
-    void resetForPlayback();
+    void resetForPlayback(const SeriesTrackPreferences& preferences = {});
+    std::optional<int> takeRememberedTrackTarget(TrackKind kind);
+    std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
+    bool explicitlySelected(TrackKind kind) const;
     bool clearChapters();
     void applyParsedTracks(const ParsedPlaybackTracks& tracks);
     void setChapters(const QVariantList& chapters);
@@ -40,6 +43,14 @@ public:
     void applyAudioSelection(int index);
 
 private:
+    const QList<SeriesTrackPreference>& trackPreferences(TrackKind kind) const;
+    std::optional<SeriesTrackPreference>& pendingPreference(TrackKind kind);
+
+    SeriesTrackPreferences m_pendingPreferences;
+    bool m_explicitAudio = false;
+    bool m_explicitSubtitle = false;
+    QList<SeriesTrackPreference> m_audioPreferences;
+    QList<SeriesTrackPreference> m_subtitlePreferences { SeriesTrackPreference {} };
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
     int m_selectedSubtitleIndex = 0;

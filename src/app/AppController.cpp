@@ -3,7 +3,6 @@
 #include "ArtworkService.h"
 
 #include "../common/AsyncTask.h"
-#include "../common/SeriesAudioSelection.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/PlatformPaths.h"
 #include "../player/PlayQueueController.h"
@@ -52,36 +51,7 @@ namespace {
     // Reopening a library within this window shows the cached page as-is;
     // a server refresh so soon after the last one only causes delegate churn.
     constexpr qint64 kFreshLibraryCacheMs = 30000;
-    // v3: keyed by the catalog's scope rather than a Jellyfin server and user.
-    constexpr auto kSeriesTrackSelectionNamespace = "series-track-selection-v3";
     constexpr auto kRememberSeriesAudioTrackKey = "playback/rememberSeriesAudioTrack";
-
-    QString seriesTrackSelectionKey(const QString& libraryScopeKey, const QString& seriesId)
-    {
-        return libraryScopeKey + QLatin1Char('/') + seriesId;
-    }
-
-    QByteArray encodeTrackSelection(const SeriesAudioPreference& audioPreference, int subtitleStreamIndex)
-    {
-        return audioPreference.language.toUtf8() + ',' + QByteArray::number(audioPreference.languageTrackNumber) + ','
-            + QByteArray::number(subtitleStreamIndex);
-    }
-
-    bool decodeTrackSelection(const QByteArray& value, SeriesAudioPreference& audioPreference, int& subtitleStreamIndex)
-    {
-        const QList<QByteArray> parts = value.split(',');
-        if (parts.size() != 3)
-            return false;
-        bool trackNumberOk = false;
-        bool subtitleIndexOk = false;
-        const int languageTrackNumber = parts.at(1).toInt(&trackNumberOk);
-        const int storedSubtitleStreamIndex = parts.at(2).toInt(&subtitleIndexOk);
-        if (!trackNumberOk || !subtitleIndexOk)
-            return false;
-        audioPreference = { QString::fromUtf8(parts.at(0)).trimmed(), languageTrackNumber };
-        subtitleStreamIndex = storedSubtitleStreamIndex;
-        return true;
-    }
 
     bool isBrowseContainer(const MovieItem& item)
     {
@@ -413,15 +383,13 @@ AppController::AppController(
             // Kept so a quality change can renegotiate onto the same tracks.
             m_activeAudioStreamIndex = audioStreamIndex;
             m_activeSubtitleStreamIndex = subtitleStreamIndex;
-            if (m_activePlaybackItem.itemType != QStringLiteral("Episode") || m_activePlaybackItem.seriesId.isEmpty())
+        });
+    connect(m_player, &PlayerController::seriesTrackPreferenceChanged, this,
+        [this](const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference) {
+            if (kind == TrackKind::Audio
+                && !m_settings->value(QString::fromLatin1(kRememberSeriesAudioTrackKey)).toBool())
                 return;
-            const bool rememberAudio = m_settings->value(QString::fromLatin1(kRememberSeriesAudioTrackKey)).toBool();
-            const SeriesAudioPreference audioPreference = rememberAudio
-                ? seriesAudioPreferenceForSelection(m_activePlaybackStreams, audioStreamIndex)
-                : SeriesAudioPreference {};
-            m_database->saveCacheEntry(QString::fromLatin1(kSeriesTrackSelectionNamespace),
-                seriesTrackSelectionKey(m_catalog->libraryScopeKey(), m_activePlaybackItem.seriesId),
-                encodeTrackSelection(audioPreference, subtitleStreamIndex));
+            m_database->saveSeriesTrackPreference(scope, kind, preference);
         });
     connect(m_player, &PlayerController::playbackLoadFailed, this,
         [this](const QString& itemId, qint64 positionTicks, const QString&, bool retryableCodecFailure,
@@ -542,7 +510,6 @@ void AppController::resetApplicationState()
     resetVisibleModels();
     m_playQueue->clear();
     m_activePlaybackItem = {};
-    m_activePlaybackStreams.clear();
     m_activeAudioStreamIndex = -1;
     m_activeSubtitleStreamIndex = -1;
     m_qualityFallbackBitrate = -1;
@@ -1471,34 +1438,14 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     }
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
-    if (!forceTranscode && playItem.itemType == QStringLiteral("Episode") && !playItem.seriesId.isEmpty()) {
-        QByteArray storedSelection;
-        try {
-            storedSelection
-                = co_await m_database->loadCacheEntryAsync(QString::fromLatin1(kSeriesTrackSelectionNamespace),
-                    seriesTrackSelectionKey(m_catalog->libraryScopeKey(), playItem.seriesId));
-        } catch (const std::exception&) {
-            if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
-                co_return;
-            throw;
-        }
+    const QPointer<Provider> source
+        = session.seriesTrackScope.isValid() ? m_provider->source(session.seriesTrackScope.accountId) : nullptr;
+    if (session.seriesTrackScope.isValid()) {
+        session.seriesTrackPreferences = co_await m_database->loadSeriesTrackPreferences(session.seriesTrackScope);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
-        SeriesAudioPreference storedAudioPreference;
-        int storedSubtitleStreamIndex = -1;
-        if (decodeTrackSelection(storedSelection, storedAudioPreference, storedSubtitleStreamIndex)) {
-            const int matchingAudioStreamIndex
-                = m_settings->value(QString::fromLatin1(kRememberSeriesAudioTrackKey)).toBool()
-                ? matchingSeriesAudioStreamIndex(session.mediaStreams, storedAudioPreference)
-                : -1;
-            if (matchingAudioStreamIndex >= 0) {
-                session.audioStreamIndex = matchingAudioStreamIndex;
-                qInfo() << "app: restoring series audio preference" << storedAudioPreference.language << "track"
-                        << storedAudioPreference.languageTrackNumber << "stream" << matchingAudioStreamIndex;
-            }
-            session.subtitleStreamIndex = storedSubtitleStreamIndex;
-            session.restoreStreamSelection = true;
-        }
+        if (!m_settings->value(QString::fromLatin1(kRememberSeriesAudioTrackKey)).toBool())
+            session.seriesTrackPreferences.audio.reset();
     }
     if (restartActive) {
         // Stop/navigation during negotiation must not resurrect this stream.
@@ -1530,7 +1477,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
     }
-    m_activePlaybackStreams = session.mediaStreams;
+    m_activeAudioStreamIndex = session.audioStreamIndex;
+    m_activeSubtitleStreamIndex = session.subtitleStreamIndex;
     session.repeatMode = inGroup() ? QString() : m_playQueue->repeatMode();
     session.shuffled = m_playQueue->shuffled();
     m_activeMediaSourceId = session.mediaSourceId;
@@ -1547,6 +1495,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         emit sleepTimerChanged();
     setBusy(false);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+        co_return;
+    if (session.seriesTrackScope.isValid()
+        && (!source || m_provider->source(session.seriesTrackScope.accountId) != source
+            || m_provider->accountOf(session.itemId) != session.seriesTrackScope.accountId))
         co_return;
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
     m_player->play(session, startPaused, restartActive);

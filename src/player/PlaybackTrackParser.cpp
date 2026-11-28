@@ -8,6 +8,7 @@ extern "C" {
 #include <QLocale>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -131,6 +132,29 @@ namespace {
         return title;
     }
 
+    void appendTrackPreference(QList<SeriesTrackPreference>& preferences, const mpv_node *track, bool forced)
+    {
+        QString language = nodeString(mapValue(track, "lang")).trimmed().toLower();
+        language.replace(QLatin1Char('_'), QLatin1Char('-'));
+        language = language.section(QLatin1Char('-'), 0, 0);
+        const auto localeLanguage = QLocale::codeToLanguage(language);
+        if (localeLanguage != QLocale::AnyLanguage)
+            language = QLocale::languageToCode(localeLanguage);
+        if (language == QLatin1String("und"))
+            language.clear();
+        const QString title = cleanTrackTitle(nodeString(mapValue(track, "title"))).toCaseFolded();
+        const QString key = !language.isEmpty() ? QStringLiteral("lang:") + language
+            : !title.isEmpty()                  ? QStringLiteral("title:") + title
+                                                : QString();
+        // A wholly untagged track cannot be safely identified on another file.
+        const int occurrence = key.isEmpty()
+            ? -1
+            : 1 + std::count_if(preferences.cbegin(), preferences.cend(), [&](const auto& preference) {
+                  return preference.key == key && preference.forced == forced;
+              });
+        preferences.append({ key, occurrence, forced });
+    }
+
 } // namespace
 
 ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
@@ -163,6 +187,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
 
             result.subtitleLabels.push_back(label);
             result.subtitleIds.push_back(id);
+            appendTrackPreference(result.subtitlePreferences, track, nodeFlag(mapValue(track, "forced")));
             if (nodeFlag(mapValue(track, "selected")))
                 result.selectedSubtitleIndex = result.subtitleIds.size() - 1;
         } else if (type == QStringLiteral("audio")) {
@@ -187,6 +212,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
 
             result.audioLabels.push_back(label);
             result.audioIds.push_back(id);
+            appendTrackPreference(result.audioPreferences, track, false);
             if (nodeFlag(mapValue(track, "selected")))
                 result.selectedAudioIndex = result.audioIds.size() - 1;
         }

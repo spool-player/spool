@@ -9,6 +9,9 @@
 
 using Spool::ParsedPlaybackTracks;
 using Spool::PlaybackTrackState;
+using Spool::SeriesTrackPreference;
+using Spool::SeriesTrackPreferences;
+using Spool::TrackKind;
 
 namespace {
 
@@ -78,6 +81,75 @@ SPOOL_TEST_MAIN("playback-track-state")
         "playback reset should restore subtitle labels");
     require(state.subtitlesEnabled(), "playback reset should allow the next file to auto-select subtitles");
     require(state.audioTracks().isEmpty(), "playback reset should clear audio labels");
+
+    const SeriesTrackPreference japanese { QStringLiteral("lang:ja"), 1, false };
+    const SeriesTrackPreference english { QStringLiteral("lang:en"), 1, false };
+    const SeriesTrackPreference forcedEnglish { QStringLiteral("lang:en"), 1, true };
+    const SeriesTrackPreference secondJapanese { QStringLiteral("lang:ja"), 2, false };
+    const SeriesTrackPreference off;
+    tracks.audioPreferences = { english, japanese };
+    tracks.subtitlePreferences = { off, forcedEnglish, english };
+    state.applyParsedTracks(tracks);
+    require(state.explicitTrackPreference(TrackKind::Audio, 1) == japanese, "manual audio choice saves its identity");
+    const auto defaultSubtitleChoice = state.explicitTrackPreference(TrackKind::Subtitle, 1);
+    require(
+        defaultSubtitleChoice == forcedEnglish, "explicitly choosing the already selected track still remembers it");
+
+    ParsedPlaybackTracks nextEpisode = tracks;
+    nextEpisode.audioIds = { 41, 42 };
+    nextEpisode.audioPreferences = { japanese, english };
+    nextEpisode.selectedAudioIndex = 1;
+    nextEpisode.subtitleIds = { -1, 44, 45 };
+    nextEpisode.subtitlePreferences = { off, english, forcedEnglish };
+    nextEpisode.selectedSubtitleIndex = 2;
+    state.resetForPlayback({ japanese, english });
+    state.applyParsedTracks(nextEpisode);
+    require(state.takeRememberedTrackTarget(TrackKind::Audio) == 0,
+        "audio must follow language rather than index, mpv ID, or automatic default");
+    require(state.takeRememberedTrackTarget(TrackKind::Subtitle) == 1,
+        "full subtitle preference must not match a same-language forced track");
+    require(!state.takeRememberedTrackTarget(TrackKind::Subtitle), "automatic selection should be attempted once");
+    require(!state.explicitlySelected(TrackKind::Audio) && !state.explicitlySelected(TrackKind::Subtitle),
+        "automatic restoring is not an explicit user action");
+
+    state.resetForPlayback({ secondJapanese, forcedEnglish });
+    state.applyParsedTracks(nextEpisode);
+    require(!state.takeRememberedTrackTarget(TrackKind::Audio) && state.selectedAudioIndex() == 1,
+        "missing numbered audio preserves the selected default rather than picking a different track");
+    require(state.takeRememberedTrackTarget(TrackKind::Subtitle) == 2,
+        "forced subtitles match the forced track regardless of same-language full subtitles");
+
+    auto missingSubtitles = nextEpisode;
+    missingSubtitles.subtitleIds = { -1, 45 };
+    missingSubtitles.subtitlePreferences = { off, forcedEnglish };
+    missingSubtitles.selectedSubtitleIndex = 1;
+    state.resetForPlayback({ std::nullopt, english });
+    state.applyParsedTracks(missingSubtitles);
+    require(!state.takeRememberedTrackTarget(TrackKind::Subtitle) && state.subtitlesEnabled(),
+        "a missing full subtitle must leave automatic forced subtitles alone");
+    state.applyParsedTracks(nextEpisode);
+    require(!state.takeRememberedTrackTarget(TrackKind::Subtitle), "a later inventory update does not retry a miss");
+
+    state.resetForPlayback({ japanese, forcedEnglish });
+    state.applyParsedTracks(nextEpisode);
+    require(state.explicitTrackPreference(TrackKind::Subtitle, 0) == off
+            && state.explicitlySelected(TrackKind::Subtitle) && !state.takeRememberedTrackTarget(TrackKind::Subtitle),
+        "an explicit Off choice overrides a pending subtitle preference");
+    require(state.takeRememberedTrackTarget(TrackKind::Audio) == 0, "manual subtitle choice leaves audio untouched");
+    state.resetForPlayback({ std::nullopt, forcedEnglish });
+    require(state.explicitTrackPreference(TrackKind::Subtitle, 0) == off,
+        "selecting Off before the first track list arrives is still an explicit choice");
+    state.applyParsedTracks(nextEpisode);
+    require(!state.takeRememberedTrackTarget(TrackKind::Subtitle), "the initial inventory must not override early Off");
+    state.resetForPlayback({ std::nullopt, off });
+    state.applyParsedTracks(nextEpisode);
+    require(state.takeRememberedTrackTarget(TrackKind::Subtitle) == 0,
+        "remembered Off is distinct from no preference and overrides a forced default");
+    state.resetForPlayback();
+    state.applyParsedTracks(nextEpisode);
+    require(!state.takeRememberedTrackTarget(TrackKind::Subtitle) && !state.takeRememberedTrackTarget(TrackKind::Audio)
+            && state.selectedSubtitleIndex() == 2 && state.selectedAudioIndex() == 1,
+        "another series gets its own automatic defaults");
 
     return EXIT_SUCCESS;
 }

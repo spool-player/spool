@@ -129,6 +129,19 @@ SPOOL_TEST_MAIN("source-hub")
 
     const MovieItem details = QCoro::waitFor(hub.fetchItemDetails(latest[0].id));
     require(details.id == latest[0].id, "details round-trip the scoped id");
+    const auto localItem
+        = std::find_if(latest.cbegin(), latest.cend(), [&](const auto& item) { return hub.accountOf(item.id) == a; });
+    require(localItem != latest.cend(), "local item for playback scope test");
+    MovieItem episode = *localItem;
+    episode.itemType = QStringLiteral("Episode");
+    episode.seriesId = hub.scoped(a, QStringLiteral("series:opaque/part"));
+    const auto episodeSession = QCoro::waitFor(hub.playback()->resolvePlayback(episode, false));
+    require(episodeSession.seriesTrackScope == SeriesTrackScope { a, episode.seriesId },
+        "SourceHub snapshots the full account plus untouched scoped series ID");
+    episode.seriesId = hub.scoped(b, QStringLiteral("series:opaque/part"));
+    require(!QCoro::waitFor(hub.playback()->resolvePlayback(episode, false)).seriesTrackScope.isValid(),
+        "another account cannot supply the series ID for this episode");
+
     const QString remoteItem = hub.scoped(remote, QStringLiteral("m1"));
     const auto byIds = QCoro::waitFor(
         hub.fetchItemsByIds({ remoteItem, latest[1].id, hub.scoped(offline, QStringLiteral("gone")), latest[0].id }));
@@ -669,8 +682,18 @@ SPOOL_TEST_MAIN("source-hub")
         require(excludedFeeds() == beforeFeeds && !hasAccount(home.resumeItems(), otherAccount)
                 && !hasAccount(home.nextUpItems(), otherAccount),
             "all selected Home rows avoid querying or displaying another provider");
+        const SeriesTrackScope removedScope { removedAccount,
+            homeHub.scoped(removedAccount, QStringLiteral("series")) };
+        const SeriesTrackScope retainedScope { retainedAccount,
+            homeHub.scoped(retainedAccount, QStringLiteral("series")) };
+        const SeriesTrackPreference off;
+        homeDatabase.saveSeriesTrackPreference(removedScope, TrackKind::Subtitle, off);
+        homeDatabase.saveSeriesTrackPreference(retainedScope, TrackKind::Subtitle, off);
         homeRegistry.removeAccount(removedAccount);
         waitUntil([&] { return !homeHub.source(removedAccount); }, "account removal completes");
+        require(!QCoro::waitFor(homeDatabase.loadSeriesTrackPreferences(removedScope)).subtitle
+                && QCoro::waitFor(homeDatabase.loadSeriesTrackPreferences(retainedScope)).subtitle == off,
+            "signing out and removing an account clears only its series selections");
         const auto onlyRetained = [&](MovieGridModel *model) {
             return model->rowCount() > 0
                 && std::all_of(model->movies().begin(), model->movies().end(),
@@ -709,7 +732,11 @@ SPOOL_TEST_MAIN("source-hub")
                 && !home.providerScopeMessage().isEmpty() && !hasAccount(home.resumeItems(), retainedAccount)
                 && home.latestLibraryRows().size() == 1,
             "fallback explains the unavailable selection and never restores withdrawn account content");
+        const SeriesTrackScope otherScope { otherAccount, homeHub.scoped(otherAccount, QStringLiteral("series")) };
+        homeDatabase.saveSeriesTrackPreference(otherScope, TrackKind::Subtitle, off);
         homeRegistry.setAccountEnabled(otherAccount, false);
+        require(QCoro::waitFor(homeDatabase.loadSeriesTrackPreferences(otherScope)).subtitle == off,
+            "hiding an account from Home is not a sign-out and retains its series selections");
         require(home.resumeItems()->rowCount() == 0 && home.nextUpItems()->rowCount() == 0
                 && home.latestLibraryRows().isEmpty(),
             "removing the final authorized Home source immediately empties the homepage");

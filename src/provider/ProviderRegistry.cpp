@@ -1102,6 +1102,8 @@ void ProviderRegistry::persist(bool credentials)
     }
     if (credentials) {
         QStringList removed = std::exchange(m_removedAccounts, {});
+        for (const QString& id : removed)
+            m_database->clearSeriesTrackPreferences(id);
         // One thread, so saves land in the order they were made.
         Async::background(
             [secrets, removed] {

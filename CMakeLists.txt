@@ -229,8 +229,6 @@ set(SPOOL_PLAYER_SOURCES
     src/player/PlayerController.h
     src/player/RenderTargetProfile.cpp
     src/player/RenderTargetProfile.h
-    src/common/SeriesAudioSelection.cpp
-    src/common/SeriesAudioSelection.h
 )
 
 # Application plumbing that does not name a media backend.
@@ -316,6 +314,7 @@ set(SPOOL_SHELL_SOURCES
     src/common/VariantUtils.h
     src/media/MediaTypes.cpp
     src/media/MediaTypes.h
+    src/media/SeriesTrackPreferences.h
     src/models/LibraryListModel.cpp
     src/models/LibraryListModel.h
     src/models/MovieGridModel.cpp
@@ -970,7 +969,6 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
         play-queue-controller tests/player/PlayQueueControllerTest.cpp
         play-queue-outline-model tests/player/PlayQueueOutlineModelTest.cpp
-        series-audio-selection tests/player/SeriesAudioSelectionTest.cpp
     )
     if(ANDROID OR SPOOL_APPLE_MOBILE)
         # Keep the existing mobile audio/stop owner in its traditional bundle.

@@ -18,6 +18,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QSslCertificate>
 #include <QStringList>
 #include <QTimer>
@@ -349,6 +350,8 @@ signals:
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
         bool retryableCodecFailure, int audioStreamIndex, int subtitleStreamIndex);
     void streamSelectionChanged(int audioStreamIndex, int subtitleStreamIndex);
+    void seriesTrackPreferenceChanged(
+        const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void nightModeEnabledChanged();
     void transportCapabilitiesChanged();
     void audioPassthroughEnabledChanged();
@@ -393,6 +396,11 @@ private:
     int uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const;
     int streamIndexForUiTrack(const QString& type, int uiIndex, int firstUiIndex) const;
     void updateReportedStreamSelection(bool sendProgress);
+    bool hasSeriesTrackContext() const;
+    void selectTrack(TrackKind kind, int index, bool remember = true);
+    bool applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults);
+    void requestInitialTrackList();
+    void restoreInitialTrackSelection();
     enum class MpvOptionApplyMode {
         Initial,
         Runtime,
@@ -440,7 +448,7 @@ private:
     void startProgressReporting();
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool sampleSettledPlaybackPosition();
-    bool mpvCommand(QByteArrayList command);
+    bool mpvCommand(QByteArrayList command, quint64 replyId = 0);
     bool beginSeekCommand(double targetSeconds, const QByteArray& flags);
     QByteArrayList buildSeekCommand(double targetSeconds, const QByteArray& flags) const;
     bool beginRelativeSeekCommand(double deltaSeconds);
@@ -606,7 +614,9 @@ private:
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     PlaybackTrackState m_tracks;
-    bool m_restoreStreamSelection = false;
+    QPointer<PlaybackSource> m_seriesTrackSource;
+    bool m_initialTrackSelectionPending = false;
+    int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;
     QString m_statusText = QStringLiteral("Ready");
