@@ -23,6 +23,8 @@ import time
 import threading
 import uuid
 
+from apple.simulator import Simulator
+
 
 class SelectorCrash(RuntimeError):
     """The launched consumer did not publish a final native result."""
@@ -394,15 +396,14 @@ def native_stages(path):
 
 
 class TvOS:
-    def __init__(self, phase):
+    def __init__(self, platform, phase):
         self.bundle = "com.sachk.spool.tests" if phase == "traditional" else "com.sachk.spool.e2e-tests"
         self.device = os.environ["SPOOL_TVOS_DEVICE"]
-        self.container = Path(command(["xcrun", "simctl", "get_app_container", self.device,
-                                       self.bundle, "data"]).stdout.strip())
+        self.simulator = Simulator(self.device, platform)
+        self.container = self.simulator.container(self.bundle, "data")
         self.receipt = str(self.container / "tmp" / "spool-test-receipt.json")
         self.credentials = self.container / "tmp" / "tvos-credentials-result.json"
-        self.app_path = command(["xcrun", "simctl", "get_app_container", self.device,
-                                 self.bundle, "app"]).stdout.strip()
+        self.app_path = str(self.simulator.container(self.bundle, "app"))
         with (Path(self.app_path) / "Info.plist").open("rb") as stream:
             metadata = plistlib.load(stream)
         self.executable = metadata["CFBundleExecutable"]
@@ -439,8 +440,10 @@ class TvOS:
         if mpv_log_requested(arguments):
             launch_env["SIMCTL_CHILD_SPOOL_TEST_MPV_LOG"] = "1"
         try:
-            process = command(["xcrun", "simctl", "launch", "--console", "--terminate-running-process",
-                               self.device, self.bundle, *arguments], check=False, timeout=timeout, env=launch_env)
+            native_log = Path(self.receipt + ".log")
+            process = self.simulator.launch(self.bundle, Path(self.app_path) / self.executable, arguments, timeout,
+                                            observed=lambda: Path(self.receipt).exists() or native_log.exists(),
+                                            env=launch_env)
             self.console = process.stdout
         except subprocess.TimeoutExpired as error:
             captured = error.stdout or ""
@@ -456,7 +459,7 @@ class TvOS:
         return process.returncode, process.stdout
 
     def stop(self):
-        command(["xcrun", "simctl", "terminate", self.device, self.bundle], check=False)
+        self.simulator.call("terminate", self.bundle, check=False, timeout=10)
 
     def capture(self, output, selector):
         frame = self.container / "tmp" / "mpv-video-item-failure.png"
@@ -524,11 +527,11 @@ def receipt(device, arguments, timeout, selector=None, output=None):
         arguments = [*arguments, nonce]
     arguments = [*arguments, "--log", log_path, "--receipt", device.receipt, "--nonce", nonce]
     launcher_code, text = device.execute(arguments, timeout)
+    log_missing = False
     try:
         text = device.read(log_path)
     except FileNotFoundError:
-        if output is not None:
-            raise RuntimeError("native selector did not retain its requested private diagnostic log")
+        log_missing = True
     if output is not None:
         descriptor = os.open(output / "native-output-private.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as log:
@@ -542,6 +545,8 @@ def receipt(device, arguments, timeout, selector=None, output=None):
         raise RuntimeError("missing, stale, or invalid native test receipt")
     if report.get("status") == "running":
         raise SelectorCrash("native selector crashed before its final receipt")
+    if output is not None and log_missing:
+        raise RuntimeError("native selector did not retain its requested private diagnostic log")
     if selector is None:
         names = report.get("selectors")
         if launcher_code not in (None, 0):
@@ -603,9 +608,9 @@ class JourneyOwner:
         self.app_path = None
         self.artifact_failure = False
         if platform in ("tvos", "ios"):
-            self.app_path = self.call("get_app_container", self.device, self.bundle, "app").stdout.strip()
-            if not Path(self.app_path).is_dir():
-                raise RuntimeError("installed production simulator application is unavailable")
+            simulator = Simulator(self.device, platform, self.tool)
+            self.app_path = str(simulator.container(self.bundle, "app"))
+            self.data_path = str(simulator.container(self.bundle, "data"))
         self.persist()
 
     def call(self, *arguments, **options):
@@ -760,7 +765,8 @@ class JourneyOwner:
                 if type(port) is not int or not 0 < port < 65536:
                     raise RuntimeError("invalid journey fixture endpoint")
                 self.map("reverse", f"tcp:{port}", f"tcp:{port}")
-            return {}
+                return {}
+            return {"container": self.data_path}
         if operation == "launch":
             if self.process is not None or self.running_pid():
                 raise RuntimeError("production bundle is already running")
@@ -1345,18 +1351,6 @@ def write_journal(path, value):
     temporary.replace(path)
 
 
-def apple_selector_setup(phase):
-    for attempt in range(2):
-        try:
-            return TvOS(phase)
-        except subprocess.TimeoutExpired as error:
-            # Initial installed-bundle lookups can stall after a slow boot.
-            # No test selector has started, so a fresh lookup is safe.
-            if attempt or error.cmd[:3] != ["xcrun", "simctl", "get_app_container"]:
-                raise
-            print("Apple selector setup: simctl get_app_container timed out; retrying once", flush=True)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=("android", "tvos", "ios"), required=True)
@@ -1377,11 +1371,19 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     suffix = f"-cleanup-{args.cleanup_regression}" if args.cleanup_regression else ""
     state_path = output / f"{args.phase}{suffix}-result.json"
-    device = Android(args.phase) if args.platform == "android" else apple_selector_setup(args.phase)
+    device = Android(args.phase) if args.platform == "android" else TvOS(args.platform, args.phase)
     if args.cleanup_regression:
         names = [f"app-journey-cleanup-{args.cleanup_regression}"]
     else:
-        names = receipt(device, ["--list"], args.timeout)
+        try:
+            names = receipt(device, ["--list"], args.timeout)
+        except (TimeoutError, subprocess.TimeoutExpired):
+            if isinstance(device, TvOS):
+                try:
+                    device.stop()
+                except subprocess.SubprocessError:
+                    pass
+            raise
         if args.phase == "e2e":
             # Complete native GPU selectors even when other selectors fail.
             names.append("app-journey")
@@ -1505,7 +1507,7 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         stage = ""
         if isinstance(error, subprocess.TimeoutExpired) and isinstance(error.cmd, list):
-            if error.cmd[:3] in (["xcrun", "simctl", "launch"], ["xcrun", "simctl", "get_app_container"]):
+            if len(error.cmd) > 2 and error.cmd[1] == "simctl":
                 stage = f" (simctl {error.cmd[2]})"
             elif error.cmd[:2] == ["xcrun", "dwarfdump"]:
                 stage = " (selector binary identity)"
