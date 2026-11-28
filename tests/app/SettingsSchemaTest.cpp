@@ -165,6 +165,27 @@ void requiredPersistedKeysArePresentExactlyOnce()
     }
 }
 
+void nightModeIsAnOptInPlaybackSetting()
+{
+    const QString key = QStringLiteral("settings/nightMode");
+    const SettingSpec& spec = requiredSpec(key);
+    require(spec.persisted && spec.type == SettingType::Toggle && spec.target == SettingTarget::NightMode,
+        QStringLiteral("night mode must remain a persisted player toggle"));
+    require(!settingDefaultValue(spec).toBool(), QStringLiteral("night mode must default to off"));
+    require(normalizedSettingValue(spec, QStringLiteral("true")).toBool()
+            && !normalizedSettingValue(spec, QStringLiteral("false")).toBool(),
+        QStringLiteral("saved night mode choices must restore as booleans"));
+    require(serializedSettingValue(spec, true) == QStringLiteral("true")
+            && serializedSettingValue(spec, false) == QStringLiteral("false"),
+        QStringLiteral("night mode must preserve the existing saved values"));
+
+    const QVariantMap row = schemaRow(key);
+    require(row.value(QStringLiteral("group")).toString() == QStringLiteral("Playback"),
+        QStringLiteral("night mode must appear in Playback settings"));
+    require(row.value(QStringLiteral("description")).toString().contains(QStringLiteral("audio passthrough")),
+        QStringLiteral("night mode must explain why it may be paused"));
+}
+
 void audioOutputChoicesMatchPlatform()
 {
     const SettingSpec& audioOutput = requiredSpec(QStringLiteral("settings/audioOutputMode"));
@@ -559,6 +580,7 @@ SPOOL_TEST_MAIN("settings-schema")
 {
     QCoreApplication app(argc, argv);
     requiredPersistedKeysArePresentExactlyOnce();
+    nightModeIsAnOptInPlaybackSetting();
     audioOutputChoicesMatchPlatform();
     resolutionAndBitrateAreSettledSeparately();
     normalizersPreservePersistedValueSemantics();

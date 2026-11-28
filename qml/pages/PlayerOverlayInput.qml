@@ -11,6 +11,7 @@ Item {
     readonly property bool previewing: seekKey !== 0
     readonly property bool segmentFocused: overlay.focusZone === "skip" || overlay.focusZone === "skipDismiss"
     property alias seekHold: seekHold
+    property string speedFeedback: ""
 
     // A tap nudges by tapSeconds. A held key picks up where the tap left off
     // and builds, over five seconds, to a rate set by the running time: about a
@@ -22,11 +23,15 @@ Item {
         return Math.max(400, Math.min(3600, duration / 3))
     }
 
-    function reset() {
+    function reset(clearSpeedFeedback = true) {
         const wasSeeking = seekKey !== 0
         seekKey = 0
         downRepeats = 0
         seekHold.stopTracking()
+        if (clearSpeedFeedback) {
+            speedFeedbackTimer.stop()
+            speedFeedback = ""
+        }
         // A scrub the pointer owns is not ours to drop.
         if (wasSeeking)
             overlay.cancelSeekPreview()
@@ -54,6 +59,12 @@ Item {
             root.overlay.seekPreviewBy(root.seekDelta(key) * seconds)
         }
         onHoldReleased: root.overlay.commitSeekPreview()
+    }
+
+    Timer {
+        id: speedFeedbackTimer
+        interval: 1200
+        onTriggered: root.speedFeedback = ""
     }
 
     function pressed(key, repeat) {
@@ -265,7 +276,23 @@ Item {
         return repeat && InputKeys.isDirection(key)
     }
 
-    function routeKey(key, phase, repeat) {
+    function routeKey(key, phase, repeat, modifiers = Qt.NoModifier) {
+        // Release can arrive after a modifier is lifted. Let mpv pair it with
+        // any modified press it received for the same key.
+        const speedKey = key === Qt.Key_BracketLeft || key === Qt.Key_BracketRight || key === Qt.Key_Backspace
+        if (phase === "press" && speedKey && modifiers === Qt.NoModifier && overlay.playbackSpeedShortcutsEnabled) {
+            if (!repeat) {
+                if (overlay.playbackSpeedLocked) {
+                    speedFeedback = qsTr("Playback speed is controlled by SyncPlay")
+                } else {
+                    const direction = key === Qt.Key_BracketLeft ? -1 : key === Qt.Key_BracketRight ? 1 : 0
+                    const speed = overlay.player.stepPlaybackSpeed(direction)
+                    speedFeedback = qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed))
+                }
+                speedFeedbackTimer.restart()
+            }
+            return true
+        }
         return phase === "press" ? pressed(key, repeat) : released(key, repeat)
     }
 }

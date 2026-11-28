@@ -388,8 +388,9 @@ const QVector<SettingSpec>& settingSpecs()
                 "With this turned off, show a Skip intro button", false, SettingTarget::AutoSkipIntro),
             toggleSpec("playback/autoSkipCredits", "Playback", "Automatically skip credits",
                 "With this turned off, show a Skip credits button", false, SettingTarget::AutoSkipCredits),
-            toggleSpec("settings/nightMode", "Playback", "Night mode", "Lifts quiet dialogue and tames loud scenes",
-                false, SettingTarget::NightMode),
+            toggleSpec("settings/nightMode", "Playback", "Night mode",
+                "Lifts quiet dialogue and tames loud scenes. Pauses while audio passthrough is enabled", false,
+                SettingTarget::NightMode),
             sliderSpec("playback/watchedThresholdPercent", "Playback", "Mark watched at",
                 "Spool marks watched when playback stops at this percentage. Your server may mark it sooner. "
                 "Applies only on this device; does not change the server's resume policy",

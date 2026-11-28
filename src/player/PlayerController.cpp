@@ -180,22 +180,6 @@ namespace {
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
     constexpr uint64_t kMpvReplyKindMask = 0xffff000000000000ULL;
     constexpr uint64_t kMpvReplySerialMask = ~kMpvReplyKindMask;
-    constexpr auto kNightModeFilter
-        = "lavfi=[pan=stereo|FL<0.5*FL+1.0*FC+0.25*BL|FR<0.5*FR+1.0*FC+0.25*BR,"
-          "dialoguenhance=original=0.25:enhance=2.0,"
-          "pan=stereo|FL=FL+0.6*FC|FR=FR+0.6*FC,"
-          "compand=attacks=0.02:decays=0.5:points=-80/-80|-45/-35|-30/-25|-20/-18|0/-10:gain=2,"
-          "highpass=f=50:p=2:t=q:w=0.7071,"
-          "equalizer=f=60:t=q:w=1.4:g=-4,"
-          "equalizer=f=98:t=q:w=6.0:g=-9,"
-          "equalizer=f=131:t=q:w=2.5:g=-11,"
-          "equalizer=f=850:t=q:w=3.0:g=-1,"
-          "equalizer=f=2000:t=q:w=2.0:g=5,"
-          "equalizer=f=3200:t=q:w=2.5:g=4.5,"
-          "equalizer=f=4200:t=q:w=2.0:g=3.5,"
-          "treble=f=7500:t=q:w=0.6667:g=3,"
-          "speechnorm=e=12.5:r=0.0001:l=1,"
-          "alimiter=limit=0.95:attack=3:release=50]";
 
     const char *endFileReasonName(int reason)
     {
@@ -641,6 +625,9 @@ void PlayerController::teardownMpv(bool async)
 #ifdef Q_OS_ANDROID
     m_contentPlaybackFile.close();
 #endif
+    m_nightModeFilterApplied = false;
+    if (std::exchange(m_audioPassthroughEnabled, false))
+        emit audioPassthroughEnabledChanged();
     m_embeddedVideoOutput = false;
     m_videoWidth = 0;
     m_videoHeight = 0;
@@ -709,7 +696,6 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     for (auto& option : applicationOptions)
         preparation->options.push_back(std::move(option));
     preparation->runtimeOptions = {
-        { "af", m_nightModeEnabled.load() ? QByteArray(kNightModeFilter) : QByteArray() },
         { "tone-mapping-visualize", mpvBool(m_toneMappingVisualizationEnabled.load()) },
         { "audio-delay", QByteArray::number(static_cast<double>(effectiveAudioDelayMs()) / 1000.0, 'f', 3) },
         { "sub-delay", QByteArray::number(static_cast<double>(m_subtitleDelayMs.load()) / 1000.0, 'f', 3) },
@@ -1014,6 +1000,7 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "volume", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(handle, 0, "audio-spdif", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "track-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "chapter-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "chapter", MPV_FORMAT_INT64);
@@ -1330,10 +1317,6 @@ bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionA
     QByteArray value;
     double doubleValue = 0.0;
     switch (option) {
-    case MpvRuntimeOption::NightMode:
-        name = "af";
-        value = m_nightModeEnabled.load() ? QByteArray(kNightModeFilter) : QByteArray();
-        break;
     case MpvRuntimeOption::ToneMappingVisualization:
         name = "tone-mapping-visualize";
         value = mpvBool(m_toneMappingVisualizationEnabled.load());
@@ -1374,8 +1357,7 @@ bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionA
 
 bool PlayerController::applyMpvRuntimeOptions(MpvOptionApplyMode mode, mpv_handle *handle)
 {
-    return applyMpvRuntimeOption(MpvRuntimeOption::NightMode, mode, handle)
-        && applyMpvRuntimeOption(MpvRuntimeOption::ToneMappingVisualization, mode, handle)
+    return applyMpvRuntimeOption(MpvRuntimeOption::ToneMappingVisualization, mode, handle)
         && applyMpvRuntimeOption(MpvRuntimeOption::AudioDelay, mode, handle)
         && applyMpvRuntimeOption(MpvRuntimeOption::SubtitleDelay, mode, handle)
         && applyMpvRuntimeOption(MpvRuntimeOption::PlaybackSpeed, mode, handle)
@@ -1524,6 +1506,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         emit playbackStateChanged();
         return false;
     }
+    refreshNightMode();
     return true;
 }
 
@@ -2583,17 +2566,39 @@ void PlayerController::setWatchedThresholdPercent(int percent)
 
 void PlayerController::setNightModeEnabled(bool enabled)
 {
-    if (m_nightModeEnabled.load() == enabled)
+    if (m_nightModeEnabled.exchange(enabled) == enabled)
         return;
 
-    m_nightModeEnabled = enabled;
-    if (auto *handle = m_mpvLifecycle.handle()) {
-        applyMpvRuntimeOption(MpvRuntimeOption::NightMode, MpvOptionApplyMode::Runtime, handle);
-    } else {
-        discardPreparedMpvForOptionChange("night mode change");
-    }
-
+    refreshNightMode();
     emit nightModeEnabledChanged();
+}
+
+void PlayerController::refreshNightMode()
+{
+    auto *handle = m_mpvLifecycle.handle();
+    if (!handle)
+        return;
+
+    // A configured passthrough codec can start on the next track switch.
+    // Keep the PCM filter out of the chain before mpv negotiates audio.
+    char *codecs = mpv_get_property_string(handle, "audio-spdif");
+    const bool passthroughEnabled = codecs && *codecs;
+    mpv_free(codecs);
+    const bool passthroughChanged = std::exchange(m_audioPassthroughEnabled, passthroughEnabled) != passthroughEnabled;
+
+    const QByteArray filter = MpvOptionProfile::nightModeFilter(m_nightModeEnabled.load(), passthroughEnabled);
+    const bool applyFilter = !filter.isEmpty();
+    if (applyFilter != m_nightModeFilterApplied) {
+        const char *command[] = { "af", applyFilter ? "add" : "remove",
+            applyFilter ? filter.constData() : MpvOptionProfile::nightModeFilterLabel, nullptr };
+        const int result = mpv_command(handle, command);
+        if (result >= 0)
+            m_nightModeFilterApplied = applyFilter;
+        else
+            qWarning() << "player: failed to update night mode filter" << mpv_error_string(result);
+    }
+    if (passthroughChanged)
+        emit audioPassthroughEnabledChanged();
 }
 
 void PlayerController::setToneMappingVisualizationEnabled(bool enabled)
@@ -2735,6 +2740,13 @@ void PlayerController::toggleMuted()
 void PlayerController::setPlaybackSpeed(double speed)
 {
     changePlaybackSpeed(speed, false);
+}
+
+double PlayerController::stepPlaybackSpeed(int direction)
+{
+    const double step = 0.25;
+    setPlaybackSpeed(direction == 0 ? 1.0 : m_playbackSpeed + (direction < 0 ? -step : step));
+    return m_playbackSpeed;
 }
 
 void PlayerController::setSyncPlaybackSpeed(double speed)
@@ -3553,6 +3565,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     }
     case MPV_EVENT_PROPERTY_CHANGE: {
         auto *property = static_cast<mpv_event_property *>(event->data);
+        if (property && strcmp(property->name, "audio-spdif") == 0) {
+            postMpvEvent(generation, [this]() { refreshNightMode(); });
+            break;
+        }
         if (!property || !property->data)
             break;
         if ((strcmp(property->name, "demuxer-cache-duration") == 0 || strcmp(property->name, "video-bitrate") == 0
@@ -3675,9 +3691,13 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     m_window->toggleFullScreen();
             });
         } else if (strcmp(property->name, "speed") == 0 && property->format == MPV_FORMAT_DOUBLE) {
-            const double speed = *static_cast<double *>(property->data);
-            postMpvEvent(generation, [this, speed]() {
-                if (!m_syncPlaybackSpeedActive && !qFuzzyCompare(m_playbackSpeed, speed)) {
+            postMpvEvent(generation, [this]() {
+                auto *handle = m_mpvLifecycle.handle();
+                double speed = 1.0;
+                // A queued notification may predate a newer shortcut press.
+                if (!m_syncPlaybackSpeedActive && handle
+                    && mpv_get_property(handle, "speed", MPV_FORMAT_DOUBLE, &speed) >= 0
+                    && !qFuzzyCompare(m_playbackSpeed, speed)) {
                     m_playbackSpeed = speed;
                     emit playbackSpeedChanged();
                     emit effectivePlaybackSpeedChanged();

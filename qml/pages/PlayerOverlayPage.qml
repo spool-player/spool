@@ -17,6 +17,11 @@ FocusScope {
                                                                              === "subtitle" ? player.subtitleDelayMs :
                                                                                               player.fileAudioDelayMs
     readonly property bool nightModeEnabled: Settings.nightModeEnabled
+    readonly property bool nightModeAvailable: hasPlayer && !player.audioPassthroughEnabled
+    readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !isMenuOpen() && !audioSyncVisible &&
+                                                          !subtitleSettingsVisible && !browsePanelVisible &&
+                                                          !queuePanelVisible
+    readonly property bool playbackSpeedLocked: SyncPlay.enabled
     readonly property int controlAutohideMs: Number(Settings.values["playback/controlFadeDelaySeconds"] || 4) * 1000
     signal playbackBackRequested(var item)
 
@@ -388,7 +393,7 @@ FocusScope {
     function hideControls() {
         if (isPinned())
             return false
-        input.reset()
+        input.reset(false)
         autohide.stop()
         remoteScrubbing = false
         timelineHovering = false
@@ -497,6 +502,8 @@ FocusScope {
         if (menuKind === "quality")
             return String(qualityOptions[index] && qualityOptions[index].detail || "")
         const action = debugAction(index)
+        if (action === "nightMode" && player.audioPassthroughEnabled)
+            return qsTr("Paused during audio passthrough")
         // Playback speed is the one row a SyncPlay group takes away; repeat
         // belongs to the group's queue policy as well.
         if ((action === "speed" || action === "repeat") && syncPlayActive)
@@ -604,7 +611,7 @@ FocusScope {
         } else if (kind === "debug") {
             const action = debugAction(index)
             // The speed row is a stepper, not a destination.
-            if (action === "" || action === "speed")
+            if (action === "" || action === "speed" || (action === "nightMode" && !nightModeAvailable))
                 return
             menuKind = ""
             if (action === "quality") {
@@ -629,7 +636,7 @@ FocusScope {
                 return
             }
             if (action === "nightMode")
-                Settings.setNightModeEnabled(!nightModeEnabled)
+                toggleNightMode()
             else if (action === "stats")
                 toggleDebugStats()
             if (controlsVisible)
@@ -778,9 +785,13 @@ FocusScope {
     }
 
     function adjustPlaybackSpeed(direction) {
-        if (!hasPlayer || syncPlayActive || direction === 0)
-            return
-        player.setPlaybackSpeed(Math.max(0.25, Math.min(4, Number(player.playbackSpeed) + direction * 0.25)))
+        if (hasPlayer && !playbackSpeedLocked)
+            player.stepPlaybackSpeed(direction)
+    }
+
+    function toggleNightMode() {
+        if (nightModeAvailable)
+            Settings.setNightModeEnabled(!nightModeEnabled)
     }
 
     function adjustAudioDelay(direction) {
@@ -797,7 +808,9 @@ FocusScope {
     function handleAudioSyncKey(key) {
         const subtitleSync = syncTarget === "subtitle"
         if (key === Qt.Key_Up) {
-            if (audioSyncRow === "step")
+            if (audioSyncRow === "nightMode")
+                audioSyncRow = "step"
+            else if (audioSyncRow === "step")
                 audioSyncRow = "delay"
             else if (audioSyncRow === "delay" && !subtitleSync)
                 audioSyncRow = "target"
@@ -808,10 +821,14 @@ FocusScope {
         if (key === Qt.Key_Down) {
             if (audioSyncRow === "target" || audioSyncRow === "delay")
                 audioSyncRow = audioSyncRow === "target" ? "delay" : "step"
+            else if (audioSyncRow === "step" && !subtitleSync && nightModeAvailable)
+                audioSyncRow = "nightMode"
             else
                 closeAudioSync()
             return true
         }
+        if (audioSyncRow === "nightMode")
+            return true
         if (audioSyncRow === "target") {
             const targets = ["audioFile", "audioOutput"]
             const direction = key === Qt.Key_Left ? -1 : key === Qt.Key_Right ? 1 : 0
@@ -1026,7 +1043,7 @@ FocusScope {
         return player.forwardMpvKey(key, modifiers, text, phase === "press", repeat)
     }
 
-    function routeKey(key, phase, repeat) {
+    function routeKey(key, phase, repeat, modifiers) {
         if (subtitleSettingsVisible)
             return subtitleSettings.routeKey(key, phase, repeat)
         if (browsePanelVisible)
@@ -1039,7 +1056,7 @@ FocusScope {
             return phase === "press" ? chrome.routeMenuKey(key, repeat) : true
         if (audioSyncVisible && InputKeys.isDirection(key))
             return phase === "press" ? handleAudioSyncKey(key) : true
-        return input.routeKey(key, phase, repeat)
+        return input.routeKey(key, phase, repeat, modifiers)
     }
 
     function activate() {
@@ -1066,6 +1083,8 @@ FocusScope {
         if (audioSyncVisible) {
             if (audioSyncRow === "delay" && hasPlayer)
                 togglePlayback()
+            else if (audioSyncRow === "nightMode")
+                toggleNightMode()
             return
         }
         if (!controlsVisible) {
@@ -1157,6 +1176,30 @@ FocusScope {
         id: autohide
         interval: overlay.controlAutohideMs
         onTriggered: overlay.hideControls()
+    }
+
+    Rectangle {
+        anchors.top: parent.top
+        anchors.topMargin: overlay.dp(52)
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(Math.max(1, parent.width - overlay.dp(24)), speedLabel.implicitWidth + overlay.dp(32))
+        height: Math.ceil(speedLabel.implicitHeight) + overlay.dp(20)
+        radius: Theme.radiusMedium
+        color: "#E0161616"
+        visible: overlay.playbackSpeedShortcutsEnabled && input.speedFeedback.length > 0
+        z: 30
+
+        AppText {
+            id: speedLabel
+            anchors.centerIn: parent
+            width: Math.max(1, parent.width - overlay.dp(32))
+            text: input.speedFeedback
+            color: "white"
+            font.pixelSize: overlay.dp(24)
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+        }
     }
 
     SubtitleSettingsPanel {

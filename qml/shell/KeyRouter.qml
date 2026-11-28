@@ -195,7 +195,9 @@ FocusScope {
     }
 
     function backspaceNavigates() {
-        return backspaceNavigatesInTextInput || !textInputActive
+        if (textInputActive)
+            return backspaceNavigatesInTextInput
+        return !activeTarget?.handlesBackspaceShortcut
     }
 
     function normalizedKey(event) {
@@ -277,8 +279,8 @@ FocusScope {
         return handled || Boolean(globalHandler && globalHandler(key, "press", repeat, modifiers))
     }
 
-    function deliver(target, key, phase, repeat) {
-        return Boolean(target && target.routeKey && target.routeKey(key, phase, repeat))
+    function deliver(target, key, phase, repeat, modifiers = Qt.NoModifier) {
+        return Boolean(target && target.routeKey && target.routeKey(key, phase, repeat, modifiers))
     }
 
     function clearAccept() {
@@ -385,7 +387,7 @@ FocusScope {
             return false
         if (InputKeys.isAccept(key))
             return phase === "press" ? pressAccept(key, repeat) : releaseAccept(key, repeat)
-        if (router.deliver(activeTarget, key, phase, repeat))
+        if (router.deliver(activeTarget, key, phase, repeat, event.modifiers))
             return true
         // What no one here has a use for is not nothing: a page may forward it
         // somewhere with bindings of its own. Text entry keeps its keys.

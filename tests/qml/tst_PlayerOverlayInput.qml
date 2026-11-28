@@ -15,13 +15,20 @@ TestCase {
     property int controlsShown: 0
     property int fullscreenToggles: 0
     property int playbackToggles: 0
+    property var speedSteps: []
 
     QtObject {
         id: playerStub
         property string activeSegmentType: ""
         property double durationSeconds: 2400
+        property real playbackSpeed: 1
         function cycleSubtitles() {
             ++testCase.subtitleCycles
+        }
+        function stepPlaybackSpeed(direction) {
+            testCase.speedSteps.push(direction)
+            playbackSpeed = direction === 0 ? 1 : playbackSpeed + direction * 0.25
+            return playbackSpeed
         }
     }
 
@@ -30,6 +37,8 @@ TestCase {
         property bool hasPlayer: true
         property bool controlsVisible: true
         property bool segmentPromptVisible: false
+        property bool playbackSpeedShortcutsEnabled: true
+        property bool playbackSpeedLocked: false
         property string focusZone: "timeline"
         property int actionIndex: 1
         property var actions: ["back", "pause", "forward"]
@@ -61,6 +70,9 @@ TestCase {
             ++testCase.playbackToggles
         }
         function maybeRestartAutohide() {
+        }
+        function formatPlaybackSpeed(speed) {
+            return speed.toFixed(2) + "×"
         }
     }
 
@@ -98,10 +110,14 @@ TestCase {
         controlsShown = 0
         fullscreenToggles = 0
         playbackToggles = 0
+        speedSteps = []
+        playerStub.playbackSpeed = 1
         input.reset()
         overlayStub.controlsVisible = true
         overlayStub.focusZone = "timeline"
         overlayStub.actionIndex = 1
+        overlayStub.playbackSpeedShortcutsEnabled = true
+        overlayStub.playbackSpeedLocked = false
     }
 
     function test_shortSeekPreviewsTenSecondsAndCommitsOnRelease() {
@@ -213,6 +229,49 @@ TestCase {
         compare(playbackToggles, 1)
         compare(controlsShown, 1)
         compare(overlayStub.focusZone, "actions")
+    }
+
+    function test_speedShortcutsStepAndResetWithoutShowingControls() {
+        overlayStub.controlsVisible = false
+        verify(input.routeKey(Qt.Key_BracketLeft, "press", false))
+        compare(input.speedFeedback, "Playback speed 0.75×")
+        verify(!input.routeKey(Qt.Key_BracketLeft, "release", true))
+        verify(input.routeKey(Qt.Key_BracketLeft, "press", true))
+        verify(!input.routeKey(Qt.Key_BracketLeft, "release", false))
+        compare(speedSteps, [-1])
+
+        verify(input.routeKey(Qt.Key_BracketRight, "press", false))
+        verify(!input.routeKey(Qt.Key_BracketRight, "release", false))
+        verify(input.routeKey(Qt.Key_BracketRight, "press", false))
+        verify(!input.routeKey(Qt.Key_BracketRight, "release", false))
+        compare(input.speedFeedback, "Playback speed 1.25×")
+        verify(input.routeKey(Qt.Key_Backspace, "press", false))
+        verify(!input.routeKey(Qt.Key_Backspace, "release", false))
+        compare(speedSteps, [-1, 1, 1, 0])
+        compare(input.speedFeedback, "Playback speed 1.00×")
+        compare(controlsShown, 0)
+        input.reset(false)
+        compare(input.speedFeedback, "Playback speed 1.00×")
+        input.reset()
+        compare(input.speedFeedback, "")
+    }
+
+    function test_speedShortcutsLeaveModifiedKeysAndOpenMenusAlone() {
+        verify(!input.routeKey(Qt.Key_BracketLeft, "press", false, Qt.ControlModifier))
+        verify(!input.routeKey(Qt.Key_BracketLeft, "release", false))
+        overlayStub.playbackSpeedShortcutsEnabled = false
+        verify(!input.routeKey(Qt.Key_Backspace, "press", false))
+        verify(!input.routeKey(Qt.Key_BracketRight, "press", false))
+        compare(speedSteps, [])
+        compare(input.speedFeedback, "")
+    }
+
+    function test_speedShortcutsRespectSyncPlay() {
+        overlayStub.playbackSpeedLocked = true
+        verify(input.routeKey(Qt.Key_BracketRight, "press", false))
+        verify(input.routeKey(Qt.Key_Backspace, "press", false))
+        compare(speedSteps, [])
+        compare(input.speedFeedback, "Playback speed is controlled by SyncPlay")
     }
 
     function test_unusedKeyFallsThroughWithoutRevealingControls() {
