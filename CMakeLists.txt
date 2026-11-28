@@ -657,6 +657,7 @@ qt_add_qml_module(spool
         qml/primitives/TextFieldRow.qml
         qml/primitives/ToggleRow.qml
         qml/shell/AppShell.qml
+        qml/shell/MiniPlayerBar.qml
         qml/shell/HdrUiLayer.qml
         qml/shell/KeyRouter.qml
         qml/shell/BusyOverlay.qml
@@ -1273,6 +1274,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             library-navigation tests/qml/tst_LibraryNavigation.qml
             settings-navigation tests/qml/tst_SettingsNavigation.qml
             remote-control-page tests/qml/tst_RemoteControlPage.qml
+            mini-player-bar tests/qml/tst_MiniPlayerBar.qml
             provider-install-dialog tests/qml/tst_ProviderInstallDialog.qml
             provider-shell tests/qml/tst_ProviderShell.qml
             settings-disclosure tests/qml/tst_SettingsDisclosure.qml
@@ -1312,6 +1314,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_RowStackView.qml
                 tests/qml/tst_SubtitleSettingsPanel.qml
                 tests/qml/tst_RemoteControlPage.qml
+                tests/qml/tst_MiniPlayerBar.qml
                 tests/qml/tst_ProviderInstallDialog.qml
                 tests/qml/tst_ProviderShell.qml
                 tests/qml/tst_ExtensionIntegration.qml
@@ -1331,7 +1334,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
+            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|mini-player-bar|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")

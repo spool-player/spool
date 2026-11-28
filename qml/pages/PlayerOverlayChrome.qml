@@ -196,10 +196,13 @@ Item {
         color: highlighted ? Qt.alpha(Theme.accent, 0.2) : "transparent"
         border.width: highlighted ? Theme.focusBorderWidth : 0
         border.color: Theme.accent
+        Accessible.role: Accessible.Button
+        Accessible.name: root.overlay.canMinimize ? qsTr("Minimize player") : qsTr("Back")
+        Accessible.onPressAction: root.overlay.leavePlayback()
 
         MaterialIcon {
             anchors.centerIn: parent
-            name: "arrow_back"
+            name: root.overlay.canMinimize ? "expand_more" : "arrow_back"
             iconColor: backButton.highlighted ? Theme.textPrimary : Theme.textSecondary
             iconSize: root.dp(34)
         }
@@ -209,7 +212,7 @@ Item {
         }
 
         TapHandler {
-            onTapped: root.overlay.stopPlayback("overlay-back")
+            onTapped: root.overlay.leavePlayback()
         }
     }
 

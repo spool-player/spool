@@ -209,7 +209,10 @@ KeyRouter {
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
     readonly property bool remoteControlsVisible: contentLayer.visible && (chromeRoute === "remoteControl"
-                                                                           || remoteMini.visible)
+                                                                           || navBar.remoteMenuOpen
+                                                                           || tvRemoteMini.visible || (
+                                                                               miniPlayer.visible
+                                                                               && miniPlayer.remoteShown))
     onRemoteControlsVisibleChanged: RemoteTargets.setControlsVisible(remoteControlsVisible)
     property var mediaInfoItem: ({})
     // A provider screen asked for while something plays (a release picker).
@@ -235,8 +238,7 @@ KeyRouter {
                                                                                                              ? itemContextMenuLoader.item :
                                                                                                                mediaInfoVisible
                                                                                                                ? mediaInfoOverlayLoader.item :
-                                                                                                                 hasPlayer
-                                                                                                                 && player.visible
+                                                                                                                 playerExpanded
                                                                                                                  ? videoSurface :
                                                                                                                    navigationTarget
     backHandler: function () {
@@ -248,11 +250,12 @@ KeyRouter {
     readonly property var player: Player
     readonly property bool hasPlayer: true
     readonly property bool playerSessionActive: hasPlayer && player.sessionActive
+    readonly property bool playerExpanded: hasPlayer && miniPlayer.playerExpanded
     // The player owns the screen for a whole queue step, not only while a file
     // is decoding. mpv drops the surface the instant it reports end-of-file and
     // the next item takes most of a second to negotiate, so keying the shell on
     // player.visible alone flashed the details page between every two tracks.
-    readonly property bool playerHoldsScreen: hasPlayer && (player.visible || App.playbackTransition)
+    readonly property bool playerHoldsScreen: playerExpanded || (App.playbackTransition && !miniPlayer.localMinimized)
     readonly property string errorTextValue: App.errorText
     readonly property bool busyValue: App.busy
     readonly property string busyTextValue: App.busyText
@@ -556,17 +559,12 @@ KeyRouter {
     Connections {
         target: root.player
         function onVisibleChanged() {
-            if (root.hasPlayer && root.player.visible) {
-                root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(PlayQueue.currentIndex) :
-                                                                                 ({}))
+            if (root.player.visible) {
+                if (miniPlayer.localMinimized && root.player.mediaKind === "audio")
+                    return
+                root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
                 root.focusPlayerInput()
-            } else if (App.playbackTransition) {
-                // Stepping to the next item, not leaving playback. Navigating
-                // here would load details — item plus similar items — for the
-                // track that just ended, behind a player surface the shell is
-                // deliberately still holding. Nobody sees it and it costs a
-                // round trip per track.
-            } else {
+            } else if (!miniPlayer.localMinimized && !App.playbackTransition) {
                 root.finishPlaybackBackNavigation()
                 root.navigationTarget = routeStack
                 InputKeys.focus(routeStack)
@@ -576,6 +574,13 @@ KeyRouter {
 
     function focusPlayerInput() {
         videoSurface.focusInput()
+    }
+
+    function minimizeAudioPlayback() {
+        if (!miniPlayer.minimizeLocal())
+            return
+        pendingPlaybackBackItem = ({})
+        focusContent()
     }
 
     function preparePlaybackBackNavigation(item) {
@@ -731,7 +736,7 @@ KeyRouter {
 
     function handleRemoteUiAction(action) {
         if (action === "toggle-osd") {
-            if (player.visible)
+            if (playerExpanded)
                 videoSurface.toggleOsd()
             return
         }
@@ -741,14 +746,14 @@ KeyRouter {
             return
         }
         if (action === "context-menu") {
-            if (player.visible)
+            if (playerExpanded)
                 videoSurface.openPlaybackSettings()
             else
                 openContextMenu()
             return
         }
         if (action === "settings") {
-            if (player.visible)
+            if (playerExpanded)
                 videoSurface.openPlaybackSettings()
             else
                 pushRoute("settings")
@@ -856,7 +861,11 @@ KeyRouter {
             closeMediaInfo()
             return true
         }
-        if (root.hasPlayer && root.player.visible) {
+        if (root.playerExpanded) {
+            if (miniPlayer.canMinimize) {
+                root.minimizeAudioPlayback()
+                return true
+            }
             if (root.player.backAllowed) {
                 root.preparePlaybackBackNavigation(PlayQueue.currentIndex >= 0 ? PlayQueue.get(PlayQueue.currentIndex) :
                                                                                  ({}))
@@ -901,7 +910,7 @@ KeyRouter {
     function forward() {
         if (networkConsentPending || tlsTrustPending || textInputActive || (navBar.visible && navBar.menuOpen)
                 || diagnosticsVisible || itemMenuOpen || providerOverlay || Downloads.opened || mediaInfoVisible
-                || playerSessionActive)
+                || playerHoldsScreen)
             return true
         if (!Router.canForward)
             return false
@@ -961,7 +970,7 @@ KeyRouter {
     }
 
     function restoreFocusAfterItemMenu() {
-        if (providerOverlay || Downloads.opened || mediaInfoVisible || diagnosticsVisible || player.visible)
+        if (providerOverlay || Downloads.opened || mediaInfoVisible || diagnosticsVisible || playerExpanded)
             return
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
@@ -1024,7 +1033,7 @@ KeyRouter {
     }
 
     function focusContent() {
-        if (root.hasPlayer && root.player.visible)
+        if (root.playerExpanded)
             return
         navigationTarget = routeStack
         InputKeys.focus(routeStack)
@@ -1063,7 +1072,7 @@ KeyRouter {
         const primaryModifier = Boolean(modifiers & (Qt.ControlModifier | Qt.MetaModifier))
         if (phase === "press" && control && key === Qt.Key_F && chromeRoute === "settings" && activePage
                 && activePage.visible) {
-            if (activeTarget !== navigationTarget || textInputActive || pageInputOwned || playerSessionActive)
+            if (activeTarget !== navigationTarget || textInputActive || pageInputOwned || playerHoldsScreen)
                 return false
             const handled = Boolean(activePage.unhandledKey && activePage.unhandledKey(key, phase, repeat, modifiers))
             if (handled)
@@ -1082,7 +1091,7 @@ KeyRouter {
                 searchShortcutKey = key
             else
                 settingsShortcutKey = key
-            if (playerSessionActive)
+            if (playerHoldsScreen)
                 return true
             if (route === shortcutRoute) {
                 navigationTarget = routeStack
@@ -1134,7 +1143,7 @@ KeyRouter {
         }
         if (key === Qt.Key_H || key === Qt.Key_L)
             return deliver(activeTarget, key === Qt.Key_H ? Qt.Key_Left : Qt.Key_Right, "press", false)
-        if (key === Qt.Key_Q && root.playerSessionActive) {
+        if (key === Qt.Key_Q && (root.playerSessionActive || miniPlayer.localMinimized)) {
             root.player.stopWithReason("shortcut-q", true)
             return true
         }
@@ -1251,7 +1260,7 @@ KeyRouter {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 y: root.navBarAtBottom ? 0 : navBar.height
-                height: Math.max(0, parent.height - navBar.height - remoteMini.height)
+                height: Math.max(0, parent.height - navBar.height - miniPlayer.height - tvRemoteMini.height)
                 route: root.route
                 shell: root
                 startupReady: App.initialized
@@ -1260,19 +1269,64 @@ KeyRouter {
                                           root.navigationTarget = routeStack
             }
 
-            RemoteNowPlaying {
-                id: remoteMini
-                objectName: "shellRemoteNowPlaying"
+            MiniPlayerBar {
+                id: miniPlayer
+                objectName: "shellMiniPlayer"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                bottomInset: root.navBarAtBottom ? navBar.height : 0
+                player: root.player
+                remote: RemoteTargets
+                localItem: PlayQueue.currentEntry
+                isTV: Platform.isTV
+                browsing: !root.setupRoute && !Providers.startupChoicePending
+                keyboardVisible: Qt.inputMethod.visible
+                playbackTransition: App.playbackTransition
+                remoteControlsOpen: root.chromeRoute === "remoteControl" || navBar.remoteMenuOpen
+                onExpandLocalRequested: {
+                    if (root.player.visible) {
+                        root.preparePlaybackBackNavigation(PlayQueue.currentEntry)
+                        root.focusPlayerInput()
+                    }
+                }
+                onExpandRemoteRequested: root.pushRoute("remoteControl")
+                onToggleLocalRequested: videoSurface.togglePlayback()
+                onStopLocalRequested: root.player.stopWithReason("mini-player-stop", true)
+                onMoveFocusRequested: key => {
+                    if (key === Qt.Key_Down && root.navBarAtBottom)
+                        root.focusNavBar()
+                    else
+                        root.focusContent()
+                }
+                onContentRequested: root.focusContent()
+                onActiveFocusChanged: if (activeFocus)
+                                          root.navigationTarget = miniPlayer
+                onVisibleChanged: {
+                    if (!visible && root.navigationTarget === miniPlayer) {
+                        root.navigationTarget = routeStack
+                        if (!root.textInputActive)
+                            root.focusContent()
+                    }
+                }
+            }
+
+            Loader {
+                id: tvRemoteMini
                 anchors.left: parent.left
                 anchors.right: parent.right
                 y: routeStack.y + routeStack.height
-                height: visible ? implicitHeight : 0
-                visible: (RemoteTargets.selectedTargetId.length > 0 || RemoteTargets.problem.length > 0)
+                active: Platform.isTV
+                height: visible && item ? item.implicitHeight : 0
+                visible: active && (RemoteTargets.selectedTargetId.length > 0 || RemoteTargets.problem.length > 0)
                          && root.chromeRoute !== "remoteControl" && !root.setupRoute
-                shell: root
-                onOpenControls: root.pushRoute("remoteControl")
-                onActiveFocusChanged: if (activeFocus)
-                                          root.navigationTarget = remoteMini
+                sourceComponent: RemoteNowPlaying {
+                    id: tvRemoteNowPlaying
+                    objectName: "shellRemoteNowPlaying"
+                    shell: root
+                    onOpenControls: root.pushRoute("remoteControl")
+                    onActiveFocusChanged: if (activeFocus)
+                                              root.navigationTarget = tvRemoteNowPlaying
+                }
             }
         }
     }
@@ -1280,10 +1334,12 @@ KeyRouter {
     VideoSurface {
         id: videoSurface
         anchors.fill: parent
-        active: root.hasPlayer && root.player.visible
+        active: root.playerExpanded
+        canMinimize: miniPlayer.canMinimize
         mediaInfoVisible: root.mediaInfoVisible
         diagnosticsVisible: root.diagnosticsVisible
         onPlaybackBackRequested: item => root.preparePlaybackBackNavigation(item)
+        onMinimizeRequested: root.minimizeAudioPlayback()
         z: 19
     }
 

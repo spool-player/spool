@@ -19,6 +19,8 @@ FocusScope {
     readonly property bool nightModeEnabled: Settings.nightModeEnabled
     readonly property int controlAutohideMs: Number(Settings.values["playback/controlFadeDelaySeconds"] || 4) * 1000
     signal playbackBackRequested(var item)
+    signal minimizeRequested
+    property bool canMinimize: false
 
     property bool tooltipSessionHadFile: false
     property bool controlsVisible: false
@@ -960,6 +962,13 @@ FocusScope {
         return true
     }
 
+    function leavePlayback() {
+        if (!canMinimize)
+            return stopPlayback("overlay-back")
+        minimizeRequested()
+        return true
+    }
+
     function back() {
         // Back abandons a scrub — a held seek included — rather than leaving
         // playback, so read it before the input hand-back clears it.
@@ -989,13 +998,13 @@ FocusScope {
         }
 
         if (touchscreenControls)
-            return stopPlayback("overlay-back")
+            return leavePlayback()
         if (desktopControlsAvailable && NativeWindow.fullScreen) {
             toggleFullScreen()
             return true
         }
         if (desktopControlsAvailable)
-            return stopPlayback("overlay-back")
+            return leavePlayback()
 
         if (controlsVisible)
             return hideControls()
@@ -1058,7 +1067,7 @@ FocusScope {
             return
         }
         if (focusZone === "back") {
-            stopPlayback("overlay-back")
+            leavePlayback()
             return
         }
         if (focusZone === "skip") {

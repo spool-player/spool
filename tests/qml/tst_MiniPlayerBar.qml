@@ -1,0 +1,428 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtTest
+import Spool
+import "../../qml/shell" as Shell
+import "../../qml/theme"
+
+TestCase {
+    id: testCase
+    name: "MiniPlayerBar"
+    width: 1280
+    height: 800
+    visible: true
+    when: windowShown
+
+    readonly property string sampleCover:
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12PocFkFAALOAXd9ePsRAAAAAElFTkSuQmCC"
+    readonly property string longTitle: "A particularly long title that needs to be shortened in the mini-player"
+    readonly property string longTarget: "The living room television at the other end of the house"
+    readonly property alias localController: player
+    readonly property alias remoteController: remote
+
+    QtObject {
+        id: player
+        property bool visible: false
+        property string mediaKind: "none"
+        property bool fileLoaded: false
+        property string title: ""
+        property bool paused: false
+        property bool buffering: false
+    }
+
+    QtObject {
+        id: remote
+        property string selectedTargetId: ""
+        property var selectedTarget: ({})
+        property var state: ({})
+        property string problem: ""
+        property bool busy: false
+        property var sent: []
+        function send(command) {
+            sent = sent.concat([command.action])
+        }
+        function disconnectTarget() {
+            selectedTargetId = ""
+            selectedTarget = ({})
+            state = ({})
+            problem = ""
+        }
+    }
+
+    Component {
+        id: barComponent
+
+        Shell.KeyRouter {
+            id: fixture
+            width: 1200
+            height: 720
+            property real safeBottom: 0
+            property real keyboardHeight: 0
+            property real navHeight: 58
+            property bool bottomNav: false
+            property alias bar: miniPlayer
+            property alias nav: nav
+            property alias browsingArea: browsingArea
+            property int localExpansions: 0
+            property int remoteExpansions: 0
+            property int localToggles: 0
+            property int localStops: 0
+            activeTarget: miniPlayer.activeFocus ? miniPlayer : null
+
+            Item {
+                id: content
+                anchors.fill: parent
+                anchors.bottomMargin: fixture.safeBottom + fixture.keyboardHeight
+
+                Item {
+                    id: nav
+                    y: fixture.bottomNav ? parent.height - height : 0
+                    width: parent.width
+                    height: fixture.navHeight
+                }
+
+                Item {
+                    id: browsingArea
+                    y: fixture.bottomNav ? 0 : nav.height
+                    width: parent.width
+                    height: Math.max(0, parent.height - nav.height - miniPlayer.height)
+                }
+
+                Shell.MiniPlayerBar {
+                    id: miniPlayer
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    bottomInset: fixture.bottomNav ? nav.height : 0
+                    keyboardVisible: fixture.keyboardHeight > 0
+                    player: testCase.localController
+                    remote: testCase.remoteController
+                    localItem: ({
+                                    title: "Blue in Green",
+                                    albumArtist: "Miles Davis",
+                                    album: "Kind of Blue"
+                                })
+                    onExpandLocalRequested: ++fixture.localExpansions
+                    onExpandRemoteRequested: ++fixture.remoteExpansions
+                    onToggleLocalRequested: {
+                        ++fixture.localToggles
+                        player.paused = !player.paused
+                    }
+                    onStopLocalRequested: {
+                        ++fixture.localStops
+                        testCase.endLocal()
+                    }
+                }
+            }
+        }
+    }
+
+    function init() {
+        endLocal()
+        player.title = ""
+        player.paused = false
+        player.buffering = false
+        remote.disconnectTarget()
+        remote.busy = false
+        remote.sent = []
+        Metrics.viewportWidth = 1200
+        Metrics.viewportHeight = 720
+        Metrics.zoomPercent = 100
+        Metrics.mobileLayout = false
+        Metrics.coarsePointer = false
+        Metrics.keyboardFocusActive = true
+        failOnWarning(/.*/)
+    }
+
+    function startLocal(kind = "audio") {
+        player.title = "Blue in Green"
+        player.mediaKind = kind
+        player.visible = true
+        player.fileLoaded = true
+    }
+
+    function endLocal() {
+        player.fileLoaded = false
+        player.visible = false
+        player.mediaKind = "none"
+    }
+
+    function selectRemote(state, commands = ["pause", "unpause", "stop"]) {
+        remote.selectedTargetId = "account/target"
+        remote.selectedTarget = ({
+                                     name: testCase.longTarget
+                                 })
+        remote.state = ({
+                            state: state,
+                            title: testCase.longTitle,
+                            commands: commands
+                        })
+    }
+
+    function createFixture(properties) {
+        const fixture = createTemporaryObject(barComponent, testCase, properties || {})
+        verify(fixture)
+        return fixture
+    }
+
+    function test_desktopLocalTransport() {
+        const fixture = createFixture()
+        const bar = fixture.bar
+        startLocal()
+        verify(bar.canMinimize)
+        verify(bar.playerExpanded)
+        verify(!bar.visible)
+        verify(bar.minimizeLocal())
+        tryVerify(() => bar.visible)
+        verify(!bar.playerExpanded)
+        compare(bar.title, "Blue in Green")
+        compare(bar.subtitle, "Miles Davis · Kind of Blue")
+        compare(bar.y + bar.height, fixture.height)
+        compare(fixture.browsingArea.y + fixture.browsingArea.height, bar.y)
+        compare(fixture.nav.y, 0)
+        const cover = findChild(bar, "miniPlayerArtwork")
+        verify(cover.visible)
+        compare(cover.fallbackIcon, "music_note")
+
+        const toggle = findChild(bar, "miniPlayerToggle")
+        const stop = findChild(bar, "miniPlayerStop")
+        const expand = findChild(bar, "miniPlayerExpand")
+        mouseClick(toggle)
+        compare(fixture.localToggles, 1)
+        compare(toggle.iconName, "play_arrow")
+        mouseClick(toggle)
+        compare(fixture.localToggles, 2)
+        compare(toggle.iconName, "pause")
+        compare(fixture.localExpansions, 0)
+        mouseClick(expand, 8, expand.height / 2)
+        compare(fixture.localExpansions, 1)
+        verify(bar.playerExpanded)
+        compare(bar.height, 0)
+        verify(player.fileLoaded)
+
+        verify(bar.minimizeLocal())
+        waitForPolish(bar)
+        mouseClick(stop)
+        compare(fixture.localStops, 1)
+        compare(fixture.localExpansions, 1)
+        tryCompare(bar, "height", 0)
+    }
+
+    function test_queueGapPreservesMinimizedAudio() {
+        const bar = createFixture().bar
+        startLocal()
+        verify(bar.minimizeLocal())
+        const oldHeight = bar.height
+        endLocal()
+        bar.playbackTransition = true
+        wait(0)
+        verify(bar.localMinimized)
+        compare(bar.height, oldHeight)
+        compare(bar.subtitle, "Starting…")
+        verify(!bar.canToggle)
+        verify(bar.canStop)
+
+        startLocal()
+        player.title = "All Blues"
+        bar.playbackTransition = false
+        player.buffering = true
+        tryCompare(bar, "title", "All Blues")
+        compare(bar.subtitle, "Buffering…")
+        compare(bar.height, oldHeight)
+        verify(!bar.playerExpanded)
+
+        endLocal()
+        bar.playbackTransition = true
+        startLocal("video")
+        bar.playbackTransition = false
+        tryCompare(bar, "localMinimized", false)
+        verify(bar.playerExpanded)
+        compare(bar.height, 0)
+    }
+
+    function test_narrowMobileElidesWithoutCoveringNavigation() {
+        Metrics.viewportWidth = 320
+        Metrics.viewportHeight = 640
+        Metrics.zoomPercent = 180
+        Metrics.mobileLayout = true
+        Metrics.coarsePointer = true
+        const fixture = createFixture({
+                                          width: 320,
+                                          height: 640,
+                                          safeBottom: 19,
+                                          bottomNav: true
+                                      })
+        selectRemote("playing")
+        const bar = fixture.bar
+        const title = findChild(bar, "miniPlayerTitle")
+        const subtitle = findChild(bar, "miniPlayerSubtitle")
+        const expand = findChild(bar, "miniPlayerExpand")
+        const toggle = findChild(bar, "miniPlayerToggle")
+        const stop = findChild(bar, "miniPlayerStop")
+        const target = findChild(bar, "miniPlayerTarget")
+        tryCompare(title, "truncated", true)
+        tryCompare(subtitle, "truncated", true)
+        verify(title.width > 0)
+        verify(subtitle.width > 0)
+        verify(target.visible)
+        compare(bar.y + bar.height, fixture.nav.y)
+        compare(fixture.browsingArea.height, bar.y)
+        compare(fixture.nav.y + fixture.nav.height, fixture.height - fixture.safeBottom)
+        verify(expand.x + expand.width <= toggle.x)
+        verify(toggle.x + toggle.width <= stop.x)
+        verify(stop.x + stop.width <= bar.width)
+        verify(toggle.width >= Metrics.touchTargetPx)
+        verify(stop.width >= Metrics.touchTargetPx)
+        verify(toggle.height >= Metrics.touchTargetPx)
+        verify(stop.height >= Metrics.touchTargetPx)
+    }
+
+    function test_keyboardAvoidance() {
+        const fixture = createFixture({
+                                          width: 360,
+                                          height: 600,
+                                          bottomNav: true,
+                                          safeBottom: 20
+                                      })
+        const bar = fixture.bar
+        startLocal()
+        verify(bar.minimizeLocal())
+        const height = bar.height
+        fixture.keyboardHeight = 240
+        verify(!bar.visible)
+        compare(bar.height, 0)
+        verify(bar.localMinimized)
+        compare(fixture.browsingArea.height, fixture.nav.y)
+        compare(fixture.nav.y + fixture.nav.height, fixture.height - fixture.keyboardHeight - fixture.safeBottom)
+        fixture.keyboardHeight = 0
+        verify(bar.visible)
+        compare(bar.height, height)
+        compare(bar.y + bar.height, fixture.nav.y)
+    }
+
+    function test_remoteArtworkIndicatorAndTransport() {
+        const fixture = createFixture()
+        const bar = fixture.bar
+        selectRemote("playing")
+        remote.state = Object.assign({
+                                         artwork: testCase.sampleCover
+                                     }, remote.state)
+        const artwork = findChild(bar, "miniPlayerArtwork")
+        tryCompare(artwork, "artworkReady", true)
+        verify(!artwork.showingFallback)
+        compare(artwork.imageUrl, testCase.sampleCover)
+        compare(bar.title, testCase.longTitle)
+        compare(bar.subtitle, testCase.longTarget)
+        verify(findChild(bar, "miniPlayerTarget").visible)
+        const toggle = findChild(bar, "miniPlayerToggle")
+        const stop = findChild(bar, "miniPlayerStop")
+        tryVerify(() => toggle.x > 0 && stop.x > toggle.x)
+        mouseClick(toggle)
+        compare(remote.sent, ["pause"])
+        selectRemote("paused")
+        compare(toggle.iconName, "play_arrow")
+        mouseClick(toggle)
+        compare(remote.sent, ["pause", "unpause"])
+        mouseClick(stop)
+        compare(remote.sent, ["pause", "unpause", "stop"])
+        compare(fixture.remoteExpansions, 0)
+        mouseClick(findChild(bar, "miniPlayerExpand"))
+        compare(fixture.remoteExpansions, 1)
+        compare(fixture.localExpansions, 0)
+    }
+
+    function test_remoteCapabilitiesAndRecovery() {
+        const bar = createFixture().bar
+        const toggle = findChild(bar, "miniPlayerToggle")
+        const stop = findChild(bar, "miniPlayerStop")
+        selectRemote("buffering", ["pause"])
+        verify(bar.visible)
+        verify(bar.subtitle.endsWith("Buffering…"))
+        verify(toggle.enabled)
+        verify(!stop.enabled)
+        remote.busy = true
+        verify(!toggle.enabled)
+        selectRemote("playing")
+        verify(!toggle.enabled)
+        verify(!stop.enabled)
+        remote.busy = false
+        verify(toggle.enabled)
+        verify(stop.enabled)
+        selectRemote("stopped")
+        compare(bar.height, 0)
+
+        remote.disconnectTarget()
+        remote.problem = "Lost the playback device"
+        verify(bar.visible)
+        verify(!findChild(bar, "miniPlayerTarget").visible)
+        compare(bar.title, remote.problem)
+        compare(stop.iconName, "close")
+        verify(stop.enabled)
+        waitForPolish(bar)
+        mouseClick(stop)
+        compare(remote.problem, "")
+        verify(!bar.visible)
+        compare(remote.sent.length, 0)
+    }
+
+    function test_keyboardTransport() {
+        const fixture = createFixture()
+        const bar = fixture.bar
+        selectRemote("playing", ["stop"])
+        const expand = findChild(bar, "miniPlayerExpand")
+        const stop = findChild(bar, "miniPlayerStop")
+        expand.forceActiveFocus()
+        verify(expand.activeFocus)
+        keyClick(Qt.Key_Right)
+        verify(stop.activeFocus)
+        keyClick(Qt.Key_Return)
+        compare(remote.sent, ["stop"])
+        keyClick(Qt.Key_Left)
+        verify(expand.activeFocus)
+        keyClick(Qt.Key_Return)
+        compare(fixture.remoteExpansions, 1)
+    }
+
+    function test_hiddenStates() {
+        const fixture = createFixture()
+        const bar = fixture.bar
+        verify(!bar.visible)
+        compare(bar.height, 0)
+        verify(!bar.minimizeLocal())
+        selectRemote("stopped")
+        verify(!bar.visible)
+        selectRemote("playing")
+        verify(bar.visible)
+        bar.isTV = true
+        verify(!bar.visible)
+        compare(bar.height, 0)
+        startLocal()
+        verify(!bar.canMinimize)
+        verify(!bar.minimizeLocal())
+        verify(bar.playerExpanded)
+        endLocal()
+
+        bar.isTV = false
+        bar.browsing = false
+        verify(!bar.visible)
+        bar.browsing = true
+        bar.remoteControlsOpen = true
+        verify(!bar.visible)
+        bar.remoteControlsOpen = false
+        verify(bar.visible)
+        startLocal("video")
+        verify(!bar.canMinimize)
+        verify(!bar.visible)
+        compare(bar.height, 0)
+
+        player.mediaKind = "audio"
+        verify(bar.minimizeLocal())
+        verify(bar.visible)
+        verify(!bar.remoteShown)
+        bar.remoteControlsOpen = true
+        verify(bar.visible)
+        fixture.visible = false
+        verify(!bar.visible)
+        compare(bar.height, 0)
+    }
+}
