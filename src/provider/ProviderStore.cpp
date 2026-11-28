@@ -179,6 +179,8 @@ QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString tra
     });
     if (!transferId.isEmpty()) {
         connect(reply, &QNetworkReply::downloadProgress, this, [this, transferId](qint64 received, qint64 total) {
+            if (m_busy.value(transferId) != QStringLiteral("downloading"))
+                return;
             auto progress = m_transferProgress.value(transferId).toMap();
             progress.insert(QStringLiteral("received"), received);
             progress.insert(QStringLiteral("total"), total);
@@ -753,6 +755,9 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
     const quint64 revision = inspection->registryRevision;
     const quint64 generation = inspection->generation;
     const Origin origin = inspection->origin;
+    qint64 totalBytes = 0;
+    for (const QByteArray& bytes : inspection->package.files)
+        totalBytes += bytes.size();
     const auto admitted = [guard, revision, generation, id, origin] {
         return guard && guard->m_registry && guard->linksAllowed() && guard->m_registryRevision == revision
             && guard->m_inspectionGeneration == generation && guard->permitsFileReplacement(id)
@@ -778,6 +783,15 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
         co_await m_registry->install(std::move(inspection->package), admitted, progress);
         if (!guard)
             co_return;
+        // A completed future may resume inline, ahead of queued worker progress.
+        auto row = m_transferProgress.value(id).toMap();
+        if (row.value(QStringLiteral("received")).toLongLong() != totalBytes
+            || row.value(QStringLiteral("total")).toLongLong() != totalBytes) {
+            row.insert(QStringLiteral("received"), totalBytes);
+            row.insert(QStringLiteral("total"), totalBytes);
+            m_transferProgress.insert(id, row);
+            emit busyChanged();
+        }
         m_origins.insert(id, { QStringLiteral("file"), {} });
         saveOrigins();
         m_fileInstalling = false;
@@ -838,6 +852,10 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin)
         const QByteArray archive = co_await fetch(QUrl(text(entry, "url")), kPackageLimit, id);
         if (!guard)
             co_return;
+        auto progress = m_transferProgress.value(id).toMap();
+        progress.insert(QStringLiteral("received"), archive.size());
+        progress.insert(QStringLiteral("total"), archive.size());
+        m_transferProgress.insert(id, progress);
         setBusy(id, QStringLiteral("installing"));
         const QString expected = text(entry, "sha256");
         // Hashing and unpacking stay off the GUI thread.
@@ -927,13 +945,16 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
             }
             if (!guard || !m_registry)
                 co_return;
+            const Origin current = m_origins.value(id);
+            if (current.channel != origin.channel || current.feed != origin.feed)
+                continue;
         } else {
             for (const QVariant& value : origin.channel == QStringLiteral("community") ? m_community : m_official) {
                 if (text(value.toMap(), "id") == id)
                     latest = value.toMap();
             }
         }
-        const auto *module = m_registry->module(id);
+        const ProviderModule *module = m_registry->module(id);
         if (module && validEntry(latest) && latest.value(QStringLiteral("format")).toInt() == 3
             && ProviderPackage::compareVersions(text(latest, "version"), module->manifest.version) > 0)
             updates.append(latest);

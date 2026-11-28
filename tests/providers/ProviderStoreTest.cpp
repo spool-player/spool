@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -31,7 +32,7 @@ namespace {
 void require(bool condition, const char *message)
 {
     if (!condition) {
-        std::cerr << message << '\n';
+        std::cerr << "spool-test-require: provider-store: " << message << '\n';
         std::exit(1);
     }
 }
@@ -130,32 +131,41 @@ SPOOL_TEST_MAIN("provider-store")
     }
 
     QHash<QByteArray, QByteArray> routes;
+    QHash<QByteArray, QPointer<QTcpSocket>> heldReplies;
     QList<QByteArray> requested;
     int requests = 0;
     std::function<void()> onRequest;
+    const auto respond = [&routes](QTcpSocket *socket, const QByteArray& path) {
+        const bool found = routes.contains(path);
+        const QByteArray body = routes.value(path);
+        socket->write((found ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
+            + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size()) + "\r\n\r\n"
+            + body);
+        socket->disconnectFromHost();
+    };
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost), "fixture server listens");
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (QTcpSocket *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-            QObject::connect(
-                socket, &QTcpSocket::readyRead, socket, [socket, &routes, &requested, &requests, &onRequest] {
-                    const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
-                    socket->setProperty("request", request);
-                    if (!request.contains("\r\n\r\n"))
-                        return;
-                    ++requests;
-                    const QByteArray path = request.split(' ').value(1);
-                    requested.append(path);
-                    if (onRequest)
-                        onRequest();
-                    const bool found = routes.contains(path);
-                    const QByteArray body = routes.value(path);
-                    socket->write((found ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
-                        + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size())
-                        + "\r\n\r\n" + body);
-                    socket->disconnectFromHost();
-                });
+            const auto readRequest = [&, socket] {
+                const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+                socket->setProperty("request", request);
+                if (!request.contains("\r\n\r\n"))
+                    return;
+                ++requests;
+                const QByteArray path = request.split(' ').value(1);
+                requested.append(path);
+                if (onRequest)
+                    onRequest();
+                if (heldReplies.contains(path))
+                    heldReplies[path] = socket;
+                else
+                    respond(socket, path);
+            };
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, readRequest);
+            if (socket->bytesAvailable())
+                readRequest();
         }
     });
     LocalNetwork network;
@@ -621,6 +631,48 @@ SPOOL_TEST_MAIN("provider-store")
         waitUntil([&] { return rejected == 1; }, "restricted policy returns its queued inspection error");
         require(rejected == 1 && store.inspectedPackage().isEmpty() && store.busy().isEmpty(),
             "restricted source policies reject local inspection without any code or disk work");
+    }
+
+    const QUrl storeUrl(QStringLiteral("https://store.test/"));
+    const auto deliver = [&](const QByteArray& path) {
+        bool finished = false;
+        const auto connection = QObject::connect(&network, &QNetworkAccessManager::finished, [&](QNetworkReply *reply) {
+            if (reply->url().path().toUtf8() == path)
+                finished = true;
+        });
+        respond(heldReplies.take(path), path);
+        waitUntil([&] { return finished; }, "the held response reaches the network consumer");
+        QObject::disconnect(connection);
+    };
+    {
+        // Reuse the same address so any write by the abandoned coroutine is
+        // observable even when freed memory would otherwise go unnoticed.
+        const QByteArray path = "/store.test/official.json";
+        const QString id = QStringLiteral("fixture.late-catalogue");
+        routes.insert(path,
+            catalog({ entryFor(v1, id, QStringLiteral("1.0.0"), QStringLiteral("https://store.test/v1.tar.zst")) }));
+        heldReplies.insert(path, {});
+        std::optional<ProviderStore> store;
+        store.emplace(&registry, &database, &network, storeUrl);
+        store->checkForUpdates(QStringLiteral("ask"));
+        waitUntil([&] { return heldReplies.value(path); }, "the old store is awaiting a catalogue response");
+        store.reset();
+        store.emplace(&registry, &database, &network, storeUrl);
+        deliver(path);
+        require(!listed(store->official(), id), "a late catalogue response cannot write to a replacement store");
+    }
+    {
+        const QByteArray path = "/feed.test/spool-provider.json";
+        heldReplies.insert(path, {});
+        int updates = 0;
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        QObject::connect(&store, &ProviderStore::updatesChanged, [&] { ++updates; });
+        store.checkForUpdates(QStringLiteral("ask"));
+        waitUntil([&] { return heldReplies.value(path); }, "the update check is awaiting the installed provider feed");
+        QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.linked")));
+        deliver(path);
+        waitUntil([&] { return updates == 1; }, "the update check finishes after the provider was removed");
+        require(store.updates().isEmpty(), "a stale feed response cannot offer an update for a removed provider");
     }
     return 0;
 }
