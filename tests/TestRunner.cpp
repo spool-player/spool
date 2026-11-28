@@ -248,6 +248,15 @@ int fixture(const QString& name, int argc, char **argv)
         const QString root = qEnvironmentVariable("SPOOL_TEST_FIXTURE_TREE");
         if (root.isEmpty())
             return 2;
+        std::cout << name.toStdString() << ": deliberate hang\n" << std::flush;
+        QSaveFile pidFile(root + QLatin1Char('.') + name);
+        if (!pidFile.open(QIODevice::WriteOnly))
+            return 2;
+        const QByteArray pid = QByteArray::number(QCoreApplication::applicationPid());
+        if (pidFile.write(pid) != pid.size() || !pidFile.commit())
+            return 2;
+        // Starting the child after committing our PID makes the leaf's PID
+        // file the readiness signal for all three levels of the tree.
         QProcess child;
         if (name != QStringLiteral("fixture-hang-leaf")) {
             const QString descendant = name == QStringLiteral("fixture-hang-tree")
@@ -258,13 +267,6 @@ int fixture(const QString& name, int argc, char **argv)
             if (!child.waitForStarted(10000))
                 return 2;
         }
-        std::cout << name.toStdString() << ": deliberate hang\n" << std::flush;
-        QSaveFile pidFile(root + QLatin1Char('.') + name);
-        if (!pidFile.open(QIODevice::WriteOnly))
-            return 2;
-        const QByteArray pid = QByteArray::number(QCoreApplication::applicationPid());
-        if (pidFile.write(pid) != pid.size() || !pidFile.commit())
-            return 2;
         for (;;) {
             QThread::msleep(20);
         }
@@ -479,6 +481,7 @@ int supervise(QCoreApplication& app)
         std::unique_ptr<SelectorProcess> process;
         qint64 started;
         QElapsedTimer elapsed;
+        QString fixtureReadyPath;
     };
     std::vector<Running> running;
     running.reserve(size_t(workers));
@@ -557,14 +560,25 @@ int supervise(QCoreApplication& app)
             }
             QElapsedTimer elapsed;
             elapsed.start();
-            running.push_back({ name, std::move(process), started, elapsed });
+            QString fixtureReadyPath;
+            if (fixtures && name == QStringLiteral("fixture-hang-tree"))
+                fixtureReadyPath
+                    = qEnvironmentVariable("SPOOL_TEST_FIXTURE_TREE") + QStringLiteral(".fixture-hang-leaf");
+            running.push_back({ name, std::move(process), started, elapsed, fixtureReadyPath });
             peakWorkers = std::max(peakWorkers, int(running.size()));
         }
         for (auto it = running.begin(); it != running.end();) {
             QProcess& process = *it->process;
             process.waitForFinished(0);
-            const bool timedOut = process.state() != QProcess::NotRunning && it->elapsed.elapsed() > timeout;
-            if (timedOut || journalFailed) {
+            if (!it->fixtureReadyPath.isEmpty() && QFileInfo::exists(it->fixtureReadyPath)) {
+                it->fixtureReadyPath.clear();
+                it->elapsed.restart();
+            }
+            const bool active = process.state() != QProcess::NotRunning;
+            const bool waitingForTree = !it->fixtureReadyPath.isEmpty();
+            const bool fixtureStartupFailed = active && waitingForTree && it->elapsed.hasExpired(20000);
+            const bool timedOut = active && !waitingForTree && it->elapsed.hasExpired(timeout);
+            if (timedOut || fixtureStartupFailed || journalFailed) {
                 treeFailed |= !it->process->stopTree();
                 process.waitForFinished(10000);
             } else {
@@ -576,7 +590,8 @@ int supervise(QCoreApplication& app)
             }
             const bool cleanupFailed = !it->process->stopTree();
             treeFailed |= cleanupFailed;
-            const QString status = timedOut                   ? QStringLiteral("timed-out")
+            const QString status = fixtureStartupFailed       ? QStringLiteral("start-failed")
+                : timedOut                                    ? QStringLiteral("timed-out")
                 : process.exitStatus() == QProcess::CrashExit ? QStringLiteral("crashed")
                 : !cleanupFailed && process.exitCode() == 0   ? QStringLiteral("passed")
                 : cleanupFailed                               ? QStringLiteral("failed")
@@ -586,6 +601,8 @@ int supervise(QCoreApplication& app)
             row.insert(QStringLiteral("status"), status);
             if (cleanupFailed)
                 row.insert(QStringLiteral("reason"), QStringLiteral("cannot terminate selector process tree"));
+            else if (fixtureStartupFailed)
+                row.insert(QStringLiteral("reason"), QStringLiteral("fixture process tree did not publish its PIDs"));
             row.insert(QStringLiteral("exitCode"), process.exitCode());
             row.insert(QStringLiteral("finishedMs"), QDateTime::currentMSecsSinceEpoch());
             QJsonArray attempts = row.value(QStringLiteral("attempts")).toArray();
