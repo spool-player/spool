@@ -18,15 +18,103 @@ void require(bool condition, const char *message)
         std::exit(1);
     }
 }
-template <typename T> void rejects(QCoro::Task<T> task, const char *message)
+template <typename T> void rejects(QCoro::Task<T> task, const char *code, const char *message)
 {
     bool rejected = false;
     try {
         QCoro::waitFor(std::move(task));
-    } catch (const std::exception&) {
-        rejected = true;
+    } catch (const std::exception& error) {
+        rejected = QByteArrayView(error.what()) == QByteArrayView(code);
     }
     require(rejected, message);
+}
+
+using Spool::ScriptRuntime;
+
+void testRuntimeBoundaries(ScriptRuntime& runtime)
+{
+    const auto result = [&](const QString& kind, QVariantMap args = {}) {
+        args.insert(QStringLiteral("kind"), kind);
+        return runtime.call("a", "testResult", args);
+    };
+    const QString longestCode = QStringLiteral("a") + QString(47, QLatin1Char('0'));
+    rejects(result("rejection", { { "message", longestCode } }), longestCode.toLatin1().constData(),
+        "the longest stable provider rejection code is preserved");
+    for (const QString& message : { longestCode + QLatin1Char('0'), QStringLiteral("http_401\n"),
+             QStringLiteral("HTTP_401"), QStringLiteral("error with a message"), QString() }) {
+        rejects(result("rejection", { { "message", message } }), "provider_error",
+            "malformed provider error codes collapse to a stable generic error");
+    }
+    for (const QString& kind : { QStringLiteral("nan"), QStringLiteral("infinite"), QStringLiteral("too-deep") }) {
+        rejects(result(kind), "invalid_result", "malformed ordinary RPC results use a stable native error");
+    }
+    rejects(runtime.call("a", "notAnOperation"), "unsupported_operation", "an absent operation is distinguished");
+    rejects(runtime.call("unknown", "state"), "source_unavailable", "an absent account is distinguished");
+    rejects(
+        runtime.callMediaPage("a", "testResult",
+            { { "kind", "page" }, { "page", QVariantMap { { "items", QVariantList {} }, { "exhausted", false } } } }),
+        "invalid_pagination", "pagination failures cross the bridge with their own error code");
+    rejects(runtime.callItem("a", "testResult", { { "kind", "item" } }), "invalid_result",
+        "missing detail item is rejected");
+    rejects(runtime.callItem("a", "testResult",
+                { { "kind", "item" }, { "item", QVariantMap { { "id", "id" }, { "runtimeTicks", "-1" } } } }),
+        "invalid_result", "invalid detail ticks get the same native validation as a page row");
+    const auto item = QCoro::waitFor(runtime.callItem("a", "testResult",
+        { { "kind", "item" }, { "item", QVariantMap { { "id", "id" }, { "resumeTicks", "9223372036854775807" } } } }));
+    require(item.id == "id" && item.resumeTicks == std::numeric_limits<qint64>::max(),
+        "details preserve exact tick values above JS safe integer range");
+}
+
+void testCancellation(ScriptRuntime& runtime)
+{
+    const auto awaitPage = [&](const char *source, const char *id, const char *scope) {
+        return runtime.callMediaPage(
+            QLatin1String(source), "awaitPage", { { "id", QLatin1String(id) } }, QLatin1String(scope));
+    };
+    const auto releasePage = [&](const char *source, const char *id) {
+        require(QCoro::waitFor(runtime.call(QLatin1String(source), "releasePage", { { "id", QLatin1String(id) } }))
+                    .value("released")
+                    .toBool(),
+            "the matching fixture operation started before its gate was released");
+    };
+    const auto checkPage = [&](Spool::ProviderMediaPage page, const char *id) {
+        require(page.items.size() == 1 && page.items.front().id == QLatin1String(id),
+            "the uncancelled operation returns the matching typed page");
+    };
+
+    // Invocations to the worker are queued in order. The fixture gates settle
+    // only on an explicit release so no timer or event-loop speed is required.
+    auto cancelled = awaitPage("a", "cancelled", "closed-action");
+    auto alsoCancelled = awaitPage("a", "also-cancelled", "closed-action");
+    auto sibling = awaitPage("a", "sibling", "open-action");
+    auto unscoped = awaitPage("a", "unscoped", "");
+    auto differentSource = awaitPage("b", "other-account", "closed-action");
+    runtime.cancelScope("a", "closed-action");
+    runtime.cancelScope("a", "");
+    rejects(std::move(cancelled), "action_cancelled", "cancellation settles the matching page");
+    rejects(std::move(alsoCancelled), "action_cancelled", "cancellation settles all calls in the scope");
+    auto reusedScope = awaitPage("a", "reused-scope", "closed-action");
+    releasePage("a", "cancelled");
+    releasePage("a", "also-cancelled");
+    releasePage("a", "sibling");
+    releasePage("a", "unscoped");
+    releasePage("a", "reused-scope");
+    releasePage("b", "other-account");
+    checkPage(QCoro::waitFor(std::move(sibling)), "sibling");
+    checkPage(QCoro::waitFor(std::move(unscoped)), "unscoped");
+    checkPage(QCoro::waitFor(std::move(reusedScope)), "reused-scope");
+    checkPage(QCoro::waitFor(std::move(differentSource)), "other-account");
+
+    auto removed = awaitPage("b", "old-account", "");
+    runtime.removeSource("b");
+    rejects(std::move(removed), "source_removed", "removing a source settles its pending typed operation");
+    rejects(runtime.call("b", "state"), "source_unavailable", "removed source rejects further invocations");
+    QCoro::waitFor(runtime.addSource("b", { { "label", "Replacement" } }, {}));
+    auto replacement = awaitPage("b", "old-account", "");
+    releasePage("b", "old-account");
+    const auto page = QCoro::waitFor(std::move(replacement));
+    checkPage(page, "old-account");
+    require(page.items.front().title == "Replacement old-account", "a reused source ID gets a fresh JS object");
 }
 }
 
@@ -40,12 +128,12 @@ SPOOL_TEST_MAIN("provider-media-page")
         require(!value.isError(), "fixture is valid JavaScript");
         return Detail::readProviderMediaPage(value, limit);
     };
-    const auto invalid = [&](const QString& expression, int limit = 100) {
+    const auto invalid = [&](const QString& expression, int limit = 100, const char *code = "invalid_media_page") {
         bool rejected = false;
         try {
             read(expression, limit);
-        } catch (const std::exception&) {
-            rejected = true;
+        } catch (const std::exception& error) {
+            rejected = QByteArrayView(error.what()) == QByteArrayView(code);
         }
         if (!rejected)
             std::cerr << expression.left(120).toStdString() << '\n';
@@ -69,6 +157,26 @@ SPOOL_TEST_MAIN("provider-media-page")
         "pagination retains opaque cursor, known total and exhaustion separately");
     require(movie.genres.size() == 1 && movie.people.size() == 1 && movie.favorite,
         "bounded metadata lists and native flags are copied");
+    const auto exact = read(QStringLiteral(R"JS(({
+        items: [{id:'edge', runtimeTicks:'9223372036854775807', resumeTicks:9007199254740991, year:2147483647}],
+        seekable:true, total:1, exhausted:true
+    }))JS"));
+    require(exact.items.front().runtimeTicks == std::numeric_limits<qint64>::max()
+            && exact.items.front().resumeTicks == 9007199254740991LL
+            && exact.items.front().year == std::numeric_limits<int>::max() && exact.seekable && exact.total == 1,
+        "largest decimal, JS safe-integer and native int values decode exactly");
+    const auto unicode = read(QStringLiteral(R"JS(({
+        items: [{id:'العربية', title:'🪐'.repeat(2048), overview:'é'.repeat(65536), genres:['עברית','日本語']}],
+        exhausted:true
+    }))JS"));
+    require(unicode.items.front().id == QStringLiteral("العربية")
+            && unicode.items.front().title == QStringLiteral("🪐").repeated(2048)
+            && unicode.items.front().overview == QStringLiteral("é").repeated(65536)
+            && unicode.items.front().genres == QStringList { QStringLiteral("עברית"), QStringLiteral("日本語") },
+        "UTF-16 limits accept exact-length supplementary titles and preserve RTL metadata");
+    const auto textBudget = read(
+        QStringLiteral("({items:Array.from({length:32},()=>({id:'x',overview:'x'.repeat(65535)})),exhausted:true})"));
+    require(textBudget.items.size() == 32, "page permits exactly the aggregate UTF-16 text budget");
     const auto empty = read(QStringLiteral("({items: [], total: null, cursor: null, exhausted: true})"));
     require(empty.items.empty() && !empty.total && !empty.cursor && empty.exhausted,
         "unknown total is not a fabricated zero");
@@ -102,19 +210,36 @@ SPOOL_TEST_MAIN("provider-media-page")
     invalid(QStringLiteral("null"));
     invalid(QStringLiteral("({items: {}, exhausted: true})"));
     invalid(QStringLiteral("({items: [], exhausted: 'true'})"));
-    invalid(QStringLiteral("({items: [], exhausted: false, cursor: null})"));
+    invalid(QStringLiteral("({items: [], exhausted: false, cursor: null})"), 100, "invalid_pagination");
+    invalid(QStringLiteral("({items: [], exhausted: false, cursor: ''})"), 100, "invalid_pagination");
     invalid(QStringLiteral("({items: [], exhausted: false, cursor: 7})"));
+    invalid(QStringLiteral("({items: [], exhausted: false, cursor: 'x'.repeat(4097)})"));
     invalid(QStringLiteral("({items: [], exhausted: true, total: -1})"));
     invalid(QStringLiteral("({items: [{title:'no id'}], exhausted: true})"));
-    invalid(QStringLiteral("({items: [{id:'x', runtimeTicks:9007199254740992}], exhausted:true})"));
-    invalid(QStringLiteral("({items: [{id:'x', runtimeTicks:'9223372036854775808'}], exhausted:true})"));
-    invalid(QStringLiteral("({items: [{id:'x', runtimeTicks:'1e3'}], exhausted:true})"));
+    for (const QString& ticks : { QStringLiteral("NaN"), QStringLiteral("Infinity"), QStringLiteral("-Infinity"),
+             QStringLiteral("-1"), QStringLiteral("'-1'"), QStringLiteral("0.5"), QStringLiteral("'1e3'"),
+             QStringLiteral("' 100 '"), QStringLiteral("'+1'"), QStringLiteral("''"), QStringLiteral("true"),
+             QStringLiteral("9007199254740992"), QStringLiteral("'9223372036854775808'") }) {
+        for (const QString& field : { QStringLiteral("runtimeTicks"), QStringLiteral("resumeTicks") })
+            invalid(QStringLiteral("({items:[{id:'x',%1:%2}],exhausted:true})").arg(field, ticks));
+    }
     invalid(QStringLiteral("({items: [{id:'x', year:2020.5}], exhausted:true})"));
+    invalid(QStringLiteral("({items: [{id:'x', year:2147483648}], exhausted:true})"));
+    invalid(QStringLiteral("({items: [{id:'x', communityRating:NaN}], exhausted:true})"));
     invalid(QStringLiteral("({items: [{id:'x', title:42}], exhausted:true})"));
     invalid(QStringLiteral("({items: [{id:'x', favorite:'false'}], exhausted:true})"));
+    invalid(QStringLiteral("({items: [,], exhausted:true})"));
+    for (const QString& malformedList : { QStringLiteral("[null]"), QStringLiteral("[,]"), QStringLiteral("[42]"),
+             QStringLiteral("Array(257).fill('genre')") })
+        invalid(QStringLiteral("({items:[{id:'x',genres:%1}],exhausted:true})").arg(malformedList));
     invalid(QStringLiteral("({items: [{id:'x'},{id:'y'}], exhausted:true})"), 1);
     invalid(QStringLiteral("({items: [], exhausted:true})"), 0);
-    invalid(QStringLiteral("({items: [{id:'x', title:'x'.repeat(65537)}], exhausted:true})"));
+    invalid(QStringLiteral("({items: Array(1001).fill({id:'x'}), exhausted:true})"), 1001);
+    invalid(QStringLiteral("({items: [{id:'x', title:'🪐'.repeat(2048)+'x'}], exhausted:true})"));
+    invalid(QStringLiteral("({items: [{id:'x', overview:'x'.repeat(65537)}], exhausted:true})"));
+    invalid(
+        QStringLiteral("({items:Array.from({length:32},()=>({id:'x',overview:'x'.repeat(65536)})),exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',externalIds:{['x'.repeat(2097152)]:'id'}}],exhausted:true})"));
 
     const QString entry = SpoolTests::fixturePath("tests/providers/fixtures/provider.mjs");
     ScriptRuntime runtime(entry, QVariantMap {});
@@ -127,11 +252,12 @@ SPOOL_TEST_MAIN("provider-media-page")
     require(resultA.items.size() == 72 && resultB.items.size() == 72, "worker delivers complete typed pages");
     require(resultA.items.front().id == resultB.items.front().id,
         "sources are isolated; the hub, not the worker, scopes overlapping IDs");
-    rejects(runtime.callMediaPage("a", "mediaPage", { { "count", 4 } }, {}, 3), "requested output bound enforced");
-    rejects(runtime.callMediaPage("a", "mediaPage", { { "count", 1 } }, {}, 0), "invalid caller bound rejected");
-    auto cancelled = runtime.callMediaPage("a", "delayedMediaPage", {}, "closed-action");
-    runtime.cancelScope("a", "closed-action");
-    rejects(std::move(cancelled), "typed page operations share scope cancellation");
+    rejects(runtime.callMediaPage("a", "mediaPage", { { "count", 4 } }, {}, 3), "invalid_result",
+        "requested output bound enforced");
+    rejects(runtime.callMediaPage("a", "mediaPage", { { "count", 1 } }, {}, 0), "invalid_result",
+        "invalid caller bound rejected");
+    testRuntimeBoundaries(runtime);
+    testCancellation(runtime);
     require(QCoro::waitFor(runtime.call("b", "state")).contains("calls"),
         "small RPC path still works after typed-page validation failure/cancellation");
     require(QCoro::waitFor(runtime.callMediaPage("a", "mediaPage", { { "count", 1 } })).items.size() == 1,
