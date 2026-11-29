@@ -2,6 +2,8 @@
 #include "app/ArtworkService.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
+#include "media/MediaTypes.h"
+#include "models/WatchHistoryModel.h"
 #include "platform/PlatformCapabilities.h"
 
 #include "ArtworkIntegration.h"
@@ -16,6 +18,51 @@
 #include <QTemporaryDir>
 #include <QtQuickTest/quicktest.h>
 #include <vector>
+
+class WatchHistoryFixture final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ model CONSTANT)
+
+public:
+    WatchHistoryFixture(const QString& path, QObject *parent)
+        : QObject(parent)
+        , m_model(path)
+    {
+    }
+    Spool::WatchHistoryModel *model()
+    {
+        return &m_model;
+    }
+
+    Q_INVOKABLE void seed()
+    {
+        m_model.clearAll();
+        const QSet<QString> accounts { QStringLiteral("profile:a"), QStringLiteral("profile:b") };
+        m_model.setAccounts(accounts, accounts);
+        m_model.setFilter(Spool::WatchHistoryModel::All);
+        Spool::MovieItem item;
+        item.id = QStringLiteral("c0ffee00:电影:2");
+        item.title = QStringLiteral("The other title");
+        const auto now = QDateTime::currentDateTimeUtc();
+        m_model.record(QStringLiteral("profile:b"), item, 600'000'000, 600'000'000, true, now.addSecs(-10));
+        item.id = QStringLiteral("f00dbeef:episode:1");
+        item.title = QStringLiteral("The first episode");
+        item.seriesName = QStringLiteral("A series");
+        item.episodeLabel = QStringLiteral("S1 E1");
+        m_model.record(QStringLiteral("profile:a"), item, 280'000'000, 600'000'000, false, now);
+    }
+
+    Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId)
+    {
+        emit historyPlayRequested(accountId, itemId);
+    }
+
+signals:
+    void historyPlayRequested(const QString& accountId, const QString& itemId);
+
+private:
+    Spool::WatchHistoryModel m_model;
+};
 
 class QmlTestSetup final : public QObject {
     Q_OBJECT
@@ -42,6 +89,16 @@ public slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, m_settings.path());
         m_latency = new Spool::InputLatencyMonitor(this);
         qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
+        if (qEnvironmentVariableIsSet("SPOOL_WATCH_HISTORY_TEST")) {
+            auto *history = new WatchHistoryFixture(m_settings.filePath(QStringLiteral("watch-history.json")), this);
+            qmlRegisterSingletonInstance("Spool", 1, 0, "App", history);
+            auto *window = QQmlPropertyMap::create(this);
+            window->insert(QStringLiteral("systemMemoryBytes"), 0);
+            qmlRegisterSingletonInstance("Spool", 1, 0, "NativeWindow", window);
+            auto *providers = QQmlPropertyMap::create(this);
+            providers->insert(QStringLiteral("hasAccounts"), false);
+            qmlRegisterSingletonInstance("Spool", 1, 0, "Providers", providers);
+        }
         const auto& capabilities = Spool::platformCapabilities();
         m_platform->insert(QStringLiteral("isTV"), capabilities.isTV);
         m_platform->insert(QStringLiteral("isWebOS"), capabilities.isWebOS);

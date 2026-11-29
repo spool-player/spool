@@ -330,6 +330,7 @@ signals:
     void chaptersChanged();
     // Also emitted between sessions so Stop cancels pending queue negotiation.
     void stopRequested(const QString& reason);
+    void playbackCheckpoint(const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched);
     void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId);
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
     // The stream ended before the item did. Emitted after playbackStopped,
@@ -427,6 +428,7 @@ private:
         });
     }
     void startProgressReporting();
+    void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool sampleSettledPlaybackPosition();
     bool mpvCommand(QByteArrayList command);

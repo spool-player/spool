@@ -166,6 +166,14 @@ SPOOL_TEST_MAIN("local-provider")
     require(!expectedPath.isEmpty() && url.isLocalFile() && url.toLocalFile() == expectedPath,
         "the session URL is the canonical file itself");
     require(session.container == QStringLiteral("mkv"), "the container is the file's suffix");
+    MovieItem historyItem = mkv;
+    historyItem.resumeTicks = 120'000'000;
+    require(QCoro::waitFor(playback->resolvePlayback(historyItem, false)).startTimeTicks == historyItem.resumeTicks,
+        "local playback uses the requested history position instead of provider state");
+    QCoro::waitFor(state->setItemPlaybackPosition(mkv.id, 90'000'000));
+    historyItem.resumeTicks = 0;
+    require(QCoro::waitFor(playback->resolvePlayback(historyItem, false)).startTimeTicks == 0,
+        "an explicit start over does not use an old provider bookmark");
     require(QCoro::waitFor(playback->fetchMediaSegments(mkv.id)).empty(), "a folder has no segments");
 
     QTemporaryDir combined;

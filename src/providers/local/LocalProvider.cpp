@@ -70,7 +70,7 @@ public:
     }
     QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool) override
     {
-        co_return m_provider->playbackSession(item.id);
+        co_return m_provider->playbackSession(item.id, item.resumeTicks);
     }
     QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
     {
@@ -548,7 +548,7 @@ QString LocalProvider::imageUrl(const ImageRequest& request) const
     return url.toString(QUrl::FullyEncoded);
 }
 
-PlaybackSession LocalProvider::playbackSession(const QString& itemId) const
+PlaybackSession LocalProvider::playbackSession(const QString& itemId, qint64 positionTicks) const
 {
     const Record *entry = record(itemId);
     if (!entry)
@@ -561,7 +561,7 @@ PlaybackSession LocalProvider::playbackSession(const QString& itemId) const
                                                                        : QUrl::fromLocalFile(entry->path).toString();
     session.mediaSourceId = entry->item.id;
     session.container = entry->item.mediaSources.front().container;
-    session.startTimeTicks = entry->item.resumeTicks;
+    session.startTimeTicks = positionTicks;
     session.runtimeTicks = entry->item.runtimeTicks;
     // A local file is delivered as itself.
     session.sourceSizeBytes = session.deliverySizeBytes = std::max<qint64>(0, entry->item.mediaSources.front().size);

@@ -5,6 +5,7 @@
 #include "../media/MediaTypes.h"
 #include "../models/LibraryListModel.h"
 #include "../models/MovieGridModel.h"
+#include "../models/WatchHistoryModel.h"
 #include "../player/PlayQueueController.h"
 #include "../player/PlayerController.h"
 #include "BrowseSessionController.h"
@@ -48,6 +49,7 @@ class TlsTrustController;
 // which stands for every enabled account at once.
 class AppController final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // True only while the queue is stepping from one item to the next, so the
     // shell can hold the player surface up instead of dropping to the page
@@ -75,6 +77,10 @@ public:
     }
     void revokeAccountIdentity(const QString& accountId);
 
+    WatchHistoryModel *watchHistory()
+    {
+        return &m_watchHistory;
+    }
     ArtworkService *artwork() const
     {
         return m_artwork;
@@ -134,6 +140,7 @@ public:
     Q_INVOKABLE void openLibrary(int index);
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
+    Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
     // Explicit local launch path: inbound/CLI playback must never be relayed.
     void playLocalItemId(const QString& itemId, bool fromStart = false);
@@ -241,15 +248,16 @@ private:
     bool dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items, int startIndex,
         bool fromStart, const QString& mode = QStringLiteral("now"),
         std::optional<qint64> positionTicks = std::nullopt);
-    void fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination);
+    void fetchPlayItem(
+        const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount = {});
     // One play request spans item details, album/episode expansion and
     // negotiation. A newer request or an explicit Stop retires every earlier
     // stage and its callbacks.
     RequestGeneration::Token cancelPendingPlaybackRequests(bool cancelGroup = false);
     void cancelSleepTimer();
     bool stopIfSleepTimerExpired();
-    void playQueuedItems(
-        const std::vector<MovieItem>& items, int startIndex, bool fromStart, PlayDestination destination);
+    void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
+        PlayDestination destination, std::optional<qint64> explicitPositionTicks = {});
     bool modelIsOrderedList(MovieGridModel *model) const;
     void playAlbumFrom(const MovieItem& track, bool fromStart, PlayDestination destination);
     bool inGroup() const;
@@ -257,8 +265,10 @@ private:
     void setPlaybackTransition(bool transition);
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
-    void playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination);
-    void playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart, PlayDestination destination);
+    void playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
+        std::optional<qint64> explicitPositionTicks = {});
+    void playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart, PlayDestination destination,
+        std::optional<qint64> explicitPositionTicks = {});
     void playLocalQueueNext(PlayDestination destination);
     void playLocalQueuePrevious(PlayDestination destination);
     void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {});
@@ -303,6 +313,11 @@ private:
     bool m_episodeQueuePending = false;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;
+    WatchHistoryModel m_watchHistory;
+    // A new lookup may replace m_activePlaybackItem before the old player
+    // session emits its final checkpoint, including when the IDs are equal.
+    MovieItem m_historyPlaybackItem;
+    QString m_historyPlaybackAccount;
     MovieItem m_activePlaybackItem;
     QString m_activeMediaSourceId;
     qint64 m_activeSourceBitrate = 0;

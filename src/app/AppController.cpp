@@ -102,6 +102,7 @@ AppController::AppController(
     , m_quality(provider->streamQuality())
     , m_artwork(artwork)
     , m_player(player)
+    , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
     m_playQueue = new PlayQueueController(m_playback, this);
     const auto updateReportingQueue = [this] {
@@ -332,6 +333,14 @@ AppController::AppController(
         cancelSleepTimer();
         cancelPendingPlaybackRequests(true);
     });
+    connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this,
+        [this] { showToast(tr("Could not save watch history on this device.")); });
+    connect(m_player, &PlayerController::playbackCheckpoint, this,
+        [this](const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched) {
+            if (m_historyPlaybackItem.id == itemId)
+                m_watchHistory.record(
+                    m_historyPlaybackAccount, m_historyPlaybackItem, positionTicks, durationTicks, watched);
+        });
     connect(m_player, &PlayerController::playbackStopped, this, &AppController::handlePlaybackStopped);
     connect(m_player, &PlayerController::playbackSeekOutsideStream, this,
         [this](const QString& itemId, qint64 positionTicks) {
@@ -646,7 +655,23 @@ void AppController::playLocalItemId(const QString& itemId, bool fromStart)
     fetchPlayItem(itemId, fromStart, std::nullopt);
 }
 
-void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination)
+void AppController::playFromHistory(const QString& accountId, const QString& itemId)
+{
+    if (!m_watchHistory.resumePosition(accountId, itemId) || m_provider->accountOf(itemId) != accountId
+        || !m_provider->source(accountId)) {
+        showToast(tr("This item's account is not available."));
+        return;
+    }
+    if (inGroup()) {
+        showToast(tr("Leave the playback group before playing from local history."));
+        return;
+    }
+    // Local history never relays a position or play request to a remote device.
+    fetchPlayItem(itemId, false, std::nullopt, accountId);
+}
+
+void AppController::fetchPlayItem(
+    const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount)
 {
     if (itemId.isEmpty() || !m_catalog || m_shuttingDown)
         return;
@@ -662,20 +687,29 @@ void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDes
     // Do not enter the player's render-surface handoff on the input stack.
     QMetaObject::invokeMethod(
         this,
-        [this, itemId, fromStart, destination, generation] {
+        [this, itemId, fromStart, destination, historyAccount, generation] {
             if (m_shuttingDown || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             Async::runLatest(
                 this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-                [this, fromStart, destination](const MovieItem& item) {
+                [this, itemId, fromStart, destination, historyAccount](const MovieItem& item) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
                         return;
-                    if (!item.id.isEmpty())
-                        playQueuedItem(item, fromStart, destination);
-                    else
+                    if (item.id.isEmpty()) {
                         showToast(QStringLiteral("Item not found."));
+                        return;
+                    }
+                    std::optional<qint64> position;
+                    if (!historyAccount.isEmpty()) {
+                        position = m_watchHistory.resumePosition(historyAccount, itemId);
+                        if (!position || item.id != itemId || m_provider->accountOf(item.id) != historyAccount
+                            || inGroup())
+                            return;
+                        position = normalizedResumeTicks(*position, item.runtimeTicks);
+                    }
+                    playQueuedItem(item, fromStart, destination, position);
                 },
                 [this, destination](const std::exception_ptr& error) {
                     m_playbackLookupPending = false;
@@ -1156,8 +1190,8 @@ void AppController::loadBrowseIndex()
         });
 }
 
-void AppController::playQueuedItems(
-    const std::vector<MovieItem>& items, int startIndex, bool fromStart, PlayDestination destination)
+void AppController::playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
+    PlayDestination destination, std::optional<qint64> explicitPositionTicks)
 {
     cancelPendingPlaybackRequests();
     if (dispatchRemotePlay(destination, items, startIndex, fromStart))
@@ -1166,7 +1200,7 @@ void AppController::playQueuedItems(
         showToast(QStringLiteral("This item cannot be queued."));
         return;
     }
-    startQueuedPlayback(fromStart);
+    startQueuedPlayback(fromStart, explicitPositionTicks);
 }
 
 void AppController::playModel(MovieGridModel *model, bool shuffled)
@@ -1286,10 +1320,11 @@ void AppController::cancelEpisodicPlaybackSelection()
     setBusy(false);
 }
 
-void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination)
+void AppController::playQueuedItem(
+    const MovieItem& item, bool fromStart, PlayDestination destination, std::optional<qint64> explicitPositionTicks)
 {
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
-        playEpisodeWithContext(item, 0, fromStart, destination);
+        playEpisodeWithContext(item, 0, fromStart, destination, explicitPositionTicks);
         return;
     }
     cancelPendingPlaybackRequests();
@@ -1299,15 +1334,15 @@ void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDe
         showToast(QStringLiteral("This item cannot be queued."));
         return;
     }
-    startQueuedPlayback(fromStart);
+    startQueuedPlayback(fromStart, explicitPositionTicks);
 }
 
-void AppController::playEpisodeWithContext(
-    const MovieItem& episode, int direction, bool fromStart, PlayDestination destination)
+void AppController::playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart,
+    PlayDestination destination, std::optional<qint64> explicitPositionTicks)
 {
     if (episode.itemType != QStringLiteral("Episode") || episode.seriesId.isEmpty()) {
         if (direction == 0)
-            playQueuedItems({ episode }, 0, fromStart, destination);
+            playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
         return;
     }
 
@@ -1318,13 +1353,14 @@ void AppController::playEpisodeWithContext(
     setBusy(true, direction == 0 ? QStringLiteral("Loading episode queue…") : QStringLiteral("Finding episode…"));
     Async::runScoped(
         this, m_catalog->fetchEpisodes(episode.seriesId),
-        [this, generation, episode, direction, fromStart, destination](std::vector<MovieItem> episodes) {
+        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks](
+            std::vector<MovieItem> episodes) {
             if (generation != m_episodeQueueGeneration)
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
             setBusy(false);
-            if (!destinationIsCurrent(destination))
+            if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             for (MovieItem& item : episodes)
                 m_catalog->applyLocalPlaybackState(item);
@@ -1333,7 +1369,7 @@ void AppController::playEpisodeWithContext(
             if (current == episodes.end()) {
                 setBusy(false);
                 if (direction == 0)
-                    playQueuedItems({ episode }, 0, fromStart, destination);
+                    playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
                 else
                     showToast(QStringLiteral("This episode was not found in its series."));
                 return;
@@ -1370,18 +1406,19 @@ void AppController::playEpisodeWithContext(
                 return;
             }
             qInfo() << "play queue: loaded episode context" << episodes.size() << "items, target" << targetIndex;
-            startQueuedPlayback(direction == 0 ? fromStart : true);
+            startQueuedPlayback(direction == 0 ? fromStart : true, explicitPositionTicks);
         },
-        [this, generation, episode, direction, fromStart, destination](const std::exception_ptr& error) {
+        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks](
+            const std::exception_ptr& error) {
             if (generation != m_episodeQueueGeneration)
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
             setBusy(false);
-            if (!destinationIsCurrent(destination))
+            if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             if (direction == 0) {
-                playQueuedItems({ episode }, 0, fromStart, destination);
+                playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
                 return;
             }
             showToast(exceptionMessage(error));
@@ -1561,9 +1598,11 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         co_return;
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
     m_player->play(session, startPaused, restartActive);
-    m_playingAccountId = m_provider->accountOf(session.itemId);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
+    m_playingAccountId = m_provider->accountOf(session.itemId);
+    m_historyPlaybackAccount = m_playingAccountId;
+    m_historyPlaybackItem = playItem;
     if (restartActive) {
         m_player->setFileAudioDelayMs(fileAudioDelayMs);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
