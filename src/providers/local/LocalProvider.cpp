@@ -15,6 +15,11 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
+#ifdef Q_OS_WIN
+#include <QMetaObject>
+#include <QPointer>
+#include <qt_windows.h>
+#endif
 
 #include <algorithm>
 #include <stdexcept>
@@ -178,6 +183,9 @@ void LocalProvider::shutdown()
     m_rescanTimer.stop();
     m_pollTimer.stop();
     m_saveTimer.stop();
+#ifdef Q_OS_WIN
+    clearWindowsWatches();
+#endif
     // An older snapshot must finish before the final snapshot replaces it.
     if (m_saveWatcher.future().isValid())
         m_saveWatcher.waitForFinished();
@@ -278,16 +286,134 @@ void LocalProvider::setRecords(ScanResult result)
             restoreState(item, m_states.value(item.id).toObject());
         m_index.insert(item.id, index);
     }
-    // Re-arm file watches after atomic replacements and remove stale paths.
+#ifdef Q_OS_WIN
+    ensureWindowsWatches();
+#else
+    // Keep existing directory watches attached so platforms with asynchronous
+    // watcher threads do not drop events during a rescan, while dropping stale
+    // paths and re-arming any newly discovered or replaced paths.
     const QStringList previous = m_filesystem.directories() + m_filesystem.files();
-    if (!previous.isEmpty())
-        m_filesystem.removePaths(previous);
-    const bool missed = !result.watchPaths.isEmpty() && !m_filesystem.addPaths(result.watchPaths).isEmpty();
+    const QSet<QString> desired(result.watchPaths.cbegin(), result.watchPaths.cend());
+    const QSet<QString> current(previous.cbegin(), previous.cend());
+    QStringList toRemove;
+    for (const QString& path : previous) {
+        if (!desired.contains(path))
+            toRemove.push_back(path);
+    }
+    if (!toRemove.isEmpty())
+        m_filesystem.removePaths(toRemove);
+    QStringList toAdd;
+    for (const QString& path : result.watchPaths) {
+        if (!current.contains(path))
+            toAdd.push_back(path);
+    }
+    const bool missed = !toAdd.isEmpty() && !m_filesystem.addPaths(toAdd).isEmpty();
     if (result.watchOverflow || missed)
         m_pollTimer.start();
     else
         m_pollTimer.stop();
+#endif
 }
+
+#ifdef Q_OS_WIN
+void LocalProvider::clearWindowsWatches()
+{
+    if (m_windowsStopEvent)
+        SetEvent(static_cast<HANDLE>(m_windowsStopEvent));
+    if (m_windowsWatchThread.joinable())
+        m_windowsWatchThread.join();
+    if (m_windowsStopEvent) {
+        CloseHandle(static_cast<HANDLE>(m_windowsStopEvent));
+        m_windowsStopEvent = nullptr;
+    }
+    for (void *handle : m_windowsWatchHandles) {
+        if (handle && handle != INVALID_HANDLE_VALUE)
+            FindCloseChangeNotification(static_cast<HANDLE>(handle));
+    }
+    m_windowsWatchHandles.clear();
+    m_windowsWatchesArmed = false;
+}
+
+void LocalProvider::ensureWindowsWatches()
+{
+    if (m_shutdown || m_windowsWatchesArmed)
+        return;
+    m_windowsWatchesArmed = true;
+    QSet<QString> watchedParents;
+    bool missed = false;
+    for (const QString& folder : m_roots) {
+        if (m_windowsWatchHandles.size() + 1 >= MAXIMUM_WAIT_OBJECTS) {
+            missed = true;
+            break;
+        }
+        // Watch the parent subtree recursively so nested edits, newly created
+        // subdirectories, and renaming the library root itself all trigger
+        // without locking the library root directory handle.
+        QString target = QFileInfo(folder).absolutePath();
+        if (target.isEmpty() || !QFileInfo(target).isDir())
+            target = folder;
+        const QString key = target.toLower();
+        if (watchedParents.contains(key))
+            continue;
+        watchedParents.insert(key);
+        const QString native = QDir::toNativeSeparators(target);
+        const HANDLE handle = FindFirstChangeNotificationW(reinterpret_cast<const wchar_t *>(native.utf16()), TRUE,
+            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE
+                | FILE_NOTIFY_CHANGE_LAST_WRITE);
+        if (handle == INVALID_HANDLE_VALUE) {
+            missed = true;
+            continue;
+        }
+        m_windowsWatchHandles.push_back(handle);
+    }
+    if (!m_windowsWatchHandles.empty()) {
+        const HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stopEvent) {
+            missed = true;
+        } else {
+            m_windowsStopEvent = stopEvent;
+            std::vector<HANDLE> handles;
+            handles.reserve(m_windowsWatchHandles.size() + 1);
+            handles.push_back(stopEvent);
+            for (void *raw : m_windowsWatchHandles)
+                handles.push_back(static_cast<HANDLE>(raw));
+            const QPointer<LocalProvider> guard(this);
+            m_windowsWatchThread = std::thread([this, guard, handles = std::move(handles)]() mutable {
+                while (handles.size() > 1) {
+                    const DWORD waited
+                        = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
+                    if (waited == WAIT_OBJECT_0 || waited == WAIT_FAILED)
+                        break;
+                    const DWORD index = waited - WAIT_OBJECT_0;
+                    if (index == 0 || index >= handles.size())
+                        break;
+                    if (!FindNextChangeNotification(handles[index])) {
+                        handles.erase(handles.begin() + index);
+                        QMetaObject::invokeMethod(
+                            this,
+                            [guard] {
+                                if (guard && !guard->m_shutdown)
+                                    guard->m_pollTimer.start();
+                            },
+                            Qt::QueuedConnection);
+                    }
+                    QMetaObject::invokeMethod(
+                        this,
+                        [guard] {
+                            if (guard && !guard->m_shutdown)
+                                guard->m_rescanTimer.start();
+                        },
+                        Qt::QueuedConnection);
+                }
+            });
+        }
+    }
+    if (missed)
+        m_pollTimer.start();
+    else
+        m_pollTimer.stop();
+}
+#endif
 
 void LocalProvider::restoreState(MovieItem& item, const QJsonObject& state)
 {
@@ -360,8 +486,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         watch(folder);
     }
     for (const QString& folder : folders) {
-        QDirIterator directories(
-            folder, QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDirIterator::Subdirectories);
+        QDirIterator directories(folder, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
         while (directories.hasNext())
             watch(directories.next());
     }

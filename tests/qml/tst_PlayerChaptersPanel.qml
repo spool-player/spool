@@ -8,8 +8,8 @@ TestCase {
     name: "PlayerChaptersPanel"
     when: windowShown
     visible: true
-    width: 1280
-    height: 720
+    width: 800
+    height: 600
 
     QtObject {
         id: playerDouble
@@ -120,10 +120,14 @@ TestCase {
 
     function test_pointerActivatesChapter() {
         const panel = createPanel()
-        const row = findChild(panel, "chapterList").itemAtIndex(0)
+        const list = findChild(panel, "chapterList")
+        list.forceLayout()
+        waitForRendering(panel)
+        const row = list.itemAtIndex(0)
         verify(row)
+        tryVerify(() => row.width > 0 && row.height > 0)
         mouseClick(row, row.width / 2, row.height / 2)
-        compare(overlayDouble.soughtSeconds, 0)
+        tryCompare(overlayDouble, "soughtSeconds", 0)
         compare(overlayDouble.seekCount, 1)
         compare(overlayDouble.dismissCount, 1)
     }

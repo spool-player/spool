@@ -20,6 +20,10 @@
 
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <thread>
+#endif
+
 // Native providers live here, one directory each. Every other provider is
 // JavaScript and QML loaded at run time.
 
@@ -139,6 +143,14 @@ private:
     QJsonObject m_states;
     QJsonObject m_pendingStates;
     QFileSystemWatcher m_filesystem;
+#ifdef Q_OS_WIN
+    void ensureWindowsWatches();
+    void clearWindowsWatches();
+    std::vector<void *> m_windowsWatchHandles;
+    void *m_windowsStopEvent = nullptr;
+    std::thread m_windowsWatchThread;
+    bool m_windowsWatchesArmed = false;
+#endif
     QTimer m_rescanTimer;
     QTimer m_pollTimer;
     QTimer m_saveTimer;
