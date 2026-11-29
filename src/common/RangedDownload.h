@@ -72,7 +72,7 @@ private:
     void stopLanes();
     bool setTotal(qint64 total);
 
-    QNetworkAccessManager *m_network = nullptr;
+    QPointer<QNetworkAccessManager> m_network;
     QNetworkRequest m_request;
     QFile m_file;
     PrepareReply m_prepare;
@@ -82,6 +82,7 @@ private:
     qint64 m_minimumLaneBytes = 1024 * 1024;
     qint64 m_total = -1;
     qint64 m_received = 0;
+    quint64 m_generation = 0;
     bool m_ranged = true;
     bool m_running = false;
 };

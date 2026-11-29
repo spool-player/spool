@@ -21,6 +21,7 @@
 #include <QQueue>
 #include <QQuickTextureFactory>
 #include <QRunnable>
+#include <QScopeGuard>
 #include <QSet>
 #include <QUrlQuery>
 
@@ -526,10 +527,15 @@ public:
         QObject *context = service ? static_cast<QObject *>(service) : QCoreApplication::instance();
         if (context && thread() != context->thread())
             moveToThread(context->thread());
+        if (service) {
+            connect(
+                service, &QObject::destroyed, this,
+                [this] { finish({}, QStringLiteral("Artwork request unavailable")); }, Qt::QueuedConnection);
+        }
         // Source/account resolution and request bookkeeping belong to the GUI
         // thread. Deferring also lets Qt connect finished() before any error.
         QMetaObject::invokeMethod(
-            context,
+            this,
             [self, url = std::move(url)]() mutable {
                 if (!self)
                     return;
@@ -537,12 +543,17 @@ public:
                     self->finish({}, QStringLiteral("Artwork request unavailable"));
                     return;
                 }
-                self->m_requestId = self->m_service->requestImage(std::move(url), self->m_requestedSize, self);
+                const int id = self->m_service->requestImage(std::move(url), self->m_requestedSize, self);
+                if (self)
+                    self->m_requestId = id;
             },
             Qt::QueuedConnection);
     }
 
-    ~ArtworkImageResponse() override = default;
+    ~ArtworkImageResponse() override
+    {
+        m_cancelled->store(true);
+    }
 
     QQuickTextureFactory *textureFactory() const override
     {
@@ -556,11 +567,10 @@ public:
 
     void cancel() override
     {
-        m_cancelled.store(true);
+        m_cancelled->store(true);
         const QPointer<ArtworkImageResponse> self(this);
-        QObject *context = m_service ? static_cast<QObject *>(m_service.data()) : QCoreApplication::instance();
         QMetaObject::invokeMethod(
-            context,
+            this,
             [self] {
                 if (!self)
                     return;
@@ -573,7 +583,12 @@ public:
 
     bool cancelled() const
     {
-        return m_cancelled.load();
+        return m_cancelled->load();
+    }
+
+    std::shared_ptr<const std::atomic_bool> cancellation() const
+    {
+        return m_cancelled;
     }
 
     QSize requestedSize() const
@@ -585,7 +600,7 @@ public:
     {
         if (m_finished.exchange(true))
             return;
-        if (m_cancelled.load() && error.isEmpty())
+        if (cancelled() && error.isEmpty())
             error = QStringLiteral("Cancelled");
         m_image = std::move(image);
         m_error = std::move(error);
@@ -598,7 +613,7 @@ private:
     int m_requestId = 0;
     QImage m_image;
     QString m_error;
-    std::atomic_bool m_cancelled = false;
+    std::shared_ptr<std::atomic_bool> m_cancelled = std::make_shared<std::atomic_bool>(false);
     std::atomic_bool m_finished = false;
 };
 
@@ -648,9 +663,10 @@ ArtworkService::ArtworkService(QString cacheDirectory, qint64 networkCacheBytes,
     m_deliveryTimer.setInterval(16);
     m_deliveryTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_deliveryTimer, &QTimer::timeout, this, [this] {
+        const QPointer<ArtworkService> guard(this);
         m_deliveredThisTick = 0;
         drainDeliveries();
-        if (m_pendingDeliveries.empty())
+        if (guard && m_pendingDeliveries.empty())
             m_deliveryTimer.stop();
     });
 
@@ -950,12 +966,16 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
 
     const int requestId = m_nextRequestId++;
     m_responses.insert(requestId, response);
+    connect(response, &QObject::destroyed, this, [this, requestId] {
+        if (m_responses.contains(requestId))
+            cancelRequest(requestId);
+    });
     m_requestStarts.insert(requestId, monotonicNs());
     if (url.scheme() == QLatin1String("spool-thumbnail")) {
-        const QPointer<ArtworkImageResponse> target(response);
+        const auto cancelled = response->cancellation();
         const qint64 queued = monotonicNs();
-        m_thumbnailPool.start(QRunnable::create([this, target, requestId, key, url, queued] {
-            if (!target || target->cancelled())
+        m_thumbnailPool.start(QRunnable::create([this, cancelled, requestId, key, url, queued] {
+            if (cancelled->load())
                 return;
             const qint64 started = monotonicNs();
             QString error;
@@ -1007,9 +1027,9 @@ void ArtworkService::handleRenderFetched(
     timing.requestedSize = response->requestedSize();
     timing.totalNs = startedNs > 0 ? startedNs : monotonicNs();
     if (!error.isEmpty() || bytes.isEmpty()) {
-        response->finish({}, std::move(error));
         timing.totalNs = monotonicNs() - timing.totalNs;
         finishTiming(timing);
+        response->finish({}, std::move(error));
         return;
     }
     if (m_byteCache)
@@ -1029,39 +1049,53 @@ void ArtworkService::startDecode(ArtworkImageResponse *response, QByteArray byte
         return;
     }
     const QPointer<ArtworkImageResponse> self(response);
+    const auto cancelled = response->cancellation();
     const qint64 queuedNs = monotonicNs();
-    m_decodePool.start(QRunnable::create([this, self, bytes = std::move(bytes), timing, queuedNs]() mutable {
-        if (!self || self->cancelled())
-            return;
-        const qint64 decodeStartedNs = monotonicNs();
-        QString error;
-        QImage image = decodeArtwork(bytes, timing.requestedSize, &error);
-        const qint64 decodeFinishedNs = monotonicNs();
-        if (!self || self->cancelled())
-            return;
-        timing.decodeQueueNs = std::max<qint64>(0, decodeStartedNs - queuedNs);
-        timing.decodeNs = std::max<qint64>(0, decodeFinishedNs - decodeStartedNs);
-        {
-            QMutexLocker locker(&m_decodeTotalsMutex);
-            m_decodeTotals.decodeNs += timing.decodeNs;
-            m_decodeTotals.pixels += static_cast<qint64>(image.width()) * image.height();
-            m_decodeTotals.images += 1;
-        }
-        timing.resultSize = image.size();
+    // Clearing the pool skips the work function. The response still has to
+    // settle so Qt can release it and request the image again.
+    auto discard = qScopeGuard([this, self] {
         QMetaObject::invokeMethod(
             this,
-            [this, self, image = std::move(image), error = std::move(error), timing]() mutable {
-                enqueueDelivery([this, self, image = std::move(image), error = std::move(error), timing]() mutable {
-                    if (!self)
-                        return;
-                    self->finish(std::move(image), std::move(error));
-                    Timing completed = timing;
-                    completed.totalNs = monotonicNs() - completed.totalNs;
-                    finishTiming(completed);
-                });
+            [self] {
+                if (self)
+                    self->finish({}, QStringLiteral("Artwork decoding cancelled"));
             },
             Qt::QueuedConnection);
-    }));
+    });
+    m_decodePool.start(QRunnable::create(
+        [this, self, cancelled, bytes = std::move(bytes), timing, queuedNs, discard = std::move(discard)]() mutable {
+            discard.dismiss();
+            if (cancelled->load())
+                return;
+            const qint64 decodeStartedNs = monotonicNs();
+            QString error;
+            QImage image = decodeArtwork(bytes, timing.requestedSize, &error);
+            const qint64 decodeFinishedNs = monotonicNs();
+            if (cancelled->load())
+                return;
+            timing.decodeQueueNs = std::max<qint64>(0, decodeStartedNs - queuedNs);
+            timing.decodeNs = std::max<qint64>(0, decodeFinishedNs - decodeStartedNs);
+            {
+                QMutexLocker locker(&m_decodeTotalsMutex);
+                m_decodeTotals.decodeNs += timing.decodeNs;
+                m_decodeTotals.pixels += static_cast<qint64>(image.width()) * image.height();
+                m_decodeTotals.images += 1;
+            }
+            timing.resultSize = image.size();
+            QMetaObject::invokeMethod(
+                this,
+                [this, self, image = std::move(image), error = std::move(error), timing]() mutable {
+                    enqueueDelivery([this, self, image = std::move(image), error = std::move(error), timing]() mutable {
+                        if (!self)
+                            return;
+                        Timing completed = timing;
+                        completed.totalNs = monotonicNs() - completed.totalNs;
+                        finishTiming(completed);
+                        self->finish(std::move(image), std::move(error));
+                    });
+                },
+                Qt::QueuedConnection);
+        }));
 }
 
 void ArtworkService::enqueueDelivery(std::function<void()> deliver)
@@ -1076,7 +1110,8 @@ void ArtworkService::enqueueDelivery(std::function<void()> deliver)
 
 void ArtworkService::drainDeliveries()
 {
-    while (!m_pendingDeliveries.empty() && m_deliveredThisTick < kMaxDeliveriesPerTick) {
+    const QPointer<ArtworkService> guard(this);
+    while (guard && !m_pendingDeliveries.empty() && m_deliveredThisTick < kMaxDeliveriesPerTick) {
         auto deliver = std::move(m_pendingDeliveries.front());
         m_pendingDeliveries.pop_front();
         ++m_deliveredThisTick;

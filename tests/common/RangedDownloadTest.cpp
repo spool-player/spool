@@ -172,6 +172,44 @@ try {
         const Outcome outcome = fetch(server, path, 2, body.size() - 1);
         require(!outcome.error.isEmpty(), "a file of the wrong size was accepted");
     }
+    {
+        const QByteArray tiny = body.left(32);
+        FileServer server(tiny);
+        QNetworkAccessManager network;
+        network.setProxy(QNetworkProxy::NoProxy);
+        RangedDownload download(&network, QNetworkRequest(server.url()), path);
+        download.setExpectedBytes(tiny.size());
+        download.setMinimumLaneBytes(std::numeric_limits<qint64>::max());
+        bool restarted = false;
+        QObject::connect(&download, &RangedDownload::progress, &download, [&] {
+            if (download.receivedBytes() == tiny.size() && !std::exchange(restarted, true)) {
+                download.abort();
+                download.start();
+            }
+        });
+        std::optional<QString> result;
+        QObject::connect(
+            &download, &RangedDownload::finished, &download, [&](const QString& error) { result = error; });
+        download.start();
+        QElapsedTimer timer;
+        timer.start();
+        while (!result && timer.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(result && result->isEmpty() && restarted && server.ranges.size() == 2,
+            "a progress listener can restart the transfer before completion");
+    }
+    {
+        FileServer server(body);
+        auto network = std::make_unique<QNetworkAccessManager>();
+        RangedDownload download(network.get(), QNetworkRequest(server.url()), path);
+        std::optional<QString> result;
+        QObject::connect(
+            &download, &RangedDownload::finished, &download, [&](const QString& error) { result = error; });
+        download.start();
+        network.reset();
+        QCoreApplication::processEvents();
+        require(result && !result->isEmpty(), "destroying the network manager finishes an in-flight range request");
+    }
     return 0;
 } catch (const std::runtime_error& error) {
     std::cerr << "ranged-download: " << error.what() << '\n';

@@ -126,9 +126,13 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
         emit changed();
     });
     connect(sources, &SourceHub::browseSourcesChanged, this, [this] {
-        for (const auto& id : m_order) {
+        const QPointer<DownloadManager> guard(this);
+        const auto order = m_order;
+        for (const auto& id : order) {
+            if (!guard)
+                return;
             const auto job = m_jobs.value(id);
-            if (!job->stopped
+            if (job && !job->stopped
                 && (!m_sources->source(m_sources->accountOf(job->itemId))
                     || m_sources->downloadOptions(job->itemId).isEmpty()))
                 finish(job, tr("Account unavailable. Sign in and retry."));
@@ -239,10 +243,12 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
 {
     if (!supported() || itemId.isEmpty())
         return;
+    const QPointer<DownloadManager> guard(this);
     if (!m_enabled) {
         m_problem = tr("Enable Allow downloads in Settings → Downloads first.");
         emit changed();
-        emit toastRequested(m_problem);
+        if (guard)
+            emit toastRequested(m_problem);
         return;
     }
     const auto status = statusFor(itemId);
@@ -268,13 +274,17 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
     m_order.push_back(job->id);
     m_selectionItemId.clear();
     emit openedChanged();
+    if (!guard || job->stopped)
+        return;
     if (!persist()) {
         finish(job, m_problem);
         return;
     }
     emit changed();
+    if (!guard || job->stopped)
+        return;
     prepare(job).then([] {},
-        [guard = QPointer<DownloadManager>(this), job](const std::exception& error) {
+        [guard, job](const std::exception& error) {
             if (!guard || job->stopped)
                 return;
             if (QByteArrayView(error.what()) == "download_cancelled")
@@ -286,7 +296,8 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
 QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job)
 {
     QPointer<DownloadManager> guard(this);
-    const MovieItem item = co_await m_sources->fetchItemDetails(job->itemId);
+    const QPointer<SourceHub> sources(m_sources);
+    const MovieItem item = co_await sources->fetchItemDetails(job->itemId);
     if (!guard || job->stopped)
         co_return;
     job->title = item.title;
@@ -297,6 +308,8 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job)
         { QStringLiteral("episodeNumber"), item.episodeNumber },
         { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) } };
     emit changed();
+    if (!guard || !sources || job->stopped)
+        co_return;
     const QString destination = job->destination;
     DownloadRequest request { job->itemId,
         job->option.value(QStringLiteral("mode")).toString() == QStringLiteral("transcoded"),
@@ -304,14 +317,9 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job)
         job->option.value(QStringLiteral("maxHeight")).toInt(), {} };
     if (item.mediaSources.size() == 1)
         request.variantId = item.mediaSources.front().id;
-    DownloadPlan plan = co_await m_sources->negotiateDownload(request, job->id);
-    if (!guard) {
-        // The manager died while negotiating; the plan is still acquired.
-        release(m_sources, std::move(plan)).then([] { });
-        co_return;
-    }
-    if (job->stopped) {
-        co_await release(m_sources, std::move(plan));
+    DownloadPlan plan = co_await sources->negotiateDownload(request, job->id);
+    if (!guard || !sources || job->stopped) {
+        co_await release(sources, std::move(plan));
         co_return;
     }
     // Only known local-playable file containers can be committed to the library.
@@ -398,7 +406,6 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     job->reply->setReadBufferSize(64 * 1024);
     job->state = QStringLiteral("downloading");
     persist();
-    emit changed();
     connect(job->reply, &QNetworkReply::readyRead, this, [this, job] { consume(job); });
     connect(job->reply, &QNetworkReply::downloadProgress, this, [this, job](qint64, qint64 total) {
         if (!job->stopped && total >= 0) {
@@ -420,6 +427,7 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         else
             finish(job);
     });
+    emit changed();
 }
 void DownloadManager::consume(const std::shared_ptr<Job>& job)
 {
@@ -458,7 +466,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
     }
     emit changed();
 }
-void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& error)
+void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& error, bool cancelled)
 {
     if (job->stopped)
         return;
@@ -502,7 +510,11 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
             QFile::remove(job->temporary);
         job->temporary.clear();
     }
-    job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
+    job->state = cancelled     ? QStringLiteral("cancelled")
+        : job->error.isEmpty() ? QStringLiteral("complete")
+                               : QStringLiteral("failed");
+    if (cancelled)
+        m_sources->cancelDownloadNegotiation(job->itemId, job->id);
     release(m_sources, std::move(job->plan)).then([] { });
     if (!persist() && job->state == QStringLiteral("complete")) {
         if (job->path.startsWith(QStringLiteral("content://")))
@@ -512,11 +524,15 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         job->state = QStringLiteral("failed");
         job->error = m_problem;
     }
+    const QPointer<DownloadManager> guard(this);
     emit changed();
+    if (!guard)
+        return;
     if (job->state == QStringLiteral("complete")) {
         emit libraryChanged();
-        emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title));
-    } else if (job->error != tr("Cancelled")) {
+        if (guard)
+            emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title));
+    } else if (!cancelled) {
         emit toastRequested(tr("Download failed: %1").arg(job->title));
     }
 }
@@ -525,11 +541,7 @@ void DownloadManager::cancel(const QString& id)
     const auto job = m_jobs.value(id);
     if (!job || job->stopped)
         return;
-    finish(job, tr("Cancelled"));
-    job->state = QStringLiteral("cancelled");
-    m_sources->cancelDownloadNegotiation(job->itemId, job->id);
-    persist();
-    emit changed();
+    finish(job, tr("Cancelled"), true);
 }
 void DownloadManager::retry(const QString& id)
 {

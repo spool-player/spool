@@ -98,7 +98,7 @@ public:
     bool multipleSources() const;
 
     // Scoping. `accountOf` answers for any scoped ID, empty when unscoped.
-    QString scoped(const QString& accountId, const QString& rawId) const;
+    static QString scoped(const QString& accountId, const QString& rawId);
     QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;

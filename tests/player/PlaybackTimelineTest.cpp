@@ -6,6 +6,7 @@
 #include <QDebug>
 
 #include <cmath>
+#include <limits>
 
 using Spool::MediaSegment;
 using Spool::PlaybackSession;
@@ -68,5 +69,11 @@ SPOOL_TEST_MAIN("playback-timeline")
     QCoreApplication application(argc, argv);
     testSegments();
     testStreamOrigin();
+    expect(Spool::playbackPositionTicks(1.25) == 12'500'000, "ordinary timestamps retain tick precision");
+    expect(Spool::playbackPositionTicks(-1.0) == 0
+            && Spool::playbackPositionTicks(std::numeric_limits<double>::quiet_NaN()) == 0,
+        "negative and invalid timestamps map to the start of the timeline");
+    expect(
+        Spool::playbackPositionTicks(0x1p63) == std::numeric_limits<qint64>::max(), "out-of-range timestamps saturate");
     return failures == 0 ? 0 : 1;
 }

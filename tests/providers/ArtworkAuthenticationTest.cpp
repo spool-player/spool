@@ -132,14 +132,16 @@ export function createSource(config) {
                     urlTemplate:config.origin + (revision === 0 ? '/remote/{index}.png' : '/remote-alt/{index}.png'),
                     headers:{Authorization:'MediaBrowser Token="' + token + '"'}}};
         },
-        resolve: function(args) { return {url: config.origin + '/video', variantId: 'edition',
+        resolve: function(args, host) { const result = {url: config.origin + '/video', variantId: 'edition',
             headers: {Authorization: 'MediaBrowser Token="' + config.token + '"'},
             streams: [{index: 0, type: 'Video'},
                 {index: 10000, type: 'Subtitle', external: true, url: config.origin + '/subs/1.srt'},
                 {index: 10001, type: 'Subtitle', external: true, url: 'https://elsewhere.invalid/2.srt'},
                 {index: 2, type: 'Subtitle'}, {index: 10002, type: 'Subtitle', external: true}],
             trickplay: {width:16, height:16, columns:1, rows:1, count:1, intervalMs:1000,
-                urlTemplate: config.previewUrl || config.origin + '/sheet/{index}.png'}}; }
+                urlTemplate: config.previewUrl || config.origin + '/sheet/{index}.png'}};
+            return args.itemId === 'slow' ? host.delay(50).then(function() { return result; }) : result;
+        }
     };
 }
 )JS";
@@ -173,7 +175,26 @@ export function createSource(config) {
         url.replace("{index}", "0");
         return std::pair(id, url);
     };
-    const auto alice = add("alice-secret");
+    auto alice = add("alice-secret");
+    {
+        MovieItem slow;
+        slow.id = SourceHub::scoped(alice.first, QStringLiteral("slow"));
+        auto outdated = hub.playback()->resolvePlayback(slow, false);
+        MovieItem current;
+        current.id = SourceHub::scoped(alice.first, QStringLiteral("movie"));
+        const auto session = QCoro::waitFor(hub.playback()->resolvePlayback(current, false));
+        bool retired = false;
+        try {
+            QCoro::waitFor(std::move(outdated));
+        } catch (const std::exception& error) {
+            retired = QByteArrayView(error.what()) == "source_changed";
+        }
+        QString url = session.trickplay.urlTemplate;
+        url.replace("{index}", "0");
+        require(retired && !hub.resolveImage(QUrl(url)).url.isEmpty(),
+            "a stale same-account negotiation cannot revoke the newer playback preview");
+        alice.second = std::move(url);
+    }
     const auto bob = add("bob-secret");
     require(!alice.second.contains("alice-secret") && !bob.second.contains("bob-secret"),
         "preview URLs do not expose credentials to QML");

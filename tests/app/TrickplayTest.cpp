@@ -164,6 +164,16 @@ SPOOL_TEST_MAIN("trickplay")
     qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
     QGuiApplication application(argc, argv);
+    {
+        auto retired = std::make_unique<TrickplayService>(nullptr, nullptr);
+        std::unique_ptr<QQuickImageResponse> response(retired->requestImageResponse(QStringLiteral("0/0")));
+        int finished = 0;
+        QObject::connect(response.get(), &QQuickImageResponse::finished, &application, [&] { ++finished; });
+        retired.reset();
+        QCoreApplication::processEvents();
+        require(finished == 1 && !response->errorString().isEmpty(),
+            "a queued preview response settles when its service is destroyed");
+    }
     QImage odd(33, 19, QImage::Format_RGB32);
     odd.fill(Qt::cyan);
     const QByteArray odd420 = jpegSampling(odd, 2, 2);

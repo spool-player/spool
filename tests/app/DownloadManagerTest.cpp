@@ -341,6 +341,22 @@ export function createSource(config, sourceHost) {
         require(foreignRequests == 0, "redirect never leaks download authentication to a foreign origin");
         waitUntil(
             [&] { return releases >= 6; }, "every negotiated session releases after success cancellation and failure");
+        {
+            const QString item = SourceHub::scoped(account, QStringLiteral("retired-transfer"));
+            auto discarded = std::make_unique<DownloadManager>(&hub, root.filePath("retired-ledger"));
+            discarded->setDestination(QUrl::fromLocalFile(destination));
+            discarded->setEnabled(true);
+            const int before = releases;
+            QObject::connect(discarded.get(), &DownloadManager::changed, &app, [&] {
+                if (discarded->statusFor(item).value("state") == QStringLiteral("downloading"))
+                    discarded.reset();
+            });
+            discarded->start(item, hub.downloadOptions(item).front().toMap());
+            waitUntil([&] { return !discarded && releases > before; },
+                "destruction in a transfer observer aborts the reply and releases the negotiation");
+            require(QDir(destination).entryList(QDir::Files).size() == 1,
+                "destroying the manager removes the interrupted transfer's partial file");
+        }
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();
         downloads.start(removedItem, hub.downloadOptions(removedItem).front().toMap());

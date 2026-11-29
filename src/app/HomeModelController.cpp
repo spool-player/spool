@@ -370,6 +370,7 @@ void HomeModelController::loadCachedPayload()
 
 QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
 {
+    const QPointer<HomeModelController> guard(this);
     if (!m_database)
         co_return;
     const QString key = payloadCacheKey();
@@ -381,7 +382,7 @@ QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
     const QJsonObject payload = co_await m_database->loadHomePayloadAsync(key, kHomePayloadSchemaVersion);
     // A warm payload must never replace published network results, and a
     // scope change retires reads started under the old account.
-    if (!m_generation.isCurrent(generation) || !m_playbackRowsGeneration.isCurrent(playbackGeneration)
+    if (!guard || !m_generation.isCurrent(generation) || !m_playbackRowsGeneration.isCurrent(playbackGeneration)
         || !m_cacheGeneration.isCurrent(cacheGeneration) || m_networkResultsPublished || key != payloadCacheKey()
         || m_loaded)
         co_return;
@@ -790,11 +791,12 @@ void HomeModelController::refreshPlaybackRows()
 
 QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation)
 {
+    const QPointer<HomeModelController> guard(this);
     auto resumeTask = fetchResumeItems();
     auto nextUpTask = fetchNextUpEpisodes();
     auto resume = co_await resumeTask;
     auto nextUp = co_await nextUpTask;
-    if (!m_playbackRowsGeneration.isCurrent(generation))
+    if (!guard || !m_playbackRowsGeneration.isCurrent(generation))
         co_return;
     m_networkResultsPublished = true;
     m_cacheGeneration.invalidate();

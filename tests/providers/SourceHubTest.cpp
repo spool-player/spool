@@ -129,6 +129,27 @@ SPOOL_TEST_MAIN("source-hub")
 
     const MovieItem details = QCoro::waitFor(hub.fetchItemDetails(latest[0].id));
     require(details.id == latest[0].id, "details round-trip the scoped id");
+    {
+        auto retiredHub = std::make_unique<SourceHub>(&registry);
+        const auto delayed = add("fixture.test", "delayed", { { QStringLiteral("delayedReads"), true } });
+        waitUntil([&] { return retiredHub->source(delayed); }, "the delayed source is running");
+        int updates = 0;
+        auto details = retiredHub->fetchItemDetails(SourceHub::scoped(delayed, QStringLiteral("delayed")));
+        auto search
+            = retiredHub->searchProgressively(QStringLiteral("delayed"), 8, [&](std::vector<MovieItem>) { ++updates; });
+        retiredHub.reset();
+        const int before = updates;
+        bool retired = false;
+        try {
+            QCoro::waitFor(std::move(details));
+        } catch (const std::exception& error) {
+            retired = QByteArrayView(error.what()) == "source_changed";
+        }
+        QCoro::waitFor(std::move(search));
+        require(retired && updates == before, "pending details and search settle without accessing a retired hub");
+        registry.removeAccount(delayed);
+        waitUntil([&] { return !registry.sourceRunning(delayed); }, "the delayed source is removed");
+    }
     const QString remoteItem = hub.scoped(remote, QStringLiteral("m1"));
     const auto byIds = QCoro::waitFor(
         hub.fetchItemsByIds({ remoteItem, latest[1].id, hub.scoped(offline, QStringLiteral("gone")), latest[0].id }));

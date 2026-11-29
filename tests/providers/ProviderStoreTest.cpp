@@ -158,6 +158,8 @@ SPOOL_TEST_MAIN("provider-store")
                 requested.append(path);
                 if (onRequest)
                     onRequest();
+                if (path.startsWith("/pending.test/"))
+                    return;
                 if (heldReplies.contains(path))
                     heldReplies[path] = socket;
                 else
@@ -180,6 +182,33 @@ SPOOL_TEST_MAIN("provider-store")
     registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
     registry.loadModules();
     QCoro::waitFor(registry.restore());
+
+    {
+        const QUrl pendingBase(QStringLiteral("https://pending.test/"));
+        auto pendingNetwork = std::make_unique<LocalNetwork>();
+        pendingNetwork->port = server.serverPort();
+        ProviderStore store(&registry, &database, pendingNetwork.get(), pendingBase);
+        const int before = requests;
+        store.refresh(false);
+        waitUntil([&] { return requests > before; }, "catalogue request reaches the stalled server");
+        pendingNetwork.reset();
+        waitUntil([&] { return !store.loading(); }, "deleting the network manager settles the pending catalogue");
+        require(!store.error().isEmpty(), "the cancelled catalogue reports a network error");
+
+        auto discarded = std::make_unique<ProviderStore>(&registry, &database, &network, pendingBase);
+        const int beforeDiscard = requests;
+        discarded->addFromUrl(QStringLiteral("https://pending.test/spool-provider.json"));
+        waitUntil([&] { return requests > beforeDiscard; }, "the feed request reaches the stalled server");
+        const QPointer<QNetworkReply> reply(network.findChild<QNetworkReply *>());
+        require(reply && !reply->isFinished(), "the store has a reply in flight");
+        discarded.reset();
+        waitUntil(
+            [&] {
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                return !reply;
+            },
+            "destroying the store aborts and deletes its feed reply");
+    }
 
     const QByteArray v1 = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.test")));
     const QByteArray v2
@@ -604,6 +633,7 @@ SPOOL_TEST_MAIN("provider-store")
         auto abandoned = owner->install(ProviderFixture::package(QStringLiteral("fixture.abandoned")));
         auto queued
             = owner->install(ProviderFixture::package(QStringLiteral("fixture.abandoned"), QStringLiteral("1.1.0")));
+        auto removal = owner->uninstall(QStringLiteral("fixture.abandoned"));
         owner.reset();
         cancelled = false;
         try {
@@ -619,8 +649,9 @@ SPOOL_TEST_MAIN("provider-store")
         } catch (const std::exception&) {
             cancelled = true;
         }
+        QCoro::waitFor(std::move(removal));
         require(cancelled && !QFileInfo::exists(QDir(root).filePath(QStringLiteral("fixture.abandoned/1.1.0"))),
-            "a queued installation cannot begin after the registry is destroyed");
+            "queued install and removal settle without revisiting the destroyed registry");
     }
 
     for (ProviderSources policy : { ProviderSources::Curated, ProviderSources::Bundled }) {

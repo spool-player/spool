@@ -19,6 +19,9 @@ RangedDownload::RangedDownload(QNetworkAccessManager *network, QNetworkRequest r
     , m_request(std::move(request))
     , m_file(std::move(path))
 {
+    connect(
+        network, &QObject::destroyed, this, [this] { fail(QStringLiteral("The download connection closed.")); },
+        Qt::QueuedConnection);
 }
 
 RangedDownload::~RangedDownload()
@@ -61,6 +64,11 @@ void RangedDownload::start()
     if (m_running)
         return;
     m_running = true;
+    ++m_generation;
+    if (!m_network) {
+        fail(QStringLiteral("The download connection closed."));
+        return;
+    }
     m_ranged = true;
     m_received = 0;
     m_total = -1;
@@ -100,6 +108,7 @@ void RangedDownload::request(Lane *lane)
     // Over HTTP/2 every lane would share one connection, which is the very
     // limit this is here to get past.
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
     // Ranges count stored bytes; a compressed response would count others.
     request.setRawHeader("Accept-Encoding", "identity");
     if (m_ranged) {
@@ -190,6 +199,8 @@ bool RangedDownload::check(Lane *lane)
 // False when the lane is gone, or the download stopped while it was read.
 bool RangedDownload::drain(Lane *lane)
 {
+    if (!lane->reply)
+        return false;
     if (!check(lane))
         return false;
     QNetworkReply *reply = lane->reply;
@@ -216,15 +227,20 @@ bool RangedDownload::drain(Lane *lane)
         m_received += length;
         advanced = true;
         if (lane->end >= 0 && lane->next >= lane->end) {
+            const QPointer<RangedDownload> guard(this);
+            const auto generation = m_generation;
             emit progress();
-            if (m_running)
+            if (guard && m_running && generation == m_generation)
                 completeLane(lane);
             return false;
         }
     }
-    if (advanced)
-        emit progress();
-    return m_running;
+    if (!advanced)
+        return true;
+    const QPointer<RangedDownload> guard(this);
+    const auto generation = m_generation;
+    emit progress();
+    return guard && m_running && generation == m_generation;
 }
 
 void RangedDownload::laneFinished(Lane *lane)
@@ -275,7 +291,7 @@ void RangedDownload::rebalance()
             if (!widest || lane->end - lane->next > widest->end - widest->next)
                 widest = lane.get();
         }
-        if (!widest || widest->end - widest->next < 2 * m_minimumLaneBytes)
+        if (!widest || (widest->end - widest->next) / 2 < m_minimumLaneBytes)
             return;
         auto lane = std::make_unique<Lane>();
         lane->next = widest->next + (widest->end - widest->next) / 2;
@@ -298,8 +314,10 @@ void RangedDownload::restartWhole()
     Lane *lane = whole.get();
     lane->end = m_total;
     m_lanes.push_back(std::move(whole));
+    const QPointer<RangedDownload> guard(this);
+    const auto generation = m_generation;
     emit progress();
-    if (m_running)
+    if (guard && m_running && generation == m_generation)
         request(lane);
 }
 

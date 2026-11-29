@@ -51,7 +51,7 @@ namespace {
         QStringLiteral("playback/streamingExplore"), QStringLiteral("playback/streamingMemoryLoan"),
         QStringLiteral("playback/maxExtraStreamingMemoryMiB"), QStringLiteral("playback/streamingReceiveWindowMode"),
         QStringLiteral("playback/streamingHttpVersion") };
-    QCoro::Task<MovieItem> itemStateTask(SourceHub *sources, QString itemId, QString field, QJsonValue value)
+    QCoro::Task<MovieItem> itemStateTask(QPointer<SourceHub> sources, QString itemId, QString field, QJsonValue value)
     {
         if (field == QStringLiteral("played"))
             co_await sources->setItemPlayed(itemId, value.toBool());
@@ -59,6 +59,8 @@ namespace {
             co_await sources->setItemFavorite(itemId, value.toBool());
         else if (field == QStringLiteral("position"))
             co_await sources->setItemPlaybackPosition(itemId, qint64(value.toDouble() * 10'000'000.0));
+        if (!sources)
+            throw std::runtime_error("source_unavailable");
         co_return co_await sources->fetchItemDetails(itemId);
     }
 
@@ -230,9 +232,12 @@ void LocalCommandServer::stop()
 {
     m_server.close();
     m_tcpServer.close();
-    const auto connections = m_connections;
-    for (QIODevice *socket : connections)
+    const auto connections = std::exchange(m_connections, {});
+    for (QIODevice *socket : connections) {
+        disconnect(socket, nullptr, this, nullptr);
         closeSocket(socket, true);
+        socket->deleteLater();
+    }
     if (!m_descriptorPath.isEmpty()) {
         QFile::remove(m_descriptorPath);
         m_descriptorPath.clear();
@@ -268,13 +273,15 @@ void LocalCommandServer::acceptSocket(QIODevice *socket)
         tcp->setReadBufferSize(LocalControl::MaxRequestBytes + 1);
         connect(tcp, &QTcpSocket::disconnected, this, disconnected);
     }
-    QTimer::singleShot(LocalControl::RequestTimeoutMs, socket, [this, socket] {
+    QTimer::singleShot(LocalControl::RequestTimeoutMs, this, [this, socket = QPointer<QIODevice>(socket)] {
+        if (!socket || !m_connections.contains(socket))
+            return;
         reject(socket, socket->property("requestId").toString(), QStringLiteral("timeout"),
             QStringLiteral("Request did not complete before the server deadline"));
         closeSocket(socket, true);
     });
     auto buffer = std::make_shared<QByteArray>();
-    connect(socket, &QIODevice::readyRead, socket, [this, socket, buffer] {
+    connect(socket, &QIODevice::readyRead, this, [this, socket, buffer] {
         if (socket->property("dispatched").toBool()) {
             if (socket->bytesAvailable() > 0)
                 closeSocket(socket, true);
@@ -936,6 +943,13 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Field must be played, favorite or position"));
             return;
         }
+        if (field == QStringLiteral("position")) {
+            const double ticks = args.value(QStringLiteral("value")).toDouble(-1) * 10'000'000.0;
+            if (!(ticks >= 0 && ticks < 0x1p63)) {
+                invalid(QStringLiteral("Position must be a nonnegative number of seconds within the supported range"));
+                return;
+            }
+        }
         QObject *operation = new QObject(socket);
         Async::runScoped(
             operation, itemStateTask(m_sources, itemId, field, args.value(QStringLiteral("value"))),
@@ -1055,11 +1069,12 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             command == QStringLiteral("resume") ? QStringLiteral("unpause") : command } };
         if (command == QStringLiteral("seek")) {
             const double seconds = args.value(QStringLiteral("seconds")).toDouble(-1);
-            if (!std::isfinite(seconds) || seconds < 0 || seconds > m_app->player()->durationSeconds()) {
+            const double ticks = seconds * 10'000'000.0;
+            if (!(ticks >= 0 && ticks < 0x1p63) || seconds > m_app->player()->durationSeconds()) {
                 invalid(QStringLiteral("Seek seconds must be within the active timeline"));
                 return;
             }
-            control.insert(QStringLiteral("positionTicks"), qint64(seconds * 10'000'000.0));
+            control.insert(QStringLiteral("positionTicks"), qint64(ticks));
         }
         m_app->handleLocalControl(control);
         done(state());

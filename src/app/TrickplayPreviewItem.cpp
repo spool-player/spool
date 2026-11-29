@@ -270,6 +270,7 @@ void TrickplayPreviewItem::setSource(const QUrl& source)
         return;
     m_response = response;
     connect(response, &QQuickImageResponse::finished, this, [this, response] {
+        response->deleteLater();
         if (m_response == response) {
             std::unique_ptr<QQuickTextureFactory> factory(response->textureFactory());
             if (auto *preview = dynamic_cast<TrickplayTextureFactory *>(factory.get()))
@@ -277,10 +278,9 @@ void TrickplayPreviewItem::setSource(const QUrl& source)
             else if (!response->errorString().isEmpty())
                 qCDebug(trickplayRender) << response->errorString();
             m_response.clear();
-            emit readyChanged();
             update();
+            emit readyChanged();
         }
-        response->deleteLater();
     });
 }
 void TrickplayPreviewItem::setCrop(const QRectF& crop)

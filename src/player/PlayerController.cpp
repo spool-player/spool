@@ -556,8 +556,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
 
         logMemoryStats();
 
-        m_reporter.reportProgress(secondsToTicks(m_positionTracker.position()), m_paused, effectivePlaybackSpeed(),
-            m_volume.load(), m_muted.load());
+        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
+            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
     });
     connect(&m_reporter, &PlaybackReporter::reportFailed, this, [](const QString& operation, const QString& message) {
         Diagnostics::logEvent(QStringLiteral("player"), QStringLiteral("report_failed"),
@@ -1573,11 +1573,12 @@ void PlayerController::playSession(
     m_backgroundTeardownTimer.stop();
     if (m_sessionActive && !m_localPlaylist) {
         const auto previous = m_session;
-        const qint64 position = secondsToTicks(m_positionTracker.position());
+        const qint64 position = playbackPositionTicks(m_positionTracker.position());
         const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed());
         emit playbackStopped(previous.itemId, position, false, false, reportId);
     } else if (m_localPlaylist && m_localEntryId >= 0) {
-        emit localEntryEnded(QString::number(m_localEntryId), secondsToTicks(m_positionTracker.position()), false);
+        emit localEntryEnded(
+            QString::number(m_localEntryId), playbackPositionTicks(m_positionTracker.position()), false);
     }
     if (generation != m_playGeneration)
         return;
@@ -2458,8 +2459,8 @@ void PlayerController::updateReportedStreamSelection(bool sendProgress)
         : -1;
     const bool reportChanged = m_reporter.setStreamIndexes(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     if (reportChanged && sendProgress && m_sessionActive)
-        m_reporter.reportProgress(secondsToTicks(m_positionTracker.position()), m_paused, effectivePlaybackSpeed(),
-            m_volume.load(), m_muted.load());
+        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
+            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
 }
 
 void PlayerController::setQueueState(
@@ -2676,15 +2677,15 @@ void PlayerController::setVolume(int volume)
         QByteArray::number(clampedVolume) });
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
-        m_reporter.reportProgress(secondsToTicks(m_positionTracker.position()), m_paused, effectivePlaybackSpeed(),
-            m_volume.load(), m_muted.load());
+        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
+            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
 }
 
 void PlayerController::adjustVolume(int delta)
 {
     if (delta == 0)
         return;
-    setVolume(m_volume.load() + delta);
+    setVolume(m_volume.load() + std::clamp(delta, -100, 100));
 }
 void PlayerController::setMuted(bool muted)
 {
@@ -2696,8 +2697,8 @@ void PlayerController::setMuted(bool muted)
         muted ? QByteArrayLiteral("yes") : QByteArrayLiteral("no") });
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
-        m_reporter.reportProgress(secondsToTicks(m_positionTracker.position()), m_paused, effectivePlaybackSpeed(),
-            m_volume.load(), m_muted.load());
+        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
+            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
 }
 
 void PlayerController::toggleMuted()
@@ -3039,8 +3040,9 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
             m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
             m_positionTracker.duration(), m_watchedThresholdPercent);
-    const qint64 positionTicks
-        = reachedEnd && session.runtimeTicks > 0 ? session.runtimeTicks : secondsToTicks(m_positionTracker.position());
+    const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0
+        ? session.runtimeTicks
+        : playbackPositionTicks(m_positionTracker.position());
     quint64 reportId = 0;
     if (!m_localPlaylist)
         reportId = m_reporter.stop(positionTicks, failed, effectivePlaybackSpeed(), watched);
@@ -3163,7 +3165,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
 
     const double clampedTarget = clampedPosition(targetSeconds);
     if (!m_timeline.containsPosition(clampedTarget)) {
-        emit playbackSeekOutsideStream(m_session.itemId, secondsToTicks(clampedTarget));
+        emit playbackSeekOutsideStream(m_session.itemId, playbackPositionTicks(clampedTarget));
         return true;
     }
     m_seeking = true;
@@ -3756,8 +3758,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     if (failed)
                         m_errorText = QStringLiteral("Playback failed: %1")
                                           .arg(QString::fromUtf8(mpv_error_string(endFileError)));
-                    emit localEntryEnded(
-                        QString::number(m_localEntryId), secondsToTicks(m_positionTracker.position()), completed);
+                    emit localEntryEnded(QString::number(m_localEntryId),
+                        playbackPositionTicks(m_positionTracker.position()), completed);
                 }
                 if (generation != m_mpvEventGeneration)
                     return;
@@ -3793,7 +3795,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                            << "url=" << sanitizedDiagnosticUrl(m_session.url);
             }
             const QString failedItemId = m_session.itemId;
-            const qint64 failedPositionTicks = secondsToTicks(m_positionTracker.position());
+            const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.position());
             const QString failureMessage = m_errorText;
             const int audioStreamIndex = m_session.audioStreamIndex;
             const int subtitleStreamIndex = m_session.subtitleStreamIndex;

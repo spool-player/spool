@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <stdexcept>
 
 namespace Spool {
@@ -680,6 +681,16 @@ bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks)
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks)
 {
     return isMeaningfulResumePosition(resumeTicks, runtimeTicks) ? resumeTicks : 0;
+}
+
+qint64 playbackPositionTicks(double seconds)
+{
+    const double ticks = seconds * kTicksPerSecond;
+    if (!(ticks > 0))
+        return 0;
+    if (ticks >= 0x1p63)
+        return std::numeric_limits<qint64>::max();
+    return static_cast<qint64>(ticks);
 }
 
 } // namespace Spool

@@ -230,8 +230,9 @@ void MovieGridModel::setRows(int first, std::vector<MovieItem> items)
 {
     if (!isSparse() || items.empty() || first < 0 || first >= m_sparseCount)
         return;
-    if (first + static_cast<int>(items.size()) > m_sparseCount)
-        items.resize(static_cast<size_t>(m_sparseCount - first));
+    const auto available = static_cast<size_t>(m_sparseCount - first);
+    if (items.size() > available)
+        items.resize(available);
     const int last = first + static_cast<int>(items.size()) - 1;
     const auto begin = std::lower_bound(m_rows.begin(), m_rows.end(), first);
     const auto end = std::upper_bound(begin, m_rows.end(), last);

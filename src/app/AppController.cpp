@@ -385,7 +385,7 @@ AppController::AppController(
             return;
         qInfo() << "player: lowering picture quality to" << lowered << "after" << droppedFrames << "dropped frames";
         showToast(QStringLiteral("Switched to faster playback for this device."));
-        const qint64 positionTicks = static_cast<qint64>(m_player->positionSeconds() * 10'000'000.0);
+        const qint64 positionTicks = playbackPositionTicks(m_player->positionSeconds());
         const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
         setBusy(true, QStringLiteral("Switching to faster playback…"));
         Async::runScoped(
@@ -506,8 +506,11 @@ void AppController::initialize()
 
 QCoro::Task<void> AppController::initializeAsync()
 {
+    const QPointer<AppController> guard(this);
     Diagnostics::Task task(QStringLiteral("app_initialize"));
     StartupState startupState = co_await m_database->loadStartupStateAsync(SettingsController::localSettingKeys());
+    if (!guard)
+        co_return;
 
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
@@ -524,11 +527,17 @@ QCoro::Task<void> AppController::initializeAsync()
         qInfo() << "app: another instance holds the stored device identity; running as instance" << instanceSlot + 1;
     }
     m_settings->applyLocalValues(startupState.values);
+    if (!guard)
+        co_return;
     m_player->setWatchedThresholdPercent(m_settings->value(QStringLiteral("playback/watchedThresholdPercent")).toInt());
     if (m_settingsSync)
         co_await m_settingsSync->loadLocalAsync();
+    if (!guard)
+        co_return;
     emit deviceIdentityReady(deviceId);
 
+    if (!guard)
+        co_return;
     m_initialized = true;
     emit initializedChanged();
 }
@@ -1921,7 +1930,7 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
     // audio and subtitle tracks they had selected.
     if (m_playbackLookupPending || !m_player->sessionActive() || m_activePlaybackItem.id.isEmpty())
         return;
-    const qint64 positionTicks = static_cast<qint64>(m_player->positionSeconds() * 10'000'000.0);
+    const qint64 positionTicks = playbackPositionTicks(m_player->positionSeconds());
     const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
     const int audioStreamIndex = m_activeAudioStreamIndex;
     const int subtitleStreamIndex = m_activeSubtitleStreamIndex;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace Spool {
 
@@ -10,16 +11,28 @@ namespace {
     constexpr int kMaxMeasurements = 8;
     constexpr std::int64_t kTicksPerMillisecond = 10'000;
 
+    std::int64_t clampInt64(long double value)
+    {
+        if (value >= 0x1p63L)
+            return std::numeric_limits<std::int64_t>::max();
+        if (value <= -0x1p63L)
+            return std::numeric_limits<std::int64_t>::min();
+        return static_cast<std::int64_t>(value);
+    }
+
 } // namespace
 
 double GroupClockSample::offsetMs() const
 {
-    return ((serverRequestReceivedMs - localRequestSentMs) + (serverResponseSentMs - localResponseReceivedMs)) / 2.0;
+    return ((static_cast<long double>(serverRequestReceivedMs) - localRequestSentMs)
+               + (static_cast<long double>(serverResponseSentMs) - localResponseReceivedMs))
+        / 2;
 }
 
 double GroupClockSample::roundTripDelayMs() const
 {
-    return (localResponseReceivedMs - localRequestSentMs) - (serverResponseSentMs - serverRequestReceivedMs);
+    return (static_cast<long double>(localResponseReceivedMs) - localRequestSentMs)
+        - (static_cast<long double>(serverResponseSentMs) - serverRequestReceivedMs);
 }
 
 double GroupClockSample::pingMs() const
@@ -59,16 +72,21 @@ double GroupClock::pingMs() const
 
 std::int64_t GroupClock::localDelayUntil(std::int64_t serverTimeMs, std::int64_t localNowMs) const
 {
-    const std::int64_t localTargetMs = serverTimeMs - static_cast<std::int64_t>(std::llround(offsetMs()));
-    return std::max<std::int64_t>(0, localTargetMs - localNowMs);
+    const long double delay = static_cast<long double>(serverTimeMs) - localNowMs - std::round(offsetMs());
+    return clampInt64(std::max(0.0L, delay));
+}
+
+std::int64_t GroupClock::serverTimeAt(std::int64_t localNowMs) const
+{
+    return clampInt64(static_cast<long double>(localNowMs) + std::round(offsetMs()));
 }
 
 std::int64_t GroupClock::estimatePositionTicks(
     std::int64_t positionTicks, std::int64_t serverTimeMs, std::int64_t localNowMs) const
 {
-    const std::int64_t serverNowMs = localNowMs + static_cast<std::int64_t>(std::llround(offsetMs()));
-    const std::int64_t elapsedMs = std::max<std::int64_t>(0, serverNowMs - serverTimeMs);
-    return positionTicks + elapsedMs * kTicksPerMillisecond;
+    const long double elapsedMs
+        = std::max(0.0L, static_cast<long double>(localNowMs) - serverTimeMs + std::round(offsetMs()));
+    return clampInt64(positionTicks + elapsedMs * kTicksPerMillisecond);
 }
 
 void GroupClock::selectBestMeasurement()

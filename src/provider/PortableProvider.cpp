@@ -135,6 +135,8 @@ public:
 
     QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) override
     {
+        const QPointer<Playback> guard(this);
+        const quint64 generation = ++m_resolveGeneration;
         QVariantMap args = m_owner->m_playbackContext;
         args.insert(QStringLiteral("itemId"), item.id);
         if (!item.mediaSources.isEmpty())
@@ -142,15 +144,19 @@ public:
         args.insert(QStringLiteral("positionTicks"), QString::number(item.resumeTicks));
         args.insert(QStringLiteral("forceTranscode"), forceTranscode);
         QVariantMap result = co_await m_owner->call(QStringLiteral("resolve"), args);
+        if (!guard || generation != m_resolveGeneration)
+            throw std::runtime_error("source_changed");
         // A provider that offers a choice (releases, files, mirrors) hands
         // the viewer its own picker and resolves again with the answer.
         if (result.contains(QStringLiteral("pick"))) {
             const QVariantMap choice = co_await m_owner->m_registry->pick(
                 m_owner->m_accountId, result.value(QStringLiteral("pick")).toMap());
-            if (choice.isEmpty())
+            if (!guard || generation != m_resolveGeneration || choice.isEmpty())
                 throw std::runtime_error("playback_cancelled");
             args.insert(choice);
             result = co_await m_owner->call(QStringLiteral("resolve"), args);
+            if (!guard || generation != m_resolveGeneration)
+                throw std::runtime_error("source_changed");
         }
 
         PlaybackSession session;
@@ -234,12 +240,12 @@ public:
 
         const QByteArray headers = headerLines(result.value(QStringLiteral("headers")).toMap());
         const QUrl origin = QUrl(session.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+        m_owner->m_registry->rememberPlaybackOrigin(m_owner->m_accountId, origin);
         if (headers != m_headers || origin != m_origin) {
             m_headers = headers;
             m_origin = origin;
             emit credentialsChanged();
         }
-        m_owner->m_registry->rememberPlaybackOrigin(m_owner->m_accountId, m_origin);
         co_return session;
     }
 
@@ -304,8 +310,9 @@ private:
             if (m_owner->m_queueIndex >= 0)
                 args.insert(QStringLiteral("queueIndex"), m_owner->m_queueIndex);
         }
+        const QPointer<Playback> guard(this);
         co_await m_owner->call(QStringLiteral("report"), args);
-        if (!queueRevision.isEmpty() && supportGeneration == m_queueSupportGeneration)
+        if (guard && !queueRevision.isEmpty() && supportGeneration == m_queueSupportGeneration)
             m_reportedQueueRevision = queueRevision;
     }
 
@@ -314,6 +321,7 @@ private:
     QUrl m_origin;
     QString m_reportedQueueRevision;
     quint64 m_queueSupportGeneration = 0;
+    quint64 m_resolveGeneration = 0;
 };
 
 void PortableProvider::setPlaybackContext(QVariantMap context)

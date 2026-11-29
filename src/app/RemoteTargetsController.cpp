@@ -167,7 +167,12 @@ qint64 RemoteTargetsController::predictedPositionTicks() const
     if (m_state.value("state").toString() != QStringLiteral("playing"))
         return base;
     const qint64 elapsedMs = std::max<qint64>(0, m_clock.elapsed() - m_positionAt);
-    return base + static_cast<qint64>(elapsedMs * 10000.0 * m_state.value("rate", 1.0).toDouble());
+    const double advance = elapsedMs * 10000.0 * m_state.value("rate", 1.0).toDouble();
+    const qint64 maximum = std::numeric_limits<qint64>::max();
+    if (advance >= 0x1p63)
+        return maximum;
+    const auto ticks = static_cast<qint64>(advance);
+    return base > maximum - ticks ? maximum : base + ticks;
 }
 
 bool RemoteTargetsController::isCurrent(const Selection& selection) const

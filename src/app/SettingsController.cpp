@@ -368,7 +368,10 @@ QStringList SettingsController::localSettingKeys()
 
 QCoro::Task<void> SettingsController::loadLocalAsync()
 {
-    applyLocalValues(co_await m_database->loadValuesAsync(localSettingKeys()));
+    const QPointer<SettingsController> guard(this);
+    const auto values = co_await m_database->loadValuesAsync(localSettingKeys());
+    if (guard)
+        applyLocalValues(values);
 }
 
 QString SettingsController::stepDownRenderQuality()

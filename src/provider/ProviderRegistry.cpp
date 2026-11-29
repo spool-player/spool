@@ -1321,12 +1321,10 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     turn.start();
     const QFuture<void> previous = std::exchange(m_installTails[id], turn.future());
     const auto releaseTurn = qScopeGuard([&turn] { turn.finish(); });
-    QPointer<ProviderRegistry> guard(this);
+    const QPointer<ProviderRegistry> guard(this);
     if (previous.isValid())
         co_await qCoro(previous).result();
-    if (!guard)
-        throw std::runtime_error("install_cancelled");
-    if (admission && !admission())
+    if (!guard || (admission && !admission()))
         throw std::runtime_error("install_cancelled");
     if (const auto *existing = module(id);
         existing && ProviderPackage::compareVersions(package.manifest.version, existing->manifest.version) <= 0)
@@ -1367,21 +1365,26 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     turn.start();
     const QFuture<void> previous = std::exchange(m_installTails[moduleId], turn.future());
     const auto releaseTurn = qScopeGuard([&turn] { turn.finish(); });
+    const QPointer<ProviderRegistry> guard(this);
     if (previous.isValid())
         co_await qCoro(previous).result();
+    if (!guard)
+        co_return;
     clearGrants(moduleId);
     const ProviderModule *existing = module(moduleId);
     if (!existing || (existing->bundled && !existing->overridesBundled) || existing->native)
         co_return;
+    const bool hadBundled = existing->overridesBundled;
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
             stop(id, true);
     }
     delete std::exchange(m_modules[moduleId].runtime, nullptr);
-    const bool hadBundled = existing->overridesBundled;
     m_modules.remove(moduleId);
     const QString directory = QDir(m_installDirectory).filePath(moduleId);
     co_await Async::background([directory] { return QDir(directory).removeRecursively(); });
+    if (!guard)
+        co_return;
     if (hadBundled) {
         loadModules();
         restartModule(moduleId);
@@ -2240,8 +2243,8 @@ QCoro::Task<ProviderRegistry::PickerResult> ProviderRegistry::pickResult(
                     context->close();
             });
     }
-    QTimer::singleShot(0, context, [this, context] {
-        if (!context->closed())
+    QTimer::singleShot(0, this, [this, context = QPointer<ProviderUiContext>(context)] {
+        if (context && !context->closed())
             emit componentRequested(context);
     });
     const auto [result, cancelled] = co_await qCoro(context, &ProviderUiContext::finished);

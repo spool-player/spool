@@ -29,7 +29,7 @@ public:
             moveToThread(context->thread());
         const QPointer<TrickplayImageResponse> self(this);
         QMetaObject::invokeMethod(
-            context,
+            this,
             [self, id = std::move(id)] {
                 if (!self)
                     return;
@@ -57,9 +57,8 @@ public:
     {
         m_cancelled = true;
         const QPointer<TrickplayImageResponse> self(this);
-        QObject *context = m_service ? static_cast<QObject *>(m_service.data()) : QCoreApplication::instance();
         QMetaObject::invokeMethod(
-            context,
+            this,
             [self] {
                 if (self)
                     self->finish({}, QStringLiteral("Cancelled"));

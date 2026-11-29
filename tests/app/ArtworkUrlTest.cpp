@@ -5,6 +5,7 @@
 #include "TestMain.h"
 
 #include <QCoreApplication>
+#include <QQuickImageResponse>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -154,5 +155,15 @@ SPOOL_TEST_MAIN("artwork-url")
     logosStayLosslessAndPinned();
     qualityStaysInRange();
     unknownFormatFallsBackToThePlatformDefault();
+    {
+        auto artwork = service();
+        std::unique_ptr<QQuickImageResponse> response(artwork->requestImageResponse(QStringLiteral("pending"), {}));
+        int finished = 0;
+        QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { ++finished; });
+        artwork.reset();
+        QCoreApplication::processEvents();
+        require(finished == 1 && !response->errorString().isEmpty(),
+            QStringLiteral("a queued image response settles once when its service is destroyed"));
+    }
     return EXIT_SUCCESS;
 }

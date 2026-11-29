@@ -7,7 +7,6 @@
 
 #include <QCoreApplication>
 #include <QCoroFuture>
-#include <QCoroNetworkReply>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
@@ -179,9 +178,12 @@ QUrl ProviderStore::feedUrlFor(const QString& input)
 
 QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString transferId)
 {
+    if (!m_network)
+        throw std::runtime_error("download_failed");
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Spool"));
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
     request.setTransferTimeout(20000);
     QNetworkReply *reply = m_network->get(request);
     connect(reply, &QNetworkReply::downloadProgress, reply, [reply, limit](qint64 received, qint64) {
@@ -199,7 +201,22 @@ QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString tra
             emit busyChanged();
         });
     }
-    co_await reply;
+    const QPointer<QNetworkReply> pending(reply);
+    if (!reply->isFinished()) {
+        QPromise<void> done;
+        done.start();
+        QObject completion;
+        const auto finish = [&done] { done.finish(); };
+        connect(reply, &QNetworkReply::finished, &completion, finish);
+        connect(reply, &QObject::destroyed, &completion, finish);
+        connect(this, &QObject::destroyed, &completion, [pending] {
+            if (pending && !pending->isFinished())
+                pending->abort();
+        });
+        co_await qCoro(done.future()).result();
+    }
+    if (!pending)
+        throw std::runtime_error("download_failed");
     reply->deleteLater();
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (reply->error() != QNetworkReply::NoError || status < 200 || status >= 300)
@@ -478,8 +495,10 @@ void ProviderStore::addFromUrl(const QString& input)
         return;
     }
     const auto add = [](ProviderStore *self, QUrl feed) -> QCoro::Task<void> {
-        QPointer<ProviderStore> guard(self);
+        const QPointer<ProviderStore> guard(self);
         self->setBusy(QStringLiteral("url"), QStringLiteral("downloading"));
+        if (!guard)
+            co_return;
         try {
             const QByteArray data = co_await self->fetch(feed, kCatalogLimit);
             if (!guard)
@@ -488,11 +507,14 @@ void ProviderStore::addFromUrl(const QString& input)
             if (!validEntry(entry))
                 throw std::runtime_error("invalid_feed");
             self->setBusy(QStringLiteral("url"), {});
-            co_await self->installEntry(entry, { QStringLiteral("url"), feed });
+            if (guard)
+                co_await self->installEntry(entry, { QStringLiteral("url"), feed });
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
             self->setBusy(QStringLiteral("url"), {});
+            if (!guard)
+                co_return;
             emit self->problem(QByteArray(error.what()) == "not_found"
                     ? QStringLiteral("No spool-provider.json was found there")
                     : QStringLiteral("That link isn't a Spool provider"));

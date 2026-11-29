@@ -173,7 +173,7 @@ private:
 
     QPointer<ProviderRegistry> m_registry;
     QPointer<DatabaseManager> m_database;
-    QNetworkAccessManager *m_network;
+    QPointer<QNetworkAccessManager> m_network;
     QUrl m_catalogBase;
     ProviderSources m_sources;
     Catalog m_official;

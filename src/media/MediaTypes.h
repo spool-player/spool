@@ -456,6 +456,7 @@ QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls = true);
 QUrl serverUrlWithPath(const QString& serverUrl, const QStringList& segments);
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
+qint64 playbackPositionTicks(double seconds);
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage);
 
 } // namespace Spool

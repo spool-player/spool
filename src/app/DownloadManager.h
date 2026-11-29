@@ -87,7 +87,7 @@ private:
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void consume(const std::shared_ptr<Job>& job);
-    void finish(const std::shared_ptr<Job>& job, const QString& error = {});
+    void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool cancelled = false);
     bool persist();
     void restore();
     static QString defaultDestination();
