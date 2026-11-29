@@ -8,8 +8,8 @@ import "SurfaceTestUtils.js" as Utils
 TestCase {
     id: testCase
     name: "PlayerQueuePanel"
-    width: 1280
-    height: 720
+    width: 960
+    height: 640
     visible: true
     when: windowShown
     property var panel
@@ -112,6 +112,8 @@ TestCase {
         compare(PlayQueue.currentIndex, 1)
         tryVerify(() => list.currentItem.current)
         const row = list.currentItem
+        list.forceLayout()
+        waitForRendering(panel)
         mouseMove(row, row.width / 2, row.height / 2)
         const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
         verify(remove)
