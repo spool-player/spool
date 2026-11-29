@@ -3,7 +3,8 @@
 #include <QObject>
 #include <QVariantList>
 
-#include <initializer_list>
+#include <array>
+#include <cstddef>
 #include <span>
 
 namespace Spool {
@@ -65,11 +66,19 @@ public:
     };
 
     struct Definition {
+        static constexpr std::size_t maxBindings = 4;
+
         Group group;
         Scope scope;
         Action action;
         const char *label;
-        std::initializer_list<Binding> bindings;
+        std::array<Binding, maxBindings> bindingStorage {};
+        std::size_t bindingCount = 0;
+
+        constexpr std::span<const Binding> bindings() const noexcept
+        {
+            return { bindingStorage.data(), bindingCount };
+        }
     };
 
     static std::span<const Definition> definitions();

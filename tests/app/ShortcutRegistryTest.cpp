@@ -27,8 +27,8 @@ SPOOL_TEST_MAIN("shortcut-registry")
     for (const auto& definition : registry.definitions()) {
         require(definition.action != Registry::NoAction && actions.insert(definition.action).second,
             "shortcut actions are unique");
-        require(definition.bindings.size() > 0, "every shortcut has a binding");
-        for (const auto& binding : definition.bindings) {
+        require(!definition.bindings().empty(), "every shortcut has a binding");
+        for (const auto& binding : definition.bindings()) {
             // Shift, Ctrl, Alt and Meta are the modifier bits used by the registry.
             for (int mask = 0; mask < 16; ++mask) {
                 const auto modifiers = Qt::KeyboardModifiers::fromInt(mask * Qt::ShiftModifier);

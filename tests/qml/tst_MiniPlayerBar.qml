@@ -9,8 +9,8 @@ import "../../qml/theme"
 TestCase {
     id: testCase
     name: "MiniPlayerBar"
-    width: 1280
-    height: 800
+    width: 960
+    height: 640
     visible: true
     when: windowShown
 
@@ -55,8 +55,8 @@ TestCase {
 
         Shell.KeyRouter {
             id: fixture
-            width: 1200
-            height: 720
+            width: 900
+            height: 600
             property real safeBottom: 0
             property real keyboardHeight: 0
             property real navHeight: 58
