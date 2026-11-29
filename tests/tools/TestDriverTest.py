@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise phase scheduling and native device receipt/report boundaries."""
+from contextlib import redirect_stderr, redirect_stdout
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -72,6 +74,23 @@ sys.exit(2)
             self.assertTrue((root / "failure-finished").is_file(), result.stdout)
 
 
+class ProbeClock:
+    def __init__(self):
+        self.now = 100
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, delay):
+        self.sleeps.append(delay)
+        self.now += delay
+
+    def expire(self, argv, timeout):
+        self.now += timeout
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+
 class TestSimulatorRecovery(unittest.TestCase):
     def setUp(self):
         self.sim = simulator.Simulator("device-id", "ios")
@@ -83,19 +102,99 @@ class TestSimulatorRecovery(unittest.TestCase):
         return self.sim.launch("test.bundle", self.executable, ["--list"], 180, observed=started)
 
     def test_boot_verifies_a_running_home_screen_and_application_registry(self):
-        with (patch.object(self.sim, "call", side_effect=[
+        clock = ProbeClock()
+        with (patch.object(simulator, "command", side_effect=[
                 subprocess.CompletedProcess([], 0, "Finished"),
                 subprocess.CompletedProcess([], 0, "- 0 com.apple.SpringBoard\n"),
                 subprocess.CompletedProcess([], 0, "12 0 com.apple.SpringBoard\n"),
                 subprocess.CompletedProcess([], 0, "{}")]) as run,
-              patch.object(simulator.time, "monotonic", return_value=100),
-              patch.object(simulator.time, "sleep") as sleep):
+              patch.object(simulator, "time", clock)):
             self.sim.wait_ready()
-        self.assertEqual(run.call_args_list, [call("bootstatus", "-b", timeout=480),
-                                             call("spawn", "launchctl", "list", timeout=30),
-                                             call("spawn", "launchctl", "list", timeout=30),
-                                             call("listapps", timeout=30)])
-        sleep.assert_called_once_with(1)
+        jobs = [*self.sim.prefix, "spawn", self.sim.device, "launchctl", "list"]
+        self.assertEqual(run.call_args_list, [call([*self.sim.prefix, "bootstatus", self.sim.device, "-b"], timeout=480),
+                                             call(jobs, check=False, timeout=90),
+                                             call(jobs, check=False, timeout=90),
+                                             call([*self.sim.prefix, "listapps", self.sim.device], check=False, timeout=90)])
+        self.assertEqual(clock.sleeps, [1])
+
+    def test_cold_boot_listapps_timeout_does_not_trigger_recovery(self):
+        clock = ProbeClock()
+        sim = simulator.Simulator("device-id", "ios", xcrun="/Xcode Beta/usr/bin/xcrun")
+        attempts = []
+
+        def run(argv, *, timeout, check=True):
+            if argv[2] == "bootstatus":
+                return subprocess.CompletedProcess(argv, 0, "Finished")
+            if argv[2] == "spawn":
+                return subprocess.CompletedProcess(argv, 0, "12 0 com.apple.SpringBoard\n")
+            self.assertEqual(argv[2], "listapps")
+            attempts.append(timeout)
+            if len(attempts) == 1:
+                clock.expire(argv, timeout)
+            self.assertGreater(timeout, 45)
+            clock.now += 45  # Slower than the old 30-second limit, even on retry.
+            return subprocess.CompletedProcess(argv, 0, "{}")
+
+        with (patch.object(simulator, "time", clock), patch.object(simulator, "command", side_effect=run),
+              redirect_stdout(io.StringIO()) as log):
+            recover = Mock()
+            simulator.retry_timeout("simulator boot readiness", sim.wait_ready, recover)
+        recover.assert_not_called()
+        self.assertEqual(attempts, [90, 89])
+        self.assertEqual(clock.sleeps, [1])
+        self.assertIn("'/Xcode Beta/usr/bin/xcrun' simctl listapps device-id timed out after 90s", log.getvalue())
+
+    def test_unready_registry_spends_only_the_remaining_boot_budget(self):
+        clock = ProbeClock()
+        attempts = []
+
+        def run(argv, *, timeout, check=True):
+            if argv[2] == "bootstatus":
+                return subprocess.CompletedProcess(argv, 0, "Finished")
+            if argv[2] == "spawn":
+                clock.now += 70
+                return subprocess.CompletedProcess(argv, 0, "12 0 com.apple.SpringBoard\n")
+            self.assertEqual(argv[2], "listapps")
+            attempts.append(timeout)
+            clock.expire(argv, timeout)
+
+        with (patch.object(simulator, "time", clock), patch.object(simulator, "command", side_effect=run),
+              redirect_stdout(io.StringIO()), self.assertRaises(subprocess.TimeoutExpired) as failure):
+            self.sim.wait_ready()
+        self.assertEqual(attempts, [90, 19])
+        self.assertEqual(clock.monotonic(), 280)
+        self.assertEqual(failure.exception.cmd, [*self.sim.prefix, "listapps", self.sim.device])
+
+    def test_recovery_waits_after_pkill_before_shutting_down_device(self):
+        clock = ProbeClock()
+        steps = Mock()
+        listing = [*self.sim.prefix, "list", "devices", "--json"]
+        pkill = ["/usr/bin/pkill", "-TERM", "-u", "1000", "-f",
+                 r"(^|/)com\.apple\.CoreSimulator\.CoreSimulatorService$"]
+        attempts = iter(["timeout", "unavailable", "ready"])
+
+        def run(argv, *, timeout, check=True):
+            if argv == listing:
+                state = next(attempts)
+                if state == "timeout":
+                    clock.expire(argv, timeout)
+                if state == "unavailable":
+                    return subprocess.CompletedProcess(argv, 1, "service unavailable")
+                return subprocess.CompletedProcess(argv, 0, '{"devices": {}}')
+            return subprocess.CompletedProcess(argv, 0, "")
+
+        steps.run.side_effect = run
+        with (patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1", "RUNNER_ENVIRONMENT": "github-hosted"}),
+              patch.object(os, "getuid", return_value=1000, create=True),
+              patch.object(simulator, "time", clock), patch.object(simulator, "command", steps.run),
+              patch.object(self.sim, "wait_ready", steps.ready), redirect_stdout(io.StringIO()) as log):
+            self.sim.recover()
+        self.assertEqual(steps.mock_calls, [call.run(pkill, check=False, timeout=10),
+                                           *[call.run(listing, check=False, timeout=60)] * 3,
+                                           call.run([*self.sim.prefix, "shutdown", self.sim.device], check=False, timeout=60),
+                                           call.ready()])
+        self.assertEqual(clock.sleeps, [1, 2])
+        self.assertIn("xcrun simctl list devices --json timed out after 60s", log.getvalue())
 
     def test_container_timeout_recovers_service_and_reboots_before_retrying(self):
         with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}):
@@ -103,11 +202,28 @@ class TestSimulatorRecovery(unittest.TestCase):
             steps.run.side_effect = [subprocess.TimeoutExpired(["get_app_container"], 30),
                                      self.success, subprocess.CompletedProcess([], 0, path)]
             with (patch.object(self.sim, "call", steps.run), patch.object(self.sim, "wait_ready", steps.ready),
-                  patch.object(simulator, "restart_service", steps.restart)):
+                  patch.object(simulator, "restart_service", steps.restart),
+                  patch.object(simulator, "command", steps.list_devices)):
+                steps.list_devices.return_value = subprocess.CompletedProcess([], 0, '{"devices": {}}')
                 self.assertEqual(self.sim.container("test.bundle", "app"), Path(path))
         self.assertEqual(steps.mock_calls, [call.run("get_app_container", "test.bundle", "app"), call.restart(),
+                                           call.list_devices([*self.sim.prefix, "list", "devices", "--json"], check=False, timeout=60),
                                            call.run("shutdown", check=False, timeout=60), call.ready(),
                                            call.run("get_app_container", "test.bundle", "app")])
+
+    def test_smoke_reports_exact_timed_out_command(self):
+        script = ROOT / "tools/apple/smoke-simulator.py"
+        argv = ("/Xcode Beta/usr/bin/xcrun", "simctl", "list", "runtimes", "--json")
+        error = subprocess.TimeoutExpired(argv, 30)
+        with (tempfile.TemporaryDirectory() as output, patch.dict(sys.modules, {"simulator": simulator}),
+              patch.object(sys, "argv", [str(script), "ios", "Spool.app", output, "build"]),
+              patch.object(simulator, "command", side_effect=error), patch.object(simulator, "restart_service"),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as log,
+              self.assertRaises(SystemExit) as failure):
+            runpy.run_path(str(script), run_name="__main__")
+        self.assertEqual(failure.exception.code, 1)
+        self.assertEqual(log.getvalue(), "Apple simulator smoke infrastructure failed: TimeoutExpired: "
+                         "'/Xcode Beta/usr/bin/xcrun' simctl list runtimes --json timed out after 30s\n")
 
     def test_silent_launch_retries_once_after_correlated_control_plane_timeout(self):
         for second in (self.success, self.timeout):

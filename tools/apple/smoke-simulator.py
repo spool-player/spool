@@ -10,7 +10,7 @@ import sys
 import tempfile
 import uuid
 
-from simulator import Simulator, command, restart_service, retry_timeout
+from simulator import Simulator, command, restart_service, retry_timeout, timeout_detail
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,11 +64,12 @@ def run_smoke(simulator, app, output, build_dir):
         installed = simulator.container(bundle, "app")
         process = simulator.launch(bundle, installed / metadata["CFBundleExecutable"], ["--launch-test"], 90)
         passed = process.returncode == 0 and "launch test: application UI rendered" in process.stdout
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        print(f"Apple simulator application UI launch failed: {timeout_detail(error)}", file=sys.stderr)
         try:
             simulator.call("terminate", bundle, check=False, timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
+        except subprocess.TimeoutExpired as error:
+            print(f"Apple simulator cleanup failed: {timeout_detail(error)}", file=sys.stderr)
     (output / "launch-result.json").write_text(json.dumps({"application-ui-rendered": passed}, indent=2) + "\n")
     print("application UI launch: " + ("passed" if passed else "FAILED"), flush=True)
     simulator.call("io", "screenshot", str(output / "simulator.png"))
@@ -91,8 +92,13 @@ if __name__ == "__main__":
     platform, app, output, build_dir = sys.argv[1:]
     try:
         raise SystemExit(main(platform, Path(app).resolve(), Path(output).resolve(), Path(build_dir)))
+    except subprocess.TimeoutExpired as error:
+        print(f"Apple simulator smoke infrastructure failed: TimeoutExpired: {timeout_detail(error)}", file=sys.stderr)
+        raise SystemExit(1)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        argv = getattr(error, "cmd", [])
-        operation = f" (simctl {argv[2]})" if argv[:2] == ["xcrun", "simctl"] else ""
+        argv = getattr(error, "cmd", None)
+        operation = ""
+        if isinstance(argv, (list, tuple)) and len(argv) > 2 and argv[1] == "simctl":
+            operation = f" (simctl {argv[2]})"
         print(f"Apple simulator smoke infrastructure failed: {type(error).__name__}{operation}", file=sys.stderr)
         raise SystemExit(1)
