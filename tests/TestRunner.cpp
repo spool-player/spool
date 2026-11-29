@@ -365,6 +365,11 @@ bool initializeReceipt(int argc, char **argv)
         return false;
     receipt = { { QStringLiteral("format"), 1 }, { QStringLiteral("nonce"), nonce },
         { QStringLiteral("status"), QStringLiteral("failed") }, { QStringLiteral("exitCode"), 1 } };
+#ifdef Q_OS_ANDROID
+    // The nonce-correlated running receipt identifies the crashing process
+    // even if it exits before the supervisor's first pidof observation.
+    receipt.insert(QStringLiteral("pid"), QCoreApplication::applicationPid());
+#endif
     std::atexit(finishReceipt);
     return true;
 }
