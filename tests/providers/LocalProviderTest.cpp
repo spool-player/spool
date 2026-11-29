@@ -105,6 +105,17 @@ SPOOL_TEST_MAIN("local-provider")
         BrowseDescriptor::library(QStringLiteral("local"), QStringLiteral("movies")), 3, 1, {}, paged.nextCursor));
     require(last.items.size() == 1 && last.exhausted && !last.nextCursor, "a full final page is terminal");
 
+    const QVariantMap descending { { QStringLiteral("sortBy"), QStringLiteral("SortName") },
+        { QStringLiteral("sortOrder"), QStringLiteral("Descending") } };
+    const auto reversed = QCoro::waitFor(catalog->fetchBrowsePage(
+        BrowseDescriptor::library(QStringLiteral("local"), QStringLiteral("movies")), 0, 2, descending, std::nullopt));
+    const auto reversedTail = QCoro::waitFor(
+        catalog->fetchBrowsePage(BrowseDescriptor::library(QStringLiteral("local"), QStringLiteral("movies")), 2, 2,
+            descending, reversed.nextCursor));
+    require(reversed.seekable && reversed.items.front().id == page.items.back().id && reversedTail.exhausted
+            && reversedTail.items.back().id == page.items.front().id,
+        "descending name order is applied to the entire local library before paging");
+
     const auto other = QCoro::waitFor(
         catalog->fetchBrowsePage(BrowseDescriptor::person(QStringLiteral("nobody")), 0, 72, {}, std::nullopt));
     require(other.items.empty() && other.totalRecordCount == 0, "browse shapes a folder cannot serve are empty");

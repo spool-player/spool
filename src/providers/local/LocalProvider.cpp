@@ -40,7 +40,8 @@ namespace {
 
     bool titleLess(const MovieItem& left, const MovieItem& right)
     {
-        return left.title.localeAwareCompare(right.title) < 0;
+        const int title = left.title.localeAwareCompare(right.title);
+        return title == 0 ? left.id < right.id : title < 0;
     }
 
 }
@@ -160,6 +161,7 @@ void LocalProvider::scan()
 
 void LocalProvider::setRecords(std::vector<Record> records)
 {
+    const auto scannedCount = records.size();
     QSet<QString> existing;
     for (const Record& record : records)
         existing.insert(record.path);
@@ -199,6 +201,10 @@ void LocalProvider::setRecords(std::vector<Record> records)
         restoreState(record);
         records.push_back(std::move(record));
         existing.insert(path);
+    }
+    if (records.size() != scannedCount) {
+        std::sort(records.begin(), records.end(),
+            [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
     }
     m_records = std::move(records);
     m_index.clear();
@@ -311,7 +317,7 @@ std::vector<MovieItem> LocalProvider::items(int startIndex, int limit) const
 }
 
 QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(
-    BrowseDescriptor descriptor, int startIndex, int limit, QVariantMap, std::optional<QString>)
+    BrowseDescriptor descriptor, int startIndex, int limit, QVariantMap query, std::optional<QString>)
 {
     startIndex = std::max(0, startIndex);
     limit = std::max(1, limit);
@@ -323,7 +329,47 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(
     // nothing behind it here.
     const bool wholeLibrary = descriptor.kind == BrowseKind::Library && descriptor.id == QLatin1String(kLibraryId);
     if (wholeLibrary || descriptor.kind == BrowseKind::FolderChildren) {
-        page.items = items(startIndex, limit);
+        const QString sort = query.value(QStringLiteral("sortBy")).toString();
+        const bool descending = query.value(QStringLiteral("sortOrder")).toString() == QLatin1String("Descending");
+        if (!wholeLibrary || ((sort.isEmpty() || sort == QLatin1String("SortName")) && !descending)) {
+            page.items = items(startIndex, limit);
+        } else {
+            std::vector<const Record *> ordered;
+            ordered.reserve(m_records.size());
+            for (const Record& entry : m_records)
+                ordered.push_back(&entry);
+            const auto compare = [](const auto& left, const auto& right) { return (left > right) - (left < right); };
+            std::sort(ordered.begin(), ordered.end(), [&](const Record *left, const Record *right) {
+                if (descending)
+                    std::swap(left, right);
+                const MovieItem& a = left->item;
+                const MovieItem& b = right->item;
+                int order = 0;
+                if (sort == QLatin1String("Random"))
+                    order = compare(qHash(a.id), qHash(b.id));
+                else if (sort == QLatin1String("DateCreated") || sort == QLatin1String("DateLastContentAdded"))
+                    order = compare(left->modified, right->modified);
+                else if (sort == QLatin1String("DatePlayed") || sort == QLatin1String("SeriesDatePlayed"))
+                    order = compare(a.datePlayed, b.datePlayed);
+                else if (sort == QLatin1String("PremiereDate"))
+                    order = compare(a.year, b.year);
+                else if (sort == QLatin1String("Runtime"))
+                    order = compare(a.runtimeTicks, b.runtimeTicks);
+                else if (sort == QLatin1String("PlayCount"))
+                    order = compare(a.playCount, b.playCount);
+                else if (sort == QLatin1String("CommunityRating"))
+                    order = compare(a.communityRating, b.communityRating);
+                else if (sort == QLatin1String("CriticRating"))
+                    order = compare(a.criticRating, b.criticRating);
+                else if (sort == QLatin1String("OfficialRating"))
+                    order = compare(a.officialRating, b.officialRating);
+                return order == 0 ? titleLess(a, b) : order < 0;
+            });
+            const size_t begin = static_cast<size_t>(startIndex);
+            const size_t end = std::min(ordered.size(), begin + static_cast<size_t>(limit));
+            for (size_t index = begin; index < end; ++index)
+                page.items.push_back(ordered[index]->item);
+        }
         page.totalRecordCount = static_cast<int>(m_records.size());
         const int end = startIndex + static_cast<int>(page.items.size());
         page.exhausted = end >= page.totalRecordCount;
@@ -421,7 +467,15 @@ QCoro::Task<std::vector<BrowseIndexEntry>> LocalProvider::fetchBrowseIndex(Brows
 
 QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString, QString)
 {
-    co_return {};
+    QSet<int> years;
+    for (const Record& record : m_records) {
+        if (record.item.year > 0)
+            years.insert(record.item.year);
+    }
+    QVariantList yearOptions;
+    for (const int year : years)
+        yearOptions.append(year);
+    co_return QVariantMap { { QStringLiteral("supported"), QStringList {} }, { QStringLiteral("years"), yearOptions } };
 }
 
 QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList itemIds)

@@ -580,6 +580,8 @@ qt_add_qml_module(spool
         qml/pages/CollectionEditorPage.qml
         qml/pages/LocalFolders.qml
         qml/pages/RemoteControlPage.qml
+        qml/pages/LibraryFilterChips.qml
+        qml/pages/LibraryFilters.js
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
         qml/shell/ItemActivation.js
@@ -1262,6 +1264,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml
             hold-navigation-controller tests/qml/tst_HoldNavigationController.qml
             library-navigation tests/qml/tst_LibraryNavigation.qml
+            library-filters tests/qml/tst_LibraryFilters.qml
             settings-navigation tests/qml/tst_SettingsNavigation.qml
             remote-control-page tests/qml/tst_RemoteControlPage.qml
             provider-install-dialog tests/qml/tst_ProviderInstallDialog.qml
@@ -1309,6 +1312,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ProviderForms.qml
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
+                tests/qml/tst_LibraryFilters.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
                 tests/qml/tst_OptionPickerInput.qml
                 tests/qml/tst_LetterScrollBar.qml
@@ -1322,7 +1326,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
+            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-filters|library-scale-profile|option-picker-input)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1330,7 +1334,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(qml_environment "")
             if(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
-            elseif(qml_test_name MATCHES "^(artwork-integration|library-scale-profile)$")
+            elseif(qml_test_name MATCHES "^(artwork-integration|library-filters|library-scale-profile)$")
                 set(qml_environment "qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
             endif()
             file(APPEND "${qml_registry}" "int test${qml_index}(int argc, char **argv) { ${qml_environment} return spoolRunQml(argc, argv, \"${qml_input}\"); }\nconst bool registered${qml_index} = SpoolTests::registerTest(\"${qml_test_name}\", &test${qml_index});\n")

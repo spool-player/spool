@@ -561,6 +561,7 @@ void AppController::resetVisibleModels()
     m_search->reset();
     m_itemState->reset();
     m_libraryLoadGeneration.invalidate();
+    m_libraryFilterOptionsGeneration.invalidate();
     m_libraryListGeneration.invalidate();
     m_browse->reset();
     setBusy(false);
@@ -592,6 +593,7 @@ void AppController::goHome()
 
     qInfo() << "app: go home viewKind=" << m_browse->viewKind();
     m_libraryLoadGeneration.invalidate();
+    m_libraryFilterOptionsGeneration.invalidate();
     setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
@@ -610,10 +612,17 @@ bool AppController::openLibraryById(const QString& libraryId)
     if (library.id.isEmpty())
         return false;
     const QVariantMap defaultQuery = defaultLibraryQuery(library);
-    m_browse->enterLibrary(library, defaultQuery);
+    m_browse->enterLibrary(library, m_provider->accountOf(library.id), defaultQuery);
     m_home->recordLibraryUse(library);
-    loadLibraryFilterOptions(
-        beginBrowse(m_browse->query() == defaultQuery ? BrowseLoad::UseCache : BrowseLoad::Reset), library);
+    const bool deferBrowse = m_browse->filterActiveCount() > 0;
+    if (deferBrowse) {
+        m_libraryLoadGeneration.invalidate();
+        m_browse->clear();
+        m_browse->setLoadingMore(true);
+    } else {
+        beginBrowse(m_browse->query() == defaultQuery ? BrowseLoad::UseCache : BrowseLoad::Reset);
+    }
+    loadLibraryFilterOptions(library, deferBrowse);
     return true;
 }
 
@@ -1090,19 +1099,22 @@ void AppController::loadMoreCurrentItems()
     const int startIndex = std::max(m_browse->nextStartIndex(), m_browse->rowCount());
     const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
-    const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
     if (m_artwork)
         m_artwork->cancelPrefetches();
     m_browse->setLoadingMore(true);
 
-    const auto onDone = [this, cacheKey](const PagedMovieItems& page) { showCurrentItemsPage(page, cacheKey, true); };
+    const auto onDone = [this, cacheKey](const BrowsePageResult& result) {
+        m_librarySourceOffset = result.nextSourceOffset;
+        showCurrentItemsPage(result.page, cacheKey, true);
+    };
     const auto onError = [this](const std::exception_ptr& error) {
         m_browse->setLoadingMore(false);
         showToast(exceptionMessage(error));
     };
 
     Async::runLatest(this,
-        m_catalog->fetchBrowsePage(descriptor, startIndex, kLibraryPageSize, query, m_browse->nextCursor()),
+        fetchCurrentBrowsePage(
+            descriptor, m_libraryQueryPlan, startIndex, m_librarySourceOffset, m_browse->nextCursor(), loadGeneration),
         m_libraryLoadGeneration, loadGeneration, onDone, onError);
 }
 
@@ -1115,7 +1127,7 @@ void AppController::loadBrowseBlock(int start)
     }
     const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
-    const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
+    const QVariantMap query = m_libraryQueryPlan.providerQuery;
     Async::runLatest(
         this, m_catalog->fetchBrowsePage(descriptor, start, m_browse->blockSize(), query, std::nullopt),
         m_libraryLoadGeneration, loadGeneration,
@@ -1130,11 +1142,11 @@ void AppController::loadBrowseBlock(int start)
 void AppController::loadBrowseIndex()
 {
     const BrowseDescriptor descriptor = m_browse->descriptor();
-    if (!descriptor.isValid() || !m_catalog->signedIn())
+    if (!descriptor.isValid() || !m_catalog->signedIn() || !m_libraryQueryPlan.localFilters.isEmpty())
         return;
     const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
-    QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
+    QVariantMap query = m_libraryQueryPlan.providerQuery;
     Async::runLatest(
         this, m_catalog->fetchBrowseIndex(descriptor, std::move(query)), m_libraryLoadGeneration, loadGeneration,
         [this, cacheKey](const std::vector<BrowseIndexEntry>& entries) { m_browse->setExactIndex(entries, cacheKey); },
@@ -1702,25 +1714,67 @@ void AppController::loadLibraries()
         });
 }
 
-void AppController::loadLibraryFilterOptions(RequestGeneration::Token generation, const LibraryItem& library)
+void AppController::loadLibraryFilterOptions(const LibraryItem& library, bool deferBrowse)
 {
     if (!m_catalog->signedIn() || library.id.isEmpty())
         return;
 
-    Async::runLatest(
-        this, m_catalog->fetchLibraryFilterOptions(library.id, library.collectionType), m_libraryLoadGeneration,
-        generation,
-        [this, library](const QVariantMap& options) {
-            if (library.id != m_browse->libraryId())
-                return;
-            m_browse->setFilterOptions(options);
-        },
-        [this, library](const std::exception_ptr& error) {
-            if (library.id != m_browse->libraryId())
-                return;
-            qWarning() << "library filters: failed" << library.name << exceptionMessage(error);
-            m_browse->clearFilterOptions();
+    const auto generation = m_libraryFilterOptionsGeneration.next();
+    const auto loadGeneration = m_libraryLoadGeneration.current();
+    const auto applyOptions = [this, libraryId = library.id, deferBrowse, loadGeneration](const QVariantMap& options) {
+        if (libraryId != m_browse->libraryId())
+            return;
+        m_browse->setFilterOptions(options);
+        if ((deferBrowse && m_libraryLoadGeneration.isCurrent(loadGeneration))
+            || planLibraryQuery(m_browse->query(), options) != m_libraryQueryPlan)
+            beginBrowse();
+    };
+    Async::runLatest(this, m_catalog->fetchLibraryFilterOptions(library.id, library.collectionType),
+        m_libraryFilterOptionsGeneration, generation, applyOptions, [applyOptions](const std::exception_ptr& error) {
+            qWarning() << "library filters: failed" << exceptionMessage(error);
+            applyOptions({});
         });
+}
+
+QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePage(BrowseDescriptor descriptor,
+    LibraryQueryPlan plan, int startIndex, int sourceOffset, std::optional<QString> cursor,
+    RequestGeneration::Token generation)
+{
+    if (plan.localFilters.isEmpty()) {
+        co_return BrowsePageResult { co_await m_catalog->fetchBrowsePage(
+            descriptor, startIndex, kLibraryPageSize, std::move(plan.providerQuery), std::move(cursor)) };
+    }
+
+    // A residual predicate applies to the entire server listing, not just
+    // one page. Consume its cursor until there is something to display or
+    // the source is exhausted. Filtered rows have no server offsets or total.
+    QPointer<AppController> guard(this);
+    QSet<QString> seen;
+    if (cursor)
+        seen.insert(*cursor);
+    while (true) {
+        auto page = co_await m_catalog->fetchBrowsePage(
+            descriptor, sourceOffset, kLibraryPageSize, plan.providerQuery, cursor);
+        if (!guard || !guard->m_libraryLoadGeneration.isCurrent(generation))
+            co_return BrowsePageResult {};
+        sourceOffset += static_cast<int>(page.items.size());
+        if (!page.exhausted) {
+            if (!page.nextCursor || page.nextCursor->isEmpty() || seen.contains(*page.nextCursor))
+                throw std::runtime_error("invalid_pagination");
+            seen.insert(*page.nextCursor);
+        }
+        for (MovieItem& item : page.items)
+            m_catalog->applyLocalPlaybackState(item);
+        std::erase_if(
+            page.items, [&](const MovieItem& item) { return !matchesLibraryFilters(item, plan.localFilters); });
+        if (page.exhausted || !page.items.empty()) {
+            page.startIndex = startIndex;
+            page.totalRecordCount = 0;
+            page.seekable = false;
+            co_return BrowsePageResult { std::move(page), sourceOffset };
+        }
+        cursor = std::move(page.nextCursor);
+    }
 }
 
 void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QString& cacheKey, bool append)
@@ -1734,19 +1788,21 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
     }
     // Keep the warm cache in sync with what the user just saw so the next
     // open of this library can skip the refresh while the data is fresh.
-    if (!append && page.startIndex == 0 && m_prefetch)
+    if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty())
         m_prefetch->storePage(cacheKey, page);
     setBusy(false);
 }
 
-RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
+void AppController::beginBrowse(BrowseLoad mode)
 {
     const BrowseDescriptor descriptor = m_browse->descriptor();
     if (!descriptor.isValid() || !m_catalog->signedIn())
-        return 0;
+        return;
 
     const RequestGeneration::Token generation = m_libraryLoadGeneration.next();
     const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
+    m_libraryQueryPlan = planLibraryQuery(query, m_browse->providerFilterOptions());
+    m_librarySourceOffset = 0;
     QString cacheKey = descriptor.cacheKey(query);
     if (descriptor.kind == BrowseKind::Library) {
         LibraryItem library;
@@ -1771,7 +1827,7 @@ RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
                 qInfo() << "library open: cache fresh, skipping refresh" << descriptor.name << cachedCount
                         << "age_ms=" << ageMs;
                 m_browse->setLoadingMore(false);
-                return generation;
+                return;
             }
             qInfo() << "library open: showing cached page while refreshing" << descriptor.name << cachedCount;
         }
@@ -1781,13 +1837,16 @@ RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
     }
 
     Async::runLatest(
-        this, m_catalog->fetchBrowsePage(descriptor, 0, kLibraryPageSize, query, std::nullopt), m_libraryLoadGeneration,
-        generation, [this, cacheKey](const PagedMovieItems& page) { showCurrentItemsPage(page, cacheKey, false); },
+        this, fetchCurrentBrowsePage(descriptor, m_libraryQueryPlan, 0, 0, std::nullopt, generation),
+        m_libraryLoadGeneration, generation,
+        [this, cacheKey](const BrowsePageResult& result) {
+            m_librarySourceOffset = result.nextSourceOffset;
+            showCurrentItemsPage(result.page, cacheKey, false);
+        },
         [this](const std::exception_ptr& error) {
             m_browse->setLoadingMore(false);
             showToast(exceptionMessage(error));
         });
-    return generation;
 }
 
 void AppController::openNamedCollection(const QString& kind, const QString& value, const QString& collectionType)

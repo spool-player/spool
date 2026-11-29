@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 import "LibraryNavigation.js" as LibraryNavigation
+import "LibraryFilters.js" as LibraryFilters
 import "../shell/ItemActivation.js" as ItemActivation
 
 FocusScope {
@@ -118,13 +119,23 @@ FocusScope {
         id: buttonRoot
         property string iconName: "filter_list"
         property string label: ""
+        property string accessibleLabel: label
+        property bool compact: root.lane === "compact"
         property bool checked: false
         property bool badge: false
         signal activated
 
-        implicitWidth: Math.max(Metrics.scaled(118), labelText.implicitWidth + Metrics.scaled(58))
+        implicitWidth: compact ? Metrics.scaled(42) : Math.max(Metrics.scaled(90), labelText.implicitWidth + Metrics.scaled(
+                                                                   42))
         implicitHeight: Metrics.scaled(42)
+        activeFocusOnTab: visible
         focus: true
+        Accessible.role: Accessible.Button
+        Accessible.name: accessibleLabel
+        Accessible.onPressAction: activated()
+        Keys.onReturnPressed: activated()
+        Keys.onEnterPressed: activated()
+        Keys.onSpacePressed: activated()
 
         HoverHandler {
             id: hover
@@ -143,7 +154,7 @@ FocusScope {
         Row {
             anchors.centerIn: parent
             height: parent.height
-            spacing: 8
+            spacing: Metrics.scaled(6)
             MaterialIcon {
                 anchors.verticalCenter: parent.verticalCenter
                 name: buttonRoot.iconName
@@ -155,6 +166,7 @@ FocusScope {
                 height: parent.height
                 verticalAlignment: Text.AlignVCenter
                 text: buttonRoot.label
+                visible: !buttonRoot.compact
                 font.pixelSize: Metrics.metaSizePx + 1
                 font.weight: Font.Medium
                 maximumLineCount: 1
@@ -414,7 +426,7 @@ FocusScope {
     }
 
     function addListFilter(entries, section, label, key, value) {
-        if (!filterSupported(key, String(value)))
+        if (!listHas(key, value) && !filterSupported(key, String(value)))
             return
         entries.push({
                          section: false,
@@ -428,7 +440,7 @@ FocusScope {
     }
 
     function addBoolFilter(entries, section, label, key) {
-        if (!filterSupported(key))
+        if (!boolHas(key, true) && !filterSupported(key))
             return
         entries.push({
                          section: false,
@@ -441,7 +453,7 @@ FocusScope {
     }
 
     function addNullableBoolFilter(entries, section, label, key, value) {
-        if (!filterSupported(key))
+        if (!boolHas(key, value) && !filterSupported(key))
             return
         entries.push({
                          section: false,
@@ -454,13 +466,10 @@ FocusScope {
                      })
     }
 
-    function buildFilterEntries() {
-        const entries = []
+    function buildFilterChoices() {
+        const entries = LibraryFilters.richChoices(libraryQuery || {}, dynamicList("genres"), dynamicList("years"))
         addSection(entries, "Status")
-        addListFilter(entries, "Status", "Played", "filters", "IsPlayed")
-        addListFilter(entries, "Status", "Unplayed", "filters", "IsUnplayed")
         addListFilter(entries, "Status", "Favorite", "filters", "IsFavorite")
-        addListFilter(entries, "Status", "Continue watching", "filters", "IsResumable")
 
         if (collectionType === "movies")
             addListFilter(entries, "Status", "Collections", "includeItemTypes", "BoxSet")
@@ -490,13 +499,6 @@ FocusScope {
             addListFilter(entries, "Series status", "Unreleased", "seriesStatus", "Unreleased")
         }
 
-        const genres = dynamicList("genres")
-        if (genres.length > 0) {
-            addSection(entries, "Genres")
-            for (let i = 0; i < genres.length; ++i)
-                addListFilter(entries, "Genres", String(genres[i]), "genres", String(genres[i]))
-        }
-
         const ratings = dynamicList("officialRatings")
         if (ratings.length > 0) {
             addSection(entries, "Parental ratings")
@@ -524,7 +526,18 @@ FocusScope {
             for (let i = 0; i < studios.length; ++i)
                 addListFilter(entries, "Studios", studios[i].name || "", "studioIds", studios[i].id || "")
         }
+        return entries
+    }
+
+    function buildFilterEntries() {
+        const entries = buildFilterChoices()
         const grouped = []
+        if (activeFilterCount > 0)
+            grouped.push({
+                             kind: "reset",
+                             label: qsTr("Clear all filters"),
+                             iconName: "close"
+                         })
         for (let index = 0; index < entries.length; ) {
             const sectionName = entries[index].label
             const options = []
@@ -552,12 +565,17 @@ FocusScope {
         return grouped
     }
 
-    function firstActionableFilterIndex(entries) {
-        for (let i = 0; i < entries.length; ++i) {
-            if (!entries[i].section)
-                return i
-        }
-        return 0
+    function refreshFilterEntries() {
+        const current = filterEntries[filterIndex]
+        filterEntries = buildFilterEntries()
+        if (!current)
+            return
+        const match = filterEntries.findIndex(entry => entry.kind === current.kind && entry.sectionName === current.sectionName
+                                                       && entry.key === current.key && entry.value === current.value)
+        if (match >= 0)
+            filterIndex = match
+        else
+            filterIndex = Math.max(0, Math.min(filterIndex, filterEntries.length - 1))
     }
 
     function openSortMenu() {
@@ -577,7 +595,7 @@ FocusScope {
         libraryOpen = false
         sortOpen = false
         filterEntries = buildFilterEntries()
-        filterIndex = firstActionableFilterIndex(filterEntries)
+        filterIndex = 0
         filtersOpen = true
         Qt.callLater(function () {
             InputKeys.focus(filterList)
@@ -598,10 +616,11 @@ FocusScope {
     }
 
     function closeMenus() {
+        const opener = filtersOpen ? filterButton : sortOpen ? sortButton : libraryOpen ? libraryButton : grid
         libraryOpen = false
         sortOpen = false
         filtersOpen = false
-        InputKeys.focus(grid)
+        InputKeys.focus(opener.visible ? opener : grid)
     }
 
     function hasShell() {
@@ -766,6 +785,10 @@ FocusScope {
     function activateFilterEntry(entry) {
         if (!entry)
             return
+        if (entry.kind === "reset") {
+            clearFilters()
+            return
+        }
         if (entry.kind === "category") {
             expandedFilterSection = expandedFilterSection === entry.sectionName ? "" : entry.sectionName
             filterEntries = buildFilterEntries()
@@ -784,7 +807,20 @@ FocusScope {
             Browse.setQueryValue(entry.key, entry.checked ? null : true)
         else if (entry.kind === "nullableBool")
             Browse.setQueryValue(entry.key, entry.checked ? null : entry.value)
-        filterEntries = buildFilterEntries()
+        else if (entry.kind === "scalar")
+            Browse.setQueryValue(entry.key, entry.value)
+        else if (entry.kind === "yearRange")
+            Browse.setYearRange(entry.value, entry.to)
+    }
+
+    function removeFilterChip(entry) {
+        if (entry.kind === "scalar") {
+            savedIndex = 0
+            gridReveal.reset()
+            Browse.setQueryValue(entry.key, null)
+        } else {
+            activateFilterEntry(entry)
+        }
     }
 
     function clearFilters() {
@@ -794,7 +830,7 @@ FocusScope {
     }
 
     function focusToolbar() {
-        InputKeys.focus(libraryButton)
+        InputKeys.focus(filterChips.visible ? filterChips : libraryButton)
     }
 
     function toolbarButtons() {
@@ -855,7 +891,7 @@ FocusScope {
         }
         function onChanged() {
             if (root.filtersOpen)
-                root.filterEntries = root.buildFilterEntries()
+                root.refreshFilterEntries()
             if (root.sortOpen)
                 root.sortEntries = root.buildSortEntries()
         }
@@ -969,6 +1005,9 @@ FocusScope {
         if (filterList && filterList.activeFocus)
             return filterList.routeKey(key, phase, repeat)
 
+        if (filterChips.activeFocus)
+            return filterChips.routeKey(key, phase)
+
         const toolbar = toolbarButtons()
         const toolbarIndex = toolbar.findIndex(function (button) {
             return button.activeFocus
@@ -980,7 +1019,7 @@ FocusScope {
                 return true
             }
             if (key === Qt.Key_Down) {
-                InputKeys.focus(grid)
+                InputKeys.focus(filterChips.visible ? filterChips : grid)
                 return true
             }
             if (key === Qt.Key_Left || key === Qt.Key_Right) {
@@ -990,6 +1029,10 @@ FocusScope {
                 return true
             }
             return false
+        }
+        if (phase === "press" && key === Qt.Key_Up && grid.activeFocus && grid.count === 0) {
+            focusToolbar()
+            return true
         }
         return grid.count > 0 && grid.routeKey(key, phase, repeat)
     }
@@ -1050,6 +1093,8 @@ FocusScope {
             openSortMenu()
         else if (filterButton.activeFocus)
             openFilterMenu()
+        else if (filterChips.activeFocus)
+            filterChips.activate()
         else if (clearFiltersButton.activeFocus)
             clearFilters()
         else
@@ -1098,10 +1143,17 @@ FocusScope {
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: -Metrics.pageMarginPx + Metrics.scaled(14)
-            spacing: 10
+            spacing: Metrics.scaled(8)
 
             FocusScope {
                 id: libraryButton
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Library: %1").arg(Browse.title)
+                Accessible.onPressAction: root.openLibraryMenu()
+                activeFocusOnTab: !root.isFixedBrowseView
+                Keys.onReturnPressed: root.openLibraryMenu()
+                Keys.onEnterPressed: root.openLibraryMenu()
+                Keys.onSpacePressed: root.openLibraryMenu()
                 Layout.fillWidth: true
                 Layout.preferredHeight: Metrics.scaled(44)
                 focus: true
@@ -1196,6 +1248,8 @@ FocusScope {
 
             ToolbarButton {
                 id: sortButton
+                objectName: "librarySortButton"
+                accessibleLabel: qsTr("Sort by %1, %2").arg(label).arg(root.currentSortOrder())
                 visible: !root.isFixedBrowseView
                 iconName: root.currentSortOrder() === "Descending" ? "south" : "north"
                 label: root.currentSortLabel()
@@ -1205,6 +1259,8 @@ FocusScope {
 
             ToolbarButton {
                 id: filterButton
+                objectName: "libraryFilterButton"
+                accessibleLabel: qsTr("Filters (%1 active)").arg(root.activeFilterCount)
                 visible: !root.isFixedBrowseView
                 iconName: "filter_list"
                 label: "Filter"
@@ -1216,16 +1272,30 @@ FocusScope {
             ToolbarButton {
                 id: clearFiltersButton
                 iconName: "close"
-                label: "Clear"
+                label: qsTr("Clear")
+                accessibleLabel: qsTr("Clear all filters")
                 visible: !root.isFixedBrowseView && root.activeFilterCount > 0 && root.lane !== "compact"
                 // Clearing removes this button. Focus left on it stayed on an
                 // invisible item: no ring, arrows fell through to scrolling,
                 // and Enter only cleared again, so a remote could no longer
                 // open anything.
                 onVisibleChanged: if (!visible && activeFocus)
-                                      InputKeys.focus(grid)
+                                      InputKeys.focus(filterButton)
                 onActivated: root.clearFilters()
             }
+        }
+
+        LibraryFilterChips {
+            id: filterChips
+            objectName: "libraryFilterChips"
+            Layout.fillWidth: true
+            entries: !root.isFixedBrowseView && root.activeFilterCount > 0 ? LibraryFilters.chips(root.libraryQuery,
+                                                                                                  root.buildFilterChoices(
+                                                                                                      )) : []
+            onRemoveRequested: entry => root.removeFilterChip(entry)
+            onEdgeUp: InputKeys.focus(filterButton)
+            onEdgeDown: InputKeys.focus(grid)
+            onEmptied: InputKeys.focus(filterButton)
         }
 
         RowLayout {
@@ -1334,6 +1404,7 @@ FocusScope {
 
             NavGrid {
                 id: grid
+                objectName: "libraryResultsGrid"
                 readonly property int memoryMiB: NativeWindow.systemMemoryBytes > 0 ? Math.round(
                                                                                           NativeWindow.systemMemoryBytes
                                                                                           / 1048576) : 2048
@@ -1374,7 +1445,10 @@ FocusScope {
                         currentIndex = -1
                     else if (currentIndex < 0 || currentIndex >= count)
                         restoreIndex()
-                    requestMoreIfNeeded()
+                    // The model notifies before the controller publishes the
+                    // new cursor. In a sparse match set, a short page may
+                    // not even reach the bottom of the visible grid.
+                    Qt.callLater(grid.requestMoreIfNeeded)
                 }
                 onContentYChanged: {
                     const now = Date.now()
@@ -1737,6 +1811,15 @@ FocusScope {
         }
     }
 
+    SecondaryText {
+        anchors.centerIn: parent
+        width: Math.max(0, parent.width - 2 * Metrics.pageMarginPx)
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        visible: grid.count === 0 && !root.browseLoading
+        text: root.activeFilterCount > 0 ? qsTr("No items match these filters.") : qsTr("This library is empty.")
+    }
+
     Timer {
         id: typeAheadReset
         interval: 1250
@@ -1827,11 +1910,8 @@ FocusScope {
         edgeEscapeItem: filterButton
         title: root.activeFilterCount > 0 ? "Filters · " + root.activeFilterCount + " on" : "Filters"
         selectionStyle: "check"
-        resetVisible: true
-        resetEnabled: root.activeFilterCount > 0
         onMoved: index => root.filterIndex = index
         onDismissed: root.closeMenus()
         onAccepted: entry => root.activateFilterEntry(entry)
-        onReset: root.clearFilters()
     }
 }

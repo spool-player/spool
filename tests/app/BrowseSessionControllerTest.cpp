@@ -1,5 +1,6 @@
 #include "app/BrowseSessionController.h"
 #include "app/LibraryPrefetchController.h"
+#include "app/LibraryQuery.h"
 
 #include "TestMain.h"
 
@@ -61,8 +62,8 @@ SPOOL_TEST_MAIN("browse-session-controller")
     library.id = QStringLiteral("lib");
     library.name = QStringLiteral("Movies");
     library.collectionType = QStringLiteral("movies");
-    QVariantMap defaultQuery { { QStringLiteral("sortBy"), QStringLiteral("SortName") } };
-    session.enterLibrary(library, defaultQuery);
+    const QString account = QStringLiteral("test:account/opaque");
+    session.enterLibrary(library, account);
     requireBrowse(
         session, BrowseKind::Library, QStringLiteral("lib"), QStringLiteral("Movies"), "library descriptor set");
     require(session.libraryId() == QStringLiteral("lib"), "library id set");
@@ -71,7 +72,7 @@ SPOOL_TEST_MAIN("browse-session-controller")
 
     QVariantMap dateQuery { { QStringLiteral("sortBy"), QStringLiteral("DateCreated") } };
     require(session.setQuery(dateQuery), "query changed");
-    session.enterLibrary(library, defaultQuery);
+    session.enterLibrary(library, account);
     require(session.query().value(QStringLiteral("sortBy")).toString() == QStringLiteral("DateCreated"),
         "library query retained by library id");
 
@@ -79,26 +80,62 @@ SPOOL_TEST_MAIN("browse-session-controller")
     QObject::connect(&session, &BrowseSessionController::reloadRequested, [&reloads]() { ++reloads; });
     session.setSort(QStringLiteral("DateCreated"), QStringLiteral("Descending"));
     require(session.query().value(QStringLiteral("sortOrder")) == QStringLiteral("Descending"), "sort mutated");
-    session.setQueryListValue(QStringLiteral("Genres"), QStringLiteral("Drama"), true);
-    require(session.query().value(QStringLiteral("Genres")).toStringList() == QStringList { QStringLiteral("Drama") },
+    session.setQueryListValue(QStringLiteral("genres"), QStringLiteral("Drama"), true);
+    require(session.query().value(QStringLiteral("genres")).toStringList() == QStringList { QStringLiteral("Drama") },
         "list filter added");
-    session.setQueryValue(QStringLiteral("IsPlayed"), true);
-    require(session.query().value(QStringLiteral("IsPlayed")).toBool(), "bool filter added");
-    session.setQueryValue(QStringLiteral("IsPlayed"), {});
-    require(!session.query().contains(QStringLiteral("IsPlayed")), "nullable filter removed");
+    session.setQueryValue(QStringLiteral("isHd"), true);
+    require(session.query().value(QStringLiteral("isHd")).toBool(), "bool filter added");
+    session.setQueryValue(QStringLiteral("isHd"), {});
+    require(!session.query().contains(QStringLiteral("isHd")), "nullable filter removed");
     BrowseSessionController restored(nullptr);
-    restored.enterLibrary(library, defaultQuery);
+    restored.enterLibrary(library, account);
     require(restored.query().value(QStringLiteral("sortBy")) == QStringLiteral("DateCreated"),
         "sort restored after reopening");
     require(restored.query().value(QStringLiteral("sortOrder")) == QStringLiteral("Descending"),
         "sort direction restored after reopening");
-    require(restored.query().value(QStringLiteral("Genres")).toStringList() == QStringList { QStringLiteral("Drama") },
+    require(restored.query().value(QStringLiteral("genres")).toStringList() == QStringList { QStringLiteral("Drama") },
         "filters restored after reopening");
     session.clearFilters();
     require(session.query().size() == 2 && session.query().contains(QStringLiteral("sortBy"))
             && session.query().contains(QStringLiteral("sortOrder")),
         "clear filters preserves sort");
     require(reloads == 5, "each query mutation requests one reload");
+
+    LibraryItem opaque = library;
+    opaque.id = QStringLiteral("Account:lib::/nested//Movies?cut=A");
+    LibraryItem similar = library;
+    similar.id = QStringLiteral("Account:lib::/nested/Movies?cut=A");
+    session.enterLibrary(opaque, account);
+    session.setSort(QStringLiteral("CommunityRating"), QStringLiteral("Descending"));
+    session.setQueryValue(QStringLiteral("watched"), QStringLiteral("watched"));
+    session.setQueryValue(QStringLiteral("watched"), QStringLiteral("unwatched"));
+    session.setQueryListValue(QStringLiteral("genres"), QStringLiteral("Drama, special"), true);
+    session.setYearRange(2009, 2000);
+    session.setQueryValue(QStringLiteral("minRating"), 7.5);
+    const auto savedView = session.query();
+    require(
+        session.filterActiveCount() == 4 && savedView.value(QStringLiteral("watched")) == QStringLiteral("unwatched"),
+        "one watched state and one range compose with other filters");
+    restored.enterLibrary(similar, account);
+    require(restored.query() == Spool::defaultLibraryQuery(similar), "QSettings path aliases must not share views");
+    restored.enterLibrary(opaque, QStringLiteral("test:account//opaque"));
+    require(restored.query() == Spool::defaultLibraryQuery(opaque),
+        "same library suffix in another account is independent");
+    restored.enterLibrary(opaque, account);
+    require(restored.query() == savedView, "the complete opaque account and library ID restores its view");
+    restored.clearFilters();
+    require(restored.filterActiveCount() == 0
+            && restored.query().value(QStringLiteral("sortOrder")) == QStringLiteral("Descending"),
+        "clear all preserves saved sort direction");
+    session.enterLibrary(opaque, account);
+    require(session.query() == restored.query(), "clear all survives reopen");
+    QSettings().setValue(Spool::libraryViewSettingsKey(account, similar.id),
+        QVariantMap { { QStringLiteral("sortBy"), QStringLiteral("unknown") }, { QStringLiteral("minRating"), 25 },
+            { QStringLiteral("yearFrom"), QStringLiteral("not a year") } });
+    restored.enterLibrary(similar, account);
+    require(restored.query().value(QStringLiteral("minRating")).toDouble() == 10.0
+            && !restored.query().contains(QStringLiteral("yearFrom")),
+        "persisted data is validated on read");
 
     const MovieItem series = item(QStringLiteral("series"), QStringLiteral("Show"), QStringLiteral("Series"));
     require(!session.enterItem(series), "series detail is not represented as a generic browse page");
@@ -243,10 +280,10 @@ SPOOL_TEST_MAIN("browse-session-controller")
     empty.nextCursor.reset();
     require(rejects(empty), "a nonterminal page must provide a cursor");
     session.setPage(page, QStringLiteral("sparse"), false);
-    session.setQueryValue(QStringLiteral("IsPlayed"), true);
+    session.setQueryValue(QStringLiteral("isHd"), true);
     require(!session.nextCursor() && !session.hasMore(), "filter changes discard old continuation");
     session.setPage(page, QStringLiteral("sparse"), false);
-    session.setSort(QStringLiteral("SortName"), QStringLiteral("Ascending"));
+    session.setSort(QStringLiteral("SortName"), QStringLiteral("Descending"));
     require(!session.nextCursor(), "sort changes discard old continuation");
     session.setPage(page, QStringLiteral("sparse"), false);
     session.enterLibrary(library, {});

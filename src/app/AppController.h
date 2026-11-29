@@ -10,6 +10,7 @@
 #include "BrowseSessionController.h"
 #include "ContentModelController.h"
 #include "HomeModelController.h"
+#include "LibraryQuery.h"
 #include "PlaybackStopPolicy.h"
 #include "RemoteTargetsController.h"
 #include "SearchController.h"
@@ -221,9 +222,15 @@ private:
         m_home->refresh(m_libraries.libraries());
     }
     void showCurrentItemsPage(const PagedMovieItems& page, const QString& cacheKey, bool append);
-    void loadLibraryFilterOptions(RequestGeneration::Token generation, const LibraryItem& library);
+    void loadLibraryFilterOptions(const LibraryItem& library, bool deferBrowse);
     enum class BrowseLoad { Reset, UseCache, Refresh };
-    RequestGeneration::Token beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
+    struct BrowsePageResult {
+        PagedMovieItems page;
+        int nextSourceOffset = 0;
+    };
+    QCoro::Task<BrowsePageResult> fetchCurrentBrowsePage(BrowseDescriptor descriptor, LibraryQueryPlan plan,
+        int startIndex, int sourceOffset, std::optional<QString> cursor, RequestGeneration::Token generation);
+    void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false);
     // nullopt is an explicitly local internal operation. A user operation captures
@@ -319,6 +326,9 @@ private:
     QString m_busyText;
     QString m_errorText;
     RequestGeneration m_libraryLoadGeneration;
+    RequestGeneration m_libraryFilterOptionsGeneration;
+    LibraryQueryPlan m_libraryQueryPlan;
+    int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
     RequestGeneration m_playbackLoadGeneration;
     RequestGeneration m_syncPlayQueueRequestGeneration;
