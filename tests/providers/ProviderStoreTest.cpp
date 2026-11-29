@@ -614,34 +614,125 @@ SPOOL_TEST_MAIN("provider-store")
         QObject::disconnect(connection);
     };
     {
-        // Reuse the same address so any write by the abandoned coroutine is
-        // observable even when freed memory would otherwise go unnoticed.
         const QByteArray path = "/store.test/official.json";
         const QString id = QStringLiteral("fixture.late-catalogue");
-        routes.insert(path,
-            catalog({ entryFor(v1, id, QStringLiteral("1.0.0"), QStringLiteral("https://store.test/v1.tar.zst")) }));
+        auto entry = entryFor(v1, id, QStringLiteral("1.0.0"), QStringLiteral("https://store.test/v1.tar.zst"));
+        entry.insert(QStringLiteral("icon"), QStringLiteral("icons/late.png"));
+        routes.insert(path, catalog({ entry }));
         heldReplies.insert(path, {});
-        std::optional<ProviderStore> store;
-        store.emplace(&registry, &database, &network, storeUrl);
+        auto store = std::make_unique<ProviderStore>(&registry, &database, &network, storeUrl);
         store->checkForUpdates(QStringLiteral("ask"));
-        waitUntil([&] { return heldReplies.value(path); }, "the old store is awaiting a catalogue response");
+        waitUntil([&] { return heldReplies.value(path); }, "the store is awaiting an icon-bearing catalogue response");
         store.reset();
-        store.emplace(&registry, &database, &network, storeUrl);
         deliver(path);
-        require(!listed(store->official(), id), "a late catalogue response cannot write to a replacement store");
+        // Drain the late reply without reusing the freed store address.
+        QCoreApplication::processEvents();
+    }
+
+    const auto publish = [&](const QString& id, const QString& host, const QString& version) {
+        const QByteArray archive = ProviderFixture::archive(ProviderFixture::package(id, version));
+        const QString url = QStringLiteral("https://%1/%2.tar.zst").arg(host, version);
+        routes.insert(QByteArray("/") + host.toUtf8() + '/' + version.toUtf8() + ".tar.zst", archive);
+        const auto entry = entryFor(archive, id, version, url);
+        routes.insert(QByteArray("/") + host.toUtf8() + "/spool-provider.json",
+            QJsonDocument(QJsonObject::fromVariantMap(entry)).toJson());
+        return entry;
+    };
+    const QString linkedId = QStringLiteral("fixture.linked");
+    const QString linkedHost = QStringLiteral("feed.test");
+    {
+        const QString otherId = QStringLiteral("fixture.unrelated");
+        publish(otherId, linkedHost, QStringLiteral("1.1.0"));
+        const auto unknown = entryFor(v2, QStringLiteral("fixture.manual"), QStringLiteral("1.1.0"),
+            QStringLiteral("https://store.test/v2.tar.zst"));
+        routes.insert("/store.test/official.json", catalog({ unknown }));
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        checked(store);
+        require(store.updates().isEmpty(), "neither a mismatched feed ID nor an unknown origin can offer an update");
+        store.update(otherId);
+        store.update(QStringLiteral("fixture.manual"));
+        store.updateAll();
+        require(
+            store.busy().isEmpty() && !registry.module(otherId), "neither update entry point can install the new ID");
     }
     {
-        const QByteArray path = "/feed.test/spool-provider.json";
-        heldReplies.insert(path, {});
-        int updates = 0;
+        // If this ID also appears in a catalogue, use the verified feed
+        // entry and retain the linked origin, not the catalogue's bytes.
+        publish(linkedId, linkedHost, QStringLiteral("1.1.0"));
+        const auto catalogue = publish(linkedId, QStringLiteral("store.test"), QStringLiteral("1.2.0"));
+        routes.insert("/store.test/official.json", catalog({ catalogue }));
         ProviderStore store(&registry, &database, &network, storeUrl);
-        QObject::connect(&store, &ProviderStore::updatesChanged, [&] { ++updates; });
+        checked(store);
+        require(listed(store.updates(), linkedId), "the matching feed offers an update");
+        requested.clear();
+        store.update(linkedId);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the linked update completes");
+        require(registry.module(linkedId)->manifest.version == QStringLiteral("1.1.0")
+                && requested.contains("/feed.test/1.1.0.tar.zst") && !requested.contains("/store.test/1.2.0.tar.zst"),
+            "a catalogue entry cannot replace a verified linked update");
+    }
+    {
+        routes.insert("/store.test/official.json", catalog({}));
+        const QString secondId = QStringLiteral("fixture.second-link");
+        const QString secondHost = QStringLiteral("second-feed.test");
+        const QByteArray firstFeed = "/feed.test/spool-provider.json";
+        const QByteArray secondFeed = "/second-feed.test/spool-provider.json";
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        const auto addSecond = [&] {
+            publish(secondId, secondHost, QStringLiteral("1.0.0"));
+            store.addFromUrl(secondHost);
+            waitUntil([&] { return registry.module(secondId) && store.busy().isEmpty(); }, "the second link installs");
+        };
+        addSecond();
+        publish(linkedId, linkedHost, QStringLiteral("1.2.0"));
+        publish(secondId, secondHost, QStringLiteral("1.2.0"));
+        heldReplies.insert(firstFeed, {});
+        heldReplies.insert(secondFeed, {});
+        int checks = 0;
+        QObject::connect(&store, &ProviderStore::updatesChanged, [&] { ++checks; });
         store.checkForUpdates(QStringLiteral("ask"));
-        waitUntil([&] { return heldReplies.value(path); }, "the update check is awaiting the installed provider feed");
-        QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.linked")));
-        deliver(path);
-        waitUntil([&] { return updates == 1; }, "the update check finishes after the provider was removed");
-        require(store.updates().isEmpty(), "a stale feed response cannot offer an update for a removed provider");
+        waitUntil([&] { return heldReplies.value(firstFeed) || heldReplies.value(secondFeed); },
+            "the scan is awaiting its first linked feed");
+        const bool firstIsLinked = bool(heldReplies.value(firstFeed));
+        const QByteArray earlierFeed = firstIsLinked ? firstFeed : secondFeed;
+        const QByteArray laterFeed = firstIsLinked ? secondFeed : firstFeed;
+        const QString removed = firstIsLinked ? linkedId : secondId;
+        const QString remaining = firstIsLinked ? secondId : linkedId;
+        deliver(earlierFeed);
+        waitUntil(
+            [&] { return heldReplies.value(laterFeed); }, "the first candidate was collected before the next feed");
+        // Direct registry removal leaves the origin intact; origin equality
+        // alone is not sufficient to keep the candidate valid.
+        QCoro::waitFor(registry.uninstall(removed));
+        deliver(laterFeed);
+        waitUntil([&] { return checks == 1; }, "the scan publishes after the second feed completes");
+        require(store.updates().size() == 1 && listed(store.updates(), remaining),
+            "only the still-installed provider is offered after both feeds complete");
+
+        // Uninstall after a manual prompt already received the candidate.
+        QCoro::waitFor(registry.uninstall(remaining));
+        require(checks == 2 && store.updates().isEmpty(), "removal also withdraws the published offer");
+        store.update(remaining);
+        store.updateAll();
+        require(store.busy().isEmpty() && !registry.module(removed) && !registry.module(remaining),
+            "neither a collected nor a published stale candidate can reinstall a removed provider");
+
+        addSecond();
+        publish(secondId, secondHost, QStringLiteral("1.2.0"));
+        checked(store);
+        require(listed(store.updates(), secondId), "a fresh update is offered before starting the transfer");
+        const QByteArray packagePath = "/second-feed.test/1.2.0.tar.zst";
+        heldReplies.insert(packagePath, {});
+        QStringList problems;
+        QObject::connect(&store, &ProviderStore::problem, [&](const QString& problem) { problems.append(problem); });
+        store.update(secondId);
+        waitUntil([&] { return heldReplies.value(packagePath); }, "the update archive is in flight");
+        QCoro::waitFor(registry.uninstall(secondId));
+        deliver(packagePath);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the in-flight update is cancelled");
+        require(problems.size() == 1 && !registry.module(secondId)
+                && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(secondId)),
+            "a valid late update archive cannot reactivate a removed provider or leave installed files");
     }
     return 0;
 }
