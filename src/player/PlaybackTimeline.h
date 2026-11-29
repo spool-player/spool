@@ -2,6 +2,8 @@
 
 #include "../media/MediaTypes.h"
 
+#include <optional>
+
 #include <QString>
 
 namespace Spool {
@@ -18,6 +20,7 @@ public:
 
     QString activeSegmentType() const;
     double activeSegmentEndSeconds() const;
+    std::optional<double> creditsStartSeconds() const;
 
 private:
     std::vector<MediaSegment> m_segments;

@@ -1576,7 +1576,7 @@ void PlayerController::playSession(
         const auto previous = m_session;
         const qint64 position = secondsToTicks(m_positionTracker.position());
         const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed());
-        emit playbackStopped(previous.itemId, position, false, false, reportId);
+        emit playbackStopped(previous.itemId, position, false, false, reportId, false);
     } else if (m_localPlaylist && m_localEntryId >= 0) {
         emit localEntryEnded(QString::number(m_localEntryId), secondsToTicks(m_positionTracker.position()), false);
     }
@@ -2552,6 +2552,16 @@ void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
     scheduleMpvTeardown();
 }
 
+void PlayerController::finishForUpNext()
+{
+    if (!positionAdvancing() || m_scrubbing || m_localPlaylist)
+        return;
+
+    mpvCommand({ QByteArrayLiteral("stop") });
+    scheduleMpvTeardown();
+    stopProgressReporting(false, true);
+}
+
 void PlayerController::setWatchedThresholdPercent(int percent)
 {
     m_watchedThresholdPercent = std::clamp(percent, 50, 100);
@@ -3038,6 +3048,8 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
 
     const auto session = m_session;
     reachedEnd = reachedEnd && !failed && m_fileLoaded;
+    const bool autoAdvanceAllowed
+        = reachedEnd && !m_paused && !m_seeking && !m_scrubbing && !m_positionTracker.seekInFlight();
     const bool watched = reachedEnd
         || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
             m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
@@ -3062,7 +3074,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     if (wasSessionActive != m_sessionActive)
         emit sessionActiveChanged();
     if (!m_localPlaylist)
-        emit playbackStopped(session.itemId, positionTicks, watched, reachedEnd, reportId);
+        emit playbackStopped(session.itemId, positionTicks, watched, reachedEnd, reportId, autoAdvanceAllowed);
     else {
         m_localPlaylist = false;
         m_localEntryStarted = false;
@@ -3120,6 +3132,7 @@ void PlayerController::resetPlaybackUiState()
     m_bufferingPercent = 0;
     m_seeking = false;
     m_seekable = false;
+    m_scrubbing = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_positionTracker.clear();

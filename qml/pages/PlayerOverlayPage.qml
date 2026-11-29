@@ -49,6 +49,11 @@ FocusScope {
     property string controlsReason: ""
 
     readonly property bool previewing: input.previewing
+    readonly property bool upNextScrubbing: visible && (scrubbing || previewing || remoteScrubbing)
+    readonly property bool upNextVisible: hasPlayer && App.upNextRemainingSeconds > 0 && !upNextScrubbing &&
+                                          !player.paused && !player.seeking && !syncPlayActive && !isMenuOpen() &&
+                                          !audioSyncVisible && !subtitleSettingsVisible && !queuePanelVisible &&
+                                          !browsePanelVisible
     // The same yardstick the pages behind size their cards with, so controls
     // stay in proportion to them however the window is shaped.
     readonly property real uiScale: Math.max(0.65, Math.min(1.25, Metrics.chromeScale * Metrics.uiScale))
@@ -57,8 +62,9 @@ FocusScope {
     readonly property int actionTargetSize: Math.max(Metrics.touchTargetPx, dp(audioOnly ? 54 : 68))
     readonly property var audioSyncSteps: [1, 5, 10, 100]
     readonly property bool audioSelectable: hasPlayer && player.audioTracks.length > 1
-    readonly property bool hasActiveSegment: hasPlayer && player.activeSegmentType.length > 0
-                                             && player.activeSegmentEndSeconds > 0
+    readonly property bool hasActiveSegment: hasPlayer && (!upNextVisible || player.activeSegmentType !== "Outro")
+                                             && player.activeSegmentType.length > 0 && player.activeSegmentEndSeconds
+                                             > 0
     // Nothing hides over a now playing stage, and the controls that only make
     // sense against a picture are left out of it.
     readonly property bool audioOnly: hasPlayer && player.mediaKind === "audio"
@@ -351,7 +357,9 @@ FocusScope {
     }
 
     function isPinned() {
-        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible
+        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || (upNextVisible
+                                                                                                   && focusZone
+                                                                                                   === "upNext")
     }
 
     function isControlsActive() {
@@ -373,7 +381,7 @@ FocusScope {
     // never went away on its own.
     function showControlsFromPointer() {
         if (!controlsVisible) {
-            raiseControls("local", "timeline")
+            raiseControls("local", upNextVisible ? focusZone : "timeline")
             return
         }
         showControls(focusZone)
@@ -996,6 +1004,10 @@ FocusScope {
             closeMenu()
             return true
         }
+        if (upNextVisible && focusZone === "upNext") {
+            App.dismissUpNext()
+            return true
+        }
 
         if (touchscreenControls)
             return leavePlayback()
@@ -1031,6 +1043,22 @@ FocusScope {
             return phase === "press" ? chrome.routeMenuKey(key, repeat) : true
         if (audioSyncVisible && InputKeys.isDirection(key))
             return phase === "press" ? handleAudioSyncKey(key) : true
+        if (upNextVisible) {
+            if (focusZone === "upNext") {
+                if (chrome.upNext.routeKey(key, phase, repeat))
+                    return true
+                if (InputKeys.isVertical(key)) {
+                    if (phase === "release" && !repeat)
+                        showControls(key === Qt.Key_Up ? "back" : "timeline")
+                    return true
+                }
+            } else if (key === Qt.Key_Tab || key === Qt.Key_Backtab || (focusZone === "timeline" && key === Qt.Key_Up)
+                       || (focusZone === "back" && key === Qt.Key_Down)) {
+                if (phase === "release" && !repeat)
+                    showControls("upNext")
+                return true
+            }
+        }
         return input.routeKey(key, phase, repeat)
     }
 
@@ -1058,6 +1086,10 @@ FocusScope {
         if (audioSyncVisible) {
             if (audioSyncRow === "delay" && hasPlayer)
                 togglePlayback()
+            return
+        }
+        if (upNextVisible && focusZone === "upNext") {
+            chrome.upNext.activate()
             return
         }
         if (!controlsVisible) {
@@ -1108,6 +1140,15 @@ FocusScope {
     }
     onScrubbingChanged: if (!scrubbing)
                             maybeRestartAutohide()
+    onUpNextScrubbingChanged: App.setUpNextScrubbing(upNextScrubbing)
+    onUpNextVisibleChanged: {
+        if (upNextVisible && !controlsVisible)
+            focusZone = "upNext"
+        else if (!upNextVisible && focusZone === "upNext") {
+            focusZone = "timeline"
+            maybeRestartAutohide()
+        }
+    }
     onHasActiveSegmentChanged: if (!hasActiveSegment && focusZone === "skip")
                                    focusZone = "timeline"
 

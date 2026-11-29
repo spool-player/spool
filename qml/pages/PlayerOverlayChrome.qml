@@ -12,6 +12,7 @@ Item {
 
     required property var overlay
     readonly property bool syncPlayMenuOpen: syncPlayMenu.item ? syncPlayMenu.item.menuOpen : false
+    property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
 
@@ -107,7 +108,8 @@ Item {
                     !root.overlay.subtitleSettingsVisible && !root.overlay.queuePanelVisible &&
                     !root.overlay.browsePanelVisible && !root.overlay.isMenuOpen() && !root.syncPlayMenuOpen &&
                     !root.containsControl(backButton, point.position) && !root.containsControl(hud, point.position) &&
-                    !root.containsControl(skipSegment, point.position)
+                    !root.containsControl(skipSegment, point.position) && !root.containsControl(upNextCard,
+                                                                                                point.position)
             if (root.overlay.touchscreenControls)
                 return
             if (root.syncPlayMenuOpen) {
@@ -223,6 +225,27 @@ Item {
     PlayerSkipSegmentCard {
         id: skipSegment
         overlay: root.overlay
+    }
+
+    PlayerUpNextOverlay {
+        id: upNextCard
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: root.dp(24)
+        anchors.bottomMargin: Math.min(parent.height * 0.55, parent.height - hud.y + root.dp(8))
+        width: Math.max(0, Math.min(implicitWidth, parent.width - 2 * anchors.rightMargin))
+        visible: root.overlay.upNextVisible
+        z: 31
+        uiScale: root.overlay.uiScale
+        navigationFocused: root.overlay.focusZone === "upNext"
+        episodeTitle: App.upNextItem.title
+        episodeCode: App.upNextEpisodeCode
+        artworkUrl: visible && App.upNextItem.movieId ? Art.url(App.upNextItem, "landscape", root.dp(320)) : ""
+        remainingSeconds: App.upNextRemainingSeconds
+        progress: App.upNextProgress
+        onPlayNowRequested: App.playUpNext()
+        onWatchCreditsRequested: App.watchUpNextCredits()
+        onDismissed: App.dismissUpNext()
     }
 
     Item {
