@@ -429,7 +429,7 @@ void ProviderStore::startUpdate(const Update& candidate)
 void ProviderStore::update(const QString& id)
 {
     for (const Update& candidate : std::as_const(m_updates)) {
-        if (text(candidate.entry, "id") == id) {
+        if (text(candidate.entry, "id") == id && canUpdate(candidate)) {
             startUpdate(candidate);
             return;
         }
@@ -962,6 +962,12 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
     } catch (const std::exception& error) {
         if (!guard)
             co_return;
+        const auto stale = std::remove_if(
+            m_updates.begin(), m_updates.end(), [this](const Update& candidate) { return !canUpdate(candidate); });
+        if (stale != m_updates.end()) {
+            m_updates.erase(stale, m_updates.end());
+            emit updatesChanged();
+        }
         setBusy(id, {});
         qWarning("providers: installing %s failed: %s", qPrintable(id), error.what());
         if (revision && QByteArray(error.what()) == "install_cancelled")

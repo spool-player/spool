@@ -799,6 +799,32 @@ SPOOL_TEST_MAIN("provider-store")
         require(
             haveBundled() && problems.size() == 1 && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(id)),
             "a late official update cannot undo rollback or leave installed files");
+
+        // A staging failure advances the registry revision without changing the
+        // installed module; refreshing the catalogue must allow a manual retry.
+        offer(overrideVersion);
+        checked(store);
+        require(listed(store.updates(), id), "the bundled provider is offered an official update before staging fails");
+        const QString blocker = QDir(registry.installDirectory()).filePath(id);
+        {
+            QFile file(blocker);
+            require(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "create staging blocker file");
+            file.write("blocked");
+        }
+        const int problemsBefore = problems.size();
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty() && problems.size() > problemsBefore; },
+            "the blocked staging attempt reports a failure");
+        require(haveBundled() && !listed(store.updates(), id),
+            "staging failure preserves the bundled module and clears the stale scan offer");
+        require(QFile::remove(blocker), "repair install destination");
+        store.refresh();
+        waitUntil([&] { return listed(store.official(), id, "updateAvailable"); },
+            "refreshing the catalogue offers the repaired manual update");
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the manual retry after refresh finishes installing");
+        require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
+            "manual retry succeeds after staging failure and catalogue refresh");
     }
     return 0;
 }
