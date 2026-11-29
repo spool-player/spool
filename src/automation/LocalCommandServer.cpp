@@ -322,6 +322,13 @@ void LocalCommandServer::finish(QIODevice *socket, const QString& id, const QJso
                     .toJson(QJsonDocument::Compact)
             + '\n';
     socket->write(bytes);
+    // A key or pointer action can queue expensive UI work for the next GUI
+    // turn. Hand off the reply now rather than waiting for a write notifier
+    // to run after that work. flush() never waits for the peer to read.
+    if (auto *local = qobject_cast<QLocalSocket *>(socket))
+        local->flush();
+    else if (auto *tcp = qobject_cast<QTcpSocket *>(socket))
+        tcp->flush();
     closeSocket(socket, false);
 }
 void LocalCommandServer::reject(QIODevice *socket, const QString& id, const QString& code, const QString& message)

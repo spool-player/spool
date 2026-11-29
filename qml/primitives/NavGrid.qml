@@ -17,11 +17,8 @@ GridView {
     property int holdReleaseTimeout: 220
     property int holdInitialReleaseTimeout: 800
     property bool holdRepeatSeen: false
-    // Wall-clock time the release watchdog was last armed, and how long a
-    // hold has been carried through stalls without hearing the key again.
-    property double holdWatchdogArmedAt: 0
-    property double holdStallGraceMs: 0
-    readonly property int holdStallGraceLimit: 1500
+    property double lastHoldWatchdogTickAt: 0
+    property double holdSilenceMs: 0
     // Items per second a held key is moving at right now. Past a screenful
     // or two a second nothing on the way can be seen, so a view can skip the
     // artwork and loading for what it is only passing through.
@@ -37,6 +34,7 @@ GridView {
                                             * holdSpeedMultiplier
     readonly property real holdInitialRate: Math.min(40 * holdSpeedMultiplier, holdMaximumRate)
     property int holdTickInterval: 16
+    readonly property int holdMaxFrameMs: 50
     readonly property real focusRecoveryVisibleThreshold: 0.7
     property var nowProvider: function () {
         return Date.now()
@@ -81,11 +79,10 @@ GridView {
 
     function stopAccelerating() {
         holdTimer.stop()
-        holdReleaseWatchdog.stop()
         heldKey = 0
+        holdSilenceMs = 0
         holdRepeatSeen = false
         holdAccumulator = 0
-        holdStallGraceMs = 0
         holdRate = 0
     }
 
@@ -99,30 +96,26 @@ GridView {
         lastHoldTickAt = holdStartedAt
         holdRepeatSeen = false
         holdAccumulator = 0
-        holdTimer.start()
         armReleaseWatchdog()
+        holdTimer.start()
     }
 
     function armReleaseWatchdog() {
-        holdWatchdogArmedAt = Date.now()
-        holdReleaseWatchdog.restart()
+        lastHoldWatchdogTickAt = Date.now()
+        holdSilenceMs = 0
     }
 
-    // Silence from the key ends a hold -- unless the silence was this app's
-    // own. A view busy building rows (a large library being raced through
-    // while its pages arrive) can block the event loop past the watchdog's
-    // deadline with the next repeat already queued behind it; the watchdog
-    // then fires late, first, and reads a stall as a release. A late firing
-    // gets the key another interval to speak, up to a bound so a release the
-    // platform never sends still ends the hold.
-    function releaseWatchdogExpired() {
-        const lateMs = Date.now() - holdWatchdogArmedAt - holdReleaseWatchdog.interval
-        if (heldKey && lateMs > 40 && holdStallGraceMs < holdStallGraceLimit) {
-            holdStallGraceMs += lateMs + holdReleaseWatchdog.interval
-            armReleaseWatchdog()
-            return
-        }
-        stopAccelerating()
+    function tickHold() {
+        // Count silence only while the view gets a chance to process input.
+        // After a blocked frame a repeat may still be queued behind this
+        // timer, even if the stall ended just before the old deadline.
+        const now = Date.now()
+        holdSilenceMs += Math.min(holdMaxFrameMs, Math.max(0, now - lastHoldWatchdogTickAt))
+        lastHoldWatchdogTickAt = now
+        if (holdSilenceMs >= (holdRepeatSeen ? holdReleaseTimeout : holdInitialReleaseTimeout))
+            stopAccelerating()
+        else
+            accelerate()
     }
 
     function confirmHold() {
@@ -131,7 +124,6 @@ GridView {
             lastHoldTickAt = nowMs()
             holdStarted(heldKey)
         }
-        holdStallGraceMs = 0
         armReleaseWatchdog()
     }
 
@@ -162,7 +154,7 @@ GridView {
             return
         const now = nowMs()
         const heldMs = Math.max(0, now - holdStartedAt)
-        const frameMs = Math.min(50, Math.max(0, now - lastHoldTickAt))
+        const frameMs = Math.min(holdMaxFrameMs, Math.max(0, now - lastHoldTickAt))
         lastHoldTickAt = now
         const rate = accelerationRate(heldMs)
         holdRate = rate
@@ -259,13 +251,6 @@ GridView {
         id: holdTimer
         interval: root.holdTickInterval
         repeat: true
-        onTriggered: root.accelerate()
-    }
-
-    Timer {
-        id: holdReleaseWatchdog
-        interval: root.holdRepeatSeen ? root.holdReleaseTimeout : root.holdInitialReleaseTimeout
-        repeat: false
-        onTriggered: root.releaseWatchdogExpired()
+        onTriggered: root.tickHold()
     }
 }

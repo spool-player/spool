@@ -3,6 +3,7 @@
 #include "app/ArtworkImageProvider.h"
 #include "app/ArtworkService.h"
 #include "app/BrowseSessionController.h"
+#include "models/LibraryListModel.h"
 #include "models/MovieGridModel.h"
 #include "provider/ArtworkSource.h"
 #include <QBuffer>
@@ -104,7 +105,7 @@ public:
     // each block `latencyMs` later, through the real browse controller: the
     // sparse model, block scheduling, letter index and seek the page uses.
     Q_INVOKABLE QObject *prepareSparseLibrary(
-        QObject *libraries, QObject *window, QObject *settings, int rows, int latencyMs)
+        QObject *sources, QObject *window, QObject *settings, int rows, int latencyMs)
     {
         sparseTitles.clear();
         for (int i = 0; i < rows; ++i) {
@@ -136,11 +137,13 @@ public:
         library.id = QStringLiteral("01234567:library");
         library.name = QStringLiteral("Films");
         library.collectionType = QStringLiteral("movies");
+        sparseLibraries.setLibraries({ library });
         sparse->enterLibrary(library, { { QStringLiteral("sortBy"), QStringLiteral("SortName") } });
         sparse->setPage(sparsePage(0), QStringLiteral("profile:library"), false);
         requestedItems.clear();
         engine->rootContext()->setContextProperty("Browse", sparse.get());
-        engine->rootContext()->setContextProperty("Libraries", libraries);
+        engine->rootContext()->setContextProperty("Libraries", &sparseLibraries);
+        engine->rootContext()->setContextProperty("Sources", sources);
         engine->rootContext()->setContextProperty("NativeWindow", window);
         engine->rootContext()->setContextProperty("Settings", settings);
         return sparse.get();
@@ -193,6 +196,7 @@ public:
     QTcpServer server;
     QByteArray png;
     std::vector<QString> sparseTitles;
+    Spool::LibraryListModel sparseLibraries;
     std::unique_ptr<Spool::BrowseSessionController> sparse;
     int blockRequests = 0;
 };

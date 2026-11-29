@@ -639,32 +639,45 @@ void AppController::playLocalItemId(const QString& itemId, bool fromStart)
 
 void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination)
 {
-    if (itemId.isEmpty() || !m_catalog)
+    if (itemId.isEmpty() || !m_catalog || m_shuttingDown)
         return;
-    cancelPendingPlaybackRequests();
-    const auto generation = m_playbackLoadGeneration.current();
+    const QPointer<AppController> guard(this);
+    const auto generation = cancelPendingPlaybackRequests();
+    if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+        return;
     m_playbackLookupPending = true;
     setBusy(true, QStringLiteral("Loading item for playback…"));
-    Async::runLatest(
-        this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-        [this, fromStart, destination](const MovieItem& item) {
-            m_playbackLookupPending = false;
-            setBusy(false);
-            if (!destinationIsCurrent(destination))
+    if (!guard)
+        return;
+    // A local item lookup and playback negotiation can both complete inline.
+    // Do not enter the player's render-surface handoff on the input stack.
+    QMetaObject::invokeMethod(
+        this,
+        [this, itemId, fromStart, destination, generation] {
+            if (m_shuttingDown || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
-            if (!item.id.isEmpty())
-                playQueuedItem(item, fromStart, destination);
-            else
-                showToast(QStringLiteral("Item not found."));
+            Async::runLatest(
+                this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
+                [this, fromStart, destination](const MovieItem& item) {
+                    m_playbackLookupPending = false;
+                    setBusy(false);
+                    if (!destinationIsCurrent(destination))
+                        return;
+                    if (!item.id.isEmpty())
+                        playQueuedItem(item, fromStart, destination);
+                    else
+                        showToast(QStringLiteral("Item not found."));
+                },
+                [this, destination](const std::exception_ptr& error) {
+                    m_playbackLookupPending = false;
+                    setBusy(false);
+                    if (!destinationIsCurrent(destination))
+                        return;
+                    showToast(exceptionMessage(error));
+                },
+                "play item by id");
         },
-        [this, destination](const std::exception_ptr& error) {
-            m_playbackLookupPending = false;
-            setBusy(false);
-            if (!destinationIsCurrent(destination))
-                return;
-            showToast(exceptionMessage(error));
-        },
-        "play item by id");
+        Qt::QueuedConnection);
 }
 
 void AppController::playFromModel(QObject *model, int index, bool fromStart)
