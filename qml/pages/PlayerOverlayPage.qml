@@ -21,7 +21,7 @@ FocusScope {
     readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !isMenuOpen() && !audioSyncVisible &&
                                                           !subtitleSettingsVisible && !browsePanelVisible &&
                                                           !queuePanelVisible
-    readonly property bool playbackSpeedLocked: SyncPlay.enabled
+    readonly property bool playbackSpeedLocked: syncPlayActive
     readonly property int controlAutohideMs: Number(Settings.values["playback/controlFadeDelaySeconds"] || 4) * 1000
     signal playbackBackRequested(var item)
 
