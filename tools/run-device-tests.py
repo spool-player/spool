@@ -23,7 +23,7 @@ import time
 import threading
 import uuid
 
-from apple.simulator import Simulator
+from apple.simulator import Simulator, failure_detail
 
 
 class SelectorCrash(RuntimeError):
@@ -37,7 +37,7 @@ def failure_result(error):
     status = ("crashed" if isinstance(error, SelectorCrash) else
               "start-failed" if isinstance(error, SelectorStartFailure) else
               "timed-out" if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) else "failed")
-    reason = str(error) if isinstance(error, (RuntimeError, TimeoutError)) else type(error).__name__
+    reason = str(error) if isinstance(error, (RuntimeError, TimeoutError)) else failure_detail(error)
     result = {"status": status, "exitCode": getattr(error, "exit_code", 1), "reason": reason}
     if hasattr(error, "signal"):
         result["signal"] = error.signal
@@ -247,8 +247,11 @@ def matching_simulator_report(path, launch):
         # macOS replaces private procPath components with placeholders in IPS
         # reports. Bind that path to the installed Mach-O, not a basename alone.
         # https://developer.apple.com/documentation/xcode/interpreting-the-json-format-of-a-crash-report
+        coalition = payload.get("coalitionName")
+        prefix = "com.apple.CoreSimulator.SimDevice."
         if (not any(part in ("USER", "*", "...", "<private>") for part in proc_path.split("/"))
-                or payload.get("coalitionName") != "com.apple.CoreSimulator.SimDevice." + launch["device"]
+                or not isinstance(coalition, str) or not coalition.startswith(prefix)
+                or coalition[len(prefix):].casefold() != launch["device"].casefold()
                 or not isinstance(executable, str)
                 or not proc_path.endswith("/" + app.name + "/" + executable)):
             return None
@@ -1505,11 +1508,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        stage = ""
-        if isinstance(error, subprocess.TimeoutExpired) and isinstance(error.cmd, list):
-            if len(error.cmd) > 2 and error.cmd[1] == "simctl":
-                stage = f" (simctl {error.cmd[2]})"
-            elif error.cmd[:2] == ["xcrun", "dwarfdump"]:
-                stage = " (selector binary identity)"
-        print(f"device test infrastructure failed: {type(error).__name__}{stage}", flush=True)
+        print(f"device test infrastructure failed: {failure_detail(error)}", flush=True)
         raise SystemExit(1)

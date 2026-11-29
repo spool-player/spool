@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import runpy
 import subprocess
 import sys
@@ -82,6 +83,8 @@ class ProbeClock:
     def monotonic(self):
         return self.now
 
+    time = monotonic
+
     def sleep(self, delay):
         self.sleeps.append(delay)
         self.now += delay
@@ -93,10 +96,17 @@ class ProbeClock:
 
 class TestSimulatorRecovery(unittest.TestCase):
     def setUp(self):
-        self.sim = simulator.Simulator("device-id", "ios")
+        self.sim = simulator.Simulator("d9da6b6f-a9a0-4109-bcd0-6c766c47422b", "ios")
+        self.listing = [*self.sim.prefix, "list", "devices", "--json"]
         self.executable = Path("/simulator/test.app/test")
         self.timeout = subprocess.TimeoutExpired(["xcrun", "simctl", "launch"], 120, output=b"")
         self.success = subprocess.CompletedProcess([], 0, "test.bundle: 123\n")
+
+    def device_listing(self, state):
+        return subprocess.CompletedProcess(self.listing, 0, json.dumps({"devices": {"runtime": [
+            {"udid": "00000000-0000-0000-0000-000000000000", "state": "Shutdown"},
+            {"udid": self.sim.device.upper(), "state": state},
+        ]}}))
 
     def launch(self, started=lambda: False):
         return self.sim.launch("test.bundle", self.executable, ["--list"], 180, observed=started)
@@ -168,19 +178,18 @@ class TestSimulatorRecovery(unittest.TestCase):
     def test_recovery_waits_after_pkill_before_shutting_down_device(self):
         clock = ProbeClock()
         steps = Mock()
-        listing = [*self.sim.prefix, "list", "devices", "--json"]
         pkill = ["/usr/bin/pkill", "-TERM", "-u", "1000", "-f",
                  r"(^|/)com\.apple\.CoreSimulator\.CoreSimulatorService$"]
-        attempts = iter(["timeout", "unavailable", "ready"])
+        attempts = iter(["timeout", "unavailable", "Booted", "Shutdown"])
 
         def run(argv, *, timeout, check=True):
-            if argv == listing:
+            if argv == self.listing:
                 state = next(attempts)
                 if state == "timeout":
                     clock.expire(argv, timeout)
                 if state == "unavailable":
                     return subprocess.CompletedProcess(argv, 1, "service unavailable")
-                return subprocess.CompletedProcess(argv, 0, '{"devices": {}}')
+                return self.device_listing(state)
             return subprocess.CompletedProcess(argv, 0, "")
 
         steps.run.side_effect = run
@@ -190,26 +199,131 @@ class TestSimulatorRecovery(unittest.TestCase):
               patch.object(self.sim, "wait_ready", steps.ready), redirect_stdout(io.StringIO()) as log):
             self.sim.recover()
         self.assertEqual(steps.mock_calls, [call.run(pkill, check=False, timeout=10),
-                                           *[call.run(listing, check=False, timeout=60)] * 3,
-                                           call.run([*self.sim.prefix, "shutdown", self.sim.device], check=False, timeout=60),
+                                           *[call.run(self.listing, check=False, timeout=60)] * 3,
+                                           call.run([*self.sim.prefix, "shutdown", self.sim.device], timeout=60),
+                                           call.run(self.listing, check=False, timeout=15),
                                            call.ready()])
-        self.assertEqual(clock.sleeps, [1, 2])
+        self.assertEqual(clock.sleeps, [1, 2, 1])
         self.assertIn("xcrun simctl list devices --json timed out after 60s", log.getvalue())
+
+    def test_recovery_polls_transitional_state_and_retries_rejected_shutdown_once(self):
+        clock = ProbeClock()
+        error = subprocess.CalledProcessError(2, [*self.sim.prefix, "shutdown", self.sim.device])
+        with (patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.object(simulator, "time", clock), patch.object(simulator, "restart_service"),
+              patch.object(self.sim, "wait_ready") as ready,
+              patch.object(simulator, "command", side_effect=[
+                  self.device_listing("Shutting Down"), self.device_listing("Booted"), error,
+                  self.device_listing("Booted"), self.success, self.device_listing("Shutting Down"),
+                  self.device_listing("Shutdown")]) as run):
+            self.sim.recover()
+        self.assertEqual([entry.args[0][2] for entry in run.call_args_list],
+                         ["list", "list", "shutdown", "list", "shutdown", "list", "list"])
+        ready.assert_called_once_with()
+
+    def test_recovery_waits_for_shutdown_already_in_progress_without_interrupting_it(self):
+        clock = ProbeClock()
+        with (patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.object(simulator, "time", clock), patch.object(simulator, "restart_service"),
+              patch.object(self.sim, "wait_ready") as ready,
+              patch.object(simulator, "command", side_effect=[
+                  self.device_listing("Shutting Down"), self.device_listing("Shutting Down"),
+                  self.device_listing("Shutdown")]) as run):
+            self.sim.recover()
+        self.assertEqual([entry.args[0] for entry in run.call_args_list], [self.listing] * 3)
+        self.assertEqual(clock.sleeps, [1, 1])
+        ready.assert_called_once_with()
+
+    def test_recovery_fails_with_shutdown_diagnostic_when_transition_stalls(self):
+        clock = ProbeClock()
+        with (patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.object(simulator, "time", clock), patch.object(simulator, "restart_service"),
+              patch.object(self.sim, "wait_ready") as ready,
+              patch.object(simulator, "command", return_value=self.device_listing("Shutting Down")),
+              self.assertRaisesRegex(simulator.SimulatorStateError, "did not reach Shutdown")):
+            self.sim.recover()
+        self.assertEqual(clock.monotonic(), 220)
+        ready.assert_not_called()
+
+    def test_container_rejection_only_recovers_a_confirmed_owned_shutdown(self):
+        argv = [*self.sim.prefix, "get_app_container", self.sim.device, "test.bundle", "data"]
+        rejection = subprocess.CalledProcessError(2, argv, output="private container error")
+        for isolated, state in (("1", "Shutdown"), ("1", "Booted"), ("0", "Shutdown"), ("1", None)):
+            with (self.subTest(isolated=isolated, state=state),
+                  patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": isolated}),
+                  patch.object(self.sim, "recover") as recover,
+                  patch.object(self.sim, "call", side_effect=rejection) as container,
+                  patch.object(simulator, "command", side_effect=[
+                      self.device_listing(state) if state else subprocess.TimeoutExpired(self.listing, 15)]) as run,
+                  redirect_stdout(io.StringIO()) as log,
+                  self.assertRaises(subprocess.CalledProcessError) as failure):
+                self.sim.container("test.bundle", "data")
+            # Even a second rejection after recovery is terminal.
+            retry = isolated == "1" and state == "Shutdown"
+            self.assertIs(failure.exception, rejection)
+            self.assertEqual(recover.call_count, int(retry))
+            self.assertEqual(container.call_count, 1 + retry)
+            self.assertEqual(run.call_count, int(isolated == "1"))
+            self.assertNotIn("private container error", log.getvalue())
+            self.assertNotIn(self.sim.device, log.getvalue())
 
     def test_container_timeout_recovers_service_and_reboots_before_retrying(self):
         with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}):
             steps = Mock()
             steps.run.side_effect = [subprocess.TimeoutExpired(["get_app_container"], 30),
-                                     self.success, subprocess.CompletedProcess([], 0, path)]
+                                     subprocess.CompletedProcess([], 0, path)]
             with (patch.object(self.sim, "call", steps.run), patch.object(self.sim, "wait_ready", steps.ready),
                   patch.object(simulator, "restart_service", steps.restart),
                   patch.object(simulator, "command", steps.list_devices)):
-                steps.list_devices.return_value = subprocess.CompletedProcess([], 0, '{"devices": {}}')
+                steps.list_devices.return_value = self.device_listing("Shutdown")
                 self.assertEqual(self.sim.container("test.bundle", "app"), Path(path))
         self.assertEqual(steps.mock_calls, [call.run("get_app_container", "test.bundle", "app"), call.restart(),
-                                           call.list_devices([*self.sim.prefix, "list", "devices", "--json"], check=False, timeout=60),
-                                           call.run("shutdown", check=False, timeout=60), call.ready(),
+                                           call.list_devices(self.listing, check=False, timeout=60), call.ready(),
                                            call.run("get_app_container", "test.bundle", "app")])
+
+    def test_smoke_uses_uppercase_canonical_created_device(self):
+        with patch.dict(sys.modules, {"simulator": simulator}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        runtime = {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-0", "isAvailable": True, "version": "26.0"}
+        device_type = {"identifier": "iphone", "name": "iPhone"}
+        with patch.dict(smoke["create_simulator"].__globals__, {"command": Mock(side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps({"runtimes": [runtime]})),
+                subprocess.CompletedProcess([], 0, json.dumps({"devicetypes": [device_type]})),
+                subprocess.CompletedProcess([], 0, self.sim.device.replace("-", "") + "\n")])}):
+            created = smoke["create_simulator"]("ios", Path("output"))
+        self.assertEqual(created.device, self.sim.device.upper())
+
+    def test_smoke_reboots_between_ctest_and_product_launch_but_never_retries_missing_bundle(self):
+        argv = ["/private/xcrun", "simctl", "get_app_container", self.sim.device, "test.bundle", "app"]
+        rejection = subprocess.CalledProcessError(2, argv, output="private bundle diagnostics")
+        with patch.dict(sys.modules, {"simulator": simulator}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        for state in ("Shutdown", "Booted"):
+            with (self.subTest(state=state), tempfile.TemporaryDirectory() as path,
+                  patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+                  patch.dict(smoke["run_smoke"].__globals__, {"install_bundles": Mock()}),
+                  patch.object(subprocess, "run", return_value=self.success),
+                  patch.object(self.sim, "wait_ready") as ready,
+                  patch.object(simulator, "restart_service") as restart,
+                  patch.object(simulator, "command", side_effect=[rejection, self.device_listing(state)] + (
+                      [self.device_listing(state), subprocess.CompletedProcess([], 0, path)]
+                      if state == "Shutdown" else []) + [self.success]),
+                  patch.object(simulator, "console_launch", return_value=subprocess.CompletedProcess(
+                      [], 0, "launch test: application UI rendered")) as launch,
+                  redirect_stderr(io.StringIO()) as error_log, redirect_stdout(io.StringIO()) as log):
+                app = Path(path)
+                (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "test.bundle",
+                                                              "CFBundleExecutable": "test"}))
+                recovered = state == "Shutdown"
+                self.assertEqual(smoke["run_smoke"](self.sim, app, app, app), int(not recovered))
+                self.assertEqual(json.loads((app / "launch-result.json").read_text()),
+                                 {"application-ui-rendered": recovered})
+            self.assertEqual(restart.call_count, int(recovered))
+            self.assertEqual(ready.call_count, 1 + recovered)
+            self.assertEqual(launch.call_count, int(recovered))
+            self.assertIn("(simctl get_app_container): exit status 2", log.getvalue() + error_log.getvalue())
+            for private in ("/private/xcrun", "private bundle diagnostics", self.sim.device, "test.bundle"):
+                self.assertNotIn(private, log.getvalue() + error_log.getvalue())
 
     def test_smoke_reports_exact_timed_out_command(self):
         script = ROOT / "tools/apple/smoke-simulator.py"
@@ -241,6 +355,54 @@ class TestSimulatorRecovery(unittest.TestCase):
                 probe.assert_called_once_with("get_app_container", "test.bundle", "app", timeout=15)
                 self.assertEqual(consumer.call_count, 2)
                 recover.assert_called_once()
+
+    def test_silent_launch_recovers_from_shutdown_race_with_mixed_case_udid(self):
+        clock = ProbeClock()
+        steps = Mock()
+        container = [*self.sim.prefix, "get_app_container", self.sim.device, "test.bundle", "app"]
+        shutdown = [*self.sim.prefix, "shutdown", self.sim.device]
+        steps.console.side_effect = [self.timeout, self.success]
+        steps.command.side_effect = [
+            subprocess.TimeoutExpired(container, 15), self.device_listing("Booted"),
+            subprocess.CalledProcessError(2, shutdown, output="Unable to shutdown device in current state: Shutdown"),
+            self.device_listing("Shutdown"), self.success,
+            subprocess.CompletedProcess([], 0, "12 0 com.apple.SpringBoard\n"), self.success,
+        ]
+        with (patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.object(simulator, "time", clock), patch.object(simulator, "restart_service", steps.restart),
+              patch.object(simulator, "console_launch", steps.console),
+              patch.object(simulator, "command", steps.command),
+              patch.object(simulator, "consumer_seen", steps.consumer), redirect_stdout(io.StringIO())):
+            steps.consumer.return_value = False
+            self.assertIs(self.launch(), self.success)
+        self.assertEqual([entry[0] for entry in steps.mock_calls],
+                         ["console", "command", "consumer", "restart", "command", "command", "command",
+                          "command", "command", "command", "consumer", "console"])
+        self.assertEqual([entry.args[0][2] for entry in steps.command.call_args_list],
+                         ["get_app_container", "list", "shutdown", "list", "bootstatus", "spawn", "listapps"])
+        self.assertEqual(steps.console.call_args_list[0], steps.console.call_args_list[1])
+
+    def test_silent_launch_rejection_requires_shutdown_and_no_consumer_evidence(self):
+        rejection = subprocess.CalledProcessError(2, [*self.sim.prefix, "get_app_container"])
+        for state, receipt_after_recovery in (("Booted", False), ("Shutdown", True), ("Shutdown", False)):
+            with (self.subTest(state=state, receipt_after_recovery=receipt_after_recovery),
+                  patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+                  patch.object(simulator, "command", return_value=self.device_listing(state)),
+                  patch.object(self.sim, "call", side_effect=rejection),
+                  patch.object(simulator, "console_launch", side_effect=[self.timeout, self.success]) as launch,
+                  patch.object(simulator, "consumer_seen", return_value=False) as consumer,
+                  patch.object(self.sim, "recover") as recover, redirect_stdout(io.StringIO())):
+                observed = Mock(side_effect=[False, False, receipt_after_recovery])
+                if state == "Shutdown" and not receipt_after_recovery:
+                    self.assertIs(self.launch(observed), self.success)
+                    self.assertEqual(launch.call_count, 2)
+                else:
+                    with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                        self.launch(observed)
+                    self.assertIs(failure.exception, self.timeout)
+                    launch.assert_called_once()
+                self.assertEqual(recover.call_count, int(state == "Shutdown"))
+                self.assertEqual(consumer.call_count, (2 - receipt_after_recovery) if state == "Shutdown" else 0)
 
     def test_evidence_published_during_recovery_prevents_relaunch(self):
         with (patch.object(simulator, "console_launch", side_effect=self.timeout) as launch,
@@ -353,6 +515,19 @@ class TestSimulatorCrashReport(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIsNone(self.match({**self.payload, **change}))
         self.assertIsNone(self.match(self.payload, {"bundleID": "other", "bug_type": "309"}))
+
+    def test_privacy_redacted_report_matches_device_id_case_insensitively(self):
+        self.launch["device"] = self.launch["device"].upper()
+        self.assertIsNotNone(self.match(self.payload))
+
+    def test_subprocess_failure_result_exports_only_allowlisted_operation_and_status(self):
+        for operation, expected in (("get_app_container", " (simctl get_app_container)"), ("private-operation", "")):
+            with self.subTest(operation=operation):
+                error = subprocess.CalledProcessError(
+                    42, ["/private/xcrun", "simctl", operation, "private-device", "private-bundle"],
+                    output="private output", stderr="private stderr")
+                result = self.adapter["failure_result"](error)
+                self.assertEqual(result["reason"], f"CalledProcessError{expected}: exit status 42")
 
     def test_unredacted_report_keeps_exact_installed_path_and_launch_window(self):
         payload = {**self.payload, "procPath": self.launch["appPath"] + "/spool-tests"}
