@@ -71,10 +71,7 @@ public:
     {
         return m_error;
     }
-    QVariantList updates() const
-    {
-        return m_updates;
-    }
+    QVariantList updates() const;
     bool storeAvailable() const
     {
         return m_sources != ProviderSources::Bundled;
@@ -130,6 +127,18 @@ private:
     struct Origin {
         QString channel; // official, community, url or file
         QUrl feed;
+        bool operator==(const Origin&) const = default;
+    };
+
+    struct Update {
+        QVariantMap entry;
+        Origin origin;
+        quint64 revision;
+    };
+
+    struct Catalog {
+        QVariantList entries;
+        QHash<QString, quint64> revisions;
     };
 
     struct Inspection {
@@ -151,11 +160,14 @@ private:
     QCoro::Task<void> loadOrigins();
     QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {});
     QCoro::Task<QVariantList> fetchCatalog(QString name);
-    QCoro::Task<void> installEntry(QVariantMap entry, Origin origin);
+    QCoro::Task<void> installEntry(QVariantMap entry, Origin origin, quint64 updateRevision = 0);
+    QHash<QString, quint64> installedRevisions() const;
+    Origin updateOrigin(const QString& id) const;
+    bool canUpdate(const Update& candidate) const;
+    void startUpdate(const Update& candidate);
     bool allows(const Origin& origin) const;
     QCoro::Task<void> checkAsync(QString policy);
-    QVariantList annotate(const QVariantList& entries) const;
-    QVariantMap entryFor(const QString& id) const;
+    QVariantList annotate(const QVariantList& entries, const QString& channel, const Catalog& catalog) const;
     void setBusy(const QString& id, const QString& state);
     void saveOrigins();
 
@@ -164,9 +176,9 @@ private:
     QNetworkAccessManager *m_network;
     QUrl m_catalogBase;
     ProviderSources m_sources;
-    QVariantList m_official;
-    QVariantList m_community;
-    QVariantList m_updates;
+    Catalog m_official;
+    Catalog m_community;
+    QList<Update> m_updates;
     QVariantMap m_busy;
     QVariantMap m_transferProgress;
     QHash<QString, Origin> m_origins;

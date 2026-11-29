@@ -99,6 +99,7 @@ TestCase {
         grid.currentIndex = 0
         fakeNow = 1000
         grid.holdTraversalSeconds = 5
+        grid.holdTickInterval = 10000
         grid.holdSpeedMultiplier = 1
         holdStartedSpy.clear()
         currentIndexSpy.clear()
@@ -338,6 +339,7 @@ TestCase {
     }
 
     function test_accelerationStopsWhenTvOmitsReleaseEvent() {
+        grid.holdTickInterval = 16
         grid.forceActiveFocus()
         verify(grid.routeKey(Qt.Key_Down, "press", false))
         verify(grid.routeKey(Qt.Key_Down, "press", true))
@@ -346,15 +348,15 @@ TestCase {
     }
 
     function test_appStallDoesNotEndHoldButSilenceStillDoes() {
+        grid.holdTickInterval = 16
         grid.forceActiveFocus()
         verify(grid.routeKey(Qt.Key_Down, "press", false))
         verify(grid.routeKey(Qt.Key_Down, "press", true))
         compare(grid.heldKey, Qt.Key_Down)
-        // The view is busy past the watchdog's deadline with the next repeat
-        // still queued: a late watchdog is a stall, not a release.
-        const blockedUntil = Date.now() + grid.holdReleaseTimeout + 200
-        while (Date.now() < blockedUntil) {}
-        wait(0)
+        // The first frame after a stall can arrive exactly at the old release
+        // deadline, before a queued repeat. It must not count as full silence.
+        grid.lastHoldWatchdogTickAt -= grid.holdReleaseTimeout
+        grid.tickHold()
         compare(grid.heldKey, Qt.Key_Down)
         verify(grid.routeKey(Qt.Key_Down, "press", true))
         compare(grid.heldKey, Qt.Key_Down)

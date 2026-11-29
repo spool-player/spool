@@ -98,6 +98,9 @@ public:
     void addNativeModule(ProviderManifest manifest, ProviderModule::NativeFactory factory, QUrl uiRoot = {});
     const ProviderModule *module(const QString& id) const;
     QStringList moduleIds() const;
+    // A store offer targets this revision only. Absent or changing modules
+    // cannot be targeted (revision zero).
+    quint64 updateRevision(const QString& id) const;
 
     // Reads the saved accounts and starts the enabled ones in parallel.
     QCoro::Task<void> restore();
@@ -117,7 +120,7 @@ public:
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
     QCoro::Task<void> install(ProviderPackageContents package, std::function<bool()> admission = {},
-        std::function<void(qint64, qint64)> progress = {});
+        std::function<void(qint64, qint64)> progress = {}, quint64 expectedRevision = 0);
     QCoro::Task<void> uninstall(QString moduleId);
 
     QCoro::Task<QVariantMap> callSource(
@@ -278,6 +281,7 @@ private:
     void updateCapabilities(const QString& sourceId, QVariantMap offers);
     QCoro::Task<bool> requestNetworkConsent(QString sourceId, QString scope, QString kind, QUrl origin = {});
     void cancelNetworkConsent(const QString& sourceId, const QString& scope = {});
+    void storeNetworkProfile(const QString& key, QVariantMap profile);
 
     QPointer<DatabaseManager> m_database;
     QString m_installDirectory;
@@ -310,7 +314,7 @@ private:
     // sign-in with the same provider is not asked again.
     QStringList m_lanApprovedModules;
     QHash<QString, QPair<quint64, quint64>> m_networkFeedback;
-    QHash<QString, QHash<int, quint64>> m_networkPointSamples;
+    QHash<QString, QHash<QString, quint64>> m_networkPointSamples;
     QTimer m_networkSaveTimer;
     QSet<QString> m_removingAccounts;
     std::shared_ptr<QPromise<bool>> m_consentPromise;

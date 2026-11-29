@@ -18,7 +18,8 @@ FocusScope {
     property int armedKey: 0
     property bool longPressHandled: false
     property bool pressActivated: false
-    property bool backClaimed: false
+    // null means no press was seen, so a release-only remote can still go Back.
+    property var backClaimed: null
     property int typeAheadKey: 0
     property int pressedDirectionKey: 0
 
@@ -88,6 +89,7 @@ FocusScope {
     focus: true
     onActiveTargetChanged: {
         flushHeldRelease()
+        stopSustaining()
         pressedDirectionKey = 0
     }
     // A window that loses focus never sends the release for whatever was down
@@ -95,7 +97,15 @@ FocusScope {
     onActiveFocusChanged: if (!activeFocus) {
                               flushHeldRelease()
                               stopSustaining()
+                              pressedDirectionKey = 0
                           }
+    Connections {
+        target: router.Window.window
+        function onActiveChanged() {
+            if (!router.Window.window || !router.Window.window.active)
+                router.backClaimed = null
+        }
+    }
     Keys.priority: Keys.BeforeItem
 
     function stopSustaining() {
@@ -105,7 +115,9 @@ FocusScope {
     }
 
     function beginSustaining(key, modifiers) {
-        if (platformSendsRepeats)
+        // webOS already supplies native repeats. A lost physical release must
+        // not turn a single click into a timer-driven hold.
+        if (webOsScanCodes || platformSendsRepeats)
             return
         sustainedKey = key
         sustainedModifiers = modifiers
@@ -316,8 +328,16 @@ FocusScope {
     }
 
     function routeBack(phase, repeat) {
-        if (phase === "release" && backClaimed)
-            return true
+        if (repeat)
+            return backClaimed === true
+        // webOS can lose the key on release. A fresh press must still work.
+        if (phase === "press" && backClaimed !== null && !webOsScanCodes)
+            return backClaimed === true
+        if (phase === "release" && backClaimed !== null) {
+            const claimed = backClaimed
+            backClaimed = null
+            return claimed
+        }
         const target = activeTarget
         let claimed = router.deliver(target, Qt.Key_Back, phase, repeat)
         if (!claimed && target && target.back)
@@ -348,12 +368,8 @@ FocusScope {
     function dispatchNormalized(event, key, phase, repeat) {
         if (globalHandler && globalHandler(key, phase, repeat, event.modifiers))
             return true
-        if (InputKeys.isBack(key, false)) {
-            const handled = routeBack(phase, repeat)
-            if (phase === "release")
-                backClaimed = false
-            return handled
-        }
+        if (InputKeys.isBack(key, false))
+            return routeBack(phase, repeat)
         if (routeTypeAhead(event, key, phase))
             return true
         // A focused field keeps the horizontal keys, which move its caret, but

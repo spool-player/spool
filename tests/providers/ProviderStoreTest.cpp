@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -31,7 +32,7 @@ namespace {
 void require(bool condition, const char *message)
 {
     if (!condition) {
-        std::cerr << message << '\n';
+        std::cerr << "spool-test-require: provider-store: " << message << '\n';
         std::exit(1);
     }
 }
@@ -130,14 +131,24 @@ SPOOL_TEST_MAIN("provider-store")
     }
 
     QHash<QByteArray, QByteArray> routes;
+    QHash<QByteArray, QPointer<QTcpSocket>> heldReplies;
     QList<QByteArray> requested;
     int requests = 0;
+    std::function<void()> onRequest;
+    const auto respond = [&routes](QTcpSocket *socket, const QByteArray& path) {
+        const bool found = routes.contains(path);
+        const QByteArray body = routes.value(path);
+        socket->write((found ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
+            + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size()) + "\r\n\r\n"
+            + body);
+        socket->disconnectFromHost();
+    };
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost), "fixture server listens");
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (QTcpSocket *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-            QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &routes, &requested, &requests] {
+            const auto readRequest = [&, socket] {
                 const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
                 socket->setProperty("request", request);
                 if (!request.contains("\r\n\r\n"))
@@ -145,13 +156,16 @@ SPOOL_TEST_MAIN("provider-store")
                 ++requests;
                 const QByteArray path = request.split(' ').value(1);
                 requested.append(path);
-                const bool found = routes.contains(path);
-                const QByteArray body = routes.value(path);
-                socket->write((found ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
-                    + QByteArray("\r\nConnection: close\r\nContent-Length: ") + QByteArray::number(body.size())
-                    + "\r\n\r\n" + body);
-                socket->disconnectFromHost();
-            });
+                if (onRequest)
+                    onRequest();
+                if (heldReplies.contains(path))
+                    heldReplies[path] = socket;
+                else
+                    respond(socket, path);
+            };
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, readRequest);
+            if (socket->bytesAvailable())
+                readRequest();
         }
     });
     LocalNetwork network;
@@ -323,6 +337,24 @@ SPOOL_TEST_MAIN("provider-store")
         ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.test/")));
         checked(store);
         require(store.updates().size() == 1, "an open build does follow the link, so the check above meant something");
+    }
+
+    // The asynchronous catalogue/feed reply can outlive a closed store.
+    for (const bool fromUrl : { false, true }) {
+        auto store = std::make_unique<ProviderStore>(
+            &registry, &database, &network, QUrl(QStringLiteral("https://store.test/")));
+        onRequest = [&store] { store.reset(); };
+        bool replied = false;
+        const auto connection
+            = QObject::connect(&network, &QNetworkAccessManager::finished, [&replied] { replied = true; });
+        if (fromUrl)
+            store->addFromUrl(QStringLiteral("feed.test"));
+        else
+            store->checkForUpdates(QStringLiteral("ask"));
+        waitUntil([&] { return replied; }, "the request completes after the store has been destroyed");
+        require(!store, "the store was destroyed before the fixture sent its reply");
+        onRequest = {};
+        QObject::disconnect(connection);
     }
 
     // A bundled build has no store and loads nothing from disk, even with
@@ -570,6 +602,8 @@ SPOOL_TEST_MAIN("provider-store")
         const QString root = directory.filePath(QStringLiteral("abandoned-owner"));
         owner->setInstallDirectory(root);
         auto abandoned = owner->install(ProviderFixture::package(QStringLiteral("fixture.abandoned")));
+        auto queued
+            = owner->install(ProviderFixture::package(QStringLiteral("fixture.abandoned"), QStringLiteral("1.1.0")));
         owner.reset();
         cancelled = false;
         try {
@@ -579,6 +613,14 @@ SPOOL_TEST_MAIN("provider-store")
         }
         require(cancelled && !QFileInfo::exists(QDir(root).filePath(QStringLiteral("fixture.abandoned/1.0.0"))),
             "destroying the registry during staging cannot publish a package");
+        cancelled = false;
+        try {
+            QCoro::waitFor(std::move(queued));
+        } catch (const std::exception&) {
+            cancelled = true;
+        }
+        require(cancelled && !QFileInfo::exists(QDir(root).filePath(QStringLiteral("fixture.abandoned/1.1.0"))),
+            "a queued installation cannot begin after the registry is destroyed");
     }
 
     for (ProviderSources policy : { ProviderSources::Curated, ProviderSources::Bundled }) {
@@ -589,6 +631,231 @@ SPOOL_TEST_MAIN("provider-store")
         waitUntil([&] { return rejected == 1; }, "restricted policy returns its queued inspection error");
         require(rejected == 1 && store.inspectedPackage().isEmpty() && store.busy().isEmpty(),
             "restricted source policies reject local inspection without any code or disk work");
+    }
+
+    const QUrl storeUrl(QStringLiteral("https://store.test/"));
+    const auto deliver = [&](const QByteArray& path) {
+        bool finished = false;
+        const auto connection = QObject::connect(&network, &QNetworkAccessManager::finished, [&](QNetworkReply *reply) {
+            if (reply->url().path().toUtf8() == path)
+                finished = true;
+        });
+        respond(heldReplies.take(path), path);
+        waitUntil([&] { return finished; }, "the held response reaches the network consumer");
+        QObject::disconnect(connection);
+    };
+    {
+        const QByteArray path = "/store.test/official.json";
+        const QString id = QStringLiteral("fixture.late-catalogue");
+        auto entry = entryFor(v1, id, QStringLiteral("1.0.0"), QStringLiteral("https://store.test/v1.tar.zst"));
+        entry.insert(QStringLiteral("icon"), QStringLiteral("icons/late.png"));
+        routes.insert(path, catalog({ entry }));
+        heldReplies.insert(path, {});
+        auto store = std::make_unique<ProviderStore>(&registry, &database, &network, storeUrl);
+        store->checkForUpdates(QStringLiteral("ask"));
+        waitUntil([&] { return heldReplies.value(path); }, "the store is awaiting an icon-bearing catalogue response");
+        store.reset();
+        deliver(path);
+        // Drain the late reply without reusing the freed store address.
+        QCoreApplication::processEvents();
+    }
+
+    const auto publish = [&](const QString& id, const QString& host, const QString& version) {
+        const QByteArray archive = ProviderFixture::archive(ProviderFixture::package(id, version));
+        const QString url = QStringLiteral("https://%1/%2.tar.zst").arg(host, version);
+        routes.insert(QByteArray("/") + host.toUtf8() + '/' + version.toUtf8() + ".tar.zst", archive);
+        const auto entry = entryFor(archive, id, version, url);
+        routes.insert(QByteArray("/") + host.toUtf8() + "/spool-provider.json",
+            QJsonDocument(QJsonObject::fromVariantMap(entry)).toJson());
+        return entry;
+    };
+    const QString linkedId = QStringLiteral("fixture.linked");
+    const QString linkedHost = QStringLiteral("feed.test");
+    {
+        const QString otherId = QStringLiteral("fixture.unrelated");
+        publish(otherId, linkedHost, QStringLiteral("1.1.0"));
+        const auto unknown = entryFor(v2, QStringLiteral("fixture.manual"), QStringLiteral("1.1.0"),
+            QStringLiteral("https://store.test/v2.tar.zst"));
+        routes.insert("/store.test/official.json", catalog({ unknown }));
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        checked(store);
+        require(store.updates().isEmpty(), "neither a mismatched feed ID nor an unknown origin can offer an update");
+        store.update(otherId);
+        store.update(QStringLiteral("fixture.manual"));
+        store.updateAll();
+        require(
+            store.busy().isEmpty() && !registry.module(otherId), "neither update entry point can install the new ID");
+    }
+    {
+        // If this ID also appears in a catalogue, use the verified feed
+        // entry and retain the linked origin, not the catalogue's bytes.
+        publish(linkedId, linkedHost, QStringLiteral("1.1.0"));
+        const auto catalogue = publish(linkedId, QStringLiteral("store.test"), QStringLiteral("1.2.0"));
+        routes.insert("/store.test/official.json", catalog({ catalogue }));
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        checked(store);
+        require(listed(store.updates(), linkedId), "the matching feed offers an update");
+        requested.clear();
+        store.update(linkedId);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the linked update completes");
+        require(registry.module(linkedId)->manifest.version == QStringLiteral("1.1.0")
+                && requested.contains("/feed.test/1.1.0.tar.zst") && !requested.contains("/store.test/1.2.0.tar.zst"),
+            "a catalogue entry cannot replace a verified linked update");
+    }
+    {
+        routes.insert("/store.test/official.json", catalog({}));
+        const QString secondId = QStringLiteral("fixture.second-link");
+        const QString secondHost = QStringLiteral("second-feed.test");
+        const QByteArray firstFeed = "/feed.test/spool-provider.json";
+        const QByteArray secondFeed = "/second-feed.test/spool-provider.json";
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        const auto addSecond = [&] {
+            publish(secondId, secondHost, QStringLiteral("1.0.0"));
+            store.addFromUrl(secondHost);
+            waitUntil([&] { return registry.module(secondId) && store.busy().isEmpty(); }, "the second link installs");
+        };
+        addSecond();
+        publish(linkedId, linkedHost, QStringLiteral("1.2.0"));
+        publish(secondId, secondHost, QStringLiteral("1.2.0"));
+        heldReplies.insert(firstFeed, {});
+        heldReplies.insert(secondFeed, {});
+        int checks = 0;
+        QObject::connect(&store, &ProviderStore::updatesChanged, [&] { ++checks; });
+        store.checkForUpdates(QStringLiteral("ask"));
+        waitUntil([&] { return heldReplies.value(firstFeed) || heldReplies.value(secondFeed); },
+            "the scan is awaiting its first linked feed");
+        const bool firstIsLinked = bool(heldReplies.value(firstFeed));
+        const QByteArray earlierFeed = firstIsLinked ? firstFeed : secondFeed;
+        const QByteArray laterFeed = firstIsLinked ? secondFeed : firstFeed;
+        const QString removed = firstIsLinked ? linkedId : secondId;
+        const QString remaining = firstIsLinked ? secondId : linkedId;
+        deliver(earlierFeed);
+        waitUntil(
+            [&] { return heldReplies.value(laterFeed); }, "the first candidate was collected before the next feed");
+        // Direct registry removal leaves the origin intact; origin equality
+        // alone is not sufficient to keep the candidate valid.
+        QCoro::waitFor(registry.uninstall(removed));
+        deliver(laterFeed);
+        waitUntil([&] { return checks == 1; }, "the scan publishes after the second feed completes");
+        require(store.updates().size() == 1 && listed(store.updates(), remaining),
+            "only the still-installed provider is offered after both feeds complete");
+
+        // Uninstall after a manual prompt already received the candidate.
+        QCoro::waitFor(registry.uninstall(remaining));
+        require(checks == 2 && store.updates().isEmpty(), "removal also withdraws the published offer");
+        store.update(remaining);
+        store.updateAll();
+        require(store.busy().isEmpty() && !registry.module(removed) && !registry.module(remaining),
+            "neither a collected nor a published stale candidate can reinstall a removed provider");
+
+        addSecond();
+        publish(secondId, secondHost, QStringLiteral("1.2.0"));
+        checked(store);
+        require(listed(store.updates(), secondId), "a fresh update is offered before starting the transfer");
+        const QByteArray packagePath = "/second-feed.test/1.2.0.tar.zst";
+        heldReplies.insert(packagePath, {});
+        QStringList problems;
+        QObject::connect(&store, &ProviderStore::problem, [&](const QString& problem) { problems.append(problem); });
+        store.update(secondId);
+        waitUntil([&] { return heldReplies.value(packagePath); }, "the update archive is in flight");
+        QCoro::waitFor(registry.uninstall(secondId));
+        deliver(packagePath);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the in-flight update is cancelled");
+        require(problems.size() == 1 && !registry.module(secondId)
+                && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(secondId)),
+            "a valid late update archive cannot reactivate a removed provider or leave installed files");
+    }
+    {
+        const QString id = QStringLiteral("spool.jellyfin");
+        const auto bundledVersion = registry.module(id)->manifest.version;
+        const QString overrideVersion = QStringLiteral("900.0.0");
+        const QString latestVersion = QStringLiteral("901.0.0");
+        const QString officialHost = QStringLiteral("store.test");
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        QStringList problems;
+        QObject::connect(&store, &ProviderStore::problem, [&](const QString& problem) { problems.append(problem); });
+        const auto offer = [&](const QString& version) {
+            routes.insert("/store.test/official.json", catalog({ publish(id, officialHost, version) }));
+        };
+        const auto haveBundled = [&] {
+            const auto *module = registry.module(id);
+            return module && module->bundled && module->manifest.version == bundledVersion;
+        };
+        const auto installOverride = [&] {
+            offer(overrideVersion);
+            checked(store);
+            require(listed(store.updates(), id), "the bundled provider can receive an official update");
+            store.update(id);
+            waitUntil([&] { return store.busy().isEmpty(); }, "the official override finishes installing");
+            require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
+                "the official override shadows the bundled copy");
+        };
+        const auto rollback = [&] {
+            QCoro::waitFor(registry.uninstall(id));
+            require(haveBundled(), "removing an official override restores its bundled copy");
+        };
+
+        publish(linkedId, linkedHost, QStringLiteral("2.0.0"));
+        store.addFromUrl(linkedHost);
+        waitUntil([&] { return registry.module(linkedId) && store.busy().isEmpty(); }, "the linked feed installs");
+        installOverride();
+        offer(latestVersion);
+        const QByteArray linkedFeed = "/feed.test/spool-provider.json";
+        heldReplies.insert(linkedFeed, {});
+        int checks = 0;
+        const auto connection = QObject::connect(&store, &ProviderStore::updatesChanged, [&] { ++checks; });
+        store.checkForUpdates(QStringLiteral("auto"));
+        waitUntil([&] { return heldReplies.value(linkedFeed); }, "the update scan waits on the linked feed");
+        rollback();
+        deliver(linkedFeed);
+        waitUntil([&] { return checks == 1; }, "the scan finishes after restoring the bundled copy");
+        QObject::disconnect(connection);
+        require(!listed(store.updates(), id) && !listed(store.official(), id, "updateAvailable"),
+            "the scan and catalogue do not offer an update for the rolled-back installation");
+        store.update(id);
+        store.updateAll();
+        require(store.busy().isEmpty(), "neither update entry point starts a stale transfer after rollback");
+
+        installOverride();
+        offer(latestVersion);
+        checked(store);
+        require(listed(store.updates(), id), "a scan of the new installation can offer the latest release");
+        const QByteArray packagePath = "/store.test/901.0.0.tar.zst";
+        heldReplies.insert(packagePath, {});
+        store.update(id);
+        waitUntil([&] { return heldReplies.value(packagePath); }, "the official update archive is in flight");
+        rollback();
+        deliver(packagePath);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the in-flight official update is cancelled");
+        require(
+            haveBundled() && problems.size() == 1 && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(id)),
+            "a late official update cannot undo rollback or leave installed files");
+
+        // A staging failure advances the registry revision without changing the
+        // installed module; refreshing the catalogue must allow a manual retry.
+        offer(overrideVersion);
+        checked(store);
+        require(listed(store.updates(), id), "the bundled provider is offered an official update before staging fails");
+        const QString blocker = QDir(registry.installDirectory()).filePath(id);
+        {
+            QFile file(blocker);
+            require(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "create staging blocker file");
+            file.write("blocked");
+        }
+        const int problemsBefore = problems.size();
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty() && problems.size() > problemsBefore; },
+            "the blocked staging attempt reports a failure");
+        require(haveBundled() && !listed(store.updates(), id),
+            "staging failure preserves the bundled module and clears the stale scan offer");
+        require(QFile::remove(blocker), "repair install destination");
+        store.refresh();
+        waitUntil([&] { return listed(store.official(), id, "updateAvailable"); },
+            "refreshing the catalogue offers the repaired manual update");
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the manual retry after refresh finishes installing");
+        require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
+            "manual retry succeeds after staging failure and catalogue refresh");
     }
     return 0;
 }

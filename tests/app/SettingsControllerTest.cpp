@@ -59,6 +59,33 @@ SPOOL_TEST_MAIN("settings-controller")
     SettingsController settings(&database, nullptr, &artwork);
     QCoro::waitFor(settings.loadLocalAsync());
 
+    const QString systemDialogs = QStringLiteral("appearance/systemFileDialogs");
+    const QString systemMediaControls = QStringLiteral("appearance/appleMediaControls");
+    const QString navigateMenu = QStringLiteral("appearance/macOSNavigateMenu");
+#if defined(Q_OS_MACOS)
+    constexpr bool mediaControlsDefault = false;
+#else
+    constexpr bool mediaControlsDefault = true;
+#endif
+    require(settings.value(systemDialogs).toBool(), "system file dialogs must start enabled");
+    require(settings.value(systemMediaControls).toBool() == mediaControlsDefault,
+        "system playback controls must use the platform-preserving default");
+    require(!settings.value(navigateMenu).toBool(), "the macOS menu must be opt-in");
+    QCoro::waitFor(settings.applyValues({ { systemDialogs, false } }, Spool::ChangeOrigin::User));
+    SettingsController restoredDialogs(&database, nullptr, &artwork);
+    QCoro::waitFor(restoredDialogs.loadLocalAsync());
+    require(!restoredDialogs.value(systemDialogs).toBool(), "file dialog preference must survive profile reload");
+    require(restoredDialogs.value(systemMediaControls).toBool() == mediaControlsDefault,
+        "file dialog mode must leave the playback controls preference alone");
+    QCoro::waitFor(settings.applyValues(
+        { { systemDialogs, true }, { systemMediaControls, !mediaControlsDefault }, { navigateMenu, true } },
+        Spool::ChangeOrigin::User));
+    QCoro::waitFor(restoredDialogs.loadLocalAsync());
+    require(restoredDialogs.value(systemDialogs).toBool()
+            && restoredDialogs.value(systemMediaControls).toBool() != mediaControlsDefault,
+        "Apple file dialogs and system playback controls must persist independently");
+    require(restoredDialogs.value(navigateMenu).toBool(), "the optional macOS menu must survive profile reload");
+
     // Automatic encoding is part of the device contract, not an expected value
     // obtained from the policy being tested. Native Apple TV keeps WebP; only
     // webOS and Android televisions choose JPEG.
@@ -85,6 +112,65 @@ SPOOL_TEST_MAIN("settings-controller")
         "fresh profile unexpectedly enabled unlimited local-network playback");
     require(settings.value(QStringLiteral("playback/forwardCacheSizeMiB")).toInt() == 32,
         "fresh profile did not use the 32 MB forward cache default");
+    require(settings.value(QStringLiteral("playback/threadedStreaming")).toBool()
+            && settings.value(QStringLiteral("playback/maxStreamingThreads")).toInt() == 8
+            && !settings.value(QStringLiteral("playback/forceStreamingThreads")).toBool(),
+        "fresh profile did not preserve adaptive streaming with a four-request maximum");
+    // Per-account overrides cross the real persistence boundary, remain local,
+    // and keep the bitrate toggle/value together when reverting to defaults.
+    {
+        const QString first = QStringLiteral("12345678-aaaa-bbbb-cccc-dddddddddddd");
+        const QString second = QStringLiteral("12345678-ffff-bbbb-cccc-dddddddddddd");
+        const QString http = QStringLiteral("playback/streamingHttpVersion");
+        database.saveSetting(QStringLiteral("playback/serverOverrides-v1"),
+            QStringLiteral(R"({"12345678":{"playback/streamingHttpVersion":"tcp"}})"));
+        QCoro::waitFor(settings.loadLocalAsync());
+        require(settings.serverOverrides().isEmpty(), "ambiguous prefix-keyed overrides are reset");
+        settings.setServerValue(http, QStringLiteral("http1"), first);
+        require(settings.effectiveValue(http, first).toString() == QLatin1String("http1")
+                && settings.effectiveValue(http, second).toString() == QLatin1String("auto")
+                && settings.value(http).toString() == QLatin1String("auto"),
+            "a server HTTP restriction must not affect global defaults or another server");
+        require(settings.effectiveValue(http, QStringLiteral("12345678:item")).toString() == QLatin1String("auto"),
+            "settings must not resolve scoped media IDs");
+        QCoro::waitFor(settings.applyValues({ { http, QStringLiteral("tcp") } }, Spool::ChangeOrigin::User));
+        require(settings.effectiveValue(http, first).toString() == QLatin1String("http1")
+                && settings.effectiveValue(http, second).toString() == QLatin1String("tcp"),
+            "following defaults must update live while a custom server remains unchanged");
+        QCoro::waitFor(settings.applyValues({ { http, QStringLiteral("auto") } }, Spool::ChangeOrigin::User));
+        settings.setServerValue(http, QStringLiteral("invalid"), first);
+        settings.setServerValue(QStringLiteral("appearance/uiScalePercent"), 180, first);
+        require(settings.effectiveValue(http, first).toString() == QLatin1String("http1")
+                && !settings.hasServerOverride(QStringLiteral("appearance/uiScalePercent"), first),
+            "invalid or non-playback server edits must be rejected atomically");
+        settings.setServerValue(QStringLiteral("playback/manualStreamingBitrate"), true, first);
+        require(settings.hasServerOverride(QStringLiteral("playback/maxStreamingBitrateMbps"), first),
+            "manual bitrate and its value must become one server override");
+        settings.setServerValue(QStringLiteral("playback/maxStreamingBitrateMbps"), 200, first);
+        settings.setServerValue(http, QStringLiteral("tcp"), second);
+        SettingsController restored(&database, nullptr, &artwork);
+        QCoro::waitFor(restored.loadLocalAsync());
+        require(restored.effectiveValue(http, first).toString() == QLatin1String("http1")
+                && restored.effectiveValue(http, second).toString() == QLatin1String("tcp")
+                && restored.effectiveValue(QStringLiteral("playback/maxStreamingBitrateMbps"), first).toInt() == 200,
+            "accounts sharing a prefix must reload their own playback overrides");
+        require(!restored.values().contains(QStringLiteral("playback/serverOverrides-v2")),
+            "device account overrides must never enter the global syncable value map");
+        require(restored.serverOverrides().keys() == QStringList { first, second },
+            "override keys must contain the full account IDs");
+        settings.resetServerValue(QStringLiteral("playback/maxStreamingBitrateMbps"), first);
+        require(!settings.hasServerOverride(QStringLiteral("playback/manualStreamingBitrate"), first)
+                && !settings.hasServerOverride(QStringLiteral("playback/maxStreamingBitrateMbps"), first),
+            "Use default must reset the entire manual bitrate override");
+        settings.retainServerOverrides({ second });
+        require(!settings.hasServerOverride(http, first)
+                && settings.effectiveValue(http, second).toString() == QLatin1String("tcp"),
+            "removing an account must delete only that account's playback overrides");
+        settings.removeServerOverrides(second);
+        require(settings.serverOverrides().isEmpty()
+                && settings.serverPlaybackSummary(first) == QLatin1String("Using your defaults"),
+            "an account without overrides must return to following defaults");
+    }
     require(settings.value(QStringLiteral("playback/rememberSeriesAudioTrack")).toBool(),
         "fresh profile did not remember per-series audio tracks by default");
     require(settings.playerControlTooltipsEnabled(), "fresh profile unexpectedly hid player control tooltips");
@@ -97,6 +183,14 @@ SPOOL_TEST_MAIN("settings-controller")
     require(QCoro::waitFor(database.loadSettingAsync(QStringLiteral("playback/forwardCacheSizeMiB")))
             == QStringLiteral("256"),
         "forward cache size was not persisted");
+    // Hiding dependent controls must not discard their next-playback preferences.
+    QCoro::waitFor(settings.applyValues({ { QStringLiteral("playback/threadedStreaming"), false },
+                                            { QStringLiteral("playback/maxStreamingThreads"), 99 },
+                                            { QStringLiteral("playback/forceStreamingThreads"), true } },
+        Spool::ChangeOrigin::User));
+    require(QCoro::waitFor(database.loadSettingAsync(QStringLiteral("playback/maxStreamingThreads")))
+            == QStringLiteral("16"),
+        "streaming request count was not clamped and persisted");
     settings.setValue(QStringLiteral("playback/rememberSeriesAudioTrack"), false);
     require(!settings.value(QStringLiteral("playback/rememberSeriesAudioTrack")).toBool(),
         "series audio-track retention toggle was not updated");
@@ -193,6 +287,17 @@ SPOOL_TEST_MAIN("settings-controller")
     require(restored.audioDelayMs() == 120, "persisted global desktop audio delay was not restored");
     require(restored.value(QStringLiteral("playback/forwardCacheSizeMiB")).toString() == QStringLiteral("256"),
         "persisted forward cache size was not restored");
+    require(!restored.value(QStringLiteral("playback/threadedStreaming")).toBool()
+            && restored.value(QStringLiteral("playback/maxStreamingThreads")).toInt() == 16
+            && restored.value(QStringLiteral("playback/forceStreamingThreads")).toBool(),
+        "disabled threaded streaming lost its persisted request preferences");
+    QCoro::waitFor(restored.applyValues({ { QStringLiteral("playback/threadedStreaming"), true },
+                                            { QStringLiteral("playback/maxStreamingThreads"), 0 } },
+        Spool::ChangeOrigin::User));
+    require(restored.value(QStringLiteral("playback/threadedStreaming")).toBool()
+            && restored.value(QStringLiteral("playback/maxStreamingThreads")).toInt() == 1
+            && restored.value(QStringLiteral("playback/forceStreamingThreads")).toBool(),
+        "re-enabling threaded streaming lost force mode or failed to clamp the minimum request count");
     require(!restored.value(QStringLiteral("playback/rememberSeriesAudioTrack")).toBool(),
         "series audio-track retention toggle was not restored");
     require(!restored.remoteControlTargetEnabled(), "persisted remote target toggle was not restored");

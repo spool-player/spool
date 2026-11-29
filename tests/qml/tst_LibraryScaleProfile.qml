@@ -21,10 +21,8 @@ TestCase {
     property double lastTick: 0
 
     QtObject {
-        id: libraries
-        function rowCount() {
-            return 0
-        }
+        id: sources
+        readonly property bool multipleSources: false
     }
     QtObject {
         id: nativeWindow
@@ -46,6 +44,18 @@ TestCase {
             if (testCase.lastTick > 0)
                 testCase.gaps.push(Math.max(0, now - testCase.lastTick - interval))
             testCase.lastTick = now
+        }
+    }
+
+    Timer {
+        id: autoRepeat
+        interval: 33
+        repeat: true
+        property var page
+        property int presses: 0
+        onTriggered: {
+            page.routeKey(Qt.Key_Down, "press", true);
+            ++presses
         }
     }
 
@@ -90,7 +100,7 @@ TestCase {
     }
 
     function test_holdThroughLargeLibrary() {
-        const browse = ArtworkFixture.prepareSparseLibrary(libraries, nativeWindow, settings, rows, latencyMs)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, rows, latencyMs)
         const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
         compare(component.status, Component.Ready, component.errorString())
         const page = createTemporaryObject(component, testCase, {
@@ -103,27 +113,32 @@ TestCase {
         compare(grid.count, rows)
         tryVerify(() => grid.cacheBuffer > 0)
         grid.forceActiveFocus()
+        tryVerify(() => grid.activeFocus && grid.currentItem && ArtworkFixture.sparseRowLoaded(grid.currentIndex))
 
-        // Hold Down for four seconds at a desktop's thirty repeats a second.
+        // Deliver repeats as events, even while QtTest is pumping the loop.
+        // A chain of wait(33) calls otherwise stretches the gap between
+        // repeats by the time spent draining work in each wait.
         startProbe()
-        verify(page.routeKey(Qt.Key_Down, "press", false))
+        autoRepeat.page = page
+        autoRepeat.presses = 0
         const holdStart = Date.now()
-        let presses = 1
         let maxRate = 0
-        while (Date.now() - holdStart < 4000) {
-            wait(33)
-            page.routeKey(Qt.Key_Down, "press", true);
-            ++presses
-            maxRate = Math.max(maxRate, grid.holdRate)
-            if (!grid.heldKey)
-                break
+        try {
+            verify(page.routeKey(Qt.Key_Down, "press", false))
+            autoRepeat.start()
+            tryVerify(() => {
+                compare(grid.heldKey, Qt.Key_Down, "holding through the library never stops on its own")
+                maxRate = Math.max(maxRate, grid.holdRate)
+                return Date.now() - holdStart >= 4000 && grid.currentIndex > 1000
+            }, 8000, "a continuous hold crosses a large part of the library")
+        } finally {
+            autoRepeat.stop()
+            autoRepeat.page = null
+            page.routeKey(Qt.Key_Down, "release", false)
         }
-        const heldThrough = grid.heldKey !== 0
         const travelled = grid.currentIndex
-        page.routeKey(Qt.Key_Down, "release", false)
         const hold = stopProbe()
-        verify(heldThrough, "holding through the library never stops on its own")
-        verify(travelled > 1000, "a four second hold crosses a large part of the library: " + travelled)
+        compare(grid.heldKey, 0)
 
         // Letting go: rows on screen load, then their posters paint.
         startProbe()
@@ -148,7 +163,7 @@ TestCase {
                                                              "rows": rows,
                                                              "serverLatencyMs": latencyMs,
                                                              "travelledRows": travelled,
-                                                             "keyRepeats": presses,
+                                                             "keyRepeats": autoRepeat.presses,
                                                              "peakItemsPerSecond": Math.round(maxRate),
                                                              "holdStallP50Ms": hold.p50,
                                                              "holdStallP95Ms": hold.p95,

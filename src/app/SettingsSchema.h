@@ -26,6 +26,8 @@ enum class SettingPlatform {
     Desktop,
     WebOS,
     Android,
+    MacOS,
+    Apple,
 };
 
 enum class SettingSyncPolicy { Never, PortableDefault, DeviceOptIn };
@@ -45,9 +47,20 @@ enum class SettingTarget {
     UnlimitedLocalBitrate,
     PreferRemux,
     ForwardCacheSize,
+    ThreadedStreaming,
+    MaxStreamingThreads,
+    ForceStreamingThreads,
+    LogStreamingPerformance,
+    StreamingExplore,
+    StreamingMemoryLoan,
+    MaxExtraStreamingMemory,
+    StreamingReceiveWindowMode,
+    StreamingHttpVersion,
     PlayerVolumeSlider,
     AudioDelay,
     AudioOutput,
+    AlsaBuffer,
+    AudioPassthrough,
     UiScale,
     ArtworkFormat,
     ArtworkWebpQuality,
@@ -146,13 +159,18 @@ struct SettingSpec {
     const char *destinationKey = "";
     const char *destination = "category";
 
+    bool serverOverridable = false;
+
     // Declaration modifiers. Each returns a copy so specs read as one
     // expression: slider(...).advanced().onDesktop().
+    SettingSpec perServer() const;
     SettingSpec advanced() const;
     SettingSpec expert() const;
     SettingSpec onDesktop() const;
     SettingSpec onWebOS() const;
     SettingSpec onAndroid() const;
+    SettingSpec onMacOS() const;
+    SettingSpec onApple() const;
     SettingSpec whenSetTo(const char *otherKey, const char *otherValue) const;
     SettingSpec duringHdrPlayback() const;
 };

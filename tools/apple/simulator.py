@@ -1,0 +1,283 @@
+"""Bounded simctl operations for a disposable iOS or tvOS simulator."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+class SimulatorStateError(RuntimeError):
+    """A safe diagnostic about the owned simulator state."""
+
+
+def command(arguments, *, check=True, timeout=30, env=None):
+    return subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, check=check, timeout=timeout, env=env)
+
+
+def restart_service():
+    # GitHub-hosted CI has a dedicated login. Leave other simulators alone on
+    # developer Macs, where recovery can still reboot the owned device.
+    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        result = command(["/usr/bin/pkill", "-TERM", "-u", str(os.getuid()), "-f",
+                          r"(^|/)com\.apple\.CoreSimulator\.CoreSimulatorService$"],
+                         check=False, timeout=10)
+        # No matching process means launchd will start the service on demand.
+        if result.returncode != 1:
+            result.check_returncode()
+
+
+def timeout_detail(error):
+    argv = error.cmd
+    # Keep the global inventory probe distinguishable from other simctl list
+    # calls. This exact invocation has no device or container arguments.
+    if argv == ["xcrun", "simctl", "list", "devices", "--json"]:
+        command_line = "xcrun simctl list devices --json"
+    else:
+        command_line = failure_detail(error)
+    return f"{command_line} timed out after {error.timeout:g}s"
+
+
+def failure_detail(error):
+    # Keep command arguments, captured output, and device paths out of diagnostics.
+    if isinstance(error, SimulatorStateError):
+        return str(error)
+    detail = type(error).__name__
+    argv = getattr(error, "cmd", None)
+    if isinstance(argv, (list, tuple)):
+        if len(argv) > 2 and argv[1] == "simctl" and argv[2] in (
+                "bootstatus", "create", "delete", "get_app_container", "install", "io",
+                "launch", "list", "listapps", "shutdown", "spawn", "terminate"):
+            detail += f" (simctl {argv[2]})"
+        elif tuple(argv[:2]) == ("xcrun", "dwarfdump"):
+            detail += " (selector binary identity)"
+    if isinstance(error, subprocess.CalledProcessError):
+        detail += f": exit status {error.returncode:d}"
+    return detail
+
+
+def recovery_notice(operation, error):
+    detail = timeout_detail(error) if isinstance(error, subprocess.TimeoutExpired) else failure_detail(error)
+    print(f"Apple simulator: {operation}: {detail}; recovering CoreSimulator", flush=True)
+
+
+def wait_for_probe(argv, deadline, *, timeout, ready=lambda _: True, max_delay=1):
+    budget = max(0, deadline - time.monotonic())
+    delay = 1
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = command(argv, check=False, timeout=min(timeout, remaining))
+        except subprocess.TimeoutExpired as error:
+            print(f"Apple simulator: {timeout_detail(error)}", flush=True)
+        else:
+            if result.returncode == 0 and ready(result.stdout):
+                return result
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(delay, remaining))
+            delay = min(2 * delay, max_delay)
+    raise subprocess.TimeoutExpired(argv, budget)
+
+
+def retry_timeout(operation, run, recover):
+    try:
+        return run()
+    except subprocess.TimeoutExpired as error:
+        recovery_notice(operation, error)
+        recover()
+    return run()
+
+
+class Simulator:
+    def __init__(self, device, platform, xcrun="xcrun", boot_log=None):
+        self.device = device
+        self.platform = platform
+        self.prefix = [xcrun, "simctl"]
+        self.boot_log = boot_log
+
+    def call(self, operation, *arguments, **options):
+        return command([*self.prefix, operation, self.device, *arguments], **options)
+
+    def wait_ready(self):
+        try:
+            status = self.call("bootstatus", "-b", timeout=480).stdout
+        except subprocess.SubprocessError as error:
+            self.record_boot(getattr(error, "output", ""))
+            raise
+        self.record_boot(status)
+        ui = "com.apple.SpringBoard" if self.platform == "ios" else "com.apple.PineBoard"
+
+        def home_screen_running(output):
+            return any(len(fields) == 3 and fields[0].isdecimal() and fields[2] == ui
+                       for fields in map(str.split, output.splitlines()))
+
+        # System jobs and LaunchServices can still be busy after a cold boot.
+        # Give each probe time but share one deadline before restarting anything.
+        deadline = time.monotonic() + 180
+        wait_for_probe([*self.prefix, "spawn", self.device, "launchctl", "list"], deadline,
+                       timeout=90, ready=home_screen_running)
+        wait_for_probe([*self.prefix, "listapps", self.device], deadline, timeout=90)
+
+    def record_boot(self, output):
+        if self.boot_log is not None and output:
+            with self.boot_log.open("ab") as log:
+                log.write(output.encode() if isinstance(output, str) else output)
+
+    def device_state(self, listing):
+        target = self.device.casefold()
+        try:
+            return next(row["state"] for rows in json.loads(listing)["devices"].values() for row in rows
+                        if row["udid"].casefold() == target)
+        except (AttributeError, KeyError, StopIteration, TypeError, ValueError):
+            raise SimulatorStateError("Apple simulator device state is unavailable") from None
+
+    def is_owned_and_shutdown(self):
+        if os.environ.get("SPOOL_E2E_ISOLATED_DEVICE") != "1":
+            return False
+        try:
+            return self.device_state(command([*self.prefix, "list", "devices", "--json"], timeout=15).stdout) == "Shutdown"
+        except (OSError, SimulatorStateError, subprocess.SubprocessError):
+            # No confirmed state: preserve the original container failure.
+            return False
+
+    def recover(self):
+        if os.environ.get("SPOOL_E2E_ISOLATED_DEVICE") != "1":
+            raise SimulatorStateError("simulator recovery requires a driver-owned device")
+        restart_service()
+        # The first request can race launchd while it brings the service back.
+        listing = [*self.prefix, "list", "devices", "--json"]
+        state = self.device_state(wait_for_probe(listing, time.monotonic() + 180, timeout=60, max_delay=8).stdout)
+        deadline = time.monotonic() + 120
+        attempts = 0
+        shutdown_error = None
+        while state != "Shutdown":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SimulatorStateError("Apple simulator did not reach Shutdown during recovery") from shutdown_error
+            if state in ("Booted", "Booting"):
+                if shutdown_error is not None and attempts == 2:
+                    raise shutdown_error
+                if attempts == 0 or shutdown_error is not None:
+                    attempts += 1
+                    try:
+                        self.call("shutdown", timeout=min(60, remaining))
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                        # The device may already be stopping despite the client error.
+                        shutdown_error = error
+                    else:
+                        shutdown_error = None
+            elif state != "Shutting Down":
+                raise SimulatorStateError("Apple simulator returned an unexpected device state during recovery")
+            if (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(min(1, remaining))
+                if time.monotonic() < deadline:
+                    state = self.device_state(wait_for_probe(listing, deadline, timeout=15).stdout)
+        self.wait_ready()
+
+    def install(self, path):
+        retry_timeout("simctl install", lambda: self.call("install", str(path), timeout=120), self.recover)
+
+    def container(self, bundle, kind):
+        try:
+            result = self.call("get_app_container", bundle, kind)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if isinstance(error, subprocess.CalledProcessError) and not self.is_owned_and_shutdown():
+                raise
+            recovery_notice("simctl get_app_container", error)
+            self.recover()
+            result = self.call("get_app_container", bundle, kind)
+        path = Path(result.stdout.strip())
+        if not path.is_absolute() or not path.is_dir():
+            raise SimulatorStateError("installed simulator bundle container is unavailable")
+        return path
+
+    def launch(self, bundle, executable, arguments, timeout, *, observed=lambda: False, env=None):
+        argv = [*self.prefix, "launch", "--console", "--terminate-running-process", self.device, bundle, *arguments]
+        started = time.time()
+
+        def run():
+            return console_launch(argv, timeout, observed, env)
+
+        try:
+            return run()
+        except subprocess.TimeoutExpired as error:
+            if getattr(error, "consumer_started", False) or error.output or observed():
+                raise
+            # Only retry if the control plane also timed out or the owned device
+            # is confirmed shut down. A missing bundle on a booted device is not recoverable.
+            cause = error
+            try:
+                self.call("get_app_container", bundle, "app", timeout=15)
+            except subprocess.TimeoutExpired:
+                pass
+            except subprocess.CalledProcessError as rejection:
+                if not self.is_owned_and_shutdown():
+                    raise error from None
+                cause = rejection
+            else:
+                raise
+            if observed() or consumer_seen(executable, started):
+                raise
+            recovery_notice("simctl launch", cause)
+            self.recover()
+            # A launch queued in CoreSimulator may have reached the app just
+            # as recovery started. Preserve any late receipt or crash report.
+            if observed() or consumer_seen(executable, started):
+                raise
+        return run()
+
+
+def consumer_seen(executable, started):
+    # The launch client can time out before printing the PID. A live process
+    # or a new crash report for this executable both prohibit a relaunch.
+    listing = command(["/bin/ps", "-axww", "-o", "command="], timeout=5).stdout
+    path = str(executable)
+    if any(line == path or line.startswith(path + " ") for line in listing.splitlines()):
+        return True
+    for root in (Path.home() / "Library/Logs/DiagnosticReports", Path("/Library/Logs/DiagnosticReports")):
+        for report in root.glob(executable.name + "*.ips"):
+            try:
+                if report.stat().st_mtime >= started:
+                    return True
+            except FileNotFoundError:
+                continue
+    return False
+
+
+def console_launch(argv, timeout, observed, env):
+    # Keep the real console exit status. Use a separate startup deadline and
+    # give the native selector its full execution budget once it starts.
+    # A file avoids waiting on inherited console pipes after killing simctl.
+    startup_timeout = 120
+    with tempfile.TemporaryFile() as console, subprocess.Popen(
+            argv, stdout=console, stderr=subprocess.STDOUT, env=env) as process:
+        deadline = time.monotonic() + startup_timeout
+        running = False
+        try:
+            while process.poll() is None:
+                if not running and (os.fstat(console.fileno()).st_size or observed()):
+                    running = True
+                    deadline = time.monotonic() + timeout
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    process.kill()
+                    process.wait()
+                    console.seek(0)
+                    error = subprocess.TimeoutExpired(argv, timeout if running else startup_timeout,
+                                                      output=console.read())
+                    # Include a start observation even if simctl produced no
+                    # output and the receipt disappeared during cleanup.
+                    if running:
+                        error.consumer_started = True
+                    raise error
+                try:
+                    process.wait(timeout=min(0.2, remaining))
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        console.seek(0)
+        return subprocess.CompletedProcess(argv, process.returncode, console.read().decode("utf-8", errors="replace"))
