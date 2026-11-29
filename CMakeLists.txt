@@ -295,6 +295,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/SettingsSyncController.h
     src/app/SettingsSyncDocument.cpp
     src/app/SettingsSyncDocument.h
+    src/app/ShortcutRegistry.cpp
+    src/app/ShortcutRegistry.h
     src/app/UpdateManifest.cpp
     src/app/UpdateManifest.h
     src/app/AppController.cpp
@@ -669,6 +671,7 @@ qt_add_qml_module(spool
         qml/shell/RememberedCertificatesDialog.qml
         qml/shell/MediaInfoOverlay.qml
         qml/shell/OverlayDialog.qml
+        qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
         qml/shell/ServerIdentityRow.qml
@@ -886,6 +889,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         settings-sync-controller tests/app/SettingsSyncControllerTest.cpp
         settings-sync-document tests/app/SettingsSyncDocumentTest.cpp
         router-controller tests/app/RouterControllerTest.cpp
+        shortcut-registry tests/app/ShortcutRegistryTest.cpp
         library-query tests/app/LibraryQueryTest.cpp
         library-list-model tests/app/LibraryListModelTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
@@ -1259,6 +1263,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             route-policy tests/qml/tst_RoutePolicy.qml
             row-stack-view tests/qml/tst_RowStackView.qml
             key-router tests/qml/tst_KeyRouter.qml
+            shortcuts-help-dialog tests/qml/tst_ShortcutsHelpDialog.qml
             player-overlay-input tests/qml/tst_PlayerOverlayInput.qml
             popup-menu-input tests/qml/tst_PopupMenuInput.qml
             option-picker-input tests/qml/tst_OptionPickerInput.qml

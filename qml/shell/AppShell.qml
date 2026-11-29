@@ -1,6 +1,7 @@
 import QtQuick
 import QtCore as Persist
 import QtQuick.Layouts
+import Spool
 import "../theme"
 import "../primitives"
 import "RoutePolicy.js" as RoutePolicy
@@ -185,21 +186,20 @@ KeyRouter {
     readonly property bool diagnosticsVisible: Boolean(Settings.values["shell/diagnostics"])
     property bool mediaInfoVisible: false
     property bool itemMenuLoaded: false
-    property int uiScaleShortcutKey: 0
-    property int searchShortcutKey: 0
-    property int settingsShortcutKey: 0
-    property int openFilesShortcutKey: 0
+    property var pressedShortcutKeys: ({})
     readonly property bool desktopFilesAvailable: Platform.hasDesktopPointer && !Platform.isTV
     readonly property var fileDropDialog: fileDropDialogLoader.item
     readonly property var activePage: routeStack.activeItem
     readonly property bool pageInputOwned: Boolean(activePage && (activePage.modalVisible || activePage.choiceVisible
                                                                   || activePage.resetVisible || activePage.editingKey))
-    readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || Providers.startupChoicePending
-                                                    || startupSplash.visible || updateDialog.open || tlsTrustPending
-                                                    || networkConsentPending || remoteGroupConfirmationPending
-                                                    || providerOverlay !== null || Downloads.opened || itemMenuOpen
-                                                    || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
-                                                        videoSurface.active && videoSurface.modalInputActive)
+    readonly property bool overlayInputOwned: Providers.startupChoicePending || startupSplash.visible
+                                              || updateDialog.open || tlsTrustPending || networkConsentPending
+                                              || remoteGroupConfirmationPending || providerOverlay !== null
+                                              || Downloads.opened || itemMenuOpen || mediaInfoVisible
+                                              || navBar.menuOpen || pageInputOwned || (videoSurface.active
+                                                                                       && videoSurface.modalInputActive)
+    readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || overlayInputOwned
+                                                    || shortcutsHelpOpen
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
                                                                              !fileDropDialog || fileDropDialog.phase
                                                                              !== "installing"))
@@ -208,6 +208,14 @@ KeyRouter {
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
+    shortcutsHelp: shortcutsHelpDialog
+    shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
+                            !providerInstallDialog.visible && !(fileDropDialog && fileDropDialog.visible)
+    onShortcutsHelpAvailableChanged: if (!shortcutsHelpAvailable && shortcutsHelpOpen)
+                                         shortcutsHelpDialog.close()
+    onActiveFocusChanged: if (!activeFocus)
+                              pressedShortcutKeys = ({})
+
     readonly property bool remoteControlsVisible: contentLayer.visible && (chromeRoute === "remoteControl"
                                                                            || navBar.remoteMenuOpen
                                                                            || tvRemoteMini.visible || (
@@ -823,6 +831,8 @@ KeyRouter {
             resolveNetworkConsent(false)
             return true
         }
+        if (shortcutsHelpOpen)
+            return shortcutsHelpDialog.back()
         if (providerInstallDialog.visible)
             return true
         if (fileDropDialog && fileDropDialog.visible)
@@ -1044,55 +1054,66 @@ KeyRouter {
     }
 
     function globalShortcut(key, phase, repeat, modifiers) {
-        if (phase === "press" && key !== 0)
-            Metrics.keyboardFocusActive = true
-        if (networkConsentPending)
+        if (pressedShortcutKeys[key]) {
+            if (phase === "release" && !repeat)
+                delete pressedShortcutKeys[key]
+            return true
+        }
+        if (repeat || networkConsentPending || shortcutsHelpOpen)
             return false
-        if (phase === "release" && key === uiScaleShortcutKey) {
-            uiScaleShortcutKey = 0
-            return true
-        }
-        if (phase === "release" && key === searchShortcutKey) {
-            searchShortcutKey = 0
-            return true
-        }
-        if (phase === "release" && key === settingsShortcutKey) {
-            settingsShortcutKey = 0
-            return true
-        }
-        if (phase === "release" && key === openFilesShortcutKey) {
-            openFilesShortcutKey = 0
-            return true
-        }
-        if (repeat)
-            return key === uiScaleShortcutKey || key === searchShortcutKey || key === settingsShortcutKey || key
-                    === openFilesShortcutKey
-
-        const control = Boolean(modifiers & Qt.ControlModifier)
-        const primaryModifier = Boolean(modifiers & (Qt.ControlModifier | Qt.MetaModifier))
-        if (phase === "press" && control && key === Qt.Key_F && chromeRoute === "settings" && activePage
-                && activePage.visible) {
-            if (activeTarget !== navigationTarget || textInputActive || pageInputOwned || playerHoldsScreen)
-                return false
-            const handled = Boolean(activePage.unhandledKey && activePage.unhandledKey(key, phase, repeat, modifiers))
-            if (handled)
-                searchShortcutKey = key
+        const action = Shortcuts.action(Shortcuts.Shell, key, modifiers)
+        if (phase === "press") {
+            const handled = pressGlobalShortcut(action, key, modifiers)
+            if (handled && action !== Shortcuts.ContextMenu)
+                pressedShortcutKeys[key] = true
             return handled
         }
-        if (phase === "press" && primaryModifier && key === Qt.Key_O) {
-            if (!root.openFiles())
-                return false
-            openFilesShortcutKey = key
+        if (textInputActive)
+            return false
+        switch (action) {
+        case Shortcuts.Diagnostics:
+            Settings.setValue("shell/diagnostics", !diagnosticsVisible)
             return true
+        case Shortcuts.OpenSearch:
+            pushRoute("search")
+            return true
+        case Shortcuts.MediaInfo:
+            if (!mediaInfoVisible)
+                return openMediaInfo(currentMediaItem())
+            closeMediaInfo()
+            return true
+        case Shortcuts.ContextMenu:
+            openContextMenu()
+            return true
+        case Shortcuts.MoveLeft:
+            return deliver(activeTarget, Qt.Key_Left, "press", false)
+        case Shortcuts.MoveRight:
+            return deliver(activeTarget, Qt.Key_Right, "press", false)
+        default:
+            if ((playerSessionActive || miniPlayer.localMinimized) && Shortcuts.action(Shortcuts.Playback, key)
+                    === Shortcuts.Stop) {
+                player.stopWithReason("shortcut-q", true)
+                return true
+            }
+            return false
         }
-        const shortcutRoute = key === Qt.Key_F ? "search" : key === Qt.Key_Comma ? "settings" : ""
-        if (phase === "press" && primaryModifier && shortcutRoute.length > 0) {
-            if (shortcutRoute === "search")
-                searchShortcutKey = key
-            else
-                settingsShortcutKey = key
+    }
+
+    function pressGlobalShortcut(action, key, modifiers) {
+        switch (action) {
+        case Shortcuts.Search:
+            if (chromeRoute === "settings" && activePage && activePage.visible && Shortcuts.action(Shortcuts.InSettings,
+                                                                                                   key, modifiers)
+                    === Shortcuts.SearchSettings) {
+                if (activeTarget !== navigationTarget || textInputActive || pageInputOwned || playerHoldsScreen)
+                    return false
+                return Boolean(activePage.unhandledKey && activePage.unhandledKey(key, "press", false, modifiers))
+            }
+            // Fall through to the common route shortcut.
+        case Shortcuts.OpenSettings:
             if (playerHoldsScreen)
                 return true
+            const shortcutRoute = action === Shortcuts.Search ? "search" : "settings"
             if (route === shortcutRoute) {
                 navigationTarget = routeStack
                 InputKeys.focus(routeStack)
@@ -1100,54 +1121,20 @@ KeyRouter {
                 pushRoute(shortcutRoute)
             }
             return true
-        }
-        if (phase === "press" && control) {
-            let scaleDelta = 0
-            if (key === Qt.Key_Plus || key === Qt.Key_Equal)
-                scaleDelta = 5
-            else if (key === Qt.Key_Minus || key === Qt.Key_Underscore)
-                scaleDelta = -5
-            if (scaleDelta !== 0 || key === Qt.Key_0) {
-                uiScaleShortcutKey = key
-                setUiScale(key === Qt.Key_0 ? 100 : Settings.uiScalePercent + scaleDelta)
-                return true
-            }
-        }
-
-        if (textInputActive)
+        case Shortcuts.OpenFiles:
+            return root.openFiles()
+        case Shortcuts.ZoomIn:
+        case Shortcuts.ZoomOut:
+        case Shortcuts.ResetZoom:
+            setUiScale(action === Shortcuts.ResetZoom ? 100 : Settings.uiScalePercent + (action === Shortcuts.ZoomIn
+                                                                                         ? 5 : -5))
+            return true
+        case Shortcuts.ContextMenu:
+            // Keep focus stable until the physical Menu key is released.
+            return !textInputActive
+        default:
             return false
-        // Claim the physical Menu press as well as its release so focus remains
-        // stable until the release-triggered context menu opens.
-        if (phase === "press" && (key === Qt.Key_M || key === Qt.Key_Menu))
-            return true
-        if (phase !== "release")
-            return false
-        if (control && key === Qt.Key_D) {
-            Settings.setValue("shell/diagnostics", !diagnosticsVisible)
-            return true
         }
-        if (key === Qt.Key_Slash) {
-            pushRoute("search")
-            return true
-        }
-        if (key === Qt.Key_I) {
-            if (mediaInfoVisible)
-                closeMediaInfo()
-            else
-                return openMediaInfo(currentMediaItem())
-            return true
-        }
-        if (key === Qt.Key_M || key === Qt.Key_Menu) {
-            openContextMenu()
-            return true
-        }
-        if (key === Qt.Key_H || key === Qt.Key_L)
-            return deliver(activeTarget, key === Qt.Key_H ? Qt.Key_Left : Qt.Key_Right, "press", false)
-        if (key === Qt.Key_Q && (root.playerSessionActive || miniPlayer.localMinimized)) {
-            root.player.stopWithReason("shortcut-q", true)
-            return true
-        }
-        return false
     }
 
     Item {
@@ -1572,6 +1559,12 @@ KeyRouter {
                 shell: root
                 onClosed: root.closeMediaInfo()
             }
+        }
+
+        ShortcutsHelpDialog {
+            id: shortcutsHelpDialog
+            focusFallback: root.activeTarget
+            z: 85
         }
 
         Loader {
