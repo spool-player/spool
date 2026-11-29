@@ -367,12 +367,18 @@ struct SubtitlePreferences {
     QString audioMode = QStringLiteral("Default");
     QString styling = QStringLiteral("Auto");
     QString textWeight = QStringLiteral("normal");
+    bool textItalic = false;
     QString font;
     QString textColor = QStringLiteral("#ffffff");
     bool overrideTextColor = false;
     QString dropShadow;
+    QString outlineColor = QStringLiteral("#000000");
+    int outlineSizePercent = 100;
     QString textBackground = QStringLiteral("transparent");
+    QString backgroundColor = QStringLiteral("#000000");
+    int backgroundOpacityPercent = 65;
     int verticalPosition = 95;
+    int textMargin = 0;
     int scalePercent = 100;
     bool alwaysOverridePositionAndSize = false;
     int bitmapSharpnessPercent = 45;

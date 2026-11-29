@@ -18,6 +18,20 @@ struct MpvOption {
     QByteArray value;
 };
 
+struct SubtitleTextStyle {
+    static constexpr int fontSize = 55;
+    QByteArray fontFamily;
+    QByteArray textColor;
+    QByteArray outlineColor;
+    QByteArray backColor;
+    double outlineSize;
+    int shadowOffset;
+    int scalePercent;
+    int verticalPosition;
+    int textMargin;
+    bool backgroundBox;
+};
+
 class MpvOptionProfile final {
 public:
     enum class Platform {
@@ -81,6 +95,7 @@ public:
         const QByteArray& demuxerMaxBackBytes = QByteArrayLiteral("32M"), bool embeddedVideo = false,
         const QByteArray& shaderCachePath = {}, const QByteArray& certificateBundlePath = {},
         RenderQuality quality = RenderQuality::Balanced, int alsaBufferMs = 40);
+    static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
     static std::vector<MpvOption> subtitleOptions(
         const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback = false);
 };

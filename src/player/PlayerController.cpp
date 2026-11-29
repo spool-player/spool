@@ -610,6 +610,7 @@ void PlayerController::teardownMpv(bool async)
     m_committedDemuxerBytes = 0;
     m_streamingMemoryTimer.stop();
     m_pendingTransportLoads.clear();
+    m_previewSubtitlePreferences.reset();
     // The deferred post-stop teardown must not stall the GUI thread; shutdown
     // and the stale-core path before a new play() stay synchronous so the new
     // pipeline never races the old core for media resources.
@@ -1397,8 +1398,10 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
     };
 
     bool ok = true;
-    const auto options
-        = MpvOptionProfile::subtitleOptions(m_subtitlePreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback);
+    const auto& preferences = mode == MpvOptionApplyMode::Runtime && m_previewSubtitlePreferences
+        ? *m_previewSubtitlePreferences
+        : m_subtitlePreferences;
+    const auto options = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback);
     const auto previousOptions = previousPreferences
         ? MpvOptionProfile::subtitleOptions(*previousPreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback)
         : std::vector<MpvOption> {};
@@ -1421,7 +1424,7 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
     if (!ok) {
         qWarning() << "player: failed to apply subtitle preferences"
                    << "mode=" << (mode == MpvOptionApplyMode::Initial ? "initial" : "runtime");
-    } else {
+    } else if (!m_previewSubtitlePreferences) {
         qInfo() << (mode == MpvOptionApplyMode::Runtime && preserveTrackSelection
                 ? "player: subtitle appearance queued"
                 : "player: subtitle appearance applied")
@@ -2805,13 +2808,17 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
 
 void PlayerController::setSubtitlePreferences(const SubtitlePreferences& preferences)
 {
-    if (m_subtitlePreferences == preferences)
+    if (m_subtitlePreferences == preferences) {
+        if (m_previewSubtitlePreferences)
+            previewSubtitlePreferences(preferences);
         return;
+    }
 
-    const SubtitlePreferences previousPreferences = m_subtitlePreferences;
-    const bool preserveTrackSelection = previousPreferences.language == preferences.language
-        && previousPreferences.mode == preferences.mode && previousPreferences.audioMode == preferences.audioMode
-        && previousPreferences.audioLanguage == preferences.audioLanguage;
+    const auto preview = std::exchange(m_previewSubtitlePreferences, std::nullopt);
+    const SubtitlePreferences previousPreferences = preview.value_or(m_subtitlePreferences);
+    const bool preserveTrackSelection = m_subtitlePreferences.language == preferences.language
+        && m_subtitlePreferences.mode == preferences.mode && m_subtitlePreferences.audioMode == preferences.audioMode
+        && m_subtitlePreferences.audioLanguage == preferences.audioLanguage;
     m_subtitlePreferences = preferences;
     qInfo() << "player: track preferences changed"
             << "subtitleMode=" << preferences.mode << "subtitleLanguage=" << preferences.language
@@ -2832,24 +2839,16 @@ void PlayerController::setSubtitlePreferences(const SubtitlePreferences& prefere
 void PlayerController::previewSubtitlePreferences(const SubtitlePreferences& preferences)
 {
     mpv_handle *handle = m_mpvLifecycle.handle();
-    if (!handle || preferences == m_subtitlePreferences)
+    if (!handle)
         return;
 
-    const auto current
-        = MpvOptionProfile::subtitleOptions(m_subtitlePreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback);
-    const auto preview = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback);
-    for (const MpvOption& option : preview) {
-        const auto previous = std::find_if(current.begin(), current.end(),
-            [&option](const MpvOption& candidate) { return candidate.name == option.name; });
-        if (previous != current.end() && previous->value == option.value)
-            continue;
-
-        const char *value = option.value.constData();
-        const int error = mpv_set_property_async(handle, 0, option.name.constData(), MPV_FORMAT_STRING, &value);
-        if (error < 0 && error != MPV_ERROR_OPTION_NOT_FOUND) {
-            qWarning() << "player: failed to preview subtitle option" << option.name << mpv_error_string(error);
-        }
-    }
+    const auto previous = m_previewSubtitlePreferences.value_or(m_subtitlePreferences);
+    if (preferences == m_subtitlePreferences)
+        m_previewSubtitlePreferences.reset();
+    else
+        m_previewSubtitlePreferences = preferences;
+    if (previous != preferences)
+        applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, true, &previous);
 }
 
 void PlayerController::setDemuxerBudget(StreamingCacheTarget target)

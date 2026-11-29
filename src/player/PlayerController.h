@@ -637,6 +637,7 @@ private:
     const QByteArray m_subtitleFontsPath;
     int m_forwardCacheSizeMiB = 0;
     SubtitlePreferences m_subtitlePreferences;
+    std::optional<SubtitlePreferences> m_previewSubtitlePreferences;
     bool m_hdrPlayback = false;
     bool m_hdrInput = false;
     RenderTargetProfile m_renderTarget;

@@ -636,6 +636,10 @@ FocusScope {
     }
 
     function rowValueText(row) {
+        if (row.key === SettingsNavigation.subtitlePresetKey) {
+            const index = row.choiceValues.indexOf(Settings.subtitleAppearancePreset)
+            return index < 0 ? qsTr("Custom") : row.choiceLabels[index]
+        }
         if (row.type === "toggle")
             return Boolean(settingsValue(row)) ? "On" : "Off"
         if (row.type === "slider")

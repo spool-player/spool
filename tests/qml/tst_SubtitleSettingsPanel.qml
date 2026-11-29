@@ -18,7 +18,38 @@ TestCase {
         property var values: ({})
         property var previews: ({})
         property int commits: 0
+        readonly property string subtitleAppearancePreset: values["subtitles/scalePercent"] === 100 ? "classic" :
+                                                                                                      values["subtitles/scalePercent"]
+                                                                                                      === 115 ? "high-contrast" :
+                                                                                                                "custom"
+        readonly property var subtitlePreview: ({
+                                                    fontFamily: "Atkinson Hyperlegible",
+                                                    fontSize: 55,
+                                                    bold: subtitleAppearancePreset === "high-contrast",
+                                                    italic: false,
+                                                    textColor: subtitleAppearancePreset === "high-contrast"
+                                                               ? "#ffffff00" : "#ffffffff",
+                                                    hdrTextColor: "#ff808080",
+                                                    outlineColor: "#ff000000",
+                                                    outlineSize: 3.5,
+                                                    backColor: subtitleAppearancePreset === "high-contrast"
+                                                               ? "#e6000000" : "#80000000",
+                                                    backgroundBox: subtitleAppearancePreset === "high-contrast",
+                                                    shadowOffset: 1,
+                                                    scalePercent: previews["subtitles/scalePercent"]
+                                                    ?? values["subtitles/scalePercent"] ?? 100,
+                                                    verticalPosition: values["subtitles/verticalPositionPercent"] ?? 95,
+                                                    textMargin: 0
+                                                })
         property var settingsSchema: [
+            {
+                key: "action/subtitleAppearancePreset",
+                title: "Text preset",
+                type: "select",
+                defaultValue: "classic",
+                choiceLabels: ["Classic", "Cinema", "High Contrast", "Minimal"],
+                choiceValues: ["classic", "cinema", "high-contrast", "minimal"]
+            },
             {
                 key: "subtitles/scalePercent",
                 title: "Size",
@@ -81,6 +112,13 @@ TestCase {
             next[key] = value
             previews = next
         }
+        function clearSubtitlePreview() {
+            previews = {}
+        }
+        function applySubtitleAppearancePreset(preset) {
+            if (preset === "high-contrast")
+                setValue("subtitles/scalePercent", 115)
+        }
     }
 
     QtObject {
@@ -134,6 +172,7 @@ TestCase {
     }
 
     function init() {
+        failOnWarning(/.*/)
         ThemeModule.Metrics.keyboardFocusActive = true
         settingsFixture.values = {
             "subtitles/scalePercent": 100,
@@ -166,13 +205,13 @@ TestCase {
         }
     }
 
-    function createPanel() {
-        const panel = createTemporaryObject(panelComponent, testCase)
+    function createPanel(key = "subtitles/scalePercent", properties = {}) {
+        const panel = createTemporaryObject(panelComponent, testCase, properties)
         verify(panel)
         panel.forceActiveFocus()
-        panel.focusRow(1)
+        verify(panel.focusSetting(key))
         tryVerify(function () {
-            return panel.rowControlAt(1) !== null
+            return panel.rowControlAt(panel.currentRowIndex) !== null
         })
         return panel
     }
@@ -187,8 +226,9 @@ TestCase {
         press(panel, Qt.Key_Right)
         compare(settingsFixture.values["subtitles/scalePercent"], 105)
         compare(panel.navigationMode, "row")
+        const scaleIndex = panel.currentRowIndex
         press(panel, Qt.Key_Down)
-        compare(panel.currentRowIndex, 2)
+        compare(panel.currentRowIndex, scaleIndex + 1)
         press(panel, Qt.Key_Right)
         compare(settingsFixture.values["subtitles/verticalPositionPercent"], 51)
         press(panel, Qt.Key_Left)
@@ -220,11 +260,15 @@ TestCase {
 
     function test_pointerSliderPreviewsThenCommits() {
         const panel = createPanel()
-        const row = panel.rowControlAt(1)
+        const preview = findChild(panel, "subtitleAppearancePreview")
+        verify(preview && preview.visible)
+        const scale = preview.sampleScale
+        const row = panel.rowControlAt(panel.currentRowIndex)
         const slider = row.trailing[0]
         mousePress(slider, slider.width * 0.8, slider.height / 2)
         compare(settingsFixture.values["subtitles/scalePercent"], 100)
         compare(settingsFixture.previews["subtitles/scalePercent"], 170)
+        verify(preview.sampleScale > scale)
         compare(settingsFixture.commits, 0)
         compare(syncFixture.editingKey, "subtitles/scalePercent")
         mouseMove(slider, slider.width * 0.6, slider.height / 2)
@@ -232,9 +276,74 @@ TestCase {
         mouseRelease(slider, slider.width * 0.6, slider.height / 2)
         compare(settingsFixture.values["subtitles/scalePercent"], 140)
         compare(settingsFixture.commits, 1)
+        compare(preview.textStyle.scalePercent, 140)
+        compare(Object.keys(settingsFixture.previews).length, 0)
         compare(syncFixture.begins, 1)
         compare(syncFixture.ends, 1)
         verify(syncFixture.lastChanged)
+    }
+
+    function test_tvPresetSelectionAndCustomState() {
+        const panel = createPanel("action/subtitleAppearancePreset", {
+                                      platformInfo: {
+                                          isTV: true,
+                                          isWebOS: false,
+                                          isAndroid: false,
+                                          hasSystemFonts: false
+                                      }
+                                  })
+        const index = panel.currentRowIndex
+        const preview = findChild(panel, "subtitleAppearancePreview")
+        verify(preview && !preview.activeFocus)
+        compare(panel.rowControlAt(index).selectedText, "Classic")
+        press(panel, Qt.Key_Return)
+        tryVerify(() => panel.choiceVisible)
+        const picker = findChild(panel, "optionPickerList")
+        tryVerify(() => picker && picker.activeFocus)
+        compare(picker.count, 4)
+        press(panel, Qt.Key_Down)
+        press(panel, Qt.Key_Down)
+        panel.activate()
+        tryCompare(panel, "choiceVisible", false)
+        compare(panel.currentRowIndex, index)
+        compare(panel.rowControlAt(index).selectedText, "High Contrast")
+        compare(preview.textStyle.backgroundBox, true)
+        compare(preview.sampleColor, "#ffff00")
+
+        // The generated sample must actually be drawn with the new colour.
+        tryVerify(() => {
+            const pixels = grabImage(preview)
+            for (let y = Math.floor(pixels.height / 2); y < pixels.height; ++y) {
+                for (let x = Math.floor(pixels.width / 4); x < pixels.width * 3 / 4; ++x) {
+                    if (pixels.red(x, y) > 220 && pixels.green(x, y) > 220 && pixels.blue(x, y) < 30)
+                        return true
+                }
+            }
+            return false
+        })
+
+        press(panel, Qt.Key_Down)
+        press(panel, Qt.Key_Right)
+        press(panel, Qt.Key_Up)
+        compare(panel.currentRowIndex, index)
+        compare(panel.rowControlAt(index).selectedText, "Custom")
+        compare(preview.textStyle.scalePercent, 120)
+        verify(!preview.activeFocus)
+    }
+
+    function test_previewStaysVisibleOnCompactSettingsPage() {
+        const panel = createPanel("subtitles/scalePercent", {
+                                      width: 560
+                                  })
+        const preview = findChild(panel, "subtitleAppearancePreview")
+        verify(preview && preview.visible && !panel.sidePreview)
+        const start = preview.mapToItem(panel, 0, 0)
+        verify(panel.focusSetting("subtitles/recolorImageSubtitles"))
+        compare(preview.mapToItem(panel, 0, 0), start)
+        panel.hdrPlayback = true
+        compare(preview.sampleColor, "#808080")
+        panel.overVideo = true
+        tryVerify(() => !findChild(panel, "subtitleAppearancePreview"))
     }
 
     function test_reachabilityIncludesCollapsedAdvancedButNotHiddenValues() {

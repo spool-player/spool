@@ -605,6 +605,7 @@ qt_add_qml_module(spool
         qml/pages/SearchPage.qml
         qml/pages/SettingsPage.qml
         qml/pages/SettingsNavigation.js
+        qml/pages/SubtitleAppearancePreview.qml
         qml/pages/SubtitleSettingsPanel.qml
         qml/pages/AccountsPage.qml
         qml/pages/AddProviderPage.qml

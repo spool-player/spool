@@ -508,6 +508,65 @@ void subtitleChoicesExplainTheirBehavior()
         QStringLiteral("black-bar subtitle placement should be an enabled-by-default toggle"));
 }
 
+void subtitlePresetsUseValidatedSettings()
+{
+    const auto& row = requiredSpec(QStringLiteral("action/subtitleAppearancePreset"));
+    const QStringList presets { QStringLiteral("classic"), QStringLiteral("cinema"), QStringLiteral("high-contrast"),
+        QStringLiteral("minimal") };
+    require(!row.persisted && choiceValues(row) == presets, QStringLiteral("preset selector must be derived"));
+    require(subtitleAppearancePreset({}) == presets.first(), QStringLiteral("old profiles must default to Classic"));
+    for (const auto& name : presets) {
+        const auto values = subtitleAppearancePresetValues(name);
+        require(!values.isEmpty() && subtitleAppearancePreset(values) == name,
+            QStringLiteral("preset %1 did not round-trip").arg(name));
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            const auto& spec = requiredSpec(it.key());
+            require(settingAcceptsRemoteValue(spec, it.value()),
+                QStringLiteral("invalid preset value for %1").arg(it.key()));
+            require(normalizedSettingValue(spec, serializedSettingValue(spec, it.value())) == it.value(),
+                QStringLiteral("preset setting %1 did not serialize").arg(it.key()));
+        }
+    }
+    auto edited = subtitleAppearancePresetValues(QStringLiteral("cinema"));
+    edited.insert(QStringLiteral("subtitles/textItalic"), true);
+    require(subtitleAppearancePreset(edited) == QStringLiteral("custom"), QStringLiteral("tweaks must select Custom"));
+    require(subtitleAppearancePresetValues(QStringLiteral("custom")).isEmpty()
+            && subtitleAppearancePresetValues(QStringLiteral("unknown")).isEmpty(),
+        QStringLiteral("only listed presets can be applied"));
+
+    for (const QString& key :
+        { QStringLiteral("subtitles/outlineColor"), QStringLiteral("subtitles/backgroundColor") }) {
+        const auto& spec = requiredSpec(key);
+        require(serializedSettingValue(spec, QStringLiteral(" #AB12cD ")) == QStringLiteral("#ab12cd"),
+            QStringLiteral("RGB must be normalized for %1").arg(key));
+        for (const auto& invalid : { QStringLiteral("#12"), QStringLiteral("#ff002233"),
+                 QStringLiteral("#１２３４５６"), QStringLiteral("black"), QStringLiteral("#00XX22") }) {
+            require(serializedSettingValue(spec, invalid) == QStringLiteral("#000000")
+                    && !settingAcceptsRemoteValue(spec, invalid),
+                QStringLiteral("invalid RGB was accepted for %1").arg(key));
+        }
+    }
+    for (const QString& key : { QStringLiteral("subtitles/outlineSizePercent"),
+             QStringLiteral("subtitles/backgroundOpacityPercent"), QStringLiteral("subtitles/textMargin") }) {
+        const auto& spec = requiredSpec(key);
+        require(normalizedSettingValue(spec, -100).toInt() == spec.minimum
+                && serializedSettingValue(spec, 1000) == QString::number(spec.maximum)
+                && !settingAcceptsRemoteValue(spec, 1000),
+            QStringLiteral("range validation failed for %1").arg(key));
+    }
+    const auto& ass = requiredSpec(QStringLiteral("subtitles/styling"));
+    require(serializedSettingValue(ass, QStringLiteral("Strip")) == QStringLiteral("Strip")
+            && serializedSettingValue(ass, QStringLiteral("Scale")) == QStringLiteral("Scale")
+            && serializedSettingValue(ass, QStringLiteral("unknown")) == QStringLiteral("Auto"),
+        QStringLiteral("authored formatting choices must be validated"));
+    const auto& font = requiredSpec(QStringLiteral("subtitles/font"));
+    require(
+        serializedSettingValue(font, QStringLiteral("system: Example Font ")) == QStringLiteral("system:Example Font")
+            && serializedSettingValue(font, QStringLiteral("system:\n")).isEmpty()
+            && serializedSettingValue(font, QStringLiteral("system:A\nB")).isEmpty(),
+        QStringLiteral("custom font family was not sanitized"));
+}
+
 void systemLanguageLabelNamesResolvedLanguage()
 {
     LocalizationManager localization;
@@ -589,6 +648,7 @@ SPOOL_TEST_MAIN("settings-schema")
     syncPolicyRejectsUnsafeAndUnsupportedValues();
     accountRowsAreProviderNeutral();
     subtitleChoicesExplainTheirBehavior();
+    subtitlePresetsUseValidatedSettings();
     systemLanguageLabelNamesResolvedLanguage();
     buttonChoicesAndLabelsExposePlayerActions();
     segmentSettingsDefaultToPromptAndCanBeSynced();

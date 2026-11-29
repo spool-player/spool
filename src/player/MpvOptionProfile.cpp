@@ -256,7 +256,8 @@ namespace {
             return fallback;
 
         for (const QChar ch : color) {
-            if (!ch.isDigit() && (ch.toLower() < QLatin1Char('a') || ch.toLower() > QLatin1Char('f')))
+            if ((ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+                && (ch.toLower() < QLatin1Char('a') || ch.toLower() > QLatin1Char('f')))
                 return fallback;
         }
 
@@ -265,13 +266,10 @@ namespace {
 
     QByteArray scaledSubtitleColor(const QString& rgb, int percent)
     {
-        QString color = rgb.trimmed();
-        if (color.startsWith(QLatin1Char('#')))
-            color.remove(0, 1);
-        bool ok = false;
-        const uint value = color.toUInt(&ok, 16);
-        if (!ok || color.size() != 6)
+        const QByteArray color = mpvArgbColor(rgb, {});
+        if (color.isEmpty())
             return QByteArrayLiteral("#FFFFFFFF");
+        const uint value = color.sliced(3).toUInt(nullptr, 16);
 
         const int scale = qBound(5, percent, 100);
         const auto channel = [scale](uint component) { return qBound(0, qRound(component * scale / 100.0), 255); };
@@ -292,37 +290,40 @@ namespace {
         return QByteArrayLiteral("Atkinson Hyperlegible");
     }
 
-    QByteArray subtitleBackgroundColor(const QString& value)
+    QByteArray subtitleBackgroundColor(const SubtitlePreferences& prefs)
     {
-        if (value == QStringLiteral("opaque"))
+        if (prefs.textBackground == QStringLiteral("opaque"))
             return QByteArrayLiteral("#FF000000");
-        if (value == QStringLiteral("translucent"))
+        if (prefs.textBackground == QStringLiteral("translucent"))
             return QByteArrayLiteral("#A0000000");
+        if (prefs.textBackground == QStringLiteral("custom") && prefs.backgroundOpacityPercent > 0) {
+            const int alpha = qRound(qBound(0, prefs.backgroundOpacityPercent, 100) * 255.0 / 100);
+            const auto rgb = mpvArgbColor(prefs.backgroundColor, QByteArrayLiteral("#FF000000"));
+            return QByteArrayLiteral("#") + QByteArray::number(alpha, 16).rightJustified(2, '0').toUpper()
+                + rgb.sliced(3);
+        }
         return QByteArrayLiteral("#00000000");
     }
 
     struct SubtitleShadowOptions {
-        QByteArray borderSize = QByteArrayLiteral("3.5");
-        QByteArray shadowOffset = QByteArrayLiteral("1");
-        QByteArray shadowColor = QByteArrayLiteral("#80000000");
+        double outlineSize = 3.5;
+        int offset = 1;
+        QByteArray color = QByteArrayLiteral("#80000000");
     };
 
     SubtitleShadowOptions subtitleShadowOptions(const QString& value)
     {
         SubtitleShadowOptions options;
-        if (value == QStringLiteral("none")) {
-            options.shadowOffset = QByteArrayLiteral("0");
-            options.shadowColor = QByteArrayLiteral("#00000000");
+        if (value == QStringLiteral("none") || value == QStringLiteral("uniform")) {
+            options.offset = 0;
+            options.color = QByteArrayLiteral("#00000000");
+            if (value == QStringLiteral("uniform"))
+                options.outlineSize = 4.5;
         } else if (value == QStringLiteral("raised")) {
-            options.shadowOffset = QByteArrayLiteral("1");
-            options.shadowColor = QByteArrayLiteral("#A0000000");
+            options.color = QByteArrayLiteral("#A0000000");
         } else if (value == QStringLiteral("depressed")) {
-            options.shadowOffset = QByteArrayLiteral("-1");
-            options.shadowColor = QByteArrayLiteral("#A0000000");
-        } else if (value == QStringLiteral("uniform")) {
-            options.borderSize = QByteArrayLiteral("4.5");
-            options.shadowOffset = QByteArrayLiteral("0");
-            options.shadowColor = QByteArrayLiteral("#00000000");
+            options.offset = -1;
+            options.color = QByteArrayLiteral("#A0000000");
         }
         return options;
     }
@@ -787,10 +788,31 @@ std::vector<MpvOption> MpvOptionProfile::renderQualityOptions(RenderQuality qual
     return {};
 }
 
+SubtitleTextStyle MpvOptionProfile::subtitleTextStyle(const SubtitlePreferences& prefs, bool hdrPlayback)
+{
+    const auto shadow = subtitleShadowOptions(prefs.dropShadow);
+    const QByteArray background = subtitleBackgroundColor(prefs);
+    const bool box = background != QByteArrayLiteral("#00000000");
+    return {
+        .fontFamily = subtitleFontFamily(prefs.font),
+        .textColor = hdrPlayback ? scaledSubtitleColor(prefs.textColor, prefs.hdrBrightnessPercent)
+                                 : mpvArgbColor(prefs.textColor, QByteArrayLiteral("#FFFFFFFF")),
+        .outlineColor = mpvArgbColor(prefs.outlineColor, QByteArrayLiteral("#FF000000")),
+        .backColor = box ? background : shadow.color,
+        .outlineSize = shadow.outlineSize * qBound(0, prefs.outlineSizePercent, 200) / 100.0,
+        // In background-box mode the shadow offset is used as box padding.
+        .shadowOffset = box ? 4 : shadow.offset,
+        .scalePercent = qBound(50, prefs.scalePercent, 200),
+        .verticalPosition = qBound(0, prefs.verticalPosition, 100),
+        .textMargin = qBound(0, prefs.textMargin, 80),
+        .backgroundBox = box,
+    };
+}
+
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback)
 {
-    const SubtitlePreferences prefs = preferences;
+    const SubtitlePreferences& prefs = preferences;
     const QString subtitleMode = prefs.mode.isEmpty() ? QStringLiteral("Default") : prefs.mode;
     const bool noSubtitles = subtitleMode == QStringLiteral("None");
     const bool onlyForced = subtitleMode == QStringLiteral("OnlyForced");
@@ -799,15 +821,15 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const QString audioLanguage
         = prefs.audioLanguage.trimmed().isEmpty() ? prefs.language.trimmed() : prefs.audioLanguage.trimmed();
     const bool smartAudio = prefs.audioMode == QStringLiteral("Smart") && !audioLanguage.isEmpty();
-    const bool overrideEmbeddedStyling = prefs.styling.compare(QStringLiteral("custom"), Qt::CaseInsensitive) == 0;
     const bool overrideGeometry = prefs.alwaysOverridePositionAndSize;
-    const QByteArray assOverride = overrideEmbeddedStyling ? QByteArrayLiteral("force")
-        : overrideGeometry                                 ? QByteArrayLiteral("scale")
-                                                           : QByteArrayLiteral("no");
-    const int vertical = qBound(0, prefs.verticalPosition, 100);
-    const SubtitleShadowOptions shadow = subtitleShadowOptions(prefs.dropShadow);
-    const QByteArray subtitleColor = hdrPlayback ? scaledSubtitleColor(prefs.textColor, prefs.hdrBrightnessPercent)
-                                                 : mpvArgbColor(prefs.textColor, QByteArrayLiteral("#FFFFFFFF"));
+    QByteArray assOverride = "no";
+    if (prefs.styling == QLatin1String("Strip"))
+        assOverride = "strip";
+    else if (prefs.styling.compare(QLatin1String("Custom"), Qt::CaseInsensitive) == 0)
+        assOverride = "force";
+    else if (prefs.styling == QLatin1String("Scale") || overrideGeometry)
+        assOverride = "scale";
+    const auto style = subtitleTextStyle(prefs, hdrPlayback);
     const int bitmapSharpness = qBound(0, prefs.bitmapSharpnessPercent, 100);
     const QByteArray bitmapSoftness = QByteArray::number(1.4 - bitmapSharpness * 0.0065, 'f', 2);
     const bool recolorImages = prefs.recolorImageSubtitles;
@@ -829,12 +851,12 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-scale-signs", mpvBool(overrideGeometry) },
         { "sub-use-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
         { "sub-ass-force-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
-        { "sub-font", subtitleFontFamily(prefs.font) },
-        { "sub-font-size", "55" },
+        { "sub-font", style.fontFamily },
+        { "sub-font-size", QByteArray::number(SubtitleTextStyle::fontSize) },
         { "sub-scale-by-window", "yes" },
         { "sub-scale-with-window", "yes" },
         { "sub-ass-scale-with-window", "yes" },
-        { "sub-scale", QByteArray::number(qBound(50, prefs.scalePercent, 200) / 100.0, 'f', 2) },
+        { "sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) },
         { "sub-gauss", "0.0" },
         { "sub-sdf-softness", bitmapSoftness },
         { "sub-sdf-shadow", mpvBool(prefs.bitmapShadowEnabled) },
@@ -851,21 +873,17 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
             QByteArray::number(qBound(0, prefs.bitmapShadowSpreadOpacityPercent, 100) / 100.0, 'f', 2) },
         { "sub-sdf-shadow-dither", mpvBool(prefs.bitmapShadowDither) },
         { "sub-bold", mpvBool(prefs.textWeight == QStringLiteral("bold")) },
-        { "sub-pos", QByteArray::number(vertical) },
-        // Text and image subtitles have to sit in the same place at the same
-        // setting. An image subtitle is moved by its ink box, so at 100 it
-        // touches the bottom of the picture; libass falls back to the style's
-        // bottom margin there, which left text a whole line higher than the
-        // burned-in subtitles of the same film. No margin, no discrepancy: the
-        // vertical position means the same thing for both.
-        { "sub-margin-y", "0" },
-        { "sub-color", subtitleColor },
-        { "sub-border-size", shadow.borderSize },
-        { "sub-border-color", "#FF000000" },
-        { "sub-shadow-offset", shadow.shadowOffset },
-        { "sub-shadow-color", shadow.shadowColor },
-        { "sub-back-color", subtitleBackgroundColor(prefs.textBackground) },
-        { "sub-image-color", recolorImages ? subtitleColor : disabledColor },
+        { "sub-italic", mpvBool(prefs.textItalic) },
+        { "sub-pos", QByteArray::number(style.verticalPosition) },
+        // A zero default aligns the text baseline with the bitmap ink box.
+        { "sub-margin-y", QByteArray::number(style.textMargin) },
+        { "sub-color", style.textColor },
+        { "sub-outline-size", QByteArray::number(style.outlineSize) },
+        { "sub-outline-color", style.outlineColor },
+        { "sub-border-style", style.backgroundBox ? "background-box" : "outline-and-shadow" },
+        { "sub-shadow-offset", QByteArray::number(style.shadowOffset) },
+        { "sub-back-color", style.backColor },
+        { "sub-image-color", recolorImages ? style.textColor : disabledColor },
         { "sub-image-color-mode", "replace" },
         { "sub-image-outline-color", recolorImages ? QByteArrayLiteral("#FF000000") : disabledColor },
         { "sub-image-position", overrideGeometry ? QByteArrayLiteral("all") : QByteArrayLiteral("bottom-block") },
