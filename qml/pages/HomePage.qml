@@ -13,27 +13,20 @@ FocusScope {
     property var shell
     property var uiTransitionToken: 0
     readonly property bool directionRelease: rows.directionRelease
-    readonly property bool pendingContent: !Providers.restored || Home.loading || Providers.accounts.some(account
-                                                                                                          => account.enabled
-                                                                                                             && !account.removing
-                                                                                                             && !account.needsSignIn
-                                                                                                             && account.connectionState
-                                                                                                             === "starting")
+    readonly property bool pendingContent: !Providers.restored || Home.loading || (Providers.accounts || []).some(
+                                               account => account.enabled && !account.removing && !account.needsSignIn
+                                                          && account.connectionState === "starting")
     readonly property bool hasHomeContent: Home.libraries.count > 0 || Home.resumeItems.count > 0 || Home.nextUpItems.count
                                            > 0 || latestRows.some(row => row.model && row.model.count > 0)
     readonly property bool initialLoading: pendingContent && !hasHomeContent
-    readonly property string connectionWarning: Providers.accounts.filter(account => account.enabled && (
-                                                                                         account.needsSignIn
-                                                                                         || account.connectionState
-                                                                                         === "failed")).map(account
-                                                                                                            => String(
-                                                                                                                   account.detail
-                                                                                                                   || account.providerName)
-                                                                                                               + ": " + String(
-                                                                                                                   account.errorText
-                                                                                                                   || (account.needsSignIn
-                                                                                                                       ? "Sign in again to use this profile." :
-                                                                                                                         "Couldn't reach this server."))).join(
+    readonly property string connectionWarning: (Providers.accounts || []).filter(account => account.enabled && (
+                                                                                                 account.needsSignIn
+                                                                                                 || account.connectionState
+                                                                                                 === "failed")).map(
+                                                    account => String(account.detail || account.providerName) + ": "
+                                                               + String(account.errorText || (account.needsSignIn
+                                                                                              ? "Sign in again to use this profile." :
+                                                                                                "Couldn't reach this server."))).join(
                                                     "\n")
     // An all-hidden library row has management controls instead of cards.
     readonly property bool contentReady: initialLoading || rows.firstRowReady || !Providers.hasAccounts || (

@@ -7,7 +7,7 @@ import Spool
 TestCase {
     id: testCase
     name: "WatchHistoryPage"
-    width: 1100
+    width: 960
     height: 640
     visible: true
     when: windowShown
@@ -184,11 +184,15 @@ TestCase {
         keys.width = 360
         const list = control("historyList")
         verify(list.width > 0)
+        list.forceLayout()
+        waitForRendering(page)
         const first = list.currentItem
         mouseClick(first, 60, first.height / 2)
         compare(played, [["profile:a", "f00dbeef:episode:1"]])
         const button = control("historyActions0")
-        mouseClick(button)
+        tryVerify(() => button.width > 0 && button.height > 0)
+        waitForRendering(page)
+        mouseClick(button, button.width / 2, button.height / 2)
         tryCompare(page, "modalVisible", true)
         keyClick(Qt.Key_Escape)
         tryCompare(page, "modalVisible", false)

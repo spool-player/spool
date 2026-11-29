@@ -5,11 +5,15 @@ import Spool
 TestCase {
     id: testCase
     name: "LibraryFilters"
-    width: 1000
-    height: 650
+    width: 960
+    height: 640
     visible: true
     when: windowShown
 
+    QtObject {
+        id: sources
+        readonly property bool multipleSources: false
+    }
     QtObject {
         id: nativeWindow
         property real systemMemoryBytes: 0
@@ -35,14 +39,14 @@ TestCase {
 
     function test_composeSortAndRemoveUsingFocus() {
         failOnWarning(/.*/)
-        const browse = ArtworkFixture.prepareSparseLibrary(nativeWindow, settings, 32, 0)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
         browse.clearFilters()
         browse.setSort("SortName", "Ascending")
         const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
         compare(component.status, Component.Ready, component.errorString())
         const page = createTemporaryObject(component, testCase, {
-                                               width: 1000,
-                                               height: 650
+                                               width: testCase.width,
+                                               height: testCase.height
                                            })
         verify(page)
         const filter = findChild(page, "libraryFilterButton")
