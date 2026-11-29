@@ -1,6 +1,7 @@
 #include "UpdateController.h"
 
 #include "common/AsyncTask.h"
+#include "common/HttpRequest.h"
 #include "common/RangedDownload.h"
 
 #if defined(SPOOL_ANDROID)
@@ -66,20 +67,7 @@ namespace {
 #else
         request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Spool-webOS/%1").arg(SPOOL_VERSION));
 #endif
-        request.setTransferTimeout(timeout);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
-        request.setMaximumRedirectsAllowed(5);
-    }
-
-    void restrictRedirects(QNetworkReply *reply)
-    {
-        reply->setReadBufferSize(kReadBufferBytes);
-        QObject::connect(reply, &QNetworkReply::redirected, reply, [reply](const QUrl& url) {
-            if (trustedRedirect(reply->url().resolved(url)))
-                reply->redirectAllowed();
-            else
-                reply->abort();
-        });
+        Http::configure(request, timeout, QNetworkRequest::UserVerifiedRedirectPolicy);
     }
 
 }
@@ -89,6 +77,9 @@ UpdateController::UpdateController(QNetworkAccessManager *network, QString cache
     , m_network(network)
     , m_cacheRoot(std::move(cacheRoot))
 {
+    m_manifestRetry.setSingleShot(true);
+    connect(
+        &m_manifestRetry, &QTimer::timeout, this, [this] { requestMetadata(QUrl(QString::fromLatin1(kManifestUrl))); });
     m_speedTimer.setInterval(500);
     connect(&m_speedTimer, &QTimer::timeout, this, [this] {
         const qint64 elapsedMs = m_speedClock.elapsed();
@@ -221,8 +212,10 @@ void UpdateController::setAutomaticUpdatesEnabled(bool enabled)
 
 void UpdateController::checkForUpdate()
 {
-    if (!m_network || m_reply || m_stage == Stage::Installing)
+    if (!m_network || m_reply || m_download || m_verifying || m_stage == Stage::Checking
+        || m_stage == Stage::Installing)
         return;
+    m_manifestAttempts = 0;
     m_release = {};
     m_errorText.clear();
     setStage(Stage::Checking);
@@ -231,12 +224,16 @@ void UpdateController::checkForUpdate()
 
 void UpdateController::requestMetadata(const QUrl& url)
 {
+    if (!m_automaticUpdates || m_stage != Stage::Checking || m_reply)
+        return;
     m_manifestBytes.clear();
     QNetworkRequest request(url);
-    configureRequest(request, 15000);
+    configureRequest(request, 16000);
     request.setRawHeader("Accept", "application/json");
     m_reply = m_network->get(request);
-    restrictRedirects(m_reply);
+    m_reply->setReadBufferSize(kReadBufferBytes);
+    Http::verifyRedirects(m_reply, Http::Redirects::Public, trustedRedirect);
+    Http::abortAfter(m_reply, 15000);
     connect(m_reply, &QNetworkReply::readyRead, this, &UpdateController::consumeMetadata);
     connect(m_reply, &QNetworkReply::finished, this, &UpdateController::finishManifestRequest);
 }
@@ -268,13 +265,19 @@ void UpdateController::finishManifestRequest()
         return;
     QNetworkReply *reply = m_reply;
     m_reply = nullptr;
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const int status = Http::status(reply);
     const bool validResponse = reply->error() == QNetworkReply::NoError && status == 200;
-    const QString networkError = reply->errorString();
+    const auto retryDelay = Http::retryDelay(reply, m_manifestAttempts);
+    const auto networkError = reply->error();
     reply->deleteLater();
     if (!m_automaticUpdates || m_stage != Stage::Checking)
         return;
     if (!validResponse) {
+        if (retryDelay) {
+            ++m_manifestAttempts;
+            m_manifestRetry.start(*retryDelay);
+            return;
+        }
         qWarning() << "update check failed:" << status << networkError;
         setStage(Stage::Idle);
         return;
@@ -363,6 +366,8 @@ void UpdateController::download()
     m_speedTimer.start();
     emit progressChanged();
     setStage(Stage::Downloading);
+    if (m_stage != Stage::Downloading)
+        return;
 
     QNetworkRequest request(m_release.packageUrl);
     configureRequest(request, 30000);
@@ -370,7 +375,7 @@ void UpdateController::download()
     m_download = new RangedDownload(m_network, request, packagePath(), this);
     m_download->setLanes(2);
     m_download->setExpectedBytes(m_release.packageSize);
-    m_download->setPrepareReply(restrictRedirects);
+    m_download->setRedirectValidator(trustedRedirect);
     connect(m_download, &RangedDownload::progress, this, [this] {
         m_receivedBytes = m_download->receivedBytes();
         emit progressChanged();
@@ -508,6 +513,7 @@ void UpdateController::fail(QString message)
 
 void UpdateController::resetDownload()
 {
+    m_manifestRetry.stop();
     m_speedTimer.stop();
     if (m_reply) {
         disconnect(m_reply, nullptr, this, nullptr);

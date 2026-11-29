@@ -1,4 +1,5 @@
 #include "DownloadManager.h"
+#include "../common/HttpRequest.h"
 #include "../common/TlsTrust.h"
 #include "../platform/AndroidDownloadStorage.h"
 #include "../provider/SourceHub.h"
@@ -46,6 +47,8 @@ struct DownloadManager::Job {
     DownloadPlan plan;
     QFile file;
     QPointer<QNetworkReply> reply;
+    QPointer<QTimer> retryTimer;
+    int attempts = 0;
 };
 
 bool DownloadManager::supported()
@@ -295,9 +298,11 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
 }
 QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job)
 {
+    if (job->stopped)
+        co_return;
     QPointer<DownloadManager> guard(this);
     const QPointer<SourceHub> sources(m_sources);
-    const MovieItem item = co_await sources->fetchItemDetails(job->itemId);
+    const MovieItem item = co_await sources->fetchItemDetails(job->itemId, job->id);
     if (!guard || job->stopped)
         co_return;
     job->title = item.title;
@@ -382,44 +387,94 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
         return;
     }
     QNetworkRequest request(job->plan.url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    if (!Http::validUrl(request.url())) {
+        finish(job, tr("The provider returned an invalid download URL."));
+        return;
+    }
+    Http::configure(request, 61000);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
     request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-    request.setTransferTimeout(60000);
-    static const QRegularExpression headerName(QStringLiteral("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$"));
     for (auto it = job->plan.headers.cbegin(); it != job->plan.headers.cend(); ++it) {
+        const auto name = it.key().toLatin1().toLower();
         const auto value = it.value().toString().toUtf8();
-        if (!headerName.match(it.key()).hasMatch() || value.contains('\r') || value.contains('\n')) {
+        if (!Http::validHeader(name, value) || name == "host" || name == "content-length"
+            || name == "transfer-encoding") {
             finish(job, tr("The provider returned invalid request headers."));
             return;
         }
-        request.setRawHeader(it.key().toLatin1(), value);
+        request.setRawHeader(name, value);
     }
+    job->state = QStringLiteral("downloading");
     if (!persist()) {
         finish(job, m_problem);
         return;
     }
-    job->reply = m_network->get(request);
-    job->reply->setReadBufferSize(64 * 1024);
-    job->state = QStringLiteral("downloading");
-    persist();
-    connect(job->reply, &QNetworkReply::readyRead, this, [this, job] { consume(job); });
-    connect(job->reply, &QNetworkReply::downloadProgress, this, [this, job](qint64, qint64 total) {
-        if (!job->stopped && total >= 0) {
+    const QPointer<DownloadManager> guard(this);
+    emit changed();
+    if (!guard || job->stopped)
+        return;
+    requestTransfer(job, request);
+}
+void DownloadManager::requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request)
+{
+    if (job->stopped)
+        return;
+    const QPointer<DownloadManager> guard(this);
+    QNetworkReply *reply = m_network->get(request);
+    if (!guard || job->stopped) {
+        if (reply) {
+            if (!reply->isFinished())
+                reply->abort();
+            reply->deleteLater();
+        }
+        return;
+    }
+    job->reply = reply;
+    reply->setReadBufferSize(64 * 1024);
+    Http::watchDownloadStall(reply, 60000);
+    connect(reply, &QNetworkReply::readyRead, this, [this, job, reply, discarded = qint64(0)]() mutable {
+        if (Http::status(reply) == 200)
+            consume(job);
+        else
+            Http::discardErrorBody(reply, discarded);
+    });
+    connect(reply, &QNetworkReply::downloadProgress, this, [this, job, reply](qint64, qint64 total) {
+        if (!job->stopped && Http::status(reply) == 200 && total >= 0) {
             job->total = total;
             emit changed();
         }
     });
-    connect(job->reply, &QNetworkReply::finished, this, [this, job] {
+    connect(reply, &QNetworkReply::finished, this, [this, job, request, reply] {
         if (job->stopped)
             return;
-        consume(job);
+        const int status = Http::status(reply);
+        if (status == 200 && reply->isOpen() && reply->bytesAvailable() > 0)
+            consume(job);
         if (job->stopped)
             return;
-        if (job->reply->error() != QNetworkReply::NoError)
+        // An offline file has no validated range/resume contract. Replay only
+        // requests that have not written any payload.
+        if (const auto retry = job->received == 0 ? Http::retryDelay(reply, job->attempts) : std::nullopt) {
+            ++job->attempts;
+            job->reply.clear();
+            reply->deleteLater();
+            job->total = job->plan.size;
+            auto *timer = new QTimer(this);
+            job->retryTimer = timer;
+            timer->setSingleShot(true);
+            connect(timer, &QTimer::timeout, this, [this, job, request, timer] {
+                job->retryTimer.clear();
+                timer->deleteLater();
+                requestTransfer(job, request);
+            });
+            timer->start(*retry);
+            return;
+        }
+        if (status == 401 || status == 403)
+            finish(job, tr("Sign in again to download this item."));
+        else if (status != 0 && status != 200)
+            finish(job, tr("The server did not return a complete media file."));
+        else if (reply->error() != QNetworkReply::NoError)
             finish(job, tr("Transfer failed. Check the network and server, then retry."));
         else if (job->received <= 0 || (job->total >= 0 && job->received != job->total)
             || (job->plan.size > 0 && job->received != job->plan.size))
@@ -433,13 +488,10 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
 {
     if (job->stopped || !job->reply)
         return;
-    const int status = job->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const auto mime = job->reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
-    if (status != 200 || mime.contains(QStringLiteral("mpegurl")) || mime.contains(QStringLiteral("dash+xml"))
+    if (mime.contains(QStringLiteral("mpegurl")) || mime.contains(QStringLiteral("dash+xml"))
         || mime.startsWith(QStringLiteral("text/")) || mime.contains(QStringLiteral("json"))) {
-        finish(job,
-            status == 401 || status == 403 ? tr("Sign in again to download this item.")
-                                           : tr("The server did not return a complete media file."));
+        finish(job, tr("The server did not return a complete media file."));
         return;
     }
     char buffer[64 * 1024];
@@ -471,6 +523,13 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
     if (job->stopped)
         return;
     job->stopped = true;
+    if (job->state == QStringLiteral("preparing"))
+        m_sources->cancelDownloadNegotiation(job->itemId, job->id);
+    if (auto *timer = job->retryTimer.data()) {
+        timer->stop();
+        timer->deleteLater();
+        job->retryTimer.clear();
+    }
     job->error = error;
     if (job->reply) {
         disconnect(job->reply, nullptr, this, nullptr);

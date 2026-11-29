@@ -424,9 +424,7 @@ void TlsTrustController::advance()
     if (m_current || m_queue.isEmpty())
         return;
     m_current = m_queue.dequeue();
-    qWarning().noquote() << "TLS trust decision required" << authority(m_current->url)
-                         << displayFingerprint(m_current->certificate) << joinedErrors(m_current->errors)
-                         << m_current->certificate.issuerDisplayName();
+    qWarning() << "TLS trust decision required";
     emit pendingChanged();
 }
 

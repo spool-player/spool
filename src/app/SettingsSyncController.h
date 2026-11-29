@@ -113,7 +113,7 @@ private:
     void persistControls(QVariantMap extra = {});
     void schedule(int delay = 0, bool manual = false);
     void startCycle();
-    void finishCycle(Token token, const QString& problem = {});
+    void finishCycle(Token token, bool success = true);
     void committed(const QVariantMap& values);
     void persistenceFailed();
     void setIntent(const QString& key, const QVariant& value, bool provisional);

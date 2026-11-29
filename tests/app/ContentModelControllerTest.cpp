@@ -84,7 +84,7 @@ public:
     }
 
     QCoro::Task<PagedMovieItems> fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
-        QVariantMap queryOptions, std::optional<QString>) override
+        QVariantMap queryOptions, std::optional<QString>, QString = {}) override
     {
         Q_UNUSED(startIndex);
         Q_UNUSED(limit);
@@ -118,7 +118,7 @@ public:
         co_return page;
     }
 
-    QCoro::Task<MovieItem> fetchItemDetails(QString itemId) override
+    QCoro::Task<MovieItem> fetchItemDetails(QString itemId, QString) override
     {
         if (pendingDetails) {
             auto future = pendingDetails->future();
@@ -135,7 +135,7 @@ public:
         co_return item;
     }
 
-    QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString seriesId) override
+    QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString seriesId, QString) override
     {
         Q_UNUSED(seriesId);
         MovieItem season;
@@ -148,7 +148,7 @@ public:
         co_return std::vector<MovieItem> { season };
     }
 
-    QCoro::Task<std::vector<MovieItem>> fetchEpisodes(QString seriesId, QString seasonId = {}) override
+    QCoro::Task<std::vector<MovieItem>> fetchEpisodes(QString seriesId, QString seasonId, QString) override
     {
         Q_UNUSED(seriesId);
         Q_UNUSED(seasonId);
@@ -235,21 +235,21 @@ public:
         co_return items;
     }
 
-    QCoro::Task<std::vector<MovieItem>> fetchSimilarItems(QString itemId, int limit = 24) override
+    QCoro::Task<std::vector<MovieItem>> fetchSimilarItems(QString itemId, int limit, QString) override
     {
         Q_UNUSED(itemId);
         Q_UNUSED(limit);
         co_return std::vector<MovieItem> {};
     }
 
-    QCoro::Task<std::vector<MovieItem>> fetchRelatedMedia(QString itemId, QString kind) override
+    QCoro::Task<std::vector<MovieItem>> fetchRelatedMedia(QString itemId, QString kind, QString) override
     {
         Q_UNUSED(itemId);
         Q_UNUSED(kind);
         co_return std::vector<MovieItem> {};
     }
 
-    QCoro::Task<PersonCredits> fetchItemsByPerson(QString personId, int maximumItems = 4000) override
+    QCoro::Task<PersonCredits> fetchItemsByPerson(QString personId, int maximumItems, QString) override
     {
         Q_UNUSED(personId);
         Q_UNUSED(maximumItems);
@@ -339,7 +339,8 @@ public:
         co_return QVariantMap {};
     }
 
-    QCoro::Task<std::vector<Spool::BrowseIndexEntry>> fetchBrowseIndex(Spool::BrowseDescriptor, QVariantMap) override
+    QCoro::Task<std::vector<Spool::BrowseIndexEntry>> fetchBrowseIndex(
+        Spool::BrowseDescriptor, QVariantMap, QString) override
     {
         co_return std::vector<Spool::BrowseIndexEntry> {};
     }

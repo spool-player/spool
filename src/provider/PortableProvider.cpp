@@ -448,6 +448,15 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::list(
     const QPointer<PortableProvider> guard(this);
     if (limit && *limit <= 0)
         co_return items;
+    bool cancelled = false;
+    const auto cancellation = scope.isEmpty()
+        ? QMetaObject::Connection {}
+        : connect(m_registry, &ProviderRegistry::sourceScopeCancelled, m_registry,
+              [&cancelled, account = m_accountId, scope](const QString& id, const QString& ended) {
+                  if (id == account && (ended.isEmpty() || ended == scope))
+                      cancelled = true;
+              });
+    const auto disconnectCancellation = qScopeGuard([cancellation] { QObject::disconnect(cancellation); });
     std::optional<QString> cursor;
     QSet<QString> seen;
     for (int pages = 0; pages < 256; ++pages) {
@@ -455,6 +464,8 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::list(
             throw std::runtime_error("source_unavailable");
         const int remaining = limit ? *limit - static_cast<int>(items.size()) : 10000 - static_cast<int>(items.size());
         ProviderMediaPage page = co_await listPage(operation, arguments, std::min(remaining, 100), cursor, scope);
+        if (cancelled)
+            throw std::runtime_error("action_cancelled");
         if (!page.exhausted) {
             if (!page.cursor || page.cursor->isEmpty() || seen.contains(*page.cursor))
                 throw std::runtime_error("invalid_pagination");
@@ -499,8 +510,8 @@ namespace {
     }
 }
 
-QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(
-    BrowseDescriptor descriptor, int startIndex, int limit, QVariantMap queryOptions, std::optional<QString> cursor)
+QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
+    QVariantMap queryOptions, std::optional<QString> cursor, QString scope)
 {
     startIndex = std::max(0, startIndex);
     limit = std::clamp(limit, 1, 100);
@@ -539,10 +550,10 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(
     // A row number stands in for the cursor only when the caller jumps; the
     // caller knows from an earlier page that this listing is seekable. Each
     // jump has a scope of its own so the view can give up on it.
-    QString scope;
     if (!cursor && startIndex > 0) {
         args.insert(QStringLiteral("offset"), startIndex);
-        scope = browseJumpScope(startIndex);
+        if (scope.isEmpty())
+            scope = browseJumpScope(startIndex);
     }
     ProviderMediaPage page = co_await listPage(operation, std::move(args), limit, std::move(cursor), std::move(scope));
     if (!page.exhausted && (!page.cursor || page.cursor->isEmpty()))
@@ -556,11 +567,11 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(
 
 void PortableProvider::cancelBrowseJump(const BrowseDescriptor&, int startIndex)
 {
-    m_registry->cancelSourceScope(m_accountId, browseJumpScope(startIndex));
+    m_registry->cancelSourceReadScope(m_accountId, browseJumpScope(startIndex));
 }
 
 QCoro::Task<std::vector<BrowseIndexEntry>> PortableProvider::fetchBrowseIndex(
-    BrowseDescriptor descriptor, QVariantMap queryOptions)
+    BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope)
 {
     if (descriptor.kind != BrowseKind::Library && descriptor.kind != BrowseKind::Genre
         && descriptor.kind != BrowseKind::Studio)
@@ -570,7 +581,7 @@ QCoro::Task<std::vector<BrowseIndexEntry>> PortableProvider::fetchBrowseIndex(
     args.remove(QStringLiteral("sortOrder"));
     QVariantMap result;
     try {
-        result = co_await call(QStringLiteral("browseIndex"), args);
+        result = co_await m_registry->callSource(m_accountId, QStringLiteral("browseIndex"), args, std::move(scope));
     } catch (const std::exception& error) {
         if (QByteArray(error.what()) != "unsupported_operation")
             throw;
@@ -587,16 +598,18 @@ QCoro::Task<std::vector<BrowseIndexEntry>> PortableProvider::fetchBrowseIndex(
     co_return entries;
 }
 
-QCoro::Task<MovieItem> PortableProvider::fetchItemDetails(QString itemId)
+QCoro::Task<MovieItem> PortableProvider::fetchItemDetails(QString itemId, QString scope)
 {
     return m_registry->callSourceItem(m_accountId, QStringLiteral("details"),
         { { QStringLiteral("itemId"), itemId },
-            { QStringLiteral("videoPreviews"), m_playbackContext.value(QStringLiteral("videoPreviews"), true) } });
+            { QStringLiteral("videoPreviews"), m_playbackContext.value(QStringLiteral("videoPreviews"), true) } },
+        std::move(scope));
 }
 
-QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSeasons(QString seriesId)
+QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSeasons(QString seriesId, QString scope)
 {
-    auto seasons = co_await list(QStringLiteral("seasons"), { { QStringLiteral("seriesId"), seriesId } }, std::nullopt);
+    auto seasons = co_await list(
+        QStringLiteral("seasons"), { { QStringLiteral("seriesId"), seriesId } }, std::nullopt, std::move(scope));
     for (MovieItem& season : seasons) {
         if (season.seriesId.isEmpty())
             season.seriesId = seriesId;
@@ -604,10 +617,11 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSeasons(QString serie
     co_return seasons;
 }
 
-QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchEpisodes(QString seriesId, QString seasonId)
+QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchEpisodes(QString seriesId, QString seasonId, QString scope)
 {
     return list(QStringLiteral("episodes"),
-        { { QStringLiteral("seriesId"), seriesId }, { QStringLiteral("seasonId"), seasonId } }, std::nullopt);
+        { { QStringLiteral("seriesId"), seriesId }, { QStringLiteral("seasonId"), seasonId } }, std::nullopt,
+        std::move(scope));
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchResumeItems(int limit)
@@ -625,15 +639,15 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchLatestItems(QString p
     return list(QStringLiteral("latest"), { { QStringLiteral("parentId"), parentId } }, limit);
 }
 
-QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSimilarItems(QString itemId, int limit)
+QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSimilarItems(QString itemId, int limit, QString scope)
 {
-    return list(QStringLiteral("similar"), { { QStringLiteral("itemId"), itemId } }, limit);
+    return list(QStringLiteral("similar"), { { QStringLiteral("itemId"), itemId } }, limit, std::move(scope));
 }
 
-QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchRelatedMedia(QString itemId, QString kind)
+QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchRelatedMedia(QString itemId, QString kind, QString scope)
 {
     std::vector<MovieItem> rows = co_await list(QStringLiteral("relatedMedia"),
-        { { QStringLiteral("itemId"), itemId }, { QStringLiteral("kind"), kind } }, 100);
+        { { QStringLiteral("itemId"), itemId }, { QStringLiteral("kind"), kind } }, 100, std::move(scope));
     // Related items play through the same authenticated negotiation as the
     // main feature. Ignore placeholders and duplicate entries in this shelf.
     std::vector<MovieItem> items;
@@ -648,11 +662,11 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchRelatedMedia(QString 
     co_return items;
 }
 
-QCoro::Task<PersonCredits> PortableProvider::fetchItemsByPerson(QString personId, int maximumItems)
+QCoro::Task<PersonCredits> PortableProvider::fetchItemsByPerson(QString personId, int maximumItems, QString scope)
 {
     PersonCredits credits;
-    credits.items
-        = co_await list(QStringLiteral("personItems"), { { QStringLiteral("personId"), personId } }, maximumItems);
+    credits.items = co_await list(
+        QStringLiteral("personItems"), { { QStringLiteral("personId"), personId } }, maximumItems, std::move(scope));
     co_return credits;
 }
 

@@ -132,6 +132,7 @@ SPOOL_TEST_MAIN("provider-store")
 
     QHash<QByteArray, QByteArray> routes;
     QHash<QByteArray, QPointer<QTcpSocket>> heldReplies;
+    QHash<QByteArray, QByteArray> redirects;
     QList<QByteArray> requested;
     int requests = 0;
     std::function<void()> onRequest;
@@ -158,6 +159,12 @@ SPOOL_TEST_MAIN("provider-store")
                 requested.append(path);
                 if (onRequest)
                     onRequest();
+                if (const auto destination = redirects.value(path); !destination.isEmpty()) {
+                    socket->write("HTTP/1.1 302 Found\r\nLocation: " + destination
+                        + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    socket->disconnectFromHost();
+                    return;
+                }
                 if (path.startsWith("/pending.test/"))
                     return;
                 if (heldReplies.contains(path))
@@ -215,7 +222,9 @@ SPOOL_TEST_MAIN("provider-store")
         = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.test"), QStringLiteral("1.1.0")));
     const QByteArray other = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.other")));
     const QByteArray linked = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.linked")));
-    routes.insert("/store.test/v1.tar.zst", v1);
+    redirects.insert("/store.test/v1.tar.zst", "https://cdn.test/v1.tar.zst");
+    routes.insert("/cdn.test/v1.tar.zst", v1);
+    redirects.insert("/downgrade.test/spool-provider.json", "http://cdn.test/insecure?proof=fixture-secret");
     routes.insert("/store.test/v2.tar.zst", v2);
     routes.insert("/store.test/other.tar.zst", other);
     routes.insert("/feed.test/linked.tar.zst", linked);
@@ -263,6 +272,7 @@ SPOOL_TEST_MAIN("provider-store")
         store.install(QStringLiteral("fixture.test"));
         waitUntil([&] { return installed.contains(QStringLiteral("fixture.test")); }, "a store install completes");
         require(registry.module(QStringLiteral("fixture.test")), "and registers the provider");
+        require(requested.contains("/cdn.test/v1.tar.zst"), "a public package can move to an HTTPS CDN");
         bool downloaded = false, installing = false;
         for (const auto& transfer : transferHistory) {
             const auto row = transfer.toMap();
@@ -296,6 +306,12 @@ SPOOL_TEST_MAIN("provider-store")
         store.addFromUrl(QStringLiteral("https://nowhere.test/"));
         waitUntil([&] { return !problems.isEmpty(); }, "a missing feed is reported");
         require(problems.last().contains(QStringLiteral("No spool-provider.json")), "as a missing feed");
+        problems.clear();
+        store.addFromUrl(QStringLiteral("https://downgrade.test/"));
+        waitUntil([&] { return !problems.isEmpty(); }, "an insecure provider feed redirect is refused");
+        require(!requested.contains("/cdn.test/insecure?proof=fixture-secret")
+                && !problems.last().contains(QStringLiteral("fixture-secret")),
+            "the insecure peer is never contacted and errors do not echo redirect secrets");
     }
 
     // A fresh store (a later launch) installing before its update check must
@@ -699,11 +715,19 @@ SPOOL_TEST_MAIN("provider-store")
         routes.insert(path, catalog({ entry }));
         heldReplies.insert(path, {});
         auto store = std::make_unique<ProviderStore>(&registry, &database, &network, storeUrl);
+        bool finished = false;
+        const auto connection = QObject::connect(&network, &QNetworkAccessManager::finished, [&](QNetworkReply *reply) {
+            if (reply->url().path().toUtf8() == path)
+                finished = true;
+        });
         store->checkForUpdates(QStringLiteral("ask"));
         waitUntil([&] { return heldReplies.value(path); }, "the store is awaiting an icon-bearing catalogue response");
         store.reset();
-        deliver(path);
-        // Drain the late reply without reusing the freed store address.
+        if (QTcpSocket *socket = heldReplies.take(path))
+            respond(socket, path);
+        waitUntil([&] { return finished; }, "destroying the store settles its in-flight catalogue response");
+        QObject::disconnect(connection);
+        // Drain any late reply without reusing the freed store address.
         QCoreApplication::processEvents();
     }
 

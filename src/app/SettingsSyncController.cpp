@@ -255,10 +255,8 @@ QVariantMap SettingsSyncController::states() const
             status = QStringLiteral("unsupported");
         else if (!active)
             status = QStringLiteral("offline");
-        else if (!m_persistenceFailed
-            && (offlineProblem(m_problem)
-                || (!channelProblem.isEmpty()
-                    && (channel == QStringLiteral("native") ? m_nativeOffline : m_storageOffline))))
+        else if (!m_persistenceFailed && !channelProblem.isEmpty()
+            && (channel == QStringLiteral("native") ? m_nativeOffline : m_storageOffline))
             status = QStringLiteral("offline");
         else if (m_persistenceFailed || !m_problem.isEmpty()
             || (channel == QStringLiteral("native") && !m_nativeProblem.isEmpty())
@@ -325,7 +323,7 @@ QString SettingsSyncController::status() const
             return QStringLiteral("inactive");
         if (!row.value(QStringLiteral("syncSupported")).toBool())
             return QStringLiteral("unsupported");
-        if (offlineProblem(m_problem) || m_nativeOffline || m_storageOffline)
+        if (m_nativeOffline || m_storageOffline)
             return QStringLiteral("offline");
         if (!m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty())
             return QStringLiteral("error");
@@ -777,16 +775,15 @@ void SettingsSyncController::startCycle()
     emit changed();
     Async::runScoped(
         this, cycle(token), [this, token] { finishCycle(token); },
-        [this, token](const std::exception_ptr& error) { finishCycle(token, exceptionMessage(error)); },
-        "settings sync");
+        [this, token](const std::exception_ptr&) { finishCycle(token, false); }, "settings sync");
 }
 
-void SettingsSyncController::finishCycle(Token token, const QString& problem)
+void SettingsSyncController::finishCycle(Token token, bool success)
 {
     m_busy = false;
     if (m_generation.isCurrent(token)) {
-        if (!problem.isEmpty())
-            m_problem = tr("Settings could not be synchronized. Retry. (%1)").arg(problem);
+        if (!success)
+            m_problem = tr("Settings could not be synchronized. Retry.");
         if (!m_problem.isEmpty() || !m_nativeProblem.isEmpty() || !m_storageProblem.isEmpty())
             m_lastFailure = m_clock.elapsed();
     }
@@ -941,7 +938,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
                 m_nativeKnown = true;
                 m_nativeWritable.clear();
             }
-            m_nativeProblem = tr("Service preferences are unavailable. Retry. (%1)").arg(code);
+            m_nativeProblem = tr("Service preferences are unavailable. Retry.");
         }
         if (!guard || !current(token))
             co_return;
@@ -956,8 +953,7 @@ QCoro::Task<void> SettingsSyncController::cycle(Token token)
             if (!guard || !current(token))
                 co_return;
             m_storageOffline = offlineProblem(QString::fromUtf8(error.what()));
-            m_storageProblem
-                = tr("Spool-specific sync is unavailable. Retry. (%1)").arg(QString::fromUtf8(error.what()));
+            m_storageProblem = tr("Spool-specific sync is unavailable. Retry.");
         }
     }
 }

@@ -134,6 +134,10 @@ SPOOL_TEST_MAIN("script-runtime")
     require(server.listen(QHostAddress::LocalHost), "fixture server listens");
     const QString origin = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
     QList<QByteArray> received;
+    int retryGets = 0;
+    int retryPosts = 0;
+    int droppedPosts = 0;
+    int closedSlow = 0;
     std::function<void()> cancelSlow;
     QList<int> speedSizes;
     QSet<QString> speedNonces;
@@ -152,9 +156,17 @@ SPOOL_TEST_MAIN("script-runtime")
                 socket->setProperty("request", request);
                 if (!request.contains("\r\n\r\n") || socket->property("answered").toBool())
                     return;
+                if (request.startsWith("POST /closed-after-body ") && !request.endsWith("applied"))
+                    return;
                 socket->setProperty("answered", true);
                 received.append(request);
                 const QUrl target(QString::fromLatin1(request.split(' ').value(1)));
+                if (target.path() == QStringLiteral("/closed-after-headers")
+                    || target.path() == QStringLiteral("/closed-after-body")) {
+                    ++droppedPosts;
+                    socket->disconnectFromHost();
+                    return;
+                }
                 if (target.path().startsWith(QStringLiteral("/range"))) {
                     QByteArray range;
                     for (const QByteArray& header : request.split('\n')) {
@@ -274,6 +286,8 @@ SPOOL_TEST_MAIN("script-runtime")
                     return;
                 }
                 if (request.startsWith("GET /slow ")) {
+                    QObject::connect(socket, &QTcpSocket::disconnected, &app, [&] { ++closedSlow; });
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\npartial");
                     cancelSlow();
                     return;
                 }
@@ -281,6 +295,16 @@ SPOOL_TEST_MAIN("script-runtime")
                     socket->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
                     socket->disconnectFromHost();
                     return;
+                }
+                if (target.path() == QStringLiteral("/retry")) {
+                    const bool post = request.startsWith("POST ");
+                    if (post)
+                        ++retryPosts;
+                    if (post || ++retryGets == 1) {
+                        socket->write("HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                        socket->disconnectFromHost();
+                        return;
+                    }
                 }
                 if (request.startsWith("GET /truncated ")) {
                     socket->write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{}");
@@ -334,6 +358,19 @@ SPOOL_TEST_MAIN("script-runtime")
         "HTTP errors remain provider-interpretable responses");
     require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "redirect" } })).value("status").toInt() == 302,
         "redirects are not followed with source credentials");
+    require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "retry" } })).value("status").toInt() == 200
+            && retryGets == 2,
+        "an HTTP 503 GET recovers with a bounded retry");
+    require(
+        QCoro::waitFor(runtime->call("a", "raw", { { "path", "retry" }, { "method", "POST" } })).value("status").toInt()
+                == 503
+            && retryPosts == 1,
+        "an HTTP 503 mutation returns the response without replaying the request");
+    rejects(runtime->call("a", "raw", { { "path", "closed-after-headers" }, { "method", "POST" } }),
+        "connection close after an empty mutation rejects");
+    rejects(runtime->call("a", "raw", { { "path", "closed-after-body" }, { "method", "POST" }, { "body", "applied" } }),
+        "connection close after an uploaded mutation rejects");
+    require(droppedPosts == 2, "Qt reconnects never resend a mutation after an ambiguous connection close");
     rejects(runtime->call("a", "raw", { { "path", "oversized" } }), "decompressed responses are bounded");
     rejects(runtime->call("a", "raw", { { "path", "truncated" } }), "truncated successful responses reject");
     require(QCoro::waitFor(runtime->call("a", "delay", { { "milliseconds", 10 } })).value("completed").toBool(),
@@ -506,6 +543,14 @@ SPOOL_TEST_MAIN("script-runtime")
     while (events.isEmpty() && eventWait.elapsed() < 2000)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
     require(events == QStringList { "b/changed/x" }, "host.emit from a source arrives tagged with that source");
+    cancelSlow = [&] { runtime->cancelScope("a", "http-cancel"); };
+    rejects(runtime->call("a", "raw", { { "path", "slow" } }, "http-cancel"),
+        "cancelling a scope settles an in-flight provider HTTP call");
+    QElapsedTimer closeWait;
+    closeWait.start();
+    while (!closedSlow && closeWait.elapsed() < 2000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    require(closedSlow == 1, "cancelling provider HTTP closes the in-flight connection");
     auto pendingTimer = runtime->call("a", "delay", { { "milliseconds", 10000 } });
     cancelSlow = [&] { runtime->removeSource("a"); };
     auto pending = runtime->call("a", "raw", { { "path", "slow" } });

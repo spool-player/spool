@@ -2,12 +2,16 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
+#include "../common/HttpRequest.h"
 #include "ProviderPackage.h"
 #include "ProviderRegistry.h"
 
 #include <QCoreApplication>
 #include <QCoroFuture>
+#include <QCoroNetworkReply>
+#include <QCoroTimer>
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -16,6 +20,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QUuid>
 
@@ -73,7 +78,7 @@ namespace {
         static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
         const QUrl url(text(entry, "url"));
         return !text(entry, "id").isEmpty() && !text(entry, "name").isEmpty() && !text(entry, "version").isEmpty()
-            && url.isValid() && url.scheme() == QStringLiteral("https") && !url.host().isEmpty()
+            && Http::validUrl(url) && url.scheme() == QStringLiteral("https")
             && !url.authority().contains(QLatin1Char('@')) && sha.match(text(entry, "sha256")).hasMatch();
     }
 
@@ -142,7 +147,7 @@ QCoro::Task<void> ProviderStore::loadOrigins()
 QUrl ProviderStore::feedUrlFor(const QString& input)
 {
     QUrl url = QUrl::fromUserInput(input.trimmed());
-    if (!url.isValid() || url.host().isEmpty() || url.authority().contains(QLatin1Char('@')))
+    if (!Http::validUrl(url) || url.authority().contains(QLatin1Char('@')))
         return {};
     url.setScheme(QStringLiteral("https"));
     QString path = url.path();
@@ -177,59 +182,98 @@ QUrl ProviderStore::feedUrlFor(const QString& input)
     return url;
 }
 
-QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString transferId)
+QCoro::Task<QByteArray> ProviderStore::fetch(
+    QUrl url, qint64 limit, QString transferId, std::shared_ptr<bool> cancelled)
 {
-    if (!m_network)
+    if (!m_network || !Http::validUrl(url))
         throw std::runtime_error("download_failed");
-    QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Spool"));
-    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
-    request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setTransferTimeout(20000);
-    QNetworkReply *reply = m_network->get(request);
-    reply->setReadBufferSize(64 * 1024);
-    const auto data = std::make_shared<QByteArray>();
-    const auto drain = [reply, data, limit] {
-        if (data->size() <= limit)
-            data->append(reply->read(limit + 1 - data->size()));
-        if (data->size() > limit && !reply->isFinished())
-            reply->abort();
-    };
-    connect(reply, &QIODevice::readyRead, reply, drain);
-    if (!transferId.isEmpty()) {
-        connect(reply, &QNetworkReply::downloadProgress, this, [this, transferId](qint64 received, qint64 total) {
-            if (m_busy.value(transferId) != QStringLiteral("downloading"))
-                return;
-            auto progress = m_transferProgress.value(transferId).toMap();
-            progress.insert(QStringLiteral("received"), received);
-            progress.insert(QStringLiteral("total"), total);
-            m_transferProgress.insert(transferId, progress);
-            emit busyChanged();
-        });
+    QPointer<ProviderStore> guard(this);
+    QNetworkRequest initial(url);
+    initial.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Spool"));
+    initial.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    Http::configure(initial, 21000);
+    const bool trackProgress = cancelled && m_installations.value(transferId) == cancelled;
+    const auto policy = url.hasQuery() ? Http::Redirects::SameOrigin : Http::Redirects::Public;
+    QNetworkRequest request = initial;
+    int redirects = 0;
+    int attempt = 0;
+    QDeadlineTimer deadline(20000, Qt::PreciseTimer);
+    while (guard && m_network && (!cancelled || !*cancelled)) {
+        if (deadline.hasExpired())
+            throw std::runtime_error("download_failed");
+        QNetworkReply *reply = m_network->get(request);
+        m_activeReplies.insert(reply, transferId);
+        const auto shutdown = connect(this, &QObject::destroyed, reply, [reply] { reply->abort(); });
+        Http::abortAfter(reply, int(deadline.remainingTime()));
+        reply->setReadBufferSize(64 * 1024);
+        QByteArray bytes;
+        const auto take = [reply, limit, &bytes] {
+            if (reply->isOpen() && bytes.size() <= limit)
+                bytes.append(reply->read(std::min<qint64>(limit - bytes.size() + 1, reply->bytesAvailable())));
+            if (bytes.size() > limit && !reply->isFinished())
+                reply->abort();
+        };
+        const auto read = connect(reply, &QNetworkReply::readyRead, reply, take);
+        if (trackProgress) {
+            connect(reply, &QNetworkReply::downloadProgress, this, [this, transferId](qint64 received, qint64 total) {
+                if (m_busy.value(transferId) != QStringLiteral("downloading"))
+                    return;
+                auto progress = m_transferProgress.value(transferId).toMap();
+                progress.insert(QStringLiteral("received"), received);
+                progress.insert(QStringLiteral("total"), total);
+                m_transferProgress.insert(transferId, progress);
+                emit busyChanged();
+            });
+        }
+        const QPointer<QNetworkReply> pending(reply);
+        if (!reply->isFinished()) {
+            QPromise<void> done;
+            done.start();
+            QObject completion;
+            const auto finish = [&done] { done.finish(); };
+            connect(reply, &QNetworkReply::finished, &completion, finish);
+            connect(reply, &QObject::destroyed, &completion, finish);
+            co_await qCoro(done.future()).result();
+        }
+        if (pending) {
+            disconnect(shutdown);
+            disconnect(read);
+            reply->deleteLater();
+        }
+        if (!guard)
+            break;
+        m_activeReplies.remove(reply);
+        if (!pending)
+            throw std::runtime_error("download_failed");
+        if (cancelled && *cancelled)
+            break;
+        take();
+        const int status = Http::status(reply);
+        if (bytes.size() <= limit && reply->error() == QNetworkReply::NoError) {
+            if (status >= 200 && status < 300)
+                co_return bytes;
+            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                if (redirects < initial.maximumRedirectsAllowed()) {
+                    if (auto next = Http::redirectedGet(request, reply->rawHeader("Location"), policy)) {
+                        request = std::move(*next);
+                        ++redirects;
+                        continue;
+                    }
+                }
+                throw std::runtime_error("download_failed");
+            }
+        }
+        const auto delay = bytes.size() <= limit ? Http::retryDelay(reply, attempt) : std::nullopt;
+        if (!delay)
+            throw std::runtime_error(status == 404 ? "not_found" : "download_failed");
+        // Installations and feed lookups keep their cancellation token during backoff.
+        co_await QCoro::sleepFor(std::chrono::milliseconds(*delay));
+        request = initial;
+        redirects = 0;
+        ++attempt;
+        deadline.setRemainingTime(20000, Qt::PreciseTimer);
     }
-    const QPointer<QNetworkReply> pending(reply);
-    if (!reply->isFinished()) {
-        QPromise<void> done;
-        done.start();
-        QObject completion;
-        const auto finish = [&done] { done.finish(); };
-        connect(reply, &QNetworkReply::finished, &completion, finish);
-        connect(reply, &QObject::destroyed, &completion, finish);
-        connect(this, &QObject::destroyed, &completion, [pending] {
-            if (pending && !pending->isFinished())
-                pending->abort();
-        });
-        co_await qCoro(done.future()).result();
-    }
-    if (!pending)
-        throw std::runtime_error("download_failed");
-    drain();
-    reply->deleteLater();
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (data->size() > limit || reply->error() != QNetworkReply::NoError || status < 200 || status >= 300)
-        throw std::runtime_error(status == 404 ? "not_found" : "download_failed");
-    co_return std::move(*data);
+    throw std::runtime_error("download_cancelled");
 }
 
 QCoro::Task<QVariantList> ProviderStore::fetchCatalog(QString name)
@@ -254,18 +298,23 @@ void ProviderStore::refresh(bool includeCommunity)
     if (!storeAvailable())
         return;
     const auto load = [this](QString name, bool official) {
+        if (m_refreshing.contains(name))
+            return;
+        m_refreshing.insert(name);
         const auto revisions = installedRevisions();
         ++m_loading;
         emit catalogChanged();
         Async::runScoped(
             this, fetchCatalog(name),
-            [this, official, revisions](QVariantList entries) {
+            [this, name, official, revisions](QVariantList entries) {
+                m_refreshing.remove(name);
                 --m_loading;
                 m_error.clear();
                 (official ? m_official : m_community) = Catalog { std::move(entries), revisions };
                 emit catalogChanged();
             },
-            [this](const std::exception_ptr&) {
+            [this, name](const std::exception_ptr&) {
+                m_refreshing.remove(name);
                 --m_loading;
                 m_error = QStringLiteral("Can't reach the provider store right now");
                 emit catalogChanged();
@@ -478,10 +527,17 @@ void ProviderStore::uninstall(const QString& id)
 {
     if (!storeAvailable())
         return;
+    if (const auto installation = m_installations.value(id))
+        *installation = true;
+    if (const auto feed = m_feedChecks.value(id))
+        *feed = true;
+    const auto replies = m_activeReplies.keys(id);
+    for (auto *reply : replies)
+        reply->abort();
     const auto remove = [](ProviderStore *self, QString id) -> QCoro::Task<void> {
         QPointer<ProviderStore> guard(self);
         co_await self->loadOrigins();
-        if (!guard)
+        if (!guard || !self->m_registry)
             co_return;
         self->m_origins.remove(id);
         self->saveOrigins();
@@ -501,6 +557,8 @@ void ProviderStore::addFromUrl(const QString& input)
         emit problem(QStringLiteral("That doesn't look like a link"));
         return;
     }
+    if (m_busy.contains(QStringLiteral("url")))
+        return;
     const auto add = [](ProviderStore *self, QUrl feed) -> QCoro::Task<void> {
         const QPointer<ProviderStore> guard(self);
         self->setBusy(QStringLiteral("url"), QStringLiteral("downloading"));
@@ -571,8 +629,8 @@ bool ProviderStore::permitsFileReplacement(const QString& id) const
     if (module)
         return !module->native && !module->bundled && !module->overridesBundled
             && origin.channel == QStringLiteral("file");
-    return (origin.channel.isEmpty() || origin.channel == QStringLiteral("file")) && entryFor(m_official, id).isEmpty()
-        && entryFor(m_community, id).isEmpty();
+    return (origin.channel.isEmpty() || origin.channel == QStringLiteral("file"))
+        && catalogEntry(m_official.entries, id).isEmpty() && catalogEntry(m_community.entries, id).isEmpty();
 }
 
 bool ProviderStore::isPackageCandidate(const QUrl& url) const
@@ -967,17 +1025,27 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
         emit problem(QStringLiteral("%1 needs a different version of Spool").arg(name));
         co_return;
     }
-    const auto admitted = [guard, id, origin, revision] {
-        return guard && guard->m_registry && guard->permitsSource(id, origin)
+    const auto cancelled = std::make_shared<bool>(false);
+    m_installations.insert(id, cancelled);
+    const auto admitted = [guard, id, origin, revision, cancelled] {
+        return guard && !*cancelled && guard->m_registry && guard->permitsSource(id, origin)
             && (!revision || guard->updateOrigin(id) == origin);
     };
+    const auto clearBusy = [guard, id] {
+        if (guard) {
+            guard->m_installations.remove(id);
+            guard->setBusy(id, {});
+        }
+    };
+    auto clear = qScopeGuard(clearBusy);
     m_transferProgress.insert(id,
         QVariantMap {
             { QStringLiteral("name"), name }, { QStringLiteral("received"), 0 }, { QStringLiteral("total"), -1 } });
     setBusy(id, QStringLiteral("downloading"));
     try {
-        const QByteArray archive = co_await fetch(QUrl(text(entry, "url")), ProviderPackage::maxArchiveBytes, id);
-        if (!guard)
+        const QByteArray archive
+            = co_await fetch(QUrl(text(entry, "url")), ProviderPackage::maxArchiveBytes, id, cancelled);
+        if (!guard || *cancelled)
             co_return;
         if (!admitted() || (revision && m_registry->updateRevision(id) != revision))
             throw std::runtime_error("install_cancelled");
@@ -994,17 +1062,17 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
                       return std::nullopt;
                   return ProviderPackage::read(archive);
               });
-        if (!guard)
+        if (!guard || *cancelled || !m_registry)
             co_return;
         if (!package || package->manifest.id != id || package->manifest.version != text(entry, "version"))
             throw std::runtime_error("package_mismatch");
         if (!admitted())
             throw std::runtime_error("install_cancelled");
         co_await m_registry->install(*package, admitted, {}, revision);
-        if (!guard)
+        if (!guard || *cancelled)
             co_return;
         co_await loadOrigins();
-        if (!guard)
+        if (!guard || *cancelled)
             co_return;
         m_origins.insert(id, origin);
         saveOrigins();
@@ -1012,9 +1080,15 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
                             [&id](const Update& candidate) { return text(candidate.entry, "id") == id; }),
             m_updates.end());
         emit updatesChanged();
-        setBusy(id, {});
-        emit installed(id, name);
+        clear.dismiss();
+        clearBusy();
+        if (guard)
+            emit installed(id, name);
     } catch (const std::exception& error) {
+        if (!guard || *cancelled)
+            co_return;
+        clear.dismiss();
+        clearBusy();
         if (!guard)
             co_return;
         const auto stale = std::remove_if(
@@ -1023,7 +1097,6 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
             m_updates.erase(stale, m_updates.end());
             emit updatesChanged();
         }
-        setBusy(id, {});
         qWarning("providers: installing %s failed: %s", qPrintable(id), error.what());
         if (QByteArray(error.what()) == "install_cancelled")
             emit problem(revision
@@ -1082,8 +1155,17 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
         if (!permitsSource(id, origin) || !revision || m_registry->updateRevision(id) != revision)
             continue;
         if (origin.channel == QStringLiteral("url")) {
+            if (m_feedChecks.contains(id))
+                continue;
+            const auto cancelled = std::make_shared<bool>(false);
+            m_feedChecks.insert(id, cancelled);
+            const auto clear = qScopeGuard([guard, id] {
+                if (guard)
+                    guard->m_feedChecks.remove(id);
+            });
             try {
-                latest = QJsonDocument::fromJson(co_await fetch(origin.feed, kCatalogLimit)).object().toVariantMap();
+                const auto bytes = co_await fetch(origin.feed, kCatalogLimit, id, cancelled);
+                latest = QJsonDocument::fromJson(bytes).object().toVariantMap();
             } catch (const std::exception&) {
                 if (!guard || !m_registry)
                     co_return;
@@ -1091,6 +1173,8 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
             }
             if (!guard || !m_registry)
                 co_return;
+            if (*cancelled || m_origins.value(id).feed != origin.feed)
+                continue;
         } else if (origin.channel == QStringLiteral("official")) {
             latest = catalogEntry(official, id);
         } else if (origin.channel == QStringLiteral("community")) {

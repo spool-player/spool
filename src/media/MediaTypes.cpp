@@ -493,6 +493,11 @@ QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength)
 
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls)
 {
+    // Qt Quick includes failed image source URIs in warnings. Artwork
+    // provider paths can contain an entire percent-encoded signed URL.
+    static const QRegularExpression artworkUrl(
+        QStringLiteral("\\bimage://(?:artwork|trickplay)/[^\\s\\\"'<>]+"), QRegularExpression::CaseInsensitiveOption);
+    message.replace(artworkUrl, QStringLiteral("<redacted:url>"));
     return redactLogText(message, allowDiagnosticUrls && diagnosticUrlsUnredacted());
 }
 

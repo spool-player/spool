@@ -160,7 +160,7 @@ export function createSource(config, sourceHost) {
             return host.delay(10000).then(function() { return {items: [], exhausted: true}; });
         },
         raw: function(args, host) {
-            return host.http(config.origin + '/' + args.path);
+            return host.http(config.origin + '/' + args.path, {method: args.method || 'GET', body: args.body || ''});
         },
         speedTest: function(args, host) {
             return host.speedTest({

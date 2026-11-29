@@ -1,4 +1,5 @@
 #include "common/RangedDownload.h"
+#include "common/HttpRequest.h"
 
 #include "TestMain.h"
 
@@ -7,14 +8,20 @@
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
+#include <QNetworkReply>
 #include <QRandomGenerator>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 
+#include <functional>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 using Spool::RangedDownload;
 
@@ -24,6 +31,17 @@ void require(bool condition, const char *message)
 {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+void waitUntil(const std::function<bool()>& condition, const char *message)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition() && timer.elapsed() < 10000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    require(condition(), message);
 }
 
 // HTTP/1.1, one response per connection. Honours "bytes=a-b" and "bytes=a-"
@@ -36,7 +54,11 @@ public:
         connect(this, &QTcpServer::newConnection, this, [this] {
             while (QTcpSocket *socket = nextPendingConnection()) {
                 connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { respond(socket); });
-                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+                    m_pending.remove(socket);
+                    ++closed;
+                    socket->deleteLater();
+                });
                 if (socket->bytesAvailable() > 0)
                     respond(socket);
             }
@@ -45,6 +67,12 @@ public:
     }
 
     bool honourRanges = true;
+    int stallAfter = -1;
+    bool drip = false;
+    int firstStatus = 0;
+    int closed = 0;
+    QByteArray redirect;
+    QList<QByteArray> requests;
     QList<QByteArray> ranges;
 
     QUrl url() const
@@ -64,8 +92,21 @@ private:
             if (line.toLower().startsWith("range:"))
                 range = line.mid(6).trimmed();
         }
+        requests.append(request);
         m_pending.remove(socket);
         ranges.append(range);
+        if (!redirect.isEmpty()) {
+            socket->write(
+                "HTTP/1.1 302 Found\r\nLocation: " + redirect + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+            return;
+        }
+        if (requests.size() == 1 && firstStatus) {
+            socket->write("HTTP/1.1 " + QByteArray::number(firstStatus)
+                + " Unavailable\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad");
+            socket->disconnectFromHost();
+            return;
+        }
         QByteArray head;
         QByteArray body = m_body;
         if (honourRanges && range.startsWith("bytes=")) {
@@ -79,6 +120,17 @@ private:
             head = "HTTP/1.1 200 OK\r\n";
         }
         head += "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
+        if (drip) {
+            socket->write(head + body.left(1));
+            auto *timer = new QTimer(socket);
+            connect(timer, &QTimer::timeout, socket, [socket] { socket->write("x"); });
+            timer->start(10);
+            return;
+        }
+        if (requests.size() == 1 && stallAfter >= 0) {
+            socket->write(head + body.left(stallAfter));
+            return;
+        }
         socket->write(head + body);
         socket->disconnectFromHost();
     }
@@ -101,11 +153,16 @@ struct Outcome {
     QByteArray file;
 };
 
-Outcome fetch(FileServer& server, const QString& path, int lanes, qint64 expected)
+Outcome fetch(
+    FileServer& server, const QString& path, int lanes, qint64 expected, int stallMs = 0, QByteArray credential = {})
 {
     QNetworkAccessManager network;
     network.setProxy(QNetworkProxy::NoProxy);
-    RangedDownload download(&network, QNetworkRequest(server.url()), path);
+    QNetworkRequest request(server.url());
+    request.setTransferTimeout(stallMs);
+    if (!credential.isEmpty())
+        request.setRawHeader("X-Provider-Token", credential);
+    RangedDownload download(&network, request, path);
     download.setLanes(lanes);
     download.setMinimumLaneBytes(64 * 1024);
     if (expected >= 0)
@@ -113,17 +170,40 @@ Outcome fetch(FileServer& server, const QString& path, int lanes, qint64 expecte
     std::optional<QString> result;
     QObject::connect(&download, &RangedDownload::finished, [&](const QString& error) { result = error; });
     download.start();
-    QElapsedTimer timer;
-    timer.start();
-    while (!result && timer.elapsed() < 10000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    require(result.has_value(), "download never finished");
+    waitUntil([&] { return result.has_value(); }, "download never finished");
     if (!result->isEmpty())
         return { *result, {} };
     QFile file(path);
     require(file.open(QIODevice::ReadOnly), "downloaded file could not be read");
     return { *result, file.readAll() };
 }
+
+// Drives the same UserVerifiedRedirectPolicy callback as a real HTTPS reply,
+// without relying on platform TLS backends or a certificate's validity dates.
+class RedirectReply final : public QNetworkReply {
+public:
+    explicit RedirectReply(const QUrl& url)
+    {
+        setRequest(QNetworkRequest(url));
+        setUrl(url);
+    }
+    void redirect(const QUrl& to)
+    {
+        setUrl(to); // Qt updates reply->url() before emitting redirected().
+        emit redirected(to);
+    }
+    void abort() override
+    {
+        setFinished(true);
+        emit finished();
+    }
+
+private:
+    qint64 readData(char *, qint64) override
+    {
+        return -1;
+    }
+};
 
 } // namespace
 
@@ -191,10 +271,7 @@ try {
         QObject::connect(
             &download, &RangedDownload::finished, &download, [&](const QString& error) { result = error; });
         download.start();
-        QElapsedTimer timer;
-        timer.start();
-        while (!result && timer.elapsed() < 10000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        waitUntil([&] { return result.has_value(); }, "restarted transfer never finished");
         require(result && result->isEmpty() && restarted && server.ranges.size() == 2,
             "a progress listener can restart the transfer before completion");
     }
@@ -209,6 +286,145 @@ try {
         network.reset();
         QCoreApplication::processEvents();
         require(result && !result->isEmpty(), "destroying the network manager finishes an in-flight range request");
+    }
+    {
+        FileServer server("abcdefgh");
+        server.stallAfter = 3;
+        const Outcome outcome = fetch(server, path, 1, 8, 100);
+        require(outcome.error.isEmpty() && outcome.file == "abcdefgh", "a stalled lane should finish after retry");
+        require(server.ranges == QList<QByteArray> { "bytes=0-7", "bytes=3-7" },
+            "a stalled lane resumes at the first missing byte");
+        require(server.closed >= 1, "the stalled connection was closed before recovery");
+    }
+    {
+        FileServer server("abcdefgh");
+        server.firstStatus = 503;
+        QElapsedTimer timer;
+        timer.start();
+        const Outcome outcome = fetch(server, path, 1, 8);
+        require(outcome.error.isEmpty() && outcome.file == "abcdefgh" && server.requests.size() == 2,
+            "a transient response is replayed once in this fixture");
+        require(timer.elapsed() >= 200, "retries back off");
+    }
+    {
+        FileServer server("abcd");
+        server.firstStatus = 403;
+        const Outcome outcome = fetch(server, path, 1, 4, 0, "fixture-secret");
+        require(outcome.error == QStringLiteral("HTTP 403") && server.requests.size() == 1,
+            "permanent failure settles once with a status and no server text");
+    }
+    {
+        FileServer target("abcd");
+        FileServer origin("abcd");
+        origin.redirect = target.url().toEncoded();
+        const Outcome outcome = fetch(origin, path, 1, 4, 0, "fixture-secret");
+        require(!outcome.error.isEmpty() && !outcome.error.contains("fixture-secret") && target.requests.isEmpty(),
+            "a foreign origin receives no request carrying provider credentials");
+    }
+    {
+        using namespace Spool::Http;
+        FileServer target("abcd");
+        FileServer origin("abcd");
+        origin.redirect = target.url().toEncoded();
+        QNetworkAccessManager network;
+        network.setProxy(QNetworkProxy::NoProxy);
+        QNetworkRequest request(origin.url());
+        configure(request, 1000);
+        request.setRawHeader("Authorization", "Bearer fixture-secret");
+        request.setRawHeader("Cookie", "fixture=secret");
+        request.setRawHeader("X-Account-Key", "fixture-secret");
+        request.setRawHeader("Accept", "application/octet-stream");
+        auto *reply = network.get(request);
+        waitUntil([&] { return reply->isFinished(); }, "manual redirect did not settle");
+        require(status(reply) == 302 && target.requests.isEmpty() && origin.requests.size() == 1,
+            "the original request never automatically uses the untrusted origin");
+        require(origin.requests.first().toLower().contains("x-account-key: fixture-secret"),
+            "the original origin sees its scoped credentials");
+        const QByteArray location = reply->rawHeader("Location");
+        reply->deleteLater();
+        require(!redirectedGet(request, location, Redirects::SameOrigin), "protected transfers reject new origins");
+        const auto next = redirectedGet(request, location, Redirects::Public);
+        require(next.has_value(), "the public redirect should have a clean follow-up request");
+        reply = network.get(*next);
+        waitUntil([&] { return reply->isFinished(); }, "public redirect target did not settle");
+        require(status(reply) == 200 && target.requests.size() == 1, "the foreign origin served the public response");
+        const auto wire = target.requests.first().toLower();
+        require(wire.contains("accept: application/octet-stream") && !wire.contains("authorization:")
+                && !wire.contains("cookie:") && !wire.contains("x-account-key:"),
+            "cross-origin replay strips all private headers and keeps public metadata");
+        reply->deleteLater();
+        const auto relative = redirectedGet(request, "/other", Redirects::SameOrigin);
+        require(relative && relative->hasRawHeader("Authorization"), "same-origin redirects keep credentials");
+        const auto signedHop = redirectedGet(request, "/signed?proof=fixture", Redirects::Public);
+        require(signedHop && !redirectedGet(*signedHop, location, Redirects::Public),
+            "a query-bearing hop cannot leave its origin later in the chain");
+        request.setUrl(QUrl(QStringLiteral("https://example.test/original")));
+        require(!redirectedGet(request, location, Redirects::Public), "manual redirects cannot downgrade HTTPS");
+    }
+    {
+        FileServer origin("abcd");
+        origin.redirect = "/file";
+        const Outcome outcome = fetch(origin, path, 1, 4);
+        require(!outcome.error.isEmpty() && origin.requests.size() > 1 && origin.requests.size() <= 6,
+            "a same-origin redirect loop ends at the redirect limit");
+    }
+    {
+        RedirectReply reply(QUrl(QStringLiteral("https://example.test/original")));
+        Spool::Http::verifyRedirects(&reply, Spool::Http::Redirects::Public);
+        bool allowed = false;
+        QObject::connect(&reply, &QNetworkReply::redirectAllowed, &reply, [&] { allowed = true; });
+        reply.redirect(QUrl(QStringLiteral("http://example.test/insecure")));
+        require(reply.isFinished() && !allowed, "a public HTTPS request cannot downgrade to HTTP");
+    }
+    {
+        FileServer server("abcd");
+        server.stallAfter = 1;
+        QNetworkAccessManager network;
+        network.setProxy(QNetworkProxy::NoProxy);
+        QNetworkRequest request(server.url());
+        Spool::Http::configure(request, 100);
+        auto *reply = network.get(request);
+        waitUntil([&] { return reply->isFinished(); }, "the native transfer timer did not abort an idle reply");
+        require(reply->error() != QNetworkReply::NoError, "an incomplete response fails at the transfer timeout");
+        waitUntil([&] { return server.closed == 1; }, "the native timeout closed its connection");
+        reply->deleteLater();
+    }
+    {
+        FileServer server(QByteArray(4096, 'x'));
+        server.drip = true;
+        QNetworkAccessManager network;
+        network.setProxy(QNetworkProxy::NoProxy);
+        QNetworkRequest request(server.url());
+        Spool::Http::configure(request, 10000);
+        auto *reply = network.get(request);
+        int reads = 0;
+        QObject::connect(reply, &QIODevice::readyRead, reply, [&] {
+            ++reads;
+            reply->readAll();
+        });
+        Spool::Http::watchDownloadStall(reply, 1000);
+        Spool::Http::abortAfter(reply, 250);
+        waitUntil([&] { return reply->isFinished(); }, "a drip feed must stop at the wall deadline");
+        require(reads > 1 && Spool::Http::failure(reply) == QStringLiteral("The network request timed out."),
+            "data progress does not reset the wall deadline, and the timeout has a safe message");
+        waitUntil([&] { return server.closed == 1; }, "wall timeout closed the drip feed socket");
+        reply->deleteLater();
+    }
+    {
+        FileServer server("abcd");
+        server.stallAfter = 1;
+        QNetworkAccessManager network;
+        network.setProxy(QNetworkProxy::NoProxy);
+        RangedDownload download(&network, QNetworkRequest(server.url()), path);
+        int completions = 0;
+        QObject::connect(&download, &RangedDownload::finished, &download, [&] { ++completions; });
+        download.start();
+        waitUntil([&] { return download.receivedBytes() == 1; }, "the cancellation fixture got no partial body");
+        download.abort();
+        waitUntil([&] { return server.closed == 1; }, "cancelling a live range closes its socket");
+        waitUntil([&] { return network.findChildren<QNetworkReply *>().isEmpty(); },
+            "cancelling a live range releases its reply");
+        require(completions == 0 && server.requests.size() == 1, "cancellation neither completes nor retries");
     }
     return 0;
 } catch (const std::runtime_error& error) {

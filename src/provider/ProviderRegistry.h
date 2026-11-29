@@ -127,10 +127,12 @@ public:
         QString sourceId, QString operation, QVariantMap arguments = {}, QString scope = {});
     QCoro::Task<ProviderMediaPage> callSourceMediaPage(
         QString sourceId, QString operation, QVariantMap arguments = {}, int maximumItems = 100, QString scope = {});
-    QCoro::Task<MovieItem> callSourceItem(QString sourceId, QString operation, QVariantMap arguments = {});
+    QCoro::Task<MovieItem> callSourceItem(
+        QString sourceId, QString operation, QVariantMap arguments = {}, QString scope = {});
     bool hasCapability(const QString& accountId, const QString& capability) const;
     QVariantMap capabilities(const QString& sourceId) const;
     void cancelSourceScope(const QString& sourceId, const QString& scope);
+    void cancelSourceReadScope(const QString& sourceId, const QString& scope);
     bool sourceRunning(const QString& sourceId) const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
@@ -282,6 +284,7 @@ private:
     QCoro::Task<bool> requestNetworkConsent(QString sourceId, QString scope, QString kind, QUrl origin = {});
     void cancelNetworkConsent(const QString& sourceId, const QString& scope = {});
     void storeNetworkProfile(const QString& key, QVariantMap profile);
+    void cancelRuntimeScope(const QString& sourceId, const QString& scope);
 
     QPointer<DatabaseManager> m_database;
     QString m_installDirectory;

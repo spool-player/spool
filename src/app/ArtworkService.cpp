@@ -1,4 +1,5 @@
 #include "ArtworkService.h"
+#include "../common/HttpRequest.h"
 #include "../common/TlsTrust.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "ArtworkConcurrency.h"
@@ -40,6 +41,7 @@ namespace {
     // batches of 50+ posters land together, so cap completions per 16 ms tick
     // to keep individual frames short while a batch trickles in.
     constexpr int kMaxDeliveriesPerTick = 6;
+    constexpr qint64 kMaxArtworkBytes = 32 * 1024 * 1024;
 
     qint64 monotonicNs()
     {
@@ -103,6 +105,13 @@ namespace {
         return image;
     }
 
+    bool validArtworkUrl(const QUrl& url)
+    {
+        return Http::validUrl(url)
+            || (url.isValid() && url.authority().isEmpty()
+                && (url.isLocalFile() || url.scheme() == QStringLiteral("qrc")));
+    }
+
     QString cacheKeyForUrl(const QUrl& url)
     {
         return url.toString(QUrl::FullyEncoded);
@@ -139,7 +148,7 @@ public:
     void fetchRender(int requestId, QUrl url, QString key, QByteArray headers)
     {
         ensureNetwork();
-        if (!m_network || !url.isValid() || url.scheme().isEmpty()) {
+        if (!m_network || !validArtworkUrl(url)) {
             deliverRender(requestId, key, {}, QStringLiteral("Invalid artwork URL"), false);
             return;
         }
@@ -175,7 +184,7 @@ public:
         for (const QString& urlString : urls) {
             const QUrl url(urlString);
             const QString key = cacheKeyForUrl(url);
-            if (key.isEmpty() || m_prefetchSeen.contains(key))
+            if (!validArtworkUrl(url) || key.isEmpty() || m_prefetchSeen.contains(key))
                 continue;
             m_prefetchSeen.insert(key);
             m_prefetchQueue.enqueue(url);
@@ -223,12 +232,12 @@ public:
     void cancelAll()
     {
         m_renderQueue.clear();
+        cancelPrefetches();
         const auto renderReplies = m_renderReplies;
         for (QNetworkReply *reply : renderReplies) {
             if (reply)
                 reply->abort();
         }
-        cancelPrefetches();
     }
 
 private:
@@ -325,6 +334,7 @@ private:
     QNetworkRequest cachedRequest(const QUrl& url, const QByteArray& headers = {}) const
     {
         QNetworkRequest request(url);
+        Http::configure(request, 15000, QNetworkRequest::UserVerifiedRedirectPolicy);
         allowConnections(request);
         if (headers.isEmpty()) {
             request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
@@ -335,9 +345,6 @@ private:
         // must never forward credentials to a redirected foreign origin.
         request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
         request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
-        request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-        request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
         for (const QByteArray& line : headers.split('\n')) {
             const auto colon = line.indexOf(':');
             if (colon > 0)
@@ -371,6 +378,21 @@ private:
             Qt::QueuedConnection);
     }
 
+    QNetworkReply *get(const QUrl& url, const QByteArray& headers = {})
+    {
+        QNetworkReply *reply = m_network->get(cachedRequest(url, headers));
+        trackNetworkReply(reply);
+        Http::verifyRedirects(
+            reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
+        Http::abortAfter(reply, 30000);
+        reply->setReadBufferSize(kMaxArtworkBytes + 1);
+        connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+            if (reply->bytesAvailable() > kMaxArtworkBytes)
+                reply->abort();
+        });
+        return reply;
+    }
+
     void drainRender()
     {
         ensureNetwork();
@@ -391,8 +413,7 @@ private:
             for (int& peak : origin.peakOpen)
                 peak = std::max(peak, origin.inFlight);
             const qint64 fetchStartedNs = monotonicNs();
-            QNetworkReply *reply = m_network->get(cachedRequest(request.url, request.headers));
-            trackNetworkReply(reply);
+            QNetworkReply *reply = get(request.url, request.headers);
             m_renderReplies.insert(request.requestId, reply);
             const QString key = request.key;
             auto firstByteNs = std::make_shared<qint64>(-1);
@@ -443,8 +464,7 @@ private:
         while (m_prefetchReplies.size() < prefetchLimit && !m_prefetchQueue.isEmpty()) {
             const QUrl url = m_prefetchQueue.dequeue();
             const QString key = cacheKeyForUrl(url);
-            QNetworkReply *reply = m_network->get(cachedRequest(url));
-            trackNetworkReply(reply);
+            QNetworkReply *reply = get(url);
             m_prefetchReplies.insert(reply);
             connect(reply, &QNetworkReply::finished, this, [this, reply, key]() {
                 m_prefetchReplies.remove(reply);
@@ -465,9 +485,10 @@ private:
             return;
         }
 
-        const bool ok = reply->error() == QNetworkReply::NoError;
+        const int status = Http::status(reply);
+        const bool ok = reply->error() == QNetworkReply::NoError && (status == 0 || (status >= 200 && status < 300));
         QByteArray bytes = ok && reply->isReadable() ? reply->readAll() : QByteArray();
-        const QString error = ok ? QString() : reply->errorString();
+        const QString error = ok ? QString() : Http::failure(reply);
         reply->deleteLater();
         if (ok && bytes.isEmpty())
             callback({}, QStringLiteral("Artwork response was empty"));
@@ -925,6 +946,15 @@ void ArtworkService::cancelPrefetches()
     invokeWorker([](ArtworkFetchWorker *worker) { worker->cancelPrefetches(); });
 }
 
+void ArtworkService::cancelRequests()
+{
+    for (const auto& response : std::as_const(m_responses)) {
+        if (response)
+            response->cancel();
+    }
+    invokeWorker([](ArtworkFetchWorker *worker) { worker->cancelAll(); });
+}
+
 void ArtworkService::releaseMemory(bool aggressive)
 {
     cancelPrefetches();
@@ -948,7 +978,7 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
             key += QLatin1Char(':')
                 + QString::fromLatin1(QCryptographicHash::hash(headers, QCryptographicHash::Sha256).toHex());
     }
-    if (!url.isValid() || url.scheme().isEmpty()) {
+    if (!validArtworkUrl(url)) {
         if (response)
             response->finish({}, QStringLiteral("Invalid artwork URL"));
         return 0;
@@ -1017,7 +1047,7 @@ void ArtworkService::handleRenderFetched(
 {
     const qint64 startedNs = m_requestStarts.take(requestId);
     const QPointer<ArtworkImageResponse> response = m_responses.take(requestId);
-    if (!response)
+    if (!response || response->cancelled())
         return;
     Timing timing;
     timing.diskCache = diskCache;

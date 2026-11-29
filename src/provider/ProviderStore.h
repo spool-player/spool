@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -14,6 +15,7 @@
 #include <optional>
 
 class QNetworkAccessManager;
+class QNetworkReply;
 
 namespace Spool {
 
@@ -158,7 +160,8 @@ private:
     bool permitsFileReplacement(const QString& id) const;
     // Where each installed provider came from; every write waits for it.
     QCoro::Task<void> loadOrigins();
-    QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {});
+    QCoro::Task<QByteArray> fetch(
+        QUrl url, qint64 limit, QString transferId = {}, std::shared_ptr<bool> cancelled = {});
     QCoro::Task<QVariantList> fetchCatalog(QString name);
     QCoro::Task<void> installEntry(QVariantMap entry, Origin origin, quint64 updateRevision = 0);
     QHash<QString, quint64> installedRevisions() const;
@@ -182,6 +185,10 @@ private:
     QList<Update> m_updates;
     QVariantMap m_busy;
     QVariantMap m_transferProgress;
+    QHash<QNetworkReply *, QString> m_activeReplies;
+    QHash<QString, std::shared_ptr<bool>> m_installations;
+    QHash<QString, std::shared_ptr<bool>> m_feedChecks;
+    QSet<QString> m_refreshing;
     QHash<QString, Origin> m_origins;
     QString m_error;
     int m_loading = 0;

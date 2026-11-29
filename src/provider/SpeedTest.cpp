@@ -1,6 +1,7 @@
 #include "SpeedTest.h"
 
 #include "ScriptBridge.h"
+#include "common/HttpRequest.h"
 
 #include <QDebug>
 #include <QNetworkAccessManager>
@@ -145,12 +146,9 @@ void SpeedTest::start(const QVariantMap& options)
         || authority.contains(QLatin1Char('{')) || url.hasFragment())
         return finish(QStringLiteral("request_denied"));
     m_request = QNetworkRequest(url);
-    m_request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    m_request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-    m_request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    Http::configure(m_request, 10000);
     m_request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
     m_request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-    m_request.setTransferTimeout(10000);
     const QVariant rawHeaders = options.value(QStringLiteral("headers"));
     if (rawHeaders.isValid() && rawHeaders.metaType().id() != QMetaType::QVariantMap)
         return finish(QStringLiteral("header_denied"));
@@ -162,12 +160,7 @@ void SpeedTest::start(const QVariantMap& options)
             return finish(QStringLiteral("header_denied"));
         const QByteArray value = it.value().toString().toUtf8();
         headerBytes += name.size() + value.size();
-        const bool token = !name.isEmpty() && std::all_of(name.cbegin(), name.cend(), [](unsigned char c) {
-            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-                || QByteArrayView("!#$%&'*+-.^_`|~").contains(c);
-        });
-        if (!token || QString::fromLatin1(name) != it.key() || headerBytes > 64 * 1024 || value.contains('\r')
-            || value.contains('\n') || value.contains('\0') || name.compare("host", Qt::CaseInsensitive) == 0
+        if (!Http::validHeader(name, value) || headerBytes > 64 * 1024 || name.compare("host", Qt::CaseInsensitive) == 0
             || name.compare("content-length", Qt::CaseInsensitive) == 0
             || name.compare("transfer-encoding", Qt::CaseInsensitive) == 0
             || name.compare("accept-encoding", Qt::CaseInsensitive) == 0
@@ -218,6 +211,7 @@ void SpeedTest::round(int lanes, qint64 totalBytes, bool forceHttp1)
                 "Range", "bytes=" + QByteArray::number(offset) + '-' + QByteArray::number(offset + m_expected - 1));
         }
         QNetworkReply *reply = m_access->network->get(request);
+        Http::abortAfter(reply, 10000);
         reply->setReadBufferSize(m_buffer.size());
         m_lanes[i] = { reply, 0, false, -1, 0 };
         connect(reply, &QNetworkReply::metaDataChanged, this, [this, i] {

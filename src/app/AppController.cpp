@@ -46,6 +46,7 @@ namespace Spool {
 namespace {
 
     constexpr int kLibraryPageSize = 100;
+    const QString BrowseScope = QStringLiteral("library-browse");
     // Long enough to cover a slow negotiate, short enough that a stuck one does
     // not leave the shell holding a player surface over nothing.
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
@@ -561,7 +562,7 @@ void AppController::resetVisibleModels()
 {
     m_prefetch->stop();
     if (m_artwork)
-        m_artwork->cancelPrefetches();
+        m_artwork->cancelRequests();
     m_libraries.clear();
     m_librariesLoading = false;
     m_browse->clear();
@@ -570,6 +571,7 @@ void AppController::resetVisibleModels()
     m_search->reset();
     m_itemState->reset();
     m_libraryLoadGeneration.invalidate();
+    m_catalog->cancelRequests(BrowseScope);
     m_libraryListGeneration.invalidate();
     m_browse->reset();
     setBusy(false);
@@ -601,6 +603,7 @@ void AppController::goHome()
 
     qInfo() << "app: go home viewKind=" << m_browse->viewKind();
     m_libraryLoadGeneration.invalidate();
+    m_catalog->cancelRequests(BrowseScope);
     setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
@@ -1111,7 +1114,8 @@ void AppController::loadMoreCurrentItems()
     };
 
     Async::runLatest(this,
-        m_catalog->fetchBrowsePage(descriptor, startIndex, kLibraryPageSize, query, m_browse->nextCursor()),
+        m_catalog->fetchBrowsePage(
+            descriptor, startIndex, kLibraryPageSize, query, m_browse->nextCursor(), BrowseScope),
         m_libraryLoadGeneration, loadGeneration, onDone, onError);
 }
 
@@ -1145,7 +1149,8 @@ void AppController::loadBrowseIndex()
     const QString cacheKey = m_browse->cacheKey();
     QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
     Async::runLatest(
-        this, m_catalog->fetchBrowseIndex(descriptor, std::move(query)), m_libraryLoadGeneration, loadGeneration,
+        this, m_catalog->fetchBrowseIndex(descriptor, std::move(query), BrowseScope), m_libraryLoadGeneration,
+        loadGeneration,
         [this, cacheKey](const std::vector<BrowseIndexEntry>& entries) { m_browse->setExactIndex(entries, cacheKey); },
         [this, cacheKey](const std::exception_ptr&) {
             qWarning("browse index failed");
@@ -1748,6 +1753,7 @@ RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
         return 0;
 
     const RequestGeneration::Token generation = m_libraryLoadGeneration.next();
+    m_catalog->cancelRequests(BrowseScope);
     const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
     QString cacheKey = descriptor.cacheKey(query);
     if (descriptor.kind == BrowseKind::Library) {
@@ -1783,8 +1789,9 @@ RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
     }
 
     Async::runLatest(
-        this, m_catalog->fetchBrowsePage(descriptor, 0, kLibraryPageSize, query, std::nullopt), m_libraryLoadGeneration,
-        generation, [this, cacheKey](const PagedMovieItems& page) { showCurrentItemsPage(page, cacheKey, false); },
+        this, m_catalog->fetchBrowsePage(descriptor, 0, kLibraryPageSize, query, std::nullopt, BrowseScope),
+        m_libraryLoadGeneration, generation,
+        [this, cacheKey](const PagedMovieItems& page) { showCurrentItemsPage(page, cacheKey, false); },
         [this](const std::exception_ptr& error) {
             m_browse->setLoadingMore(false);
             showToast(exceptionMessage(error));

@@ -1476,10 +1476,21 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
         scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const bool preferences = capability == QStringLiteral("playbackPreferences");
     const bool storage = capability == QStringLiteral("settingsStorage");
+    bool cancelled = false;
+    const auto cancellation = preferences || storage
+        ? connect(this, &ProviderRegistry::sourceScopeCancelled, this,
+              [&cancelled, sourceId, scope](const QString& id, const QString& ended) {
+                  if (id == sourceId && (ended.isEmpty() || ended == scope))
+                      cancelled = true;
+              })
+        : QMetaObject::Connection {};
+    const auto disconnectCancellation = qScopeGuard([cancellation] { QObject::disconnect(cancellation); });
     const QPointer<ProviderRegistry> owner(this);
     const quint64 generation = m_running.value(sourceId).generation;
     const quint64 revision = m_running.value(sourceId).capabilityRevisions.value(capability);
-    const auto requireCurrent = [owner, sourceId, capability, generation, revision] {
+    const auto requireCurrent = [owner, sourceId, capability, generation, revision, &cancelled] {
+        if (cancelled)
+            throw std::runtime_error("action_cancelled");
         if (!owner || owner->m_running.value(sourceId).generation != generation)
             throw std::runtime_error("source_changed");
         if (!capability.isEmpty()
@@ -1552,14 +1563,16 @@ QCoro::Task<ProviderMediaPage> ProviderRegistry::callSourceMediaPage(
         capability, scope);
 }
 
-QCoro::Task<MovieItem> ProviderRegistry::callSourceItem(QString sourceId, QString operation, QVariantMap arguments)
+QCoro::Task<MovieItem> ProviderRegistry::callSourceItem(
+    QString sourceId, QString operation, QVariantMap arguments, QString scope)
 {
     if (operation == QStringLiteral("activate"))
         throw std::runtime_error("action_unavailable");
     const QString capability = ProviderCapabilityContract::operationCapability(operation);
     if (capability == QStringLiteral("playbackPreferences") || capability == QStringLiteral("settingsStorage"))
         throw std::runtime_error("unsupported_capability");
-    const QString scope = capability.isEmpty() ? QString() : QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!capability.isEmpty() && scope.isEmpty())
+        scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
     co_return co_await guarded<MovieItem>(
         sourceId,
         [=](ScriptRuntime *runtime, const QString& runtimeId) {
@@ -1644,6 +1657,21 @@ void ProviderRegistry::cancelSourceScope(const QString& sourceId, const QString&
     auto state = m_running.find(sourceId);
     if (state != m_running.end())
         ++state->networkRevision;
+    cancelRuntimeScope(sourceId, scope);
+}
+
+void ProviderRegistry::cancelSourceReadScope(const QString& sourceId, const QString& scope)
+{
+    // Catalog reads cannot request origin consent. Cancelling them must not
+    // invalidate an approval in progress for an unrelated operation.
+    if (scope.isEmpty())
+        return;
+    emit sourceScopeCancelled(sourceId, scope);
+    cancelRuntimeScope(sourceId, scope);
+}
+
+void ProviderRegistry::cancelRuntimeScope(const QString& sourceId, const QString& scope)
+{
     const auto running = m_running.constFind(sourceId);
     if (running != m_running.cend()) {
         if (ScriptRuntime *runtime = m_modules.value(running->module).runtime)

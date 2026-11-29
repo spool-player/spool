@@ -145,6 +145,10 @@ SPOOL_TEST_MAIN("diagnostic-redaction")
     const QByteArray preview = Spool::Diagnostics::supportReportPreview().toUtf8();
     require(!preview.contains("url-secret") && !preview.contains("diagnostic-") && !preview.contains("legacy-"),
         "support export remains independent of raw diagnostic files and URL disclosure");
+    const QString artworkWarning = QStringLiteral(
+        "QML Image: Error reading image://artwork/https%3A%2F%2Fexample.test%2Fphotos%3Fsignature%3Dopaque-secret");
+    require(!sanitizedLogMessage(artworkWarning).contains(QStringLiteral("opaque-secret")),
+        "Qt Quick artwork warnings redact the encoded request even with URL disclosure enabled");
     Spool::setDiagnosticUrlsUnredacted(false);
     require(!sanitizedLogMessage(rawUrl).contains(QStringLiteral("192.168.1.25"))
             && !sanitizedLogMessage(rawUrl).contains(QStringLiteral("url-secret")),
