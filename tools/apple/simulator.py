@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import time
@@ -25,15 +26,38 @@ def restart_service():
             result.check_returncode()
 
 
-def recovery_notice(operation):
-    print(f"Apple simulator: {operation} timed out; recovering CoreSimulator", flush=True)
+def timeout_detail(error):
+    argv = error.cmd
+    command_line = shlex.join(map(os.fsdecode, argv)) if isinstance(argv, (list, tuple)) else str(argv)
+    return f"{command_line} timed out after {error.timeout:g}s"
+
+
+def recovery_notice(operation, error):
+    print(f"Apple simulator: {operation}: {timeout_detail(error)}; recovering CoreSimulator", flush=True)
+
+
+def wait_for_probe(argv, deadline, *, timeout, ready=lambda _: True, max_delay=1):
+    budget = max(0, deadline - time.monotonic())
+    delay = 1
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = command(argv, check=False, timeout=min(timeout, remaining))
+        except subprocess.TimeoutExpired as error:
+            print(f"Apple simulator: {timeout_detail(error)}", flush=True)
+        else:
+            if result.returncode == 0 and ready(result.stdout):
+                return
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(delay, remaining))
+            delay = min(2 * delay, max_delay)
+    raise subprocess.TimeoutExpired(argv, budget)
 
 
 def retry_timeout(operation, run, recover):
     try:
         return run()
-    except subprocess.TimeoutExpired:
-        recovery_notice(operation)
+    except subprocess.TimeoutExpired as error:
+        recovery_notice(operation, error)
         recover()
     return run()
 
@@ -48,9 +72,6 @@ class Simulator:
     def call(self, operation, *arguments, **options):
         return command([*self.prefix, operation, self.device, *arguments], **options)
 
-    def jobs(self, timeout=30):
-        return self.call("spawn", "launchctl", "list", timeout=timeout).stdout
-
     def wait_ready(self):
         try:
             status = self.call("bootstatus", "-b", timeout=480).stdout
@@ -59,15 +80,17 @@ class Simulator:
             raise
         self.record_boot(status)
         ui = "com.apple.SpringBoard" if self.platform == "ios" else "com.apple.PineBoard"
-        deadline = time.monotonic() + 90
-        while (remaining := deadline - time.monotonic()) > 0:
-            for line in self.jobs(timeout=min(30, remaining)).splitlines():
-                fields = line.split()
-                if len(fields) == 3 and fields[0].isdecimal() and fields[2] == ui:
-                    self.call("listapps", timeout=min(30, max(0.1, deadline - time.monotonic())))
-                    return
-            time.sleep(min(1, max(0, deadline - time.monotonic())))
-        raise subprocess.TimeoutExpired([*self.prefix, "spawn", self.device, "launchctl", "list"], 90)
+
+        def home_screen_running(output):
+            return any(len(fields) == 3 and fields[0].isdecimal() and fields[2] == ui
+                       for fields in map(str.split, output.splitlines()))
+
+        # System jobs and LaunchServices can still be busy after a cold boot.
+        # Give each probe time but share one deadline before restarting anything.
+        deadline = time.monotonic() + 180
+        wait_for_probe([*self.prefix, "spawn", self.device, "launchctl", "list"], deadline,
+                       timeout=90, ready=home_screen_running)
+        wait_for_probe([*self.prefix, "listapps", self.device], deadline, timeout=90)
 
     def record_boot(self, output):
         if self.boot_log is not None and output:
@@ -78,10 +101,13 @@ class Simulator:
         if os.environ.get("SPOOL_E2E_ISOLATED_DEVICE") != "1":
             raise RuntimeError("simulator recovery requires a driver-owned device")
         restart_service()
+        # The first request can race launchd while it brings the service back.
+        listing = [*self.prefix, "list", "devices", "--json"]
+        wait_for_probe(listing, time.monotonic() + 180, timeout=60, max_delay=8)
         shutdown = self.call("shutdown", check=False, timeout=60)
         # shutdown can also report a device that is already shut down.
         if shutdown.returncode:
-            states = json.loads(command([*self.prefix, "list", "devices", "--json"]).stdout)["devices"]
+            states = json.loads(command(listing, timeout=60).stdout)["devices"]
             if not any(row["udid"] == self.device and row["state"] == "Shutdown"
                        for rows in states.values() for row in rows):
                 shutdown.check_returncode()
@@ -123,7 +149,7 @@ class Simulator:
                 raise
             if observed() or consumer_seen(executable, started):
                 raise
-            recovery_notice("simctl launch")
+            recovery_notice("simctl launch", error)
             self.recover()
             # A launch queued in CoreSimulator may have reached the app just
             # as recovery started. Preserve any late receipt or crash report.
