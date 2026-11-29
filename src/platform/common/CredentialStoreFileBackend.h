@@ -4,10 +4,15 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
 #include <QSaveFile>
 #include <QString>
 
 namespace Spool::CredentialStore::FileBackend {
+
+// On Windows, an open QFile can prevent QSaveFile from replacing its target.
+// Keep readers and atomic writes to this process's credential files disjoint.
+inline QMutex fileMutex;
 
 inline QString root()
 {
@@ -28,6 +33,7 @@ inline QString path(const QString& profileId)
 
 inline QString load(const QString& profileId)
 {
+    const QMutexLocker lock(&fileMutex);
     QFile file(path(profileId));
     if (!file.open(QIODevice::ReadOnly))
         return {};
@@ -36,6 +42,7 @@ inline QString load(const QString& profileId)
 
 inline bool saveToPath(const QString& credentialPath, const QString& token)
 {
+    const QMutexLocker lock(&fileMutex);
     QDir directory = QFileInfo(credentialPath).dir();
     if (!directory.mkpath(QStringLiteral(".")))
         return false;
@@ -56,11 +63,13 @@ inline bool save(const QString& profileId, const QString& token)
 
 inline void remove(const QString& profileId)
 {
+    const QMutexLocker lock(&fileMutex);
     QFile::remove(path(profileId));
 }
 
 inline void clear()
 {
+    const QMutexLocker lock(&fileMutex);
     QDir(root()).removeRecursively();
 }
 

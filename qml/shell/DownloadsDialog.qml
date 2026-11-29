@@ -508,6 +508,7 @@ OverlayDialog {
         }
         ActionButton {
             id: playButton
+            objectName: "downloadsPlayOffline"
             visible: !root.editingDestination && !root.selecting && root.selectedJob.state === "complete"
             text: "Play offline"
             iconName: "play_arrow"

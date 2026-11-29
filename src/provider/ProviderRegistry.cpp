@@ -430,6 +430,14 @@ const ProviderModule *ProviderRegistry::module(const QString& id) const
     return found == m_modules.cend() ? nullptr : &*found;
 }
 
+quint64 ProviderRegistry::updateRevision(const QString& id) const
+{
+    const auto tail = m_installTails.constFind(id);
+    if (!m_modules.contains(id) || (tail != m_installTails.cend() && !tail->isFinished()))
+        return 0;
+    return m_installRevisions.value(id);
+}
+
 QStringList ProviderRegistry::moduleIds() const
 {
     return m_modules.keys();
@@ -1296,13 +1304,15 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
     return true;
 }
 
-QCoro::Task<void> ProviderRegistry::install(
-    ProviderPackageContents package, std::function<bool()> admission, std::function<void(qint64, qint64)> progress)
+QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std::function<bool()> admission,
+    std::function<void(qint64, qint64)> progress, quint64 expectedRevision)
 {
     const QString root = m_installDirectory;
     if (root.isEmpty())
         throw std::runtime_error("installs_disabled");
     const QString id = package.manifest.id;
+    if (expectedRevision && updateRevision(id) != expectedRevision)
+        throw std::runtime_error("install_cancelled");
     // Admission spans the request: a newer install or removal supersedes this
     // one before its bytes can commit, while the turn below keeps commits and
     // directory removal in request order.

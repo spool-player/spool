@@ -2117,7 +2117,11 @@ SPOOL_TEST_MAIN("app-journey")
         // Select the actual completed row, which focuses its Play offline action;
         // activate that focused button through the normal keyboard/remote path.
         journey.click("Journey Film");
-        journey.command({ "key", "ok" });
+        journey.await([&] { return journey.state()["focus"].toObject()["named"] == "downloadsPlayOffline"; },
+            "the completed download did not focus its Play offline button");
+        const auto offlineInput = journey.command({ "key", "ok" });
+        require(offlineInput["busy"].toBool() && !offlineInput["playback"].toObject()["active"].toBool(),
+            "offline activation must acknowledge the key before starting playback");
         const auto savedPlayback = [&] {
             const auto playback = journey.state(true)["playback"].toObject();
             const int endReason = playback["mpvEndReason"].toInt(-1);

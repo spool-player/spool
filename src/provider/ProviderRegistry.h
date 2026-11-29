@@ -98,6 +98,9 @@ public:
     void addNativeModule(ProviderManifest manifest, ProviderModule::NativeFactory factory, QUrl uiRoot = {});
     const ProviderModule *module(const QString& id) const;
     QStringList moduleIds() const;
+    // A store offer targets this revision only. Absent or changing modules
+    // cannot be targeted (revision zero).
+    quint64 updateRevision(const QString& id) const;
 
     // Reads the saved accounts and starts the enabled ones in parallel.
     QCoro::Task<void> restore();
@@ -117,7 +120,7 @@ public:
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
     QCoro::Task<void> install(ProviderPackageContents package, std::function<bool()> admission = {},
-        std::function<void(qint64, qint64)> progress = {});
+        std::function<void(qint64, qint64)> progress = {}, quint64 expectedRevision = 0);
     QCoro::Task<void> uninstall(QString moduleId);
 
     QCoro::Task<QVariantMap> callSource(
