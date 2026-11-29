@@ -229,17 +229,15 @@ void ProviderStore::refresh(bool includeCommunity)
     if (!storeAvailable())
         return;
     const auto load = [this](QString name, bool official) {
+        const auto revisions = installedRevisions();
         ++m_loading;
         emit catalogChanged();
         Async::runScoped(
             this, fetchCatalog(name),
-            [this, official](QVariantList entries) {
+            [this, official, revisions](QVariantList entries) {
                 --m_loading;
                 m_error.clear();
-                if (official)
-                    m_official = std::move(entries);
-                else
-                    m_community = std::move(entries);
+                (official ? m_official : m_community) = Catalog { std::move(entries), revisions };
                 emit catalogChanged();
             },
             [this](const std::exception_ptr&) {
@@ -254,7 +252,7 @@ void ProviderStore::refresh(bool includeCommunity)
         load(QStringLiteral("index.json"), false);
 }
 
-QVariantList ProviderStore::annotate(const QVariantList& entries, const QString& channel) const
+QVariantList ProviderStore::annotate(const QVariantList& entries, const QString& channel, const Catalog& catalog) const
 {
     QVariantList result;
     for (const QVariant& value : entries) {
@@ -264,7 +262,8 @@ QVariantList ProviderStore::annotate(const QVariantList& entries, const QString&
         entry.insert(QStringLiteral("installed"), module != nullptr);
         entry.insert(QStringLiteral("installedVersion"), module ? module->manifest.version : QString());
         entry.insert(QStringLiteral("compatible"), entry.value(QStringLiteral("format")).toInt() == 3);
-        entry.insert(QStringLiteral("updateAvailable"), canUpdate({ entry, { channel, {} } }));
+        entry.insert(
+            QStringLiteral("updateAvailable"), canUpdate({ entry, { channel, {} }, catalog.revisions.value(id) }));
         entry.insert(QStringLiteral("busy"), m_busy.value(id).toString());
         if (module && !entry.contains(QStringLiteral("iconUrl")))
             entry.insert(QStringLiteral("iconUrl"), module->file(module->manifest.icon));
@@ -275,7 +274,7 @@ QVariantList ProviderStore::annotate(const QVariantList& entries, const QString&
 
 QVariantList ProviderStore::official() const
 {
-    QVariantList entries = m_official;
+    QVariantList entries = m_official.entries;
     QStringList listed;
     for (const QVariant& entry : std::as_const(entries))
         listed.append(entry.toMap().value(QStringLiteral("id")).toString());
@@ -295,14 +294,14 @@ QVariantList ProviderStore::official() const
             }
         }
     }
-    return annotate(entries, QStringLiteral("official"));
+    return annotate(entries, QStringLiteral("official"), m_official);
 }
 
 QVariantList ProviderStore::community() const
 {
     QVariantList entries;
     QStringList listed;
-    for (const QVariant& value : m_community) {
+    for (const QVariant& value : m_community.entries) {
         if (!value.toMap().value(QStringLiteral("official")).toBool()) {
             entries.append(value);
             listed.append(text(value.toMap(), "id"));
@@ -328,7 +327,7 @@ QVariantList ProviderStore::community() const
                     { QStringLiteral("fromUrl"), origin.channel == QStringLiteral("url") } });
         }
     }
-    return annotate(entries, QStringLiteral("community"));
+    return annotate(entries, QStringLiteral("community"), m_community);
 }
 
 QVariantList ProviderStore::updates() const
@@ -368,15 +367,29 @@ void ProviderStore::install(const QString& id)
 {
     if (m_busy.contains(id))
         return;
-    QVariantMap entry = catalogEntry(m_official, id);
+    if (m_registry && m_registry->module(id)) {
+        update(id);
+        return;
+    }
+    QVariantMap entry = catalogEntry(m_official.entries, id);
     const bool official = !entry.isEmpty();
     if (!official)
-        entry = catalogEntry(m_community, id);
+        entry = catalogEntry(m_community.entries, id);
     if (entry.isEmpty())
         return;
     Async::runScoped(
         this, installEntry(entry, { official ? QStringLiteral("official") : QStringLiteral("community"), {} }), [] { },
         [](const std::exception_ptr&) { }, "provider install");
+}
+
+QHash<QString, quint64> ProviderStore::installedRevisions() const
+{
+    QHash<QString, quint64> revisions;
+    if (m_registry) {
+        for (const QString& id : m_registry->moduleIds())
+            revisions.insert(id, m_registry->updateRevision(id));
+    }
+    return revisions;
 }
 
 ProviderStore::Origin ProviderStore::updateOrigin(const QString& id) const
@@ -397,7 +410,8 @@ bool ProviderStore::canUpdate(const Update& candidate) const
     const Origin& origin = candidate.origin;
     return (origin.channel == QStringLiteral("official") || origin.channel == QStringLiteral("community")
                || origin.channel == QStringLiteral("url"))
-        && allows(origin) && updateOrigin(id) == origin && validEntry(candidate.entry)
+        && allows(origin) && candidate.revision && m_registry && m_registry->updateRevision(id) == candidate.revision
+        && updateOrigin(id) == origin && validEntry(candidate.entry)
         && candidate.entry.value(QStringLiteral("format")).toInt() == 3
         && ProviderPackage::compareVersions(text(candidate.entry, "version"), m_registry->module(id)->manifest.version)
         > 0;
@@ -408,8 +422,8 @@ void ProviderStore::startUpdate(const Update& candidate)
     if (!canUpdate(candidate) || m_busy.contains(text(candidate.entry, "id")))
         return;
     Async::runScoped(
-        this, installEntry(candidate.entry, candidate.origin, true), [] { }, [](const std::exception_ptr&) { },
-        "provider update");
+        this, installEntry(candidate.entry, candidate.origin, candidate.revision), [] { },
+        [](const std::exception_ptr&) { }, "provider update");
 }
 
 void ProviderStore::update(const QString& id)
@@ -424,9 +438,9 @@ void ProviderStore::update(const QString& id)
     // never substitute a catalogue for a linked or unknown origin.
     const Origin origin = updateOrigin(id);
     if (origin.channel == QStringLiteral("official"))
-        startUpdate({ catalogEntry(m_official, id), origin });
+        startUpdate({ catalogEntry(m_official.entries, id), origin, m_official.revisions.value(id) });
     else if (origin.channel == QStringLiteral("community"))
-        startUpdate({ catalogEntry(m_community, id), origin });
+        startUpdate({ catalogEntry(m_community.entries, id), origin, m_community.revisions.value(id) });
 }
 
 void ProviderStore::updateAll()
@@ -881,7 +895,7 @@ bool ProviderStore::allows(const Origin& origin) const
     return false;
 }
 
-QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, bool updating)
+QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, quint64 revision)
 {
     const QString id = text(entry, "id");
     const QString name = text(entry, "name");
@@ -899,8 +913,8 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
         co_return;
     }
     QPointer<ProviderStore> guard(this);
-    const auto admitted = [guard, id, origin, updating] {
-        return guard && guard->m_registry && (!updating || guard->updateOrigin(id) == origin);
+    const auto admitted = [guard, id, origin, revision] {
+        return guard && guard->m_registry && (!revision || guard->updateOrigin(id) == origin);
     };
     m_transferProgress.insert(id,
         QVariantMap {
@@ -910,7 +924,7 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
         const QByteArray archive = co_await fetch(QUrl(text(entry, "url")), kPackageLimit, id);
         if (!guard)
             co_return;
-        if (!admitted())
+        if (!admitted() || (revision && m_registry->updateRevision(id) != revision))
             throw std::runtime_error("install_cancelled");
         auto progress = m_transferProgress.value(id).toMap();
         progress.insert(QStringLiteral("received"), archive.size());
@@ -931,7 +945,7 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
             throw std::runtime_error("package_mismatch");
         if (!admitted())
             throw std::runtime_error("install_cancelled");
-        co_await m_registry->install(*package, admitted);
+        co_await m_registry->install(*package, admitted, {}, revision);
         if (!guard)
             co_return;
         co_await loadOrigins();
@@ -950,7 +964,7 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
             co_return;
         setBusy(id, {});
         qWarning("providers: installing %s failed: %s", qPrintable(id), error.what());
-        if (updating && QByteArray(error.what()) == "install_cancelled")
+        if (revision && QByteArray(error.what()) == "install_cancelled")
             emit problem(QStringLiteral("%1 changed before the update could be installed").arg(name));
         else
             emit problem(QByteArray(error.what()) == "package_mismatch"
@@ -972,20 +986,24 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
     co_await loadOrigins();
     if (!guard || !m_registry)
         co_return;
+    const auto revisions = installedRevisions();
+    const auto ids = m_registry->moduleIds();
     const bool wantsCommunity = std::any_of(m_origins.begin(), m_origins.end(),
         [](const Origin& origin) { return origin.channel == QStringLiteral("community"); });
     // One small file for first-party providers; the full index only when
     // something from it is installed.
+    QVariantList official;
+    QVariantList community;
     try {
-        auto official = co_await fetchCatalog(QStringLiteral("official.json"));
+        official = co_await fetchCatalog(QStringLiteral("official.json"));
         if (!guard || !m_registry)
             co_return;
-        m_official = std::move(official);
+        m_official = Catalog { official, revisions };
         if (wantsCommunity) {
-            auto community = co_await fetchCatalog(QStringLiteral("index.json"));
+            community = co_await fetchCatalog(QStringLiteral("index.json"));
             if (!guard || !m_registry)
                 co_return;
-            m_community = std::move(community);
+            m_community = Catalog { community, revisions };
         }
     } catch (const std::exception&) {
         co_return; // Offline: nothing to offer, nothing to report.
@@ -993,10 +1011,11 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
     if (!guard || !m_registry)
         co_return;
     QList<Update> updates;
-    for (const QString& id : m_registry->moduleIds()) {
+    for (const QString& id : ids) {
         const Origin origin = updateOrigin(id);
         QVariantMap latest;
-        if (!allows(origin))
+        const quint64 revision = revisions.value(id);
+        if (!allows(origin) || !revision || m_registry->updateRevision(id) != revision)
             continue;
         if (origin.channel == QStringLiteral("url")) {
             try {
@@ -1009,13 +1028,13 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
             if (!guard || !m_registry)
                 co_return;
         } else if (origin.channel == QStringLiteral("official")) {
-            latest = catalogEntry(m_official, id);
+            latest = catalogEntry(official, id);
         } else if (origin.channel == QStringLiteral("community")) {
-            latest = catalogEntry(m_community, id);
+            latest = catalogEntry(community, id);
         }
         if (text(latest, "id") != id)
             continue;
-        const Update candidate { std::move(latest), origin };
+        const Update candidate { std::move(latest), origin, revision };
         if (canUpdate(candidate))
             updates.append(candidate);
     }

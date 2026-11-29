@@ -734,5 +734,71 @@ SPOOL_TEST_MAIN("provider-store")
                 && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(secondId)),
             "a valid late update archive cannot reactivate a removed provider or leave installed files");
     }
+    {
+        const QString id = QStringLiteral("spool.jellyfin");
+        const auto bundledVersion = registry.module(id)->manifest.version;
+        const QString overrideVersion = QStringLiteral("900.0.0");
+        const QString latestVersion = QStringLiteral("901.0.0");
+        const QString officialHost = QStringLiteral("store.test");
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        QStringList problems;
+        QObject::connect(&store, &ProviderStore::problem, [&](const QString& problem) { problems.append(problem); });
+        const auto offer = [&](const QString& version) {
+            routes.insert("/store.test/official.json", catalog({ publish(id, officialHost, version) }));
+        };
+        const auto haveBundled = [&] {
+            const auto *module = registry.module(id);
+            return module && module->bundled && module->manifest.version == bundledVersion;
+        };
+        const auto installOverride = [&] {
+            offer(overrideVersion);
+            checked(store);
+            require(listed(store.updates(), id), "the bundled provider can receive an official update");
+            store.update(id);
+            waitUntil([&] { return store.busy().isEmpty(); }, "the official override finishes installing");
+            require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
+                "the official override shadows the bundled copy");
+        };
+        const auto rollback = [&] {
+            QCoro::waitFor(registry.uninstall(id));
+            require(haveBundled(), "removing an official override restores its bundled copy");
+        };
+
+        publish(linkedId, linkedHost, QStringLiteral("2.0.0"));
+        store.addFromUrl(linkedHost);
+        waitUntil([&] { return registry.module(linkedId) && store.busy().isEmpty(); }, "the linked feed installs");
+        installOverride();
+        offer(latestVersion);
+        const QByteArray linkedFeed = "/feed.test/spool-provider.json";
+        heldReplies.insert(linkedFeed, {});
+        int checks = 0;
+        const auto connection = QObject::connect(&store, &ProviderStore::updatesChanged, [&] { ++checks; });
+        store.checkForUpdates(QStringLiteral("auto"));
+        waitUntil([&] { return heldReplies.value(linkedFeed); }, "the update scan waits on the linked feed");
+        rollback();
+        deliver(linkedFeed);
+        waitUntil([&] { return checks == 1; }, "the scan finishes after restoring the bundled copy");
+        QObject::disconnect(connection);
+        require(!listed(store.updates(), id) && !listed(store.official(), id, "updateAvailable"),
+            "the scan and catalogue do not offer an update for the rolled-back installation");
+        store.update(id);
+        store.updateAll();
+        require(store.busy().isEmpty(), "neither update entry point starts a stale transfer after rollback");
+
+        installOverride();
+        offer(latestVersion);
+        checked(store);
+        require(listed(store.updates(), id), "a scan of the new installation can offer the latest release");
+        const QByteArray packagePath = "/store.test/901.0.0.tar.zst";
+        heldReplies.insert(packagePath, {});
+        store.update(id);
+        waitUntil([&] { return heldReplies.value(packagePath); }, "the official update archive is in flight");
+        rollback();
+        deliver(packagePath);
+        waitUntil([&] { return store.busy().isEmpty(); }, "the in-flight official update is cancelled");
+        require(
+            haveBundled() && problems.size() == 1 && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(id)),
+            "a late official update cannot undo rollback or leave installed files");
+    }
     return 0;
 }
