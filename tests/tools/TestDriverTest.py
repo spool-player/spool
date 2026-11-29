@@ -111,6 +111,18 @@ class TestSimulatorRecovery(unittest.TestCase):
     def launch(self, started=lambda: False):
         return self.sim.launch("test.bundle", self.executable, ["--list"], 180, observed=started)
 
+    private_container = "/private/CoreSimulator/Containers/Data/application/fixture/receipt.json"
+    private_nonce = "fixture-private-receipt-nonce"
+
+    def timed_out(self, operation, seconds, **kwargs):
+        return subprocess.TimeoutExpired(["/private/xcrun", "simctl", operation, self.sim.device,
+                                          "--receipt", self.private_container, "--nonce", self.private_nonce],
+                                         seconds, **kwargs)
+
+    def assert_timeout_redacted(self, stdout, stderr):
+        for marker in (self.sim.device, self.private_container, self.private_nonce, "/private/xcrun"):
+            self.assertNotIn(marker, stdout.getvalue() + stderr.getvalue())
+
     def test_boot_verifies_a_running_home_screen_and_application_registry(self):
         clock = ProbeClock()
         with (patch.object(simulator, "command", side_effect=[
@@ -129,7 +141,7 @@ class TestSimulatorRecovery(unittest.TestCase):
 
     def test_cold_boot_listapps_timeout_does_not_trigger_recovery(self):
         clock = ProbeClock()
-        sim = simulator.Simulator("device-id", "ios", xcrun="/Xcode Beta/usr/bin/xcrun")
+        sim = simulator.Simulator(self.sim.device, "ios", xcrun="/private/xcrun")
         attempts = []
 
         def run(argv, *, timeout, check=True):
@@ -140,19 +152,21 @@ class TestSimulatorRecovery(unittest.TestCase):
             self.assertEqual(argv[2], "listapps")
             attempts.append(timeout)
             if len(attempts) == 1:
-                clock.expire(argv, timeout)
+                clock.now += timeout
+                raise subprocess.TimeoutExpired(argv, timeout, output=self.private_container, stderr=self.private_nonce)
             self.assertGreater(timeout, 45)
             clock.now += 45  # Slower than the old 30-second limit, even on retry.
             return subprocess.CompletedProcess(argv, 0, "{}")
 
         with (patch.object(simulator, "time", clock), patch.object(simulator, "command", side_effect=run),
-              redirect_stdout(io.StringIO()) as log):
+              redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors):
             recover = Mock()
             simulator.retry_timeout("simulator boot readiness", sim.wait_ready, recover)
         recover.assert_not_called()
         self.assertEqual(attempts, [90, 89])
         self.assertEqual(clock.sleeps, [1])
-        self.assertIn("'/Xcode Beta/usr/bin/xcrun' simctl listapps device-id timed out after 90s", log.getvalue())
+        self.assertIn("(simctl listapps) timed out after 90s", log.getvalue())
+        self.assert_timeout_redacted(log, errors)
 
     def test_unready_registry_spends_only_the_remaining_boot_budget(self):
         clock = ProbeClock()
@@ -327,25 +341,50 @@ class TestSimulatorRecovery(unittest.TestCase):
 
     def test_smoke_reports_exact_timed_out_command(self):
         script = ROOT / "tools/apple/smoke-simulator.py"
-        argv = ("/Xcode Beta/usr/bin/xcrun", "simctl", "list", "runtimes", "--json")
-        error = subprocess.TimeoutExpired(argv, 30)
+        error = self.timed_out("list", 30, output=self.private_container, stderr=self.private_nonce)
         with (tempfile.TemporaryDirectory() as output, patch.dict(sys.modules, {"simulator": simulator}),
               patch.object(sys, "argv", [str(script), "ios", "Spool.app", output, "build"]),
               patch.object(simulator, "command", side_effect=error), patch.object(simulator, "restart_service"),
-              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as log,
+              redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors,
               self.assertRaises(SystemExit) as failure):
             runpy.run_path(str(script), run_name="__main__")
         self.assertEqual(failure.exception.code, 1)
-        self.assertEqual(log.getvalue(), "Apple simulator smoke infrastructure failed: TimeoutExpired: "
-                         "'/Xcode Beta/usr/bin/xcrun' simctl list runtimes --json timed out after 30s\n")
+        self.assertEqual(errors.getvalue(), "Apple simulator smoke infrastructure failed: "
+                         "TimeoutExpired (simctl list) timed out after 30s\n")
+        self.assert_timeout_redacted(log, errors)
+
+    def test_smoke_launch_and_cleanup_timeouts_are_redacted(self):
+        with patch.dict(sys.modules, {"simulator": simulator}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        with (tempfile.TemporaryDirectory() as path,
+              patch.dict(smoke["run_smoke"].__globals__, {"install_bundles": Mock()}),
+              patch.object(subprocess, "run", return_value=self.success),
+              patch.object(self.sim, "wait_ready"), patch.object(self.sim, "container", return_value=self.executable.parent),
+              patch.object(self.sim, "launch", side_effect=self.timed_out("launch", 90)),
+              patch.object(self.sim, "call", side_effect=[self.timed_out("terminate", 10), self.success]),
+              redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors):
+            app = Path(path)
+            (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "test.bundle",
+                                                          "CFBundleExecutable": "test"}))
+            self.assertEqual(smoke["run_smoke"](self.sim, app, app, app), 1)
+        self.assertIn("(simctl launch) timed out after 90s", errors.getvalue())
+        self.assertIn("(simctl terminate) timed out after 10s", errors.getvalue())
+        self.assert_timeout_redacted(log, errors)
+
+    def test_timeout_detail_ignores_unrecognized_operations_and_string_commands(self):
+        for error in (self.timed_out(self.private_nonce, 2.5), subprocess.TimeoutExpired(self.private_container, 2.5)):
+            with self.subTest(error=type(error.cmd)):
+                self.assertEqual(simulator.timeout_detail(error), "TimeoutExpired timed out after 2.5s")
 
     def test_silent_launch_retries_once_after_correlated_control_plane_timeout(self):
-        for second in (self.success, self.timeout):
+        timeout = self.timed_out("launch", 120, output=b"")
+        for second in (self.success, timeout):
             with (self.subTest(second=type(second)),
-                  patch.object(simulator, "console_launch", side_effect=[self.timeout, second]) as launch,
-                  patch.object(self.sim, "call", side_effect=self.timeout) as probe,
+                  patch.object(simulator, "console_launch", side_effect=[timeout, second]) as launch,
+                  patch.object(self.sim, "call", side_effect=self.timed_out("get_app_container", 15)) as probe,
                   patch.object(simulator, "consumer_seen", return_value=False) as consumer,
-                  patch.object(self.sim, "recover") as recover):
+                  patch.object(self.sim, "recover") as recover,
+                  redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors):
                 if isinstance(second, Exception):
                     with self.assertRaises(subprocess.TimeoutExpired):
                         self.launch()
@@ -353,6 +392,8 @@ class TestSimulatorRecovery(unittest.TestCase):
                     self.assertIs(self.launch(), self.success)
                 self.assertEqual(launch.call_count, 2)
                 probe.assert_called_once_with("get_app_container", "test.bundle", "app", timeout=15)
+                self.assertIn("(simctl launch) timed out after 120s; recovering", log.getvalue())
+                self.assert_timeout_redacted(log, errors)
                 self.assertEqual(consumer.call_count, 2)
                 recover.assert_called_once()
 

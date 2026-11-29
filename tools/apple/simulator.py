@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import time
@@ -32,7 +31,12 @@ def restart_service():
 
 def timeout_detail(error):
     argv = error.cmd
-    command_line = shlex.join(map(os.fsdecode, argv)) if isinstance(argv, (list, tuple)) else str(argv)
+    # Keep the global inventory probe distinguishable from other simctl list
+    # calls. This exact invocation has no device or container arguments.
+    if argv == ["xcrun", "simctl", "list", "devices", "--json"]:
+        command_line = "xcrun simctl list devices --json"
+    else:
+        command_line = failure_detail(error)
     return f"{command_line} timed out after {error.timeout:g}s"
 
 

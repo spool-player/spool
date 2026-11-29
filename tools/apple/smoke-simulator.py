@@ -96,7 +96,7 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main(platform, Path(app).resolve(), Path(output).resolve(), Path(build_dir)))
     except subprocess.TimeoutExpired as error:
-        print(f"Apple simulator smoke infrastructure failed: TimeoutExpired: {timeout_detail(error)}", file=sys.stderr)
+        print(f"Apple simulator smoke infrastructure failed: {timeout_detail(error)}", file=sys.stderr)
         raise SystemExit(1)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Apple simulator smoke infrastructure failed: {failure_detail(error)}", file=sys.stderr)
