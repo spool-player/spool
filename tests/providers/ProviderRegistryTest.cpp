@@ -16,6 +16,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QtCore/qtestsupport_core.h>
 
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
 #include "platform/common/CredentialStoreFileBackend.h"
@@ -255,12 +256,14 @@ void networkProfileCleanupDuringRestore()
     interrupted->loadModules();
     auto restore = interrupted->restore();
     int writer = -1;
-    waitUntil(
-        [&] {
-            if (writer == -1)
-                writer = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
-            return writer != -1;
-        },
+    // A credential worker opens the FIFO without waking this event loop: poll.
+    require(QTest::qWaitFor(
+                [&] {
+                    if (writer == -1)
+                        writer = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
+                    return writer != -1;
+                },
+                5000),
         "restore reaches the pending credential read");
     require(!interrupted->restored() && interrupted->accountList().empty(), "credential restore is suspended");
     ::close(writer);
