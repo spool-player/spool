@@ -85,4 +85,18 @@ double PlaybackTimeline::activeSegmentEndSeconds() const
     return m_activeSegmentEndSeconds;
 }
 
+std::optional<double> PlaybackTimeline::creditsStartSeconds() const
+{
+    std::optional<double> start;
+    for (const MediaSegment& segment : m_segments) {
+        if (segment.type != QStringLiteral("Outro") || segment.startTicks <= 0
+            || segment.endTicks <= segment.startTicks)
+            continue;
+        const double seconds = segment.startTicks / kTicksPerSecond;
+        if (!start || seconds < *start)
+            start = seconds;
+    }
+    return start;
+}
+
 } // namespace Spool

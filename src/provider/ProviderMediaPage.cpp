@@ -115,8 +115,12 @@ namespace {
             QStringList result;
             const quint32 length = arrayLength(value, 256);
             result.reserve(length);
-            for (quint32 i = 0; i < length; ++i)
-                result.append(text(value.property(i), 4096));
+            for (quint32 i = 0; i < length; ++i) {
+                const QJSValue entry = value.property(i);
+                if (!entry.isString())
+                    invalid();
+                result.append(text(entry, 4096));
+            }
             return result;
         }
 
@@ -235,7 +239,10 @@ namespace {
                     iterator.next();
                     if (count >= 64)
                         invalid();
-                    const QString key = iterator.name().trimmed().toLower();
+                    const QString rawKey = iterator.name();
+                    if ((textBytes += rawKey.size() * sizeof(QChar)) > kMaximumTextBytes)
+                        invalid();
+                    const QString key = rawKey.trimmed().toLower();
                     const QString id = text(iterator.value(), 1024);
                     if (!key.isEmpty() && !id.trimmed().isEmpty())
                         media.externalIds.insert(key, id.trimmed());

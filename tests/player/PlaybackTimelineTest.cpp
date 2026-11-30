@@ -28,11 +28,14 @@ void testSegments()
     PlaybackSession session;
     session.segments = {
         MediaSegment { QStringLiteral("intro"), QStringLiteral("Intro"), 10 * 10000000LL, 30 * 10000000LL },
+        MediaSegment { QStringLiteral("later"), QStringLiteral("Outro"), 100 * 10000000LL, 110 * 10000000LL },
+        MediaSegment { QStringLiteral("invalid"), QStringLiteral("Outro"), 50 * 10000000LL, 40 * 10000000LL },
         MediaSegment { QStringLiteral("outro"), QStringLiteral("Outro"), 90 * 10000000LL, 100 * 10000000LL },
     };
 
     PlaybackTimeline timeline;
     timeline.setSession(session);
+    expect(timeline.creditsStartSeconds() == 90.0, "the earliest valid outro gives the credits start");
     expect(!timeline.updatePosition(5.0), "position before a segment remains inactive");
     expect(timeline.updatePosition(10.0), "entering a segment reports a change");
     expect(timeline.activeSegmentType() == QStringLiteral("Intro"), "intro segment becomes active");
@@ -40,6 +43,8 @@ void testSegments()
     expect(!timeline.updatePosition(20.0), "remaining in a segment reports no change");
     expect(timeline.updatePosition(29.5), "segment hides during its final half second");
     expect(timeline.activeSegmentType().isEmpty(), "segment clears near its end");
+    timeline.clear();
+    expect(!timeline.creditsStartSeconds(), "clearing the session also clears the credits start");
 }
 
 void testStreamOrigin()

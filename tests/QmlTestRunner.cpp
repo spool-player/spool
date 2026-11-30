@@ -1,18 +1,23 @@
 #include "TestMain.h"
 #include "app/ArtworkService.h"
+#include "app/SearchController.h"
+#include "app/ShortcutRegistry.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "platform/PlatformCapabilities.h"
+#include "player/PlayQueueController.h"
 
 #include "ArtworkIntegration.h"
 #include "ExtensionIntegration.h"
 
 #include <QAccessible>
 #include <QByteArray>
+#include <QCoroFuture>
 #include <QDir>
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QPromise>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
@@ -21,6 +26,8 @@
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QtQuickTest/quicktest.h>
+#include <map>
+#include <stdexcept>
 #include <vector>
 
 // Real Loaders and temporary QML sources exercise synchronous failures,
@@ -122,6 +129,117 @@ private:
     QAccessible::UpdateHandler m_previousHandler = nullptr;
 };
 
+// These selectors exercise production QML with the real queue/outline and
+// search/debounce controllers. Only the search transport and shell services
+// are fixtures; nothing opens accounts, sockets, players or desktop windows.
+class SurfaceSearchSource final : public Spool::SearchSource {
+public:
+    bool signedIn() const override
+    {
+        return true;
+    }
+    QCoro::Task<std::vector<Spool::MovieItem>> searchItems(QString query, int) override
+    {
+        auto pending = std::make_shared<QPromise<std::vector<Spool::MovieItem>>>();
+        pending->start();
+        requests.emplace(query, pending);
+        if (requested)
+            requested(query);
+        auto future = pending->future();
+        auto awaitable = qCoro(future);
+        co_return co_await awaitable.takeResult();
+    }
+    QCoro::Task<std::vector<Spool::MovieItem>> fetchSearchSuggestions(int) override
+    {
+        co_return std::vector<Spool::MovieItem> {};
+    }
+    std::multimap<QString, std::shared_ptr<QPromise<std::vector<Spool::MovieItem>>>> requests;
+    std::function<void(const QString&)> requested;
+};
+
+class QmlSurfaceFixture final : public QObject {
+    Q_OBJECT
+public:
+    explicit QmlSurfaceFixture(QQmlEngine *engine)
+        : QObject(engine)
+        , m_engine(engine)
+        , m_search(&m_source, nullptr)
+    {
+        m_source.requested = [this](const QString& query) { emit searchRequested(query); };
+        install("SurfaceFixture", this);
+        install("PlayQueue", &m_queue);
+        install("Search", &m_search);
+    }
+    Q_INVOKABLE void install(const QString& name, QObject *object)
+    {
+        m_engine->rootContext()->setContextProperty(name, object);
+    }
+    Q_INVOKABLE void resetQueue(bool grouped = false)
+    {
+        m_queue.clear();
+        m_queue.setShuffled(false);
+        m_queue.setRepeatMode("RepeatNone");
+        std::vector<Spool::MovieItem> items;
+        for (int i = 0; i < (grouped ? 9 : 4); ++i) {
+            Spool::MovieItem item;
+            item.id = QStringLiteral("fixture-%1").arg(i);
+            item.title = QStringLiteral("Queue item %1").arg(i + 1);
+            item.itemType = grouped ? "Episode" : "Movie";
+            if (grouped) {
+                item.seriesId = "fixture-series";
+                item.seriesName = "Fixture series";
+                item.seasonNumber = 1;
+                item.episodeNumber = i + 1;
+            }
+            items.push_back(item);
+        }
+        m_queue.playNow(items, 0, !grouped);
+    }
+    Q_INVOKABLE void resetSearch()
+    {
+        m_search.clear();
+        m_search.reset();
+        for (const auto& [query, pending] : m_source.requests) {
+            pending->addResult(std::vector<Spool::MovieItem> {});
+            pending->finish();
+        }
+        m_source.requests.clear();
+    }
+    Q_INVOKABLE bool finishSearch(const QString& query, const QString& result = "results")
+    {
+        auto request = m_source.requests.find(query);
+        if (request == m_source.requests.end())
+            return false;
+        auto pending = request->second;
+        m_source.requests.erase(request);
+        if (result == "error")
+            pending->setException(std::make_exception_ptr(std::runtime_error("fixture search failure")));
+        else {
+            std::vector<Spool::MovieItem> items;
+            if (result != "empty") {
+                for (const auto& type : { "Movie", "Series", "Episode", "Audio" }) {
+                    Spool::MovieItem item;
+                    item.id = query + type;
+                    item.title = query + " " + type;
+                    item.itemType = type;
+                    items.push_back(item);
+                }
+            }
+            pending->addResult(items);
+        }
+        pending->finish();
+        return true;
+    }
+signals:
+    void searchRequested(const QString& query);
+
+private:
+    QQmlEngine *m_engine;
+    SurfaceSearchSource m_source;
+    Spool::SearchController m_search;
+    Spool::PlayQueueController m_queue;
+};
+
 class QmlTestSetup final : public QObject {
     Q_OBJECT
 
@@ -145,6 +263,8 @@ public slots:
             providers->insert(QStringLiteral("modules"), QVariantList {});
             engine->rootContext()->setContextProperty("Providers", providers);
         }
+        if (qEnvironmentVariableIsSet("SPOOL_SURFACE_TESTS"))
+            new QmlSurfaceFixture(engine);
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
             m_integration = new ExtensionIntegration(this);
             m_integration->expose(engine);
@@ -183,6 +303,8 @@ public slots:
         m_platform->insert(QStringLiteral("supportsMpvConfig"), capabilities.supportsMpvConfig);
         m_platform->insert(QStringLiteral("usesPerOutputAudioDelay"), capabilities.usesPerOutputAudioDelay);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", m_platform);
+        qmlRegisterSingletonType<Spool::ShortcutRegistry>(
+            "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
         if (qEnvironmentVariableIsSet("SPOOL_ARTWORK_INTEGRATION"))
             m_artwork = std::make_unique<ArtworkIntegration>();

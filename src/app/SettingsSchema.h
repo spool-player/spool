@@ -6,6 +6,8 @@
 
 namespace Spool {
 
+inline constexpr auto kAutoAdvanceEpisodesKey = "playback/autoAdvanceEpisodes";
+
 enum class SettingType {
     Action,
     ReadOnly,

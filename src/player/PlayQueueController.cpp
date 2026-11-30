@@ -312,6 +312,11 @@ bool PlayQueueController::updatePeople(const QString& itemId, const QList<Person
     return updated;
 }
 
+int PlayQueueController::nextIndex() const
+{
+    return canGoNext() ? m_order[(static_cast<size_t>(m_orderIndex) + 1) % m_order.size()] : -1;
+}
+
 bool PlayQueueController::next()
 {
     if (!canGoNext())

@@ -48,6 +48,8 @@ namespace {
 } // namespace
 bool registerTest(const char *name, Entry entry)
 {
+    // CMake adds each selector's source; SPOOL_TEST_MAIN registers it here for
+    // --list, --child and --run-all without a second hand-maintained name list.
     if (!registry().emplace(name, entry).second)
         std::abort();
     return true;

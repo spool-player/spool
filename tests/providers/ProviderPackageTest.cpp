@@ -134,6 +134,22 @@ SPOOL_TEST_MAIN("provider-package-unpack")
     QByteArray truncated = makeZstd(makeTar(validEntries()));
     truncated.chop(700);
     require(rejects(truncated), "truncated frames are refused");
+    const QByteArray validFrame = makeZstd(makeTar(validEntries()));
+    require(rejects(validFrame + '\0', "not a valid zstd"), "trailing bytes after the compressed frame are refused");
+    require(rejects(validFrame + validFrame, "not a valid zstd"), "concatenated compressed frames are refused");
+    QByteArray badHeader = makeTar(validEntries());
+    badHeader[0] = 'M';
+    require(rejects(makeZstd(badHeader), "Corrupt archive header"), "corrupt tar checksum is refused");
+    require(rejects(makeZstd(makeTar(validEntries()).left(513)), "Truncated archive"),
+        "a complete compressed frame with a partial tar file is refused");
+
+    Entries fileLimit = validEntries();
+    for (int index = 0; index < 508; ++index)
+        fileLimit.emplace_back("data/" + QByteArray::number(index) + ".txt", QByteArray {});
+    const auto largest = ProviderPackage::read(makeZstd(makeTar(fileLimit)));
+    require(largest && largest->files.size() == 512, "exactly 512 files fit alongside directory entries");
+    fileLimit.emplace_back("data/extra.txt", QByteArray {});
+    require(rejects(makeZstd(makeTar(fileLimit)), "Package is too large"), "one extra file exceeds the file ceiling");
 
     const auto withEntry = [](QByteArray name, QByteArray data) {
         Entries entries = validEntries();
@@ -173,6 +189,14 @@ SPOOL_TEST_MAIN("provider-package-unpack")
         "a pre-release sorts before its release");
     require(ProviderPackage::compareVersions(QStringLiteral("1.0"), QStringLiteral("1.0.0")) == 0,
         "missing components are zero");
+    require(ProviderManifest::parse(manifest("spool.test", "9223372036854775808.0.0")).has_value(),
+        "the manifest accepts decimal version components beyond the native integer range");
+    require(ProviderPackage::compareVersions(QStringLiteral("1.2147483648.0"), QStringLiteral("1.2147483647.9")) > 0,
+        "large version components do not wrap around at the signed integer boundary");
+    require(ProviderPackage::compareVersions(
+                QStringLiteral("9223372036854775808.0.0"), QStringLiteral("09223372036854775808.0.0"))
+            == 0,
+        "numeric version ordering preserves leading zero equivalence for large components");
 
     QTemporaryDir root;
     require(root.isValid(), "temporary directory created");
