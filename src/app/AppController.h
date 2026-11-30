@@ -366,7 +366,6 @@ private:
     int m_activeSourceWidth = 0;
     QString m_activePlayMethod;
     QString m_playingAccountId;
-    QList<MediaStreamInfo> m_activePlaybackStreams;
     int m_activeAudioStreamIndex = -1;
     int m_activeSubtitleStreamIndex = -1;
     bool m_busy = false;

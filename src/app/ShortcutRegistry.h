@@ -15,7 +15,7 @@ class ShortcutRegistry final : public QObject {
 public:
     using QObject::QObject;
 
-    enum Scope { Navigation, Shell, InSettings, Playback, PlaybackHold };
+    enum Scope { Navigation, Shell, InSettings, Playback, PlaybackHold, PlaybackSpeed };
     Q_ENUM(Scope)
 
     enum Action {
@@ -49,13 +49,16 @@ public:
         SubtitleMenu,
         CycleSubtitles,
         SkipSegment,
+        DecreaseSpeed,
+        IncreaseSpeed,
+        ResetSpeed,
         PreviousItem,
         NextItem,
     };
     Q_ENUM(Action)
 
     enum class Group { Navigation, Playback, Tracks, Queue };
-    enum class Modifiers { Any, Plain, Control, Primary };
+    enum class Modifiers { Any, Plain, Unmodified, Control, Primary };
 
     struct Binding {
         Qt::Key key;

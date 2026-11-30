@@ -104,13 +104,15 @@ Item {
         onPressedChanged: {
             if (!pressed)
                 return
+            const overSegment = root.containsControl(skipSegment, point.position)
+            const overUpNext = root.containsControl(upNextCard, point.position)
             surfaceTap = root.overlay.touchscreenControls && !root.overlay.audioSyncVisible &&
                     !root.overlay.subtitleSettingsVisible && !root.overlay.queuePanelVisible &&
                     !root.overlay.browsePanelVisible && !root.overlay.isMenuOpen() && !root.syncPlayMenuOpen &&
-                    !root.containsControl(backButton, point.position) && !root.containsControl(hud, point.position) &&
-                    !root.containsControl(skipSegment, point.position) && !root.containsControl(upNextCard,
-                                                                                                point.position)
-            if (root.overlay.touchscreenControls)
+                    !root.containsControl(backButton, point.position) && !root.containsControl(hud, point.position) && !overSegment
+                    && !overUpNext
+
+            if (root.overlay.touchscreenControls || overSegment || overUpNext)
                 return
             if (root.syncPlayMenuOpen) {
                 // The menu's PopupShield keeps presses inside it from reaching
@@ -225,6 +227,15 @@ Item {
     PlayerSkipSegmentCard {
         id: skipSegment
         overlay: root.overlay
+        anchors.right: parent.right
+        anchors.rightMargin: root.dp(36)
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: upNextCard.visible ? upNextCard.anchors.bottomMargin + upNextCard.height + root.dp(12) :
+                                                   hud.width > root.dp(420) ? Math.max(root.dp(12), Math.min(
+                                                                                           root.height - height
+                                                                                           - root.dp(12), hud.height
+                                                                                           + hud.anchors.bottomMargin
+                                                                                           + root.dp(12))) : root.dp(40)
     }
 
     PlayerUpNextOverlay {

@@ -297,7 +297,7 @@ public:
     QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) override
     {
         const QString account = m_hub->accountOf(item.id);
-        PlaybackSource *playback = sourceFor(item.id);
+        const QPointer<PlaybackSource> playback = sourceFor(item.id);
         if (!playback)
             throw std::runtime_error("source_unavailable");
         if (account != m_account) {
@@ -311,12 +311,19 @@ public:
         }
         m_hub->m_playbackAccount = account;
         emit m_hub->streamingQualityChanged();
+        const SeriesTrackScope scope
+            = item.itemType == QLatin1String("Episode") && m_hub->accountOf(item.seriesId) == account
+            ? SeriesTrackScope { account, item.seriesId }
+            : SeriesTrackScope {};
         item.id = rawId(item.id);
         item.seriesId = rawId(item.seriesId);
         item.seasonId = rawId(item.seasonId);
         item.albumId = rawId(item.albumId);
         m_hub->pushPlaybackContext();
         PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode);
+        if (!playback || active() != playback || m_account != account)
+            throw std::runtime_error("source_changed");
+        session.seriesTrackScope = scope;
         session.itemId = m_hub->scoped(account, session.itemId);
         auto& entry = m_hub->m_entries[prefixOf(account)];
         entry.playbackPreviews.clear();
@@ -592,7 +599,7 @@ void SourceHub::addSource(Provider *provider)
 
 void SourceHub::removeSource(const QString& accountId)
 {
-    if (!m_entries.contains(prefixOf(accountId)))
+    if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return;
     clearLocalPlaybackState(prefixOf(accountId) + QLatin1Char(':'));
     const Entry entry = m_entries.take(prefixOf(accountId));
@@ -699,7 +706,8 @@ QString SourceHub::rawId(const QString& scopedId)
 
 Provider *SourceHub::source(const QString& accountId) const
 {
-    return m_entries.value(prefixOf(accountId)).provider;
+    const auto entry = m_entries.constFind(prefixOf(accountId));
+    return entry != m_entries.cend() && entry->accountId == accountId ? entry->provider.data() : nullptr;
 }
 
 Provider *SourceHub::owner(const QString& scopedId) const

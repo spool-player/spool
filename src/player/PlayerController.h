@@ -4,6 +4,7 @@
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
 #include "../platform/PlatformSystemProbes.h"
+#include "MediaSegmentTracker.h"
 #include "MpvLifecycle.h"
 #include "MpvOptionProfile.h"
 #include "PlaybackPositionTracker.h"
@@ -17,6 +18,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QSslCertificate>
 #include <QStringList>
 #include <QTimer>
@@ -81,6 +83,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
     Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY nightModeEnabledChanged)
+    Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY audioPassthroughEnabledChanged)
     Q_PROPERTY(bool toneMappingVisualizationEnabled READ toneMappingVisualizationEnabled WRITE
             setToneMappingVisualizationEnabled NOTIFY toneMappingVisualizationEnabledChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayMsChanged)
@@ -208,6 +211,10 @@ public:
     bool hasChapters() const;
     int currentChapter() const;
     bool nightModeEnabled() const;
+    bool audioPassthroughEnabled() const
+    {
+        return m_audioPassthroughEnabled;
+    }
     bool toneMappingVisualizationEnabled() const;
     int audioDelayMs() const;
     int fileAudioDelayMs() const;
@@ -222,11 +229,12 @@ public:
     double activeSegmentEndSeconds() const;
     std::optional<double> creditsStartSeconds() const
     {
-        return m_timeline.creditsStartSeconds();
+        return m_segmentTracker.creditsStartSeconds();
     }
     void finishForUpNext();
     bool trickplayAvailable() const;
     Q_INVOKABLE void skipActiveSegment();
+    Q_INVOKABLE void dismissActiveSegment();
     Q_INVOKABLE QVariantMap trickplayForSeconds(double seconds) const;
     void setTrickplayService(TrickplayService *service);
     // Tell the transport that the host is fetching other network data.
@@ -248,6 +256,8 @@ public:
     bool moveLocalPlaylistRange(int from, int count, int to);
     void removeLocalPlaylistEntry(const QString& entryId);
     void setMediaSegments(const QString& itemId, const std::vector<MediaSegment>& segments);
+    void setAutoSkipSegments(bool intro, bool credits);
+    void setGroupPlaybackActive(bool active);
     Q_INVOKABLE void togglePause();
     Q_INVOKABLE bool forwardMpvKey(int key, int modifiers, const QString& text, bool pressed, bool repeat);
     Q_INVOKABLE void releaseMpvKeys();
@@ -319,6 +329,7 @@ public:
     Q_INVOKABLE void setMuted(bool muted);
     Q_INVOKABLE void toggleMuted();
     Q_INVOKABLE void setPlaybackSpeed(double speed);
+    Q_INVOKABLE double stepPlaybackSpeed(int direction);
     void setSyncPlaybackSpeed(double speed);
     void clearSyncPlaybackSpeed();
     void setSubtitlePreferences(const Spool::SubtitlePreferences& preferences);
@@ -364,8 +375,11 @@ signals:
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
         bool retryableCodecFailure, int audioStreamIndex, int subtitleStreamIndex);
     void streamSelectionChanged(int audioStreamIndex, int subtitleStreamIndex);
+    void seriesTrackPreferenceChanged(
+        const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void nightModeEnabledChanged();
     void transportCapabilitiesChanged();
+    void audioPassthroughEnabledChanged();
     void toneMappingVisualizationEnabledChanged();
     void audioDelayMsChanged();
     void fileAudioDelayMsChanged();
@@ -408,13 +422,17 @@ private:
     int uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const;
     int streamIndexForUiTrack(const QString& type, int uiIndex, int firstUiIndex) const;
     void updateReportedStreamSelection(bool sendProgress);
+    bool hasSeriesTrackContext() const;
+    void selectTrack(TrackKind kind, int index, bool remember = true);
+    bool applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults);
+    void requestInitialTrackList();
+    void restoreInitialTrackSelection();
     enum class MpvOptionApplyMode {
         Initial,
         Runtime,
     };
 
     enum class MpvRuntimeOption {
-        NightMode,
         ToneMappingVisualization,
         AudioDelay,
         SubtitleDelay,
@@ -438,6 +456,7 @@ private:
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
     void synchronizeWindowFullscreen(mpv_handle *handle);
+    void refreshNightMode();
     void scheduleMpvTeardown();
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle);
     bool mpvPauseRequestPending() const;
@@ -456,7 +475,7 @@ private:
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool sampleSettledPlaybackPosition();
-    bool mpvCommand(QByteArrayList command);
+    bool mpvCommand(QByteArrayList command, quint64 replyId = 0);
     bool beginSeekCommand(double targetSeconds, const QByteArray& flags);
     QByteArrayList buildSeekCommand(double targetSeconds, const QByteArray& flags) const;
     bool beginRelativeSeekCommand(double deltaSeconds);
@@ -465,6 +484,8 @@ private:
     void updatePlaybackStatusText();
     void notifyPlaybackStateChanged();
     void setPositionSeconds(double seconds, bool publishImmediately = false);
+    void updateMediaSegment();
+    void setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt);
     void updateUiPositionTimer();
     void requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
@@ -621,7 +642,9 @@ private:
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     PlaybackTrackState m_tracks;
-    bool m_restoreStreamSelection = false;
+    QPointer<PlaybackSource> m_seriesTrackSource;
+    bool m_initialTrackSelectionPending = false;
+    int m_initialSubtitleAdds = 0;
     bool m_backAllowed = true;
     QString m_title;
     QString m_statusText = QStringLiteral("Ready");
@@ -630,6 +653,8 @@ private:
     int m_mpvEndError = 0;
     QString m_mediaKind = QStringLiteral("none");
     std::atomic_bool m_nightModeEnabled = false;
+    bool m_audioPassthroughEnabled = false;
+    bool m_nightModeFilterApplied = false;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
     std::atomic<int> m_audioDelayMs = 0;
     std::atomic<int> m_fileAudioDelayMs = 0;
@@ -650,6 +675,7 @@ private:
     const QByteArray m_subtitleFontsPath;
     int m_forwardCacheSizeMiB = 0;
     SubtitlePreferences m_subtitlePreferences;
+    std::optional<SubtitlePreferences> m_previewSubtitlePreferences;
     bool m_hdrPlayback = false;
     bool m_hdrInput = false;
     RenderTargetProfile m_renderTarget;
@@ -659,6 +685,10 @@ private:
     QByteArray m_targetTransfer;
     PlaybackPositionTracker m_positionTracker;
     PlaybackTimeline m_timeline;
+    MediaSegmentTracker m_segmentTracker;
+    std::optional<MediaSegmentTracker::Action> m_segmentPrompt;
+    std::optional<double> m_segmentSeekFrom;
+    bool m_groupPlaybackActive = false;
 };
 
 } // namespace Spool

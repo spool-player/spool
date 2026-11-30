@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SeriesTrackPreferences.h"
+
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -330,11 +332,20 @@ struct MediaSegment {
     Q_PROPERTY(qint64 endTicks MEMBER endTicks)
 
 public:
+    enum class Kind { Intro, Outro, Recap, Preview, Commercial };
+
     QString id;
-    QString type; // "Intro", "Outro", "Recap", "Preview", "Commercial"
+    QString type; // Provider wire name; "Credits" is accepted as "Outro".
     qint64 startTicks = 0;
     qint64 endTicks = 0;
+
+    std::optional<Kind> kind() const;
+    bool sameRange(const MediaSegment& other) const;
 };
+
+// Source-relative, half-open ranges. Earlier starts take priority; when
+// starts match, the longest range wins. Provider IDs are optional.
+std::vector<MediaSegment> sanitizeMediaSegments(std::vector<MediaSegment> segments);
 
 // A per-playback sprite manifest or a whole-sequence BIF index.
 struct TrickplayInfo {
@@ -360,12 +371,18 @@ struct SubtitlePreferences {
     QString audioMode = QStringLiteral("Default");
     QString styling = QStringLiteral("Auto");
     QString textWeight = QStringLiteral("normal");
+    bool textItalic = false;
     QString font;
     QString textColor = QStringLiteral("#ffffff");
     bool overrideTextColor = false;
     QString dropShadow;
+    QString outlineColor = QStringLiteral("#000000");
+    int outlineSizePercent = 100;
     QString textBackground = QStringLiteral("transparent");
+    QString backgroundColor = QStringLiteral("#000000");
+    int backgroundOpacityPercent = 65;
     int verticalPosition = 95;
+    int textMargin = 0;
     int scalePercent = 100;
     bool alwaysOverridePositionAndSize = false;
     int bitmapSharpnessPercent = 45;
@@ -414,6 +431,8 @@ struct PlaybackQueueItem {
 };
 
 struct PlaybackSession {
+    SeriesTrackScope seriesTrackScope;
+    SeriesTrackPreferences seriesTrackPreferences;
     QString itemId;
     QString title;
     QString itemType;

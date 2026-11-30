@@ -221,6 +221,8 @@ set(SPOOL_PLAYER_SOURCES
     src/player/PlaybackPositionTracker.h
     src/player/PlaybackReporter.cpp
     src/player/PlaybackReporter.h
+    src/player/MediaSegmentTracker.cpp
+    src/player/MediaSegmentTracker.h
     src/player/PlaybackTimeline.cpp
     src/player/PlaybackTimeline.h
     src/player/PlaybackTrackParser.cpp
@@ -233,8 +235,6 @@ set(SPOOL_PLAYER_SOURCES
     src/player/RenderTargetProfile.h
     src/player/UpNextPolicy.cpp
     src/player/UpNextPolicy.h
-    src/common/SeriesAudioSelection.cpp
-    src/common/SeriesAudioSelection.h
 )
 
 # Application plumbing that does not name a media backend.
@@ -326,6 +326,7 @@ set(SPOOL_SHELL_SOURCES
     src/common/VariantUtils.h
     src/media/MediaTypes.cpp
     src/media/MediaTypes.h
+    src/media/SeriesTrackPreferences.h
     src/models/LibraryListModel.cpp
     src/models/LibraryListModel.h
     src/models/MovieGridModel.cpp
@@ -619,6 +620,7 @@ qt_add_qml_module(spool
         qml/pages/SettingsPage.qml
         qml/pages/WatchHistoryPage.qml
         qml/pages/SettingsNavigation.js
+        qml/pages/SubtitleAppearancePreview.qml
         qml/pages/SubtitleSettingsPanel.qml
         qml/pages/AccountsPage.qml
         qml/pages/AddProviderPage.qml
@@ -986,6 +988,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             stremio-addon-provider tests/providers/StremioAddonTest.cpp)
     endif()
     set(SPOOL_TESTS_player
+        media-segment-tracker tests/player/MediaSegmentTrackerTest.cpp
         playback-timeline tests/player/PlaybackTimelineTest.cpp
         playback-reporter tests/player/PlaybackReporterTest.cpp
         playback-track-parser tests/player/PlaybackTrackParserTest.cpp
@@ -997,7 +1000,6 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
         play-queue-controller tests/player/PlayQueueControllerTest.cpp
         play-queue-outline-model tests/player/PlayQueueOutlineModelTest.cpp
-        series-audio-selection tests/player/SeriesAudioSelectionTest.cpp
         up-next-policy tests/player/UpNextPolicyTest.cpp
     )
     if(ANDROID OR SPOOL_APPLE_MOBILE)
@@ -1297,6 +1299,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             key-router tests/qml/tst_KeyRouter.qml
             shortcuts-help-dialog tests/qml/tst_ShortcutsHelpDialog.qml
             player-overlay-input tests/qml/tst_PlayerOverlayInput.qml
+            player-skip-segment tests/qml/tst_PlayerSkipSegment.qml
             player-up-next-overlay tests/qml/tst_PlayerUpNextOverlay.qml
             player-queue-panel tests/qml/tst_PlayerQueuePanel.qml
             item-context-menu tests/qml/tst_ItemContextMenu.qml
@@ -1377,6 +1380,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_LibraryFilters.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
+                tests/qml/tst_PlayerSkipSegment.qml
                 tests/qml/tst_PlayerUpNextOverlay.qml
                 tests/qml/tst_OptionPickerInput.qml
                 tests/qml/tst_LetterScrollBar.qml
@@ -1391,7 +1395,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|home-search|row-stack-view|extension-integration|provider-forms|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay)$")
+            if(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|home-search|row-stack-view|extension-integration|provider-forms|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")

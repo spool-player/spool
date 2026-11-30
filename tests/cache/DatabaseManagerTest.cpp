@@ -216,6 +216,28 @@ SPOOL_TEST_MAIN("database-manager")
     require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("new")))
             == QByteArrayLiteral("new"),
         "newest cache entry should remain");
+    // These two accounts produce the very same eight-character scoped ID.
+    const SeriesTrackScope a { QStringLiteral("c0111ded-first"), QStringLiteral("c0111ded:series/opaque:part") };
+    const SeriesTrackScope b { QStringLiteral("c0111ded-second"), a.seriesId };
+    const SeriesTrackScope unrelated { a.accountId, QStringLiteral("c0111ded:another-series") };
+    const SeriesTrackPreference japanese { QStringLiteral("lang:ja"), 1, false };
+    const SeriesTrackPreference english { QStringLiteral("lang:en"), 1, false };
+    const SeriesTrackPreference forced { QStringLiteral("lang:en"), 1, true };
+    const SeriesTrackPreference off;
+    database.saveSeriesTrackPreference(a, TrackKind::Audio, english);
+    database.saveSeriesTrackPreference(a, TrackKind::Subtitle, forced);
+    database.saveSeriesTrackPreference(a, TrackKind::Audio, japanese);
+    database.saveSeriesTrackPreference(b, TrackKind::Subtitle, off);
+    database.saveSeriesTrackPreference(unrelated, TrackKind::Audio, english);
+    const auto firstAccount = QCoro::waitFor(database.loadSeriesTrackPreferences(a));
+    require(firstAccount.audio == japanese && firstAccount.subtitle == forced,
+        "changing audio must not wipe remembered forced subtitles");
+    const auto secondAccount = QCoro::waitFor(database.loadSeriesTrackPreferences(b));
+    require(!secondAccount.audio && secondAccount.subtitle == off,
+        "an identical short scoped ID in another account must not share preferences");
+    database.saveSeriesTrackPreference(a, TrackKind::Audio, std::nullopt);
+    const auto clearedAudio = QCoro::waitFor(database.loadSeriesTrackPreferences(a));
+    require(!clearedAudio.audio && clearedAudio.subtitle == forced, "clearing audio must not clear subtitles");
     database.shutdown();
 
     {
@@ -223,17 +245,26 @@ SPOOL_TEST_MAIN("database-manager")
         old.setDatabaseName(databasePath);
         require(old.open(), "old row cache opens");
         QSqlQuery query(old);
-        require(query.exec(QStringLiteral("PRAGMA user_version = 1")), "seed pre-occurrence cache");
+        require(query.exec(QStringLiteral("PRAGMA user_version = 2")), "seed pre-preference cache");
         old.close();
     }
     QSqlDatabase::removeDatabase(QStringLiteral("old-row-seed"));
     DatabaseManager upgraded;
     require(upgraded.initialize(databasePath), "old disposable rows rebuild");
     require(QCoro::waitFor(upgraded.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("new"))).isEmpty(),
-        "rows missing occurrence semantics must not survive a cache upgrade");
+        "obsolete disposable rows must not survive a cache upgrade");
     require(QCoro::waitFor(upgraded.loadSettingAsync(QStringLiteral("batch/first"))) == QStringLiteral("one"),
         "discarding old rows preserves durable settings");
     requireLegacyAccount(upgraded, "discarding old rows preserves account credentials");
+    require(QCoro::waitFor(upgraded.loadSeriesTrackPreferences(a)).subtitle == forced
+            && QCoro::waitFor(upgraded.loadSeriesTrackPreferences(unrelated)).audio == english
+            && QCoro::waitFor(upgraded.loadSeriesTrackPreferences(b)).subtitle == off,
+        "series preferences survive database restart and disposable cache resets");
+    upgraded.clearSeriesTrackPreferences(a.accountId);
+    require(!QCoro::waitFor(upgraded.loadSeriesTrackPreferences(a)).subtitle
+            && !QCoro::waitFor(upgraded.loadSeriesTrackPreferences(unrelated)).audio
+            && QCoro::waitFor(upgraded.loadSeriesTrackPreferences(b)).subtitle == off,
+        "account removal must erase all of that account's series and only that account's series");
     upgraded.shutdown();
 
     QFile corruptCache(databasePath);

@@ -10,7 +10,9 @@ Item {
     property int seekKey: 0
     property int downRepeats: 0
     readonly property bool previewing: seekKey !== 0
+    readonly property bool segmentFocused: overlay.focusZone === "skip" || overlay.focusZone === "skipDismiss"
     property alias seekHold: seekHold
+    property string speedFeedback: ""
 
     // A tap nudges by tapSeconds. A held key picks up where the tap left off
     // and builds, over five seconds, to a rate set by the running time: about a
@@ -22,11 +24,15 @@ Item {
         return Math.max(400, Math.min(3600, duration / 3))
     }
 
-    function reset() {
+    function reset(clearSpeedFeedback = true) {
         const wasSeeking = seekKey !== 0
         seekKey = 0
         downRepeats = 0
         seekHold.stopTracking()
+        if (clearSpeedFeedback) {
+            speedFeedbackTimer.stop()
+            speedFeedback = ""
+        }
         // A scrub the pointer owns is not ours to drop.
         if (wasSeeking)
             overlay.cancelSeekPreview()
@@ -54,6 +60,12 @@ Item {
             root.overlay.seekPreviewBy(root.seekDelta(Shortcuts.action(Shortcuts.Playback, key)) * seconds)
         }
         onHoldReleased: root.overlay.commitSeekPreview()
+    }
+
+    Timer {
+        id: speedFeedbackTimer
+        interval: 1200
+        onTriggered: root.speedFeedback = ""
     }
 
     function pressed(key, repeat) {
@@ -84,26 +96,28 @@ Item {
     }
 
     function handleControlsKey(key) {
+        const zone = overlay.focusZone
         if (key === Qt.Key_Up) {
-            overlay.focusZone = overlay.focusZone === "actions" ? "timeline" : overlay.focusZone === "timeline"
-                                                                  && overlay.hasActiveSegment ? "skip" : "back"
-            overlay.showControls(overlay.focusZone)
+            overlay.showControls(zone === "actions" ? "timeline" : zone === "timeline" && overlay.segmentPromptVisible
+                                                      ? "skip" : "back")
             return true
         }
         if (key === Qt.Key_Down) {
-            if (overlay.focusZone === "actions" && overlay.actions[overlay.actionIndex] === "pause") {
+            if (zone === "actions" && overlay.actions[overlay.actionIndex] === "pause") {
                 overlay.openAudioSync()
                 return true
             }
-            if (overlay.focusZone === "timeline")
+            if (zone === "timeline")
                 overlay.actionIndex = overlay.pauseActionIndex
-            overlay.focusZone = overlay.focusZone === "back" ? (overlay.hasActiveSegment ? "skip" : "timeline") :
-                                                               overlay.focusZone === "skip" ? "timeline" : "actions"
-            overlay.showControls(overlay.focusZone)
+            overlay.showControls(zone === "back" && overlay.segmentPromptVisible ? "skip" : zone === "back"
+                                                                                   || segmentFocused ? "timeline" :
+                                                                                                       "actions")
             return true
         }
         if (key === Qt.Key_Left) {
-            if (overlay.focusZone === "timeline") {
+            if (overlay.focusZone === "skipDismiss") {
+                overlay.focusZone = "skip"
+            } else if (overlay.focusZone === "timeline") {
                 overlay.seekBy(-10)
             } else if (overlay.focusZone === "actions") {
                 const moved = overlay.actionIndex > 0
@@ -116,13 +130,23 @@ Item {
             return true
         }
         if (key === Qt.Key_Right) {
-            if (overlay.focusZone === "timeline")
+            if (overlay.focusZone === "skip")
+                overlay.focusZone = "skipDismiss"
+            else if (overlay.focusZone === "timeline")
                 overlay.seekBy(10)
             else if (overlay.focusZone === "actions")
                 overlay.actionIndex = Math.min(overlay.actions.length - 1, overlay.actionIndex + 1)
             overlay.showControls(overlay.focusZone)
             return true
         }
+        return false
+    }
+
+    function activateSegment() {
+        if (overlay.focusZone === "skip")
+            return overlay.skipActiveSegment()
+        if (overlay.focusZone === "skipDismiss")
+            return overlay.dismissActiveSegment()
         return false
     }
 
@@ -206,16 +230,14 @@ Item {
         if (overlay.controlsVisible && handleControlsKey(key))
             return true
         const action = Shortcuts.action(Shortcuts.Playback, key)
-        if (action === Shortcuts.SkipSegment && overlay.hasActiveSegment) {
-            overlay.skipActiveSegment()
-            return true
-        }
+        if (action === Shortcuts.SkipSegment)
+            return overlay.skipActiveSegment()
         if (action === Shortcuts.Fullscreen && overlay.hasPlayer) {
             overlay.toggleFullScreen()
             return true
         }
         if (!overlay.controlsVisible && action === Shortcuts.ShowControls) {
-            overlay.showControls("timeline")
+            overlay.showControls(key === Qt.Key_Up && overlay.segmentPromptVisible ? "skip" : "timeline")
             return true
         }
         if (key === Qt.Key_Meta || key === Qt.Key_Control || key === Qt.Key_Alt || key === Qt.Key_Shift)
@@ -256,7 +278,24 @@ Item {
         return repeat && InputKeys.isDirection(key)
     }
 
-    function routeKey(key, phase, repeat) {
+    function routeKey(key, phase, repeat, modifiers = Qt.NoModifier) {
+        // Release can arrive after a modifier is lifted. Let mpv pair it with
+        // any modified press it received for the same key.
+        const speedAction = Shortcuts.action(Shortcuts.PlaybackSpeed, key, modifiers)
+        if (phase === "press" && speedAction !== Shortcuts.NoAction && overlay.playbackSpeedShortcutsEnabled) {
+            if (!repeat) {
+                if (overlay.playbackSpeedLocked) {
+                    speedFeedback = qsTr("Playback speed is controlled by SyncPlay")
+                } else {
+                    const direction = speedAction === Shortcuts.DecreaseSpeed ? -1 : speedAction
+                                                                                === Shortcuts.IncreaseSpeed ? 1 : 0
+                    const speed = overlay.player.stepPlaybackSpeed(direction)
+                    speedFeedback = qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed))
+                }
+                speedFeedbackTimer.restart()
+            }
+            return true
+        }
         return phase === "press" ? pressed(key, repeat) : released(key, repeat)
     }
 }
