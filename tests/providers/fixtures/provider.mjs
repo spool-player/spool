@@ -6,6 +6,7 @@ export function createSource(config, sourceHost) {
     let queueCalls = 0;
     let queue = [];
     const reports = [];
+    const pendingPages = new Map();
     const homeFeeds = {resume: 0, nextUp: 0, latest: 0};
     const item = function(id) {
         const row = {id: id, title: config.label + ' ' + id, type: 'Movie'};
@@ -46,6 +47,31 @@ export function createSource(config, sourceHost) {
         return {items: rows, cursor: end < total ? 's:' + end : null, exhausted: end >= total};
     };
     return {
+        testResult: function(args) {
+            switch (args.kind) {
+            case 'page': return args.page;
+            case 'item': return args.item === undefined ? {} : {item: args.item};
+            case 'rejection': throw new Error(args.message);
+            case 'nan': return {ticks: NaN};
+            case 'infinite': return {ticks: Infinity};
+            case 'too-deep': {
+                let value = {};
+                for (let i = 0; i < 21; ++i)
+                    value = {child: value};
+                return value;
+            }
+            }
+        },
+        awaitPage: function(args) {
+            return new Promise(function(resolve) { pendingPages.set(args.id, resolve); });
+        },
+        releasePage: function(args) {
+            const resolve = pendingPages.get(args.id);
+            pendingPages.delete(args.id);
+            if (resolve)
+                resolve({items: [item(args.id)], exhausted: true});
+            return {released: !!resolve};
+        },
         setupPrivate: function(args, host) {
             host.emit('configuration', args.configuration || {token: 'ui-private-token'});
             return {account: args.account, group: args.group, label: args.label};
@@ -155,9 +181,6 @@ export function createSource(config, sourceHost) {
                     type: 'Movie', year: 2020, externalIds: {Tmdb: String(i + 1)},
                     runtimeTicks: '12345678900'});
             return {items: rows, cursor: null, total: args.count, exhausted: true};
-        },
-        delayedMediaPage: function(args, host) {
-            return host.delay(10000).then(function() { return {items: [], exhausted: true}; });
         },
         raw: function(args, host) {
             return host.http(config.origin + '/' + args.path, {method: args.method || 'GET', body: args.body || ''});

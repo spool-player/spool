@@ -39,17 +39,8 @@ namespace {
     bool validVersion(const QString& version)
     {
         static const QRegularExpression pattern(
-            QStringLiteral(R"(\A([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\z)"));
-        const auto parts = pattern.match(version);
-        if (version.size() > 64 || !parts.hasMatch())
-            return false;
-        for (int part = 1; part <= 3; ++part) {
-            bool ok = false;
-            static_cast<void>(parts.capturedView(part).toInt(&ok));
-            if (!ok)
-                return false;
-        }
-        return true;
+            QStringLiteral(R"(\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?\z)"));
+        return version.size() <= 64 && pattern.match(version).hasMatch();
     }
 
     bool validComponent(const QString& part)
@@ -565,9 +556,21 @@ namespace ProviderPackage {
         };
         const auto [leftCore, leftPre] = split(left);
         const auto [rightCore, rightPre] = split(right);
+        const auto significantDigits = [](const QStringList& components, qsizetype index) {
+            QStringView digits
+                = index < components.size() ? QStringView(components.at(index)).trimmed() : QStringView {};
+            if (std::any_of(digits.begin(), digits.end(),
+                    [](QChar digit) { return digit < QLatin1Char('0') || digit > QLatin1Char('9'); }))
+                return QStringView {};
+            while (digits.startsWith(QLatin1Char('0')))
+                digits = digits.sliced(1);
+            return digits;
+        };
         for (qsizetype i = 0; i < std::max(leftCore.size(), rightCore.size()); ++i) {
-            const int a = i < leftCore.size() ? leftCore.at(i).toInt() : 0;
-            const int b = i < rightCore.size() ? rightCore.at(i).toInt() : 0;
+            const QStringView a = significantDigits(leftCore, i);
+            const QStringView b = significantDigits(rightCore, i);
+            if (a.size() != b.size())
+                return a.size() < b.size() ? -1 : 1;
             if (a != b)
                 return a < b ? -1 : 1;
         }
