@@ -114,7 +114,8 @@ public:
     {
         return m_query;
     }
-    QVariantMap filterOptions() const
+    QVariantMap filterOptions() const;
+    const QVariantMap& providerFilterOptions() const
     {
         return m_filterOptions;
     }
@@ -182,15 +183,15 @@ public:
     void updateFavorite(const QString& itemId, bool favorite);
     void updatePlayed(const QString& itemId, bool played);
 
-    void enterLibrary(const LibraryItem& library, const QVariantMap& defaultQuery);
+    void enterLibrary(const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery = {});
     bool enterItem(const MovieItem& item);
     void enterNamedCollection(const QString& viewKind, const QString& name, const QString& collectionType = {});
     Q_INVOKABLE void setSort(const QString& sortBy, const QString& sortOrder);
     Q_INVOKABLE void setQueryListValue(const QString& key, const QString& value, bool enabled);
+    Q_INVOKABLE void setYearRange(int from, int to);
     Q_INVOKABLE void setQueryValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void clearFilters();
     bool setQuery(QVariantMap query);
-    void clearFilterOptions();
     void setFilterOptions(const QVariantMap& options);
 
 signals:
@@ -213,6 +214,7 @@ private:
     void requestQuery(QVariantMap query);
     void beginSparseListing(const PagedMovieItems& page);
     void resetSparseState();
+    void observeFilterFacets(const std::vector<MovieItem>& items);
     void observeRows(int first, const std::vector<MovieItem>& items);
     void scheduleBlocks();
     void pumpBlocks();
@@ -233,15 +235,17 @@ private:
     QSet<QString> m_seenCursors;
 
     QString m_libraryId;
+    QString m_libraryViewKey;
     QString m_libraryCollectionType;
     QString m_title;
     QString m_viewKind;
     QString m_seriesId;
     QString m_seasonId;
     BrowseDescriptor m_descriptor;
-    QHash<QString, QVariantMap> m_libraryQueries;
     QVariantMap m_query;
     QVariantMap m_filterOptions;
+    QSet<QString> m_observedGenres;
+    QSet<int> m_observedYears;
 
     // Sparse listings: blocks are aligned runs of m_blockSize rows.
     int m_blockSize = 100;

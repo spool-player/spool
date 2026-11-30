@@ -49,6 +49,8 @@ def main() -> int:
         assert "--enable-decoder=mjpeg" not in flags, platform
         assert "--enable-decoder=png" not in flags, platform
         assert "--enable-decoder=webp" not in flags, platform
+        # Night mode needs both the compressor and libavfilter's automatic PCM format conversion.
+        assert {"--enable-filter=acompressor", "--enable-filter=aresample"} <= flags, platform
         # lavf's HLS demuxer resolves segment URLs by protocol name before mpv's
         # libcurl backend is consulted, so every platform has to register these.
         assert {"--enable-protocol=https", "--enable-protocol=tls"} <= flags, platform

@@ -28,16 +28,16 @@ SearchController::SearchController(SearchSource *source, LibraryPrefetchControll
 void SearchController::setQuery(const QString& query)
 {
     const QString trimmed = query.trimmed();
-    if (m_query != trimmed) {
-        // A response arriving during debounce belongs to the old text, even
-        // though the replacement request has not been submitted yet.
-        m_searchGeneration.invalidate();
-        m_query = trimmed;
-        emit queryChanged();
-    }
+    if (m_query == trimmed)
+        return;
+
+    // A response arriving during debounce belongs to the old text, even
+    // though the replacement request has not been submitted yet.
+    m_searchGeneration.invalidate();
+    m_query = trimmed;
+    emit queryChanged();
 
     if (m_query.size() < 2) {
-        m_debounceTimer.stop();
         submit();
         return;
     }
@@ -222,10 +222,10 @@ void SearchController::setResults(std::vector<MovieItem> items)
         else
             other.push_back(std::move(item));
     }
-    m_movieResults.setMovies(movies);
-    m_seriesResults.setMovies(series);
-    m_episodeResults.setMovies(episodes);
-    m_otherResults.setMovies(other);
+    m_movieResults.setMovies(std::move(movies));
+    m_seriesResults.setMovies(std::move(series));
+    m_episodeResults.setMovies(std::move(episodes));
+    m_otherResults.setMovies(std::move(other));
 }
 
 bool SearchController::authenticated() const

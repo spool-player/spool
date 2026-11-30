@@ -197,6 +197,9 @@ void MovieGridModel::appendMovies(const std::vector<MovieItem>& movies)
 void MovieGridModel::clear()
 {
     const int oldCount = rowCount();
+    if (oldCount == 0 && !isSparse())
+        return;
+
     beginResetModel();
     m_movies.clear();
     m_rows.clear();

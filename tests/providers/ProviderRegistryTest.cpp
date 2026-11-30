@@ -386,7 +386,7 @@ void profileStartupChoices()
             [&] { return row(registry, offline).value(QStringLiteral("connectionState")) == QStringLiteral("failed"); },
             "an unreachable profile fails to open");
         require(row(registry, offline).value(QStringLiteral("errorText"))
-                    == QStringLiteral("Couldn't reach the server. Check the connection and try again.")
+                    == QStringLiteral("Spool could not reach the server. Check your connection and try again.")
                 && problems.isEmpty(),
             "an explicit switch reports one actionable error on the profile, not a second toast");
         registry.removeAccount(offline);
@@ -548,6 +548,9 @@ SPOOL_TEST_MAIN("provider-registry")
                 && !row(registry, carol).value(QStringLiteral("errorText")).toString().isEmpty()
                 && problems.size() == warningsBeforeFailure + 1,
             "a live runtime is not reported as a healthy account after a failed connection");
+        require(
+            problems.last() == QStringLiteral("Spool could not reach the server. Check your connection and try again."),
+            "provider toast boundaries must preserve the classified connection failure without raw account details");
         QCoro::waitFor(registry.callSource(carol, QStringLiteral("configuration")));
         require(row(registry, carol).value(QStringLiteral("connectionState")) == QStringLiteral("failed"),
             "local provider work cannot erase a connection failure");

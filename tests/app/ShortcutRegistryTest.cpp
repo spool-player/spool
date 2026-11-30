@@ -72,6 +72,14 @@ SPOOL_TEST_MAIN("shortcut-registry")
             && registry.action(Registry::Playback, Qt::Key_MediaNext) == Registry::NextItem
             && registry.action(Registry::Playback, Qt::Key_T) == Registry::SkipSegment,
         "queue transport and segment skip are registered");
+    require(registry.action(Registry::PlaybackSpeed, Qt::Key_BracketLeft) == Registry::DecreaseSpeed
+            && registry.action(Registry::PlaybackSpeed, Qt::Key_BracketRight) == Registry::IncreaseSpeed
+            && registry.action(Registry::PlaybackSpeed, Qt::Key_Backspace) == Registry::ResetSpeed
+            && registry.action(Registry::Navigation, Qt::Key_Backspace) == Registry::GoBack,
+        "speed bindings and contextual Backspace resolve to their respective actions");
+    require(registry.action(Registry::PlaybackSpeed, Qt::Key_BracketLeft, Qt::ShiftModifier) == Registry::NoAction
+            && registry.action(Registry::PlaybackSpeed, Qt::Key_Backspace, Qt::ControlModifier) == Registry::NoAction,
+        "modified key presses are not playback speed shortcuts");
 
     const auto groups = registry.groups();
     const QStringList titles { QStringLiteral("Global / Navigation"), QStringLiteral("Playback"),

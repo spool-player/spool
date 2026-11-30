@@ -701,7 +701,8 @@ SPOOL_TEST_MAIN("content-model-controller")
         "box set child id was not populated from the browse response");
     require(boxSetRow.itemType == QStringLiteral("Movie"), "box set child type was not preserved");
 
-    HomeModelController home(nullptr, &catalog, &prefetch);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
     const std::vector<LibraryItem> homeLibraries {
         makeLibrary(QStringLiteral("shows-id"), QStringLiteral("Shows"), QStringLiteral("tvshows")),
         makeLibrary(QStringLiteral("single-show-id"), QStringLiteral("Single Show"), QStringLiteral("tvshows")),
@@ -776,7 +777,7 @@ SPOOL_TEST_MAIN("content-model-controller")
 
     TestCatalog changingCatalog;
     LibraryPrefetchController changingPrefetch(&changingCatalog);
-    HomeModelController changingHome(nullptr, &changingCatalog, &changingPrefetch);
+    HomeModelController changingHome(nullptr, &changingCatalog, &changingPrefetch, libraries);
     const LibraryItem removedLibrary
         = makeLibrary(QStringLiteral("removed:movies"), QStringLiteral("Removed"), QStringLiteral("movies"));
     const LibraryItem retainedLibrary
@@ -870,7 +871,7 @@ SPOOL_TEST_MAIN("content-model-controller")
 
     TestCatalog playbackCatalog;
     LibraryPrefetchController playbackPrefetch(&playbackCatalog);
-    HomeModelController playbackHome(nullptr, &playbackCatalog, &playbackPrefetch);
+    HomeModelController playbackHome(nullptr, &playbackCatalog, &playbackPrefetch, libraries);
     ContentModelController playbackContent(&playbackCatalog, &playbackPrefetch);
     Spool::BrowseSessionController playbackBrowse(&playbackPrefetch);
     Spool::UserItemStateController playbackState(nullptr, &playbackBrowse, &playbackHome, &playbackContent, nullptr);

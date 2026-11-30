@@ -382,6 +382,17 @@ void shutdown()
         s.watchdogThread.join();
 }
 
+QString userError(const QString& detail, UserErrorFormatter::Context context)
+{
+    if (detail.trimmed().isEmpty())
+        return {};
+    // UI errors always redact URLs, even during an explicit URL-diagnostics session.
+    const QString redacted = sanitizedLogMessage(detail, false);
+    qInfo().noquote() << "ui message:" << redacted;
+    logEvent(QStringLiteral("ui"), QStringLiteral("problem"), { { QStringLiteral("detail"), redacted } });
+    return UserErrorFormatter::format(detail, context);
+}
+
 void logEvent(const QString& category, const QString& event, QJsonObject data)
 {
     if (!diagnosticsEnabled() || state().root.isEmpty())

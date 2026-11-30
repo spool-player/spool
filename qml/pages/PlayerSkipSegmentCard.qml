@@ -1,71 +1,112 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
-import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 
-Rectangle {
+Row {
     id: root
 
     required property var overlay
-    readonly property string segmentType: overlay.hasPlayer ? overlay.player.activeSegmentType : ""
-    readonly property bool focused: overlay.isControlsActive() && overlay.focusZone === "skip"
+    readonly property int targetSize: Math.max(Metrics.touchTargetPx, overlay.dp(56))
     readonly property string label: {
-        if (segmentType === "Intro")
-            return "Skip intro"
-        if (segmentType === "Outro")
-            return "Skip outro"
-        if (segmentType === "Recap")
-            return "Skip recap"
-        if (segmentType === "Preview")
-            return "Skip preview"
-        return segmentType.length > 0 ? "Skip " + segmentType : ""
+        switch (overlay.player.activeSegmentType) {
+        case "Intro":
+            return qsTr("Skip intro")
+        case "Recap":
+            return qsTr("Skip recap")
+        case "Outro":
+            return qsTr("Skip credits")
+        case "Preview":
+            return qsTr("Skip preview")
+        case "Commercial":
+            return qsTr("Skip commercial")
+        default:
+            return ""
+        }
     }
 
-    anchors.right: parent.right
-    anchors.bottom: parent.bottom
-    anchors.rightMargin: overlay.dp(48)
-    anchors.bottomMargin: overlay.dp(220)
-    width: overlay.dp(220)
-    height: overlay.dp(60)
-    radius: Theme.radiusPanel
-    color: focused || skipHover.hovered ? Qt.lighter(Theme.accentDim, 1.2) : Theme.accentDim
-    border.width: focused ? Theme.focusBorderWidth : 1
-    border.color: Theme.accent
-    visible: overlay.hasActiveSegment && overlay.controlsVisible
+    visible: overlay.segmentPromptVisible
+    spacing: overlay.dp(8)
     z: 30
 
-    RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: root.overlay.dp(16)
-        anchors.rightMargin: root.overlay.dp(16)
-        spacing: root.overlay.dp(10)
+    component SegmentButton: Rectangle {
+        id: button
+
+        required property string buttonName
+        required property string zone
+        signal triggered
+
+        readonly property bool selected: root.overlay.isControlsActive() && root.overlay.focusZone === zone
+
+        height: root.targetSize
+        radius: height / 2
+        color: selected || hover.hovered || tap.pressed ? Theme.focusedFill : Theme.overlayScrimStrong
+        border.color: selected ? Theme.textPrimary : Theme.borderStrong
+        border.width: selected ? Theme.focusBorderWidth : Theme.hoverBorderWidth
+        antialiasing: true
+
+        Accessible.role: Accessible.Button
+        Accessible.name: buttonName
+        Accessible.focusable: true
+        Accessible.focused: selected
+        Accessible.onPressAction: if (visible)
+                                      triggered()
+
+        HoverHandler {
+            id: hover
+        }
+
+        TapHandler {
+            id: tap
+            onTapped: button.triggered()
+        }
+    }
+
+    SegmentButton {
+        objectName: "skipSegmentButton"
+        buttonName: root.label
+        zone: "skip"
+        width: Math.max(height, content.implicitWidth + root.overlay.dp(36))
+        onTriggered: root.overlay.skipActiveSegment()
+
+        Row {
+            id: content
+            anchors.centerIn: parent
+            spacing: root.overlay.dp(8)
+
+            MaterialIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: "skip_next"
+                iconColor: Theme.textPrimary
+                iconSize: root.overlay.dp(24)
+                Accessible.ignored: true
+            }
+
+            AppText {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.label
+                color: Theme.textPrimary
+                font.pixelSize: root.overlay.dp(18)
+                font.weight: Font.DemiBold
+                Accessible.ignored: true
+            }
+        }
+    }
+
+    SegmentButton {
+        objectName: "dismissSegmentButton"
+        buttonName: qsTr("Dismiss skip prompt")
+        zone: "skipDismiss"
+        width: height
+        onTriggered: root.overlay.dismissActiveSegment()
 
         MaterialIcon {
-            name: "skip_next"
+            anchors.centerIn: parent
+            name: "close"
             iconColor: Theme.textPrimary
-            iconSize: root.overlay.dp(24)
+            iconSize: root.overlay.dp(20)
+            Accessible.ignored: true
         }
-        AppText {
-            Layout.fillWidth: true
-            text: root.label
-            color: Theme.textPrimary
-            font.pixelSize: root.overlay.dp(18)
-            font.weight: Font.DemiBold
-        }
-        AppText {
-            text: root.overlay.smartTvPlatform ? (root.focused ? "OK" : "") : root.overlay.touchscreenControls ? "" :
-                                                                                                                 "T"
-            visible: text.length > 0
-            color: Theme.textSecondary
-            font.pixelSize: root.overlay.dp(13)
-        }
-    }
-
-    HoverHandler {
-        id: skipHover
-    }
-
-    TapHandler {
-        onTapped: root.overlay.skipActiveSegment()
     }
 }

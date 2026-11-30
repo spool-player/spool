@@ -31,6 +31,63 @@ namespace {
 
 using SpoolTests::require;
 
+void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)
+{
+    SettingsController settings(&database, nullptr, nullptr);
+    QCoro::waitFor(settings.loadLocalAsync());
+    require(settings.subtitleAppearancePreset() == QStringLiteral("classic"), "fresh appearance is Classic");
+    settings.setValue(QStringLiteral("subtitles/language"), QStringLiteral("eng"));
+    settings.setValue(QStringLiteral("subtitles/styling"), QStringLiteral("Strip"));
+    settings.applySubtitleAppearancePreset(QStringLiteral("high-contrast"));
+    require(
+        settings.subtitleAppearancePreset() == QStringLiteral("high-contrast"), "preset applied as a complete batch");
+    require(settings.value(QStringLiteral("subtitles/styling")) == QStringLiteral("Strip"),
+        "preset preserved authored formatting settings");
+    require(settings.subtitlePreview().value(QStringLiteral("backColor")) == QStringLiteral("#E6000000")
+            && settings.subtitlePreview().value(QStringLiteral("bold")).toBool(),
+        "preview reflects the selected preset");
+    require(QCoro::waitFor(database.loadSettingAsync(QStringLiteral("subtitles/backgroundOpacityPercent")))
+            == QStringLiteral("90"),
+        "preset persists the concrete appearance");
+    require(QCoro::waitFor(database.loadSettingAsync(QStringLiteral("action/subtitleAppearancePreset"))).isEmpty(),
+        "computed preset should have no separate persisted identity");
+
+    settings.previewValue(QStringLiteral("subtitles/backgroundOpacityPercent"), 40);
+    require(settings.subtitlePreview().value(QStringLiteral("backColor")) == QStringLiteral("#66000000")
+            && settings.subtitleAppearancePreset() == QStringLiteral("high-contrast")
+            && settings.value(QStringLiteral("subtitles/backgroundOpacityPercent")).toInt() == 90,
+        "draft preview should update rendering without committing settings");
+    settings.clearSubtitlePreview();
+    require(settings.subtitlePreview().value(QStringLiteral("backColor")) == QStringLiteral("#E6000000"),
+        "cancelling a draft should restore the selected preset");
+    settings.setValue(QStringLiteral("subtitles/backgroundColor"), QStringLiteral(" #172439 "));
+    settings.setValue(QStringLiteral("subtitles/textItalic"), true);
+    settings.setValue(QStringLiteral("subtitles/textMargin"), 900);
+    require(settings.subtitleAppearancePreset() == QStringLiteral("custom"), "a saved tweak should select Custom");
+
+    SettingsController restored(&database, nullptr, nullptr);
+    QCoro::waitFor(restored.loadLocalAsync());
+    require(restored.subtitleAppearancePreset() == QStringLiteral("custom")
+            && restored.subtitlePreview().value(QStringLiteral("italic")).toBool()
+            && restored.subtitlePreview().value(QStringLiteral("backColor")) == QStringLiteral("#E6172439")
+            && restored.subtitlePreview().value(QStringLiteral("textMargin")).toInt() == 80,
+        "custom text style and clamped margin should survive restart");
+    const QVariantMap snapshot = restored.values();
+    restored.resetSubtitleAppearance();
+    require(restored.subtitleAppearancePreset() == QStringLiteral("classic")
+            && !restored.subtitlePreview().value(QStringLiteral("backgroundBox")).toBool()
+            && !restored.subtitlePreview().value(QStringLiteral("italic")).toBool()
+            && restored.subtitlePreview().value(QStringLiteral("textMargin")).toInt() == 0
+            && restored.value(QStringLiteral("subtitles/language")) == QStringLiteral("eng"),
+        "reset should restore the full text style and keep the preferred language");
+    restored.restoreSubtitleAppearance(snapshot);
+    require(restored.subtitleAppearancePreset() == QStringLiteral("custom")
+            && restored.subtitlePreview().value(QStringLiteral("backColor")) == QStringLiteral("#E6172439"),
+        "undo should restore the prior style as a batch");
+    restored.resetSubtitleAppearance();
+    QCoro::waitFor(database.loadSettingAsync(QStringLiteral("subtitles/textItalic")));
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("settings-controller")
@@ -46,6 +103,7 @@ SPOOL_TEST_MAIN("settings-controller")
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("settings.sqlite"))),
         "settings database did not initialize");
+    subtitleAppearancePersistsAndPreviews(database);
 
     Spool::Testing::RecordingArtworkSource artworkSource;
     ArtworkService artwork(QString(), 0, 1024, 1, nullptr);

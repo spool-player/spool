@@ -3,6 +3,7 @@
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
+#include "../diagnostics/Diagnostics.h"
 #include "ProviderPackage.h"
 #include "ProviderRegistry.h"
 
@@ -31,6 +32,12 @@
 #endif
 
 namespace Spool {
+
+// Callers pass viewer-facing copy; failInspection() formats raw package errors.
+void ProviderStore::reportProblem(const QString& message, bool background)
+{
+    emit problem(message, background);
+}
 
 namespace {
     const QString kOriginsKey = QStringLiteral("providers/origins/1");
@@ -490,12 +497,12 @@ bool ProviderStore::canUpdate(const Update& candidate) const
         > 0;
 }
 
-void ProviderStore::startUpdate(const Update& candidate)
+void ProviderStore::startUpdate(const Update& candidate, bool background)
 {
     if (!canUpdate(candidate) || m_busy.contains(text(candidate.entry, "id")))
         return;
     Async::runScoped(
-        this, installEntry(candidate.entry, candidate.origin, candidate.revision), [] { },
+        this, installEntry(candidate.entry, candidate.origin, candidate.revision, background), [] { },
         [](const std::exception_ptr&) { }, "provider update");
 }
 
@@ -549,12 +556,12 @@ void ProviderStore::uninstall(const QString& id)
 void ProviderStore::addFromUrl(const QString& input)
 {
     if (!linksAllowed()) {
-        emit problem(QStringLiteral("This version of Spool only installs providers from its store"));
+        reportProblem(QStringLiteral("This version of Spool only installs providers from its store"));
         return;
     }
     const QUrl feed = feedUrlFor(input);
     if (feed.isEmpty()) {
-        emit problem(QStringLiteral("That doesn't look like a link"));
+        reportProblem(QStringLiteral("That doesn't look like a link"));
         return;
     }
     if (m_busy.contains(QStringLiteral("url")))
@@ -577,10 +584,11 @@ void ProviderStore::addFromUrl(const QString& input)
         } catch (const std::exception& error) {
             if (!guard)
                 co_return;
+            Diagnostics::userError(QString::fromUtf8(error.what()), UserErrorFormatter::Context::Update);
             self->setBusy(QStringLiteral("url"), {});
             if (!guard)
                 co_return;
-            emit self->problem(QByteArray(error.what()) == "not_found"
+            self->reportProblem(QByteArray(error.what()) == "not_found"
                     ? QStringLiteral("No spool-provider.json was found there")
                     : QStringLiteral("That link isn't a Spool provider"));
         }
@@ -717,8 +725,9 @@ void ProviderStore::cancelInspection(const QString& operationId)
 
 void ProviderStore::failInspection(const QString& requestId, const QString& error)
 {
-    emit fileInspectionFinished(requestId, {}, error);
-    emit problem(error);
+    const QString safe = Diagnostics::userError(error);
+    emit fileInspectionFinished(requestId, {}, safe);
+    reportProblem(safe);
 }
 
 QString ProviderStore::inspectFile(const QUrl& url)
@@ -877,7 +886,7 @@ void ProviderStore::installInspected(const QString& token)
     if (!linksAllowed() || !m_inspection || token.isEmpty() || token != m_inspection->token) {
         const QString error = QStringLiteral("Provider approval expired. Inspect the file again.");
         emit fileInstallationFinished(token, {}, error);
-        emit problem(error);
+        reportProblem(error);
         return;
     }
     const QString id = m_inspection->package.manifest.id;
@@ -887,7 +896,7 @@ void ProviderStore::installInspected(const QString& token)
         const QString error
             = QStringLiteral("Installed providers changed. Inspect the file again before approving it.");
         emit fileInstallationFinished(token, id, error);
-        emit problem(error);
+        reportProblem(error);
         return;
     }
     auto inspection = std::move(m_inspection);
@@ -958,16 +967,17 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
         m_inspectionRequestId.clear();
         emit fileInstallationFinished(token, id, {});
         emit installed(id, name);
-    } catch (const std::exception&) {
+    } catch (const std::exception& cause) {
         if (!guard)
             co_return;
+        Diagnostics::userError(QString::fromUtf8(cause.what()), UserErrorFormatter::Context::Update);
         m_fileInstalling = false;
         setBusy(id, {});
         m_installingToken.clear();
         m_inspectionRequestId.clear();
         const QString error = QStringLiteral("Couldn't install that provider file. Inspect it again before retrying.");
         emit fileInstallationFinished(token, id, error);
-        emit problem(error);
+        reportProblem(error);
     }
 }
 
@@ -1004,7 +1014,7 @@ bool ProviderStore::permitsSource(const QString& id, const Origin& origin) const
     return origin.channel != QStringLiteral("url") || catalogEntry(m_community.entries, id).isEmpty();
 }
 
-QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, quint64 revision)
+QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, quint64 revision, bool background)
 {
     const QString id = text(entry, "id");
     const QString name = text(entry, "name");
@@ -1013,16 +1023,17 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
     if (!guard)
         co_return;
     if (!permitsSource(id, origin)) {
-        emit problem(
-            QStringLiteral("This provider can't be installed from that source. Use its existing update source."));
+        reportProblem(
+            QStringLiteral("This provider can't be installed from that source. Use its existing update source."),
+            background);
         co_return;
     }
     if (m_busy.contains(id)) {
-        emit problem(QStringLiteral("That provider is already being changed. Please wait."));
+        reportProblem(QStringLiteral("That provider is already being changed. Please wait."), background);
         co_return;
     }
     if (entry.value(QStringLiteral("format")).toInt() != 3) {
-        emit problem(QStringLiteral("%1 needs a different version of Spool").arg(name));
+        reportProblem(QStringLiteral("%1 needs a different version of Spool").arg(name), background);
         co_return;
     }
     const auto cancelled = std::make_shared<bool>(false);
@@ -1097,16 +1108,20 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
             m_updates.erase(stale, m_updates.end());
             emit updatesChanged();
         }
+        if (!guard)
+            co_return;
         qWarning("providers: installing %s failed: %s", qPrintable(id), error.what());
         if (QByteArray(error.what()) == "install_cancelled")
-            emit problem(revision
+            reportProblem(revision
                     ? QStringLiteral("%1 changed before the update could be installed").arg(name)
                     : QStringLiteral(
-                          "This provider can't be installed from that source. Use its existing update source."));
+                          "This provider can't be installed from that source. Use its existing update source."),
+                background);
         else
-            emit problem(QByteArray(error.what()) == "package_mismatch"
+            reportProblem(QByteArray(error.what()) == "package_mismatch"
                     ? QStringLiteral("%1 didn't match what was published, so it wasn't installed").arg(name)
-                    : QStringLiteral("Couldn't download %1").arg(name));
+                    : QStringLiteral("Couldn't download %1").arg(name),
+                background);
     }
 }
 
@@ -1142,8 +1157,9 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
                 co_return;
             m_community = Catalog { community, revisions };
         }
-    } catch (const std::exception&) {
-        co_return; // Offline: nothing to offer, nothing to report.
+    } catch (const std::exception& error) {
+        Diagnostics::userError(QString::fromUtf8(error.what()), UserErrorFormatter::Context::Update);
+        co_return; // Background checks retain diagnostics without interrupting playback.
     }
     if (!guard || !m_registry)
         co_return;
@@ -1166,9 +1182,10 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
             try {
                 const auto bytes = co_await fetch(origin.feed, kCatalogLimit, id, cancelled);
                 latest = QJsonDocument::fromJson(bytes).object().toVariantMap();
-            } catch (const std::exception&) {
+            } catch (const std::exception& error) {
                 if (!guard || !m_registry)
                     co_return;
+                Diagnostics::userError(QString::fromUtf8(error.what()), UserErrorFormatter::Context::Update);
                 continue;
             }
             if (!guard || !m_registry)
@@ -1191,8 +1208,10 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
     m_updates = std::move(updates);
     emit updatesChanged();
     emit catalogChanged();
-    if (policy == QStringLiteral("auto"))
-        updateAll();
+    if (policy == QStringLiteral("auto")) {
+        for (const Update& candidate : QList<Update>(m_updates))
+            startUpdate(candidate, true);
+    }
 }
 
 void ProviderStore::saveOrigins()

@@ -1,5 +1,7 @@
 #include "UpdateController.h"
 
+#include "../diagnostics/Diagnostics.h"
+
 #include "common/AsyncTask.h"
 #include "common/HttpRequest.h"
 #include "common/RangedDownload.h"
@@ -506,8 +508,7 @@ void UpdateController::setStage(Stage stage)
 
 void UpdateController::fail(QString message)
 {
-    m_errorText = std::move(message);
-    qWarning() << "update:" << m_errorText;
+    m_errorText = Diagnostics::userError(message, UserErrorFormatter::Context::Update);
     setStage(Stage::Error);
 }
 

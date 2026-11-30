@@ -81,17 +81,21 @@ QVariantMap LibraryListModel::get(int index) const
 
 void LibraryListModel::setLibraries(const std::vector<LibraryItem>& libraries)
 {
-    const int oldCount = rowCount();
-    beginResetModel();
-    m_libraries = libraries;
+    auto ordered = libraries;
     const QStringList order = QSettings().value(QLatin1String(libraryOrderKey)).toStringList();
     QHash<QString, qsizetype> positions;
     positions.reserve(order.size());
     for (qsizetype i = 0; i < order.size(); ++i)
         positions.insert(order[i], i);
-    std::stable_sort(m_libraries.begin(), m_libraries.end(), [&positions, &order](const auto& a, const auto& b) {
+    std::stable_sort(ordered.begin(), ordered.end(), [&positions, &order](const auto& a, const auto& b) {
         return positions.value(a.id, order.size()) < positions.value(b.id, order.size());
     });
+    if (ordered == m_libraries)
+        return;
+
+    const int oldCount = rowCount();
+    beginResetModel();
+    m_libraries = std::move(ordered);
     rebuildVisibleIndices();
     endResetModel();
     if (oldCount != rowCount())
@@ -178,6 +182,7 @@ bool LibraryListModel::hideLibrary(const QString& libraryId)
         QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
         emit countChanged();
         emit hiddenLibrariesChanged();
+        emit hiddenLibraryIdsChanged();
         return true;
     }
     return false;
@@ -201,6 +206,7 @@ bool LibraryListModel::showLibrary(const QString& libraryId)
     QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
     emit countChanged();
     emit hiddenLibrariesChanged();
+    emit hiddenLibraryIdsChanged();
     return true;
 }
 

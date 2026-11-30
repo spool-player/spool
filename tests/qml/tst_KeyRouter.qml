@@ -19,7 +19,7 @@ TestCase {
 
     property bool lastRouteRepeat: false
     property string lastRoutePhase: ""
-
+    property int lastRouteKey: 0
     Item {
         // Reproduces AppShell's route property, which previously shadowed the
         // router's unqualified route() helper at runtime.
@@ -40,6 +40,7 @@ TestCase {
         QtObject {
             id: target
             property bool directionRelease: true
+            property bool handlesBackspaceShortcut: false
             function unhandledKey(key, phase, repeat, modifiers, text) {
                 ++testCase.fallbackCalls
                 return true
@@ -47,6 +48,7 @@ TestCase {
 
             function routeKey(key, phase, repeat) {
                 ++testCase.routeCalls
+                testCase.lastRouteKey = key
                 testCase.lastRouteRepeat = repeat
                 testCase.lastRoutePhase = phase
                 return testCase.routeResult
@@ -86,9 +88,12 @@ TestCase {
         typeAheadResult = true
         lastRouteRepeat = false
         lastRoutePhase = ""
+        lastRouteKey = 0
+        target.handlesBackspaceShortcut = false
         keyRouter.pressedDirectionKey = 0
         keyRouter.clearAccept()
         keyRouter.backClaimed = null
+        keyRouter.backspaceBack = null
         keyRouter.typeAheadKey = 0
         keyRouter.textInputActive = false
         keyRouter.backspaceNavigatesInTextInput = false
@@ -348,8 +353,55 @@ TestCase {
 
     function test_backspaceStaysInDesktopTextInput() {
         keyRouter.textInputActive = true
+        target.handlesBackspaceShortcut = true
 
         verify(!keyRouter.backspaceNavigates())
+        verify(!keyRouter.dispatch(backspaceEvent(), "press"))
+        compare(routeCalls, 0)
+    }
+
+    function backspaceEvent() {
+        return {
+            "key": Qt.Key_Backspace,
+            "text": "",
+            "modifiers": Qt.NoModifier,
+            "isAutoRepeat": false
+        }
+    }
+
+    function test_backspaceShortcutUsesTheUnnormalizedKeyInPlayback() {
+        target.handlesBackspaceShortcut = true
+        verify(keyRouter.dispatch(backspaceEvent(), "press"))
+        verify(keyRouter.dispatch(backspaceEvent(), "release"))
+        compare(lastRouteKey, Qt.Key_Backspace)
+        compare(routeCalls, 2)
+        compare(backCalls, 0)
+    }
+
+    function test_backspaceReleaseKeepsTheMeaningOfItsPress() {
+        // Backspace closes a playback menu as Back; the speed shortcut it
+        // re-enables must not take the release and strand the Back claim.
+        routeResult = false
+        verify(keyRouter.dispatch(backspaceEvent(), "press"))
+        compare(backCalls, 1)
+        target.handlesBackspaceShortcut = true
+        verify(keyRouter.dispatch(backspaceEvent(), "release"))
+        compare(lastRouteKey, Qt.Key_Back)
+        verify(keyRouter.dispatch({
+                                      "key": Qt.Key_Escape,
+                                      "text": "",
+                                      "modifiers": Qt.NoModifier,
+                                      "isAutoRepeat": false
+                                  }, "press"))
+        compare(backCalls, 2)
+    }
+
+    function test_backspaceStillNavigatesWithoutAPlaybackShortcut() {
+        routeResult = false
+        verify(keyRouter.dispatch(backspaceEvent(), "press"))
+        verify(keyRouter.dispatch(backspaceEvent(), "release"))
+        compare(lastRouteKey, Qt.Key_Back)
+        compare(backCalls, 1)
     }
 
     function test_webOSColorScansNormalizeAsQtColorKeys() {

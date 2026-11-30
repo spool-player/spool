@@ -172,14 +172,56 @@ namespace {
     }
 } // namespace
 
-HomeModelController::HomeModelController(
-    DatabaseManager *database, Catalog *catalog, LibraryPrefetchController *prefetch, QObject *parent)
+HomeLibraryModel::HomeLibraryModel(LibraryListModel& libraries, const HomeModelController& home)
+    : m_libraries(libraries)
+    , m_home(home)
+{
+    setSourceModel(&libraries);
+    connect(this, &QAbstractItemModel::rowsInserted, this, &HomeLibraryModel::countChanged);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, &HomeLibraryModel::countChanged);
+    connect(this, &QAbstractItemModel::modelReset, this, &HomeLibraryModel::countChanged);
+    connect(&libraries, &LibraryListModel::hiddenLibrariesChanged, this, &HomeLibraryModel::hiddenLibrariesChanged);
+}
+
+QVariantMap HomeLibraryModel::get(int row) const
+{
+    return m_libraries.get(mapToSource(index(row, 0)).row());
+}
+
+bool HomeLibraryModel::moveLibrary(int from, int to)
+{
+    return m_libraries.moveLibrary(mapToSource(index(from, 0)).row(), mapToSource(index(to, 0)).row());
+}
+
+bool HomeLibraryModel::hasHiddenLibraries() const
+{
+    const auto& libraries = m_libraries.libraries();
+    return std::any_of(libraries.cbegin(), libraries.cend(), [this](const LibraryItem& library) {
+        return m_libraries.isHidden(library.id) && m_home.includesItem(library.id);
+    });
+}
+
+void HomeLibraryModel::refreshScope()
+{
+    beginFilterChange();
+    endFilterChange(Direction::Rows);
+    emit hiddenLibrariesChanged();
+}
+
+bool HomeLibraryModel::filterAcceptsRow(int row, const QModelIndex& parent) const
+{
+    return !parent.isValid() && m_home.includesItem(m_libraries.libraryAt(row).id);
+}
+
+HomeModelController::HomeModelController(DatabaseManager *database, Catalog *catalog,
+    LibraryPrefetchController *prefetch, LibraryListModel& libraries, QObject *parent)
     : QObject(parent)
     , m_database(database)
     , m_api(catalog)
     , m_prefetch(prefetch)
+    , m_sources(dynamic_cast<SourceHub *>(catalog))
+    , m_libraries(libraries, *this)
 {
-    m_sources = dynamic_cast<SourceHub *>(catalog);
     if (m_sources) {
         m_providerAccountScopeKey = m_sources->homeScopeKey(m_homeQuery);
         connect(m_sources, &SourceHub::homeProvidersChanged, this, &HomeModelController::updateProviderScope);
@@ -288,6 +330,7 @@ void HomeModelController::updateProviderScope()
     // Invalidate before publishing the new scope so no stale cards are visible
     // in the new selection, even while old provider requests are still pending.
     invalidate([this](const QString& id) { return includesItem(id); });
+    m_libraries.refreshScope();
     emit providerScopeChanged();
     if (!m_allLibraries.empty())
         refresh(m_allLibraries);
@@ -426,6 +469,7 @@ void HomeModelController::refresh(const std::vector<LibraryItem>& libraries)
         m_loaded = false;
     }
     std::vector<LibraryItem> selectedLibraries;
+    selectedLibraries.reserve(libraries.size());
     for (const LibraryItem& library : libraries) {
         if (includesItem(library.id))
             selectedLibraries.push_back(library);

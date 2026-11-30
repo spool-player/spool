@@ -637,6 +637,10 @@ FocusScope {
     }
 
     function rowValueText(row) {
+        if (row.key === SettingsNavigation.subtitlePresetKey) {
+            const index = row.choiceValues.indexOf(Settings.subtitleAppearancePreset)
+            return index < 0 ? qsTr("Custom") : row.choiceLabels[index]
+        }
         if (row.type === "toggle")
             return Boolean(settingsValue(row)) ? "On" : "Off"
         if (row.type === "slider")
@@ -648,7 +652,7 @@ FocusScope {
         }
         if (row.type === "text")
             return String(settingsValue(row) || "")
-        if (row.key === "action/settingsSync")
+        if (row.key === "action/settingsSync" || row.key === "action/watchHistory")
             return "Manage"
         if (row.key === "action/connectionSpeed")
             return "Measure again"
@@ -839,6 +843,8 @@ FocusScope {
                 Settings.resetServerValue(row.resetKey, sourceId)
             else if (row.key === "action/settingsSync" && shell)
                 shell.pushRoute("settingsSync")
+            else if (row.key === "action/watchHistory" && shell)
+                shell.pushRoute("watchHistory")
             else if (row.key === "action/accounts" && shell)
                 shell.pushRoute("accounts")
             else if (row.key === "action/providers" && shell)

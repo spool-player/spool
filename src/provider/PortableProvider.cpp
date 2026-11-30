@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <utility>
 
@@ -70,16 +71,43 @@ namespace {
         return info;
     }
 
+    std::optional<qint64> segmentTicks(const QVariant& value)
+    {
+        switch (value.typeId()) {
+        case QMetaType::Double: {
+            const double ticks = value.toDouble();
+            constexpr double maxSafeInteger = 9'007'199'254'740'991.0;
+            if (ticks >= 0.0 && ticks <= maxSafeInteger && std::trunc(ticks) == ticks)
+                return static_cast<qint64>(ticks);
+            return std::nullopt;
+        }
+        case QMetaType::Int:
+        case QMetaType::UInt:
+        case QMetaType::LongLong:
+        case QMetaType::ULongLong:
+        case QMetaType::QString: {
+            bool ok = false;
+            const qint64 ticks = value.toLongLong(&ok);
+            return ok && ticks >= 0 ? std::optional(ticks) : std::nullopt;
+        }
+        default:
+            return std::nullopt;
+        }
+    }
+
     std::vector<MediaSegment> segmentsFrom(const QVariantList& rows)
     {
         std::vector<MediaSegment> segments;
         for (const QVariant& value : rows) {
             const QVariantMap row = value.toMap();
-            segments.push_back({ row.value(QStringLiteral("id")).toString(),
-                row.value(QStringLiteral("type")).toString(), row.value(QStringLiteral("startTicks")).toLongLong(),
-                row.value(QStringLiteral("endTicks")).toLongLong() });
+            const auto start = segmentTicks(row.value(QStringLiteral("startTicks")));
+            const auto end = segmentTicks(row.value(QStringLiteral("endTicks")));
+            if (start && end) {
+                segments.push_back({ row.value(QStringLiteral("id")).toString(),
+                    row.value(QStringLiteral("type")).toString(), *start, *end });
+            }
         }
-        return segments;
+        return sanitizeMediaSegments(std::move(segments));
     }
 
     // Every operation but describe is optional: one a provider leaves out

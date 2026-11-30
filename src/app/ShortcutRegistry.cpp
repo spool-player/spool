@@ -85,6 +85,15 @@ namespace {
         define(Group::Playback, Registry::Playback, Registry::ColorActions,
             QT_TRANSLATE_NOOP("Shortcuts", "Run the configured remote button action"),
             { { Qt::Key_Red }, { Qt::Key_Green }, { Qt::Key_Yellow }, { Qt::Key_Blue } }),
+        define(Group::Playback, Registry::PlaybackSpeed, Registry::DecreaseSpeed,
+            QT_TRANSLATE_NOOP("Shortcuts", "Decrease playback speed"),
+            { { Qt::Key_BracketLeft, Modifiers::Unmodified } }),
+        define(Group::Playback, Registry::PlaybackSpeed, Registry::IncreaseSpeed,
+            QT_TRANSLATE_NOOP("Shortcuts", "Increase playback speed"),
+            { { Qt::Key_BracketRight, Modifiers::Unmodified } }),
+        define(Group::Playback, Registry::PlaybackSpeed, Registry::ResetSpeed,
+            QT_TRANSLATE_NOOP("Shortcuts", "Reset playback speed when no playback menu is open"),
+            { { Qt::Key_Backspace, Modifiers::Unmodified } }),
 
         define(Group::Tracks, Registry::Playback, Registry::AudioMenu,
             QT_TRANSLATE_NOOP("Shortcuts", "Choose an audio track"), { { Qt::Key_A } }),
@@ -133,6 +142,8 @@ bool ShortcutRegistry::Binding::matches(Qt::KeyboardModifiers heldModifiers) con
         return true;
     case Modifiers::Plain:
         return !(heldModifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier));
+    case Modifiers::Unmodified:
+        return heldModifiers == Qt::NoModifier;
     case Modifiers::Control:
         return heldModifiers.testFlag(Qt::ControlModifier);
     case Modifiers::Primary:

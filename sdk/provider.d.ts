@@ -164,7 +164,12 @@ export type SortBy = 'SortName' | 'Random' | 'CommunityRating' | 'CriticRating' 
 /** The viewer's library filters; each is present only while set. */
 export interface BrowseFilters {
     filters?: ('IsPlayed' | 'IsUnplayed' | 'IsFavorite' | 'IsResumable')[];
+    /** Genres and discrete years match any selected value. Different keys combine with AND. */
     genres?: string[]; years?: string[]; officialRatings?: string[]; tags?: string[]; studioIds?: string[];
+    /** Inclusive release year bounds; each is sent only when explicitly supported. */
+    yearFrom?: number; yearTo?: number;
+    /** Inclusive minimum community rating out of 10; omit unrated items. Explicit opt-in. */
+    minRating?: number;
     seriesStatus?: string[]; videoTypes?: string[]; includeItemTypes?: string[];
     isHd?: boolean; is4K?: boolean; is3D?: boolean; isHdr?: boolean; hasSubtitles?: boolean; hasTrailer?: boolean;
     hasSpecialFeature?: boolean; hasThemeSong?: boolean; hasThemeVideo?: boolean; specialEpisode?: boolean;
@@ -276,7 +281,13 @@ export interface DownloadArgs {
     variantId?: string;
 }
 
-export interface Segment { type: 'Intro' | 'Outro' | 'Recap' | 'Preview' | 'Commercial'; startTicks: number | string; endTicks: number | string }
+/** Half-open source-relative bounds in 100 ns ticks. Use decimal strings for large values. */
+export interface Segment {
+    id?: string;
+    type: 'Intro' | 'Outro' | 'Credits' | 'Recap' | 'Preview' | 'Commercial';
+    startTicks: number | string;
+    endTicks: number | string;
+}
 
 // Optional catalogue operations.
 export interface ItemAction {
@@ -410,8 +421,12 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     browseIndex?: Operation<{ parentId?: string; collectionType?: string; genre?: string; studio?: string;
         filters?: BrowseFilters }, { entries: { label: string; count: number }[] }>;
     /** `supported` names the BrowseFilters this library honours, as a key or `key:value`
-     *  (`filters:IsPlayed`). When present Spool offers only those; when absent it offers
-     *  every filter except `isHdr`, which is offered only where declared. */
+     *  (`filters:IsPlayed`). When omitted from a facet response, Spool assumes support for
+     *  the original filters except `isHdr`. If this operation is absent, or the source does
+     *  not support a genre, year, rating or watched-state constraint, Spool can match it
+     *  on the browse items; populate their genres, year, communityRating, played and resumeTicks.
+     *  A watched state uses only one of IsPlayed/IsUnplayed/IsResumable; IsUnplayed may include
+     *  in-progress titles, which Spool excludes using their resumeTicks. */
     filterOptions?: Operation<{ parentId: string; collectionType?: string },
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 

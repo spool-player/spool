@@ -14,6 +14,7 @@ class LibraryListModel final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(QVariantList hiddenLibraries READ hiddenLibraries NOTIFY hiddenLibrariesChanged)
+    Q_PROPERTY(QStringList hiddenLibraryIds READ hiddenLibraryIds NOTIFY hiddenLibraryIdsChanged)
 
 public:
     enum Roles {
@@ -37,6 +38,10 @@ public:
     Q_INVOKABLE bool showLibrary(const QString& libraryId);
     Q_INVOKABLE bool isHidden(const QString& libraryId) const;
     QVariantList hiddenLibraries() const;
+    const QStringList& hiddenLibraryIds() const
+    {
+        return m_hiddenIds;
+    }
 
     void setLibraries(const std::vector<LibraryItem>& libraries);
     void clear();
@@ -48,6 +53,7 @@ public:
 signals:
     void countChanged();
     void hiddenLibrariesChanged();
+    void hiddenLibraryIdsChanged();
 
 private:
     std::vector<LibraryItem> m_libraries;

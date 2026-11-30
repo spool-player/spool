@@ -71,18 +71,18 @@ TestCase {
         compare(Search.query, value)
     }
     function start(query) {
-        page.setQuery(query)
+        Search.setQuery(query)
         Search.submit()
         tryCompare(requestSpy, "count", 1)
-        verify(page.searchBusy)
+        verify(Search.busy)
     }
 
     function test_initialAndSingleCharacterHint() {
         verify(Utils.text(page, "Start typing"))
         typeQuery("a")
         compare(requestSpy.count, 0)
-        verify(!page.searchBusy)
-        compare(page.resultCount, 0)
+        verify(!Search.busy)
+        compare(Search.resultCount, 0)
         verify(Utils.text(page, "Enter at least two characters."))
     }
 
@@ -92,11 +92,11 @@ TestCase {
         compare(requestSpy.count, 0)
         tryCompare(requestSpy, "count", 1)
         compare(requestSpy.signalArguments[0][0], "matrix")
-        verify(page.searchBusy)
+        verify(Search.busy)
         verify(Utils.find(page, item => item.running === true && item.visible))
         verify(!Utils.text(page, "No Results"))
         verify(SurfaceFixture.finishSearch("matrix", "empty"))
-        tryVerify(() => !page.searchBusy)
+        tryVerify(() => !Search.busy)
         tryVerify(() => Utils.text(page, "No Results") !== null)
     }
 
@@ -107,8 +107,8 @@ TestCase {
         tryCompare(requestSpy, "count", 1)
         compare(requestSpy.signalArguments[0][0], "film")
         verify(SurfaceFixture.finishSearch("film"))
-        tryCompare(page, "resultCount", 4)
-        tryVerify(() => !page.searchBusy)
+        tryCompare(Search, "resultCount", 4)
+        tryVerify(() => !Search.busy)
         compare(requestSpy.count, 1)
         verify(!Utils.text(page, "No Results"))
         tryVerify(() => Utils.text(page, "film Movie") !== null)
@@ -137,14 +137,14 @@ TestCase {
         verify(field.editing)
         verify(!page.showSearchFailure)
         verify(SurfaceFixture.finishSearch("broken", "empty"))
-        tryVerify(() => !page.searchBusy)
+        tryVerify(() => !Search.busy)
         tryVerify(() => Utils.text(page, "No Results") !== null)
     }
 
     function test_resultFocusAndBackNavigation() {
         start("focus")
         verify(SurfaceFixture.finishSearch("focus"))
-        tryCompare(page, "resultCount", 4)
+        tryCompare(Search, "resultCount", 4)
         // Wait for the rendered row before dispatching one navigation event.
         tryVerify(() => Utils.text(page, "focus Movie") !== null)
         verify(page.routeKey(Qt.Key_Down, "press", false))
@@ -163,16 +163,17 @@ TestCase {
 
     function test_staleResponseDoesNotReplaceNewQuery() {
         start("old")
-        page.setQuery("new")
+        Search.setQuery("new")
         verify(SurfaceFixture.finishSearch("old"))
         // Explicit submission cancels the debounce and makes the new request
         // observable without assuming a response-time or frame-time budget.
         Search.submit()
         tryCompare(requestSpy, "count", 2)
-        compare(page.query, "new")
-        compare(page.resultCount, 0)
+        compare(page.queryReady, true)
+        compare(field.text, "new")
+        compare(Search.resultCount, 0)
         verify(SurfaceFixture.finishSearch("new"))
-        tryCompare(page, "resultCount", 4)
+        tryCompare(Search, "resultCount", 4)
         compare(Search.movieResults.get(0).movieId, "newMovie")
         verify(!page.showSearchFailure)
     }

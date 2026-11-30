@@ -80,7 +80,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
         [this, selection](const std::exception_ptr& error) {
             if (!m_remoteTargets || !m_remoteTargets->isCurrent(selection))
                 return;
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "outbound remote playback");
     return true;
@@ -308,7 +308,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
                 m_playbackLookupPending = false;
                 setBusy(false);
             }
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "remote playback");
 }
