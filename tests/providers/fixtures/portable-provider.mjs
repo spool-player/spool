@@ -1,0 +1,30 @@
+// Native adapter fixture: operation results and pending promises are controlled
+// explicitly by the test, without network traffic or wall-clock delays.
+export function createSource(config) {
+    let rules = {};
+    const calls = [];
+    const pending = [];
+    const source = {
+        describe() { return {capabilities: config.capabilities || {}}; },
+        configure(args) { rules = args; return {}; },
+        state() { return {calls, pending: pending.length}; },
+        release() {
+            for (const finish of pending.splice(0)) finish();
+            return {};
+        }
+    };
+    for (const operation of ['browse', 'seasons', 'episodes', 'latest', 'resume', 'nextUp',
+        'relatedMedia', 'personItems', 'items', 'details', 'libraries', 'browseIndex',
+        'search', 'suggestions', 'favorite', 'played', 'progress', 'report', 'resolve', 'download']) {
+        source[operation] = function(args) {
+            calls.push({operation, args});
+            const rule = rules[operation] || {};
+            if (rule.error) throw new Error(rule.error);
+            if (rule.reject) return Promise.reject(rule.reject);
+            const result = rule.result === undefined ? {items: [], exhausted: true} : rule.result;
+            if (rule.block) return new Promise(resolve => pending.push(() => resolve(result)));
+            return result;
+        };
+    }
+    return source;
+}

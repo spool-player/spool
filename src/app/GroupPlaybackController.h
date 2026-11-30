@@ -210,13 +210,14 @@ signals:
     void errorText(const QString& text);
 
 private:
+    friend struct GroupPlaybackControllerTestAccess;
     void send(const QString& action, QVariantMap arguments = {}, const char *failure = nullptr);
     void handleCommand(const QVariantMap& event);
     void applyQueue(const QVariantMap& event);
     void applyInfo(const QVariantMap& info);
     void clearGroup();
     void executeScheduledCommand();
-    void correctPlaybackDrift();
+    void correctPlaybackDrift(qint64 nowMs);
     void finishSpeedCorrection();
     void handlePlayerStateChanged();
     void sendPlayerBufferingState(bool force = false);

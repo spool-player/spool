@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import Spool
 import "../theme"
 import "../primitives"
 
@@ -233,7 +234,7 @@ OverlayDialog {
         infoFlick.contentY = Math.max(first, Math.min(last, infoFlick.contentY + delta))
     }
     function routeKey(key, phase, repeat) {
-        if (phase === "release" && key === Qt.Key_I) {
+        if (phase === "release" && Shortcuts.action(Shortcuts.Shell, key) === Shortcuts.MediaInfo) {
             closeOverlay()
             return true
         }

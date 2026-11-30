@@ -47,6 +47,8 @@ function(spool_configure_windows_targets native_target core_target)
         src/platform/desktop/UnsupportedPerformanceSampler.cpp
     )
     target_sources(${native_target} PRIVATE
+        src/platform/windows/WindowsApplicationServices.cpp
+        src/platform/windows/WindowsLocalMediaSession.cpp
         src/platform/windows/WindowsPlatformCapabilities.cpp
         src/platform/windows/WindowsScreenSaverInhibitor.cpp
         src/platform/windows/WindowsPlatformStartup.cpp
@@ -58,5 +60,6 @@ function(spool_configure_windows_targets native_target core_target)
         @ONLY
     )
     target_sources(${native_target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/spool-version.rc")
+    target_link_libraries(${native_target} PRIVATE WindowsApp Shcore Shlwapi)
     target_link_libraries(${core_target} PUBLIC MPV::MPV Advapi32 PRIVATE User32 dxgi)
 endfunction()

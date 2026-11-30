@@ -657,7 +657,7 @@ void ScriptOperation::reject(const QJSValue& error)
     // code the provider chose on purpose (an Error whose message looks like
     // one) crosses to native code; anything else becomes provider_error.
     const QString message = error.isError() ? error.property(QStringLiteral("message")).toString() : error.toString();
-    static const QRegularExpression code(QStringLiteral("^[a-z][a-z0-9_]{0,47}$"));
+    static const QRegularExpression code(QStringLiteral("\\A[a-z][a-z0-9_]{0,47}\\z"));
     const QByteArray stable = code.match(message).hasMatch() ? message.toLatin1() : QByteArrayLiteral("provider_error");
     if (m_settled)
         return;
