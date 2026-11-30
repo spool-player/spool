@@ -2153,7 +2153,7 @@ void PlayerController::setPaused(bool paused)
         });
     }
     // File loading applies the current initial pause on the adopted core.
-    if (!m_fileLoaded && m_paused != paused) {
+    if ((!m_mpvLifecycle.handle() || !m_fileLoaded) && m_paused != paused) {
         m_paused = paused;
         notifyPlaybackStateChanged();
     }

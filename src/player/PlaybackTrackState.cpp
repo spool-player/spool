@@ -55,7 +55,7 @@ void PlaybackTrackState::resetForPlayback()
 
 bool PlaybackTrackState::clearChapters()
 {
-    const bool changed = !m_chapters.isEmpty();
+    const bool changed = !m_chapters.isEmpty() || m_currentChapter != -1;
     m_chapters.clear();
     m_currentChapter = -1;
     return changed;
