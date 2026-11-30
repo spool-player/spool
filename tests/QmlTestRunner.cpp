@@ -1,6 +1,7 @@
 #include "TestMain.h"
 #include "app/ArtworkService.h"
 #include "app/SearchController.h"
+#include "app/ShortcutRegistry.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "platform/PlatformCapabilities.h"
@@ -173,6 +174,8 @@ public slots:
         m_platform->insert(QStringLiteral("supportsMpvConfig"), capabilities.supportsMpvConfig);
         m_platform->insert(QStringLiteral("usesPerOutputAudioDelay"), capabilities.usesPerOutputAudioDelay);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", m_platform);
+        qmlRegisterSingletonType<Spool::ShortcutRegistry>(
+            "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
         if (qEnvironmentVariableIsSet("SPOOL_ARTWORK_INTEGRATION"))
             m_artwork = std::make_unique<ArtworkIntegration>();

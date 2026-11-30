@@ -328,7 +328,6 @@ FocusScope {
     function openRemoteMenu() {
         closeGroupMenu(false)
         remoteMenuOpen = true
-        RemoteTargets.setControlsVisible(true)
         Qt.callLater(() => {
             if (remoteMenuLoader.item)
                 InputKeys.focus(remoteMenuLoader.item)
@@ -338,7 +337,6 @@ FocusScope {
         if (!remoteMenuOpen)
             return
         remoteMenuOpen = false
-        RemoteTargets.setControlsVisible(RemoteTargets.selectedTargetId.length > 0)
         if (restoreFocus)
             InputKeys.focus(remoteButton)
     }

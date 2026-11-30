@@ -1,6 +1,7 @@
 pragma Singleton
 
 import QtQuick
+import "../theme"
 
 QtObject {
     readonly property real focusRecoveryVisibleThreshold: 0.7
@@ -156,14 +157,6 @@ QtObject {
                                                                                                                              item, "textFormat"))
     }
 
-    function isBackEvent(event, includeBackspace, includeBrowserBack) {
-        const scanCode = Number(event.nativeScanCode || 0)
-        const virtualKey = Number(event.nativeVirtualKey || 0)
-        const key = Number(event.key || 0)
-        return isBack(event.key, includeBackspace === true, includeBrowserBack) || event.key === 0x01200003 || key
-                === 461 || scanCode === 420 || scanCode === 461 || virtualKey === 420 || virtualKey === 461
-    }
-
     function isDirection(key) {
         return isHorizontal(key) || isVertical(key)
     }
@@ -174,22 +167,6 @@ QtObject {
 
     function isVertical(key) {
         return key === Qt.Key_Up || key === Qt.Key_Down
-    }
-
-    function isMedia(key) {
-        return key === Qt.Key_MediaPlay || key === Qt.Key_Play || key === Qt.Key_MediaTogglePlayPause
-    }
-
-    function isMediaNext(key) {
-        return key === Qt.Key_MediaNext
-    }
-
-    function isMediaPrevious(key) {
-        return key === Qt.Key_MediaPrevious
-    }
-
-    function isColor(key) {
-        return key === Qt.Key_Red || key === Qt.Key_Green || key === Qt.Key_Yellow || key === Qt.Key_Blue
     }
 
     function isIgnoredPlayerNoise(event) {
