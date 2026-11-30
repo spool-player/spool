@@ -404,10 +404,15 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     player.teardownMpv();
     itemState.setPlayed(item.id, false);
 
+    // Wait for this session's own stop receipt: the completion flags still
+    // hold the previous Up Next result until playbackStopped arrives, which
+    // can trail the session going inactive on a slow simulator.
+    const int scrubStops = stops;
     startAt(player, 19.75);
     player.setScrubbing(true);
     player.setPaused(false);
-    waitUntil([&] { return !player.sessionActive(); }, "the underlying stream can finish during a scrub preview");
+    waitUntil([&] { return stops > scrubStops && !player.sessionActive(); },
+        "the underlying stream can finish during a scrub preview");
     require(watched && reachedEnd && !autoAdvanceAllowed,
         "natural EOF still reports completion without advancing during a scrub");
     waitUntil([&] { return details().played; }, "scrubbed EOF still reaches the normal watched sink");
