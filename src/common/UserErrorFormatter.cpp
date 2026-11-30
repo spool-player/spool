@@ -24,7 +24,7 @@ namespace {
             return false;
         for (const QChar ch : text) {
             if (!ch.isLetterOrNumber() && ch != QLatin1Char(' ')
-                && !QStringLiteral(".,;!?'-()\u2019\u2013\u2014\u2026").contains(ch))
+                && !QStringLiteral(".,;!?'-()\u2018\u2019\u201C\u201D\u2013\u2014\u2026").contains(ch))
                 return false;
         }
         // Long opaque identifiers and filenames with implementation suffixes
