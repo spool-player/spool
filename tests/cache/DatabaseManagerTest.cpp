@@ -197,8 +197,10 @@ SPOOL_TEST_MAIN("database-manager")
             require(journal.exec(QStringLiteral("PRAGMA journal_mode")) && journal.next()
                     && journal.value(0).toString() == QStringLiteral("wal"),
                 "worker connection should use WAL");
-            require(scalar(connection, QStringLiteral("PRAGMA synchronous")) == 1,
-                "WAL worker connection should use synchronous=NORMAL");
+            // Durable state keeps FULL so a power cut cannot drop committed
+            // accounts or settings; the disposable cache trades that for speed.
+            require(scalar(connection, QStringLiteral("PRAGMA synchronous")) == (path == statePath ? 2 : 1),
+                "state should use synchronous=FULL and cache synchronous=NORMAL");
             require(scalar(connection, QStringLiteral("PRAGMA temp_store")) == 2,
                 "worker connection should use temp_store=MEMORY");
         }

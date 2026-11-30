@@ -164,11 +164,14 @@ private:
             && query.value(0).toString() == QStringLiteral("ok");
     }
 
-    static bool prepareConnection(QSqlDatabase& database)
+    // NORMAL survives app crashes but may drop the last commits on power loss:
+    // fine for the disposable cache, not for accounts and settings.
+    static bool prepareConnection(QSqlDatabase& database, bool durable)
     {
         QSqlQuery query(database);
         return query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
-            && query.exec(QStringLiteral("PRAGMA synchronous = NORMAL"))
+            && query.exec(
+                durable ? QStringLiteral("PRAGMA synchronous = FULL") : QStringLiteral("PRAGMA synchronous = NORMAL"))
             && query.exec(QStringLiteral("PRAGMA temp_store = MEMORY"))
             && query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
     }
@@ -201,7 +204,7 @@ private:
     bool openState(const QString& path)
     {
         if (!ensureConnection(m_database, QStringLiteral("spool_native_state_") + m_connectionId, path)
-            || !quickCheck(m_database) || !prepareConnection(m_database))
+            || !quickCheck(m_database) || !prepareConnection(m_database, true))
             return false;
         secureDatabaseFiles(path);
         QSqlQuery query(m_database);
@@ -238,7 +241,7 @@ private:
     bool openCache(const QString& path)
     {
         if (!ensureConnection(m_cacheDatabase, QStringLiteral("spool_native_cache_") + m_connectionId, path)
-            || !prepareConnection(m_cacheDatabase))
+            || !prepareConnection(m_cacheDatabase, false))
             return false;
         secureDatabaseFiles(path);
         QSqlQuery query(m_cacheDatabase);
