@@ -68,7 +68,9 @@ SPOOL_TEST_MAIN("user-error-formatter")
     const Case cases[] {
         { QStringLiteral("http_401"), QStringLiteral("Sign in again") },
         { QStringLiteral("HTTP/1.1 401"), QStringLiteral("Sign in again") },
-        { QStringLiteral("HTTP 403: {\"error\":\"private\"}"), QStringLiteral("Sign in again") },
+        { QStringLiteral("HTTP 403: {\"error\":\"private\"}"), QStringLiteral("permission") },
+        { QStringLiteral("http_403"), QStringLiteral("permission") },
+        { QStringLiteral("permission_denied"), QStringLiteral("permission") },
         { QStringLiteral("401 Unauthorized"), QStringLiteral("Sign in again") },
         { QStringLiteral("auth_required"), QStringLiteral("Sign in again") },
         { QStringLiteral("invalid_token"), QStringLiteral("Sign in again") },

@@ -41,8 +41,13 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
     // Bound classification work as well as display length. Never truncate a raw
     // response into something that could pass the human-readable guard.
     const QString head = text.left(4096);
+    // A refused permission is not an expired sign-in: signing in again cannot
+    // grant access, and the registry keeps such accounts signed in.
     if (matches(head,
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:401|403)\b|\b(?:401|403)\s+(?:unauthorized|forbidden)\b|\b(?:auth_required|invalid_token|invalid_config|unauthorized|authentication failed|sign.in expired|session expired|expired sign.in|expired authentication)\b)"))
+            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)403\b|\b403\s+forbidden\b|\b(?:permission_denied|permission denied|forbidden)\b)"))
+        return QStringLiteral("This account doesn't have permission to do that.");
+    if (matches(head,
+            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)401\b|\b401\s+unauthorized\b|\b(?:auth_required|invalid_token|invalid_config|unauthorized|authentication failed|sign.in expired|session expired|expired sign.in|expired authentication)\b)"))
         return QStringLiteral("Your sign-in has expired. Sign in again in Spool.");
     if (matches(head, R"(\b(?:tls|ssl|tls_error|ssl_error|certificate|cert_verify|handshake)\b)"))
         return QStringLiteral("Spool could not verify the server's certificate. Check the server's security settings.");
