@@ -492,8 +492,12 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
     }
     reply->setReadBufferSize(256 * 1024);
     Http::abortAfter(reply, remaining);
+    // Server think time before the headers is bounded by the call deadline
+    // alone; only a body that stalls after them is worth a quick replay.
     if (call->replayable && remaining > 5000)
-        Http::watchDownloadStall(reply, 5000);
+        connect(
+            reply, &QNetworkReply::metaDataChanged, reply, [reply] { Http::watchDownloadStall(reply, 5000); },
+            Qt::SingleShotConnection);
     m_replies.insert(reply);
     auto buffer = std::make_shared<QByteArray>();
     const auto take = [reply, buffer]() {

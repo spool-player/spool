@@ -138,6 +138,7 @@ SPOOL_TEST_MAIN("script-runtime")
     int retryPosts = 0;
     int droppedPosts = 0;
     int closedSlow = 0;
+    int thinkGets = 0;
     std::function<void()> cancelSlow;
     QList<int> speedSizes;
     QSet<QString> speedNonces;
@@ -291,6 +292,14 @@ SPOOL_TEST_MAIN("script-runtime")
                     cancelSlow();
                     return;
                 }
+                if (request.startsWith("GET /think ")) {
+                    ++thinkGets;
+                    QTimer::singleShot(5500, socket, [socket] {
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                        socket->disconnectFromHost();
+                    });
+                    return;
+                }
                 if (request.startsWith("GET /error ")) {
                     socket->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
                     socket->disconnectFromHost();
@@ -358,6 +367,9 @@ SPOOL_TEST_MAIN("script-runtime")
         "HTTP errors remain provider-interpretable responses");
     require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "redirect" } })).value("status").toInt() == 302,
         "redirects are not followed with source credentials");
+    require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "think" } })).value("status").toInt() == 200
+            && thinkGets == 1,
+        "a slow server's first response byte is bounded by the call deadline, not the body stall watchdog");
     require(QCoro::waitFor(runtime->call("a", "raw", { { "path", "retry" } })).value("status").toInt() == 200
             && retryGets == 2,
         "an HTTP 503 GET recovers with a bounded retry");
