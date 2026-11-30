@@ -93,7 +93,8 @@ GroupPlaybackController::GroupPlaybackController(
     m_correctionTimer.setInterval(1'000);
     connect(&m_timeSyncTimer, &QTimer::timeout, this, &GroupPlaybackController::requestTimeSync);
     connect(&m_commandTimer, &QTimer::timeout, this, &GroupPlaybackController::executeScheduledCommand);
-    connect(&m_correctionTimer, &QTimer::timeout, this, &GroupPlaybackController::correctPlaybackDrift);
+    connect(&m_correctionTimer, &QTimer::timeout, this,
+        [this] { correctPlaybackDrift(QDateTime::currentMSecsSinceEpoch()); });
     connect(&m_speedCorrectionTimer, &QTimer::timeout, this, &GroupPlaybackController::finishSpeedCorrection);
     connect(&m_bufferingDebounceTimer, &QTimer::timeout, this, [this] { sendPlayerBufferingState(true); });
     connect(
@@ -685,7 +686,7 @@ void GroupPlaybackController::executeScheduledCommand()
     }
 }
 
-void GroupPlaybackController::correctPlaybackDrift()
+void GroupPlaybackController::correctPlaybackDrift(qint64 nowMs)
 {
     if (!enabled() || !m_player->sessionActive() || m_scheduledCommand != QStringLiteral("unpause")
         || m_scheduledServerTimeMs <= 0 || m_player->paused() || m_player->buffering() || m_player->seeking()) {
@@ -694,7 +695,6 @@ void GroupPlaybackController::correctPlaybackDrift()
             finishSpeedCorrection();
         return;
     }
-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const qint64 expectedTicks
         = m_clock.estimatePositionTicks(m_scheduledPositionTicks, m_scheduledServerTimeMs, nowMs);
     const qint64 actualTicks = static_cast<qint64>(m_player->estimatedPositionSeconds() * kTicksPerSecond);

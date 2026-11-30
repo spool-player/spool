@@ -1,0 +1,265 @@
+#include "provider/PortableProvider.h"
+#include "ProviderFixture.h"
+#include "TestMain.h"
+#include "cache/DatabaseManager.h"
+#include "provider/PlaybackSource.h"
+#include "provider/ProviderRegistry.h"
+
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QPointer>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+
+using namespace Spool;
+
+namespace {
+void require(bool condition, const char *message)
+{
+    if (!condition) {
+        std::cerr << message << '\n';
+        std::exit(1);
+    }
+}
+
+template <typename T> void rejects(QCoro::Task<T> task, const char *code)
+{
+    try {
+        QCoro::waitFor(std::move(task));
+    } catch (const std::exception& error) {
+        if (QByteArray(error.what()) == code)
+            return;
+        std::cerr << "expected " << code << ", got " << error.what() << '\n';
+        std::exit(1);
+    }
+    require(false, "operation must reject");
+}
+
+PortableProvider *addAccount(ProviderRegistry& registry, const QString& key, const QVariantMap& capabilities)
+{
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    PortableProvider *provider = nullptr;
+    const auto connection
+        = QObject::connect(&registry, &ProviderRegistry::sourceStarted, &loop, [&](Provider *started) {
+              provider = qobject_cast<PortableProvider *>(started);
+              loop.quit();
+          });
+    timeout.start(5000);
+    const QString id = registry.finishSetup({},
+        { { "module", "fixture.test" }, { "account", key }, { "label", key },
+            { "configuration", QVariantMap { { "capabilities", capabilities } } } });
+    require(!id.isEmpty(), "fixture account admitted");
+    if (!provider)
+        loop.exec();
+    QObject::disconnect(connection);
+    require(provider && provider->id() == id, "fixture account starts through registry");
+    return provider;
+}
+
+QVariantMap page(QVariantList items, bool exhausted = true)
+{
+    QVariantMap result { { "items", items }, { "exhausted", exhausted } };
+    if (!exhausted)
+        result.insert("cursor", "next");
+    return result;
+}
+}
+
+SPOOL_TEST_MAIN("portable-provider")
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolated fixture directory");
+    const QByteArray previousCredentials = qgetenv("SPOOL_CREDENTIAL_STORE_DIR");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath("credentials").toUtf8());
+    const auto restoreCredentials = qScopeGuard([&] {
+        if (previousCredentials.isNull())
+            qunsetenv("SPOOL_CREDENTIAL_STORE_DIR");
+        else
+            qputenv("SPOOL_CREDENTIAL_STORE_DIR", previousCredentials);
+    });
+    auto package = ProviderFixture::package();
+    QFile script(SpoolTests::fixturePath("tests/providers/fixtures/portable-provider.mjs"));
+    require(script.open(QIODevice::ReadOnly), "adapter fixture opens");
+    package.files["logic/provider.mjs"] = script.readAll();
+    QJsonObject manifest = QJsonDocument::fromJson(package.files.value("manifest.json")).object();
+    manifest["capabilities"]
+        = QJsonArray { "search", "userState", "reporting", "downloads", "suggestions", "segments" };
+    package.files["manifest.json"] = QJsonDocument(manifest).toJson();
+    package.manifest = *ProviderManifest::parse(package.files.value("manifest.json"));
+    const QString installs = directory.filePath("providers");
+    require(ProviderPackage::install(package, installs).has_value(), "adapter fixture installs");
+    DatabaseManager database;
+    require(database.initialize(directory.filePath("cache.sqlite")), "isolated registry database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    auto *disabled = addAccount(registry, "disabled", {});
+    require(!disabled->search() && !disabled->downloads(), "unsupported optional interfaces are absent");
+    require(QCoro::waitFor(disabled->fetchSearchSuggestions()).empty(), "unsupported suggestions return empty");
+    QCoro::waitFor(disabled->playback()->reportPlaybackStart({}, 1, 100, false));
+    rejects(disabled->searchItems("query"), "unsupported_capability");
+    rejects(disabled->setItemFavorite("film", true), "unsupported_capability");
+    rejects(disabled->setItemPlayed("film", true), "unsupported_capability");
+    rejects(disabled->setItemPlaybackPosition("film", 42), "unsupported_capability");
+    rejects(disabled->negotiateDownload({ "film" }, "download"), "unsupported_capability");
+    rejects(disabled->playback()->fetchMediaSegments("film"), "unsupported_capability");
+    require(QCoro::waitFor(disabled->call("state")).value("calls").toList().isEmpty(),
+        "capability gates and no-op reports never enter JS operations");
+
+    auto *provider = addAccount(registry, "enabled",
+        { { "search", true }, { "userState", true }, { "reporting", true }, { "downloads", true },
+            { "suggestions", true }, { "segments", true } });
+    require(provider->search() && provider->downloads(), "offered capabilities expose interfaces");
+    int changes = 0;
+    QObject::connect(provider, &Provider::capabilitiesChanged, &app, [&] { ++changes; });
+    const auto capabilities = provider->capabilities();
+    provider->setCapabilities(capabilities);
+    provider->setCapabilities({});
+    require(changes == 1 && !provider->search() && !provider->downloads(), "capability updates notify only on change");
+    provider->setCapabilities(capabilities);
+    const auto configure = [&](const QString& operation, const QVariantMap& rule) {
+        QCoro::waitFor(provider->call("configure", { { operation, rule } }));
+    };
+    require(QCoro::waitFor(provider->fetchSimilarItems("film")).empty(), "missing optional list returns empty");
+    require(QCoro::waitFor(provider->fetchLibraryFilterOptions("library")).isEmpty(),
+        "missing optional object operation returns empty");
+    require(QCoro::waitFor(provider->fetchLatestItems({}, 0)).empty(), "zero limit skips JS");
+
+    configure("relatedMedia",
+        { { "result",
+            page({ QVariantMap { { "id", "main" }, { "type", "Movie" } },
+                QVariantMap { { "id", "trailer" }, { "type", "Video" } },
+                QVariantMap { { "id", "trailer" }, { "type", "Video" } },
+                QVariantMap { { "id", "folder" }, { "type", "Folder" } },
+                QVariantMap { { "id", "placeholder" } } }) } });
+    const auto related = QCoro::waitFor(provider->fetchRelatedMedia("main", "trailers"));
+    require(related.size() == 1 && related.front().id == "trailer",
+        "related media removes self, duplicates and placeholders");
+    configure("seasons",
+        { { "result",
+            page({ QVariantMap { { "id", "season" } },
+                QVariantMap { { "id", "other" }, { "seriesId", "explicit" } } }) } });
+    const auto seasons = QCoro::waitFor(provider->fetchSeasons("series"));
+    require(seasons.size() == 2 && seasons[0].seriesId == "series" && seasons[1].seriesId == "explicit",
+        "partial season metadata inherits only missing series identity");
+    for (const QVariantMap& bad : QList<QVariantMap> { { { "items", QVariantMap {} }, { "exhausted", true } },
+             page({ QVariantMap { { "title", "missing-id" } } }),
+             page({ QVariantMap { { "id", "film" }, { "title", 42 } } }) }) {
+        configure("latest", { { "result", bad } });
+        rejects(provider->fetchLatestItems(), "invalid_result");
+    }
+    configure("details", { { "result", QVariantMap {} } });
+    rejects(provider->fetchItemDetails("film"), "invalid_result");
+    configure("details", { { "result", QVariantMap { { "item", QVariantMap { { "id", "film" } } } } } });
+    require(
+        QCoro::waitFor(provider->fetchItemDetails("film")).id == "film", "sparse valid details survive prior errors");
+    configure("browseIndex",
+        { { "result",
+            QVariantMap { { "entries",
+                QVariantList { 7, QVariantMap { { "label", "ABCDEFGHIJK" }, { "count", 3 } },
+                    QVariantMap { { "label", "empty" }, { "count", 0 } }, QVariantMap { { "count", 4 } } } } } } });
+    BrowseDescriptor browse;
+    browse.kind = BrowseKind::Library;
+    const auto index = QCoro::waitFor(provider->fetchBrowseIndex(browse, {}));
+    require(index.size() == 1 && index[0].label == "ABCDEFGH" && index[0].count == 3,
+        "browse index ignores partial entries and bounds labels");
+    configure("latest", { { "error", "fixture_failure" } });
+    rejects(provider->fetchLatestItems(), "fixture_failure");
+    configure("latest", { { "reject", "rejected_result" } });
+    rejects(provider->fetchLatestItems(), "rejected_result");
+    configure("latest", { { "error", "private credential: fixture-only" } });
+    rejects(provider->fetchLatestItems(), "provider_error");
+    configure("seasons", { { "result", page({}, false) } });
+    rejects(provider->fetchSeasons("series"), "invalid_pagination");
+
+    configure("items", { { "result", page({ QVariantMap { { "id", "b" } }, QVariantMap { { "id", "a" } } }) } });
+    const auto ordered = QCoro::waitFor(provider->fetchItemsByIds({ "a", "missing", "b", "a" }));
+    require(ordered.size() == 3 && ordered[0].id == "a" && ordered[1].id == "b" && ordered[2].id == "a",
+        "batch results restore caller order and duplicate occurrences while omitting missing IDs");
+    configure("libraries", { { "result", QVariantMap { { "items", true } } } });
+    require(QCoro::waitFor(provider->fetchLibraries()).empty(), "unexpected library container returns empty cleanly");
+    configure("resolve", { { "result", QVariantMap {} } });
+    MovieItem film;
+    film.id = "film";
+    film.resumeTicks = 100;
+    rejects(provider->playback()->resolvePlayback(film, false), "playback_unavailable");
+    for (const QString& invalid : QStringList { "-1", "101", "not-a-tick" }) {
+        configure("resolve",
+            { { "result",
+                QVariantMap { { "url", "https://fixture.invalid/file" }, { "timelineOriginTicks", invalid } } } });
+        rejects(provider->playback()->resolvePlayback(film, false), "invalid_playback_timeline");
+    }
+    configure("resolve",
+        { { "result",
+            QVariantMap { { "url", "https://fixture.invalid/file" },
+                { "headers",
+                    QVariantMap { { "Authorization", "fixture-only" }, { "bad header", "x" },
+                        { "X-Injected", "x\r\nInjected: y" } } },
+                { "streams",
+                    QVariantList { QVariantMap { { "type", "Subtitle" }, { "external", true },
+                                       { "url", "https://other.invalid/sub" } },
+                        QVariantMap {
+                            { "type", "Subtitle" }, { "external", true }, { "url", "https://fixture.invalid/sub" } },
+                        QVariantMap { { "type", "Video" }, { "codec", "h264" } } } } } } });
+    const auto session = QCoro::waitFor(provider->playback()->resolvePlayback(film, false));
+    require(session.timelineOriginTicks == 0 && session.playMethod == "DirectPlay" && session.mediaStreams.size() == 2
+            && session.mediaStreams[0].type == "Video" && session.mediaStreams[1].isExternal
+            && provider->playback()->mediaRequestHeaders() == "Authorization: fixture-only\n",
+        "partial resolve defaults safely, filters injected headers and excludes cross-origin credential-bearing "
+        "subtitles");
+
+    ArtworkSource::ImageRequest image;
+    image.tag = "file:///private";
+    require(provider->imageUrl(image).isEmpty(), "artwork without a template rejects non-HTTP tags");
+    image.tag = "https://fixture.invalid/image";
+    require(provider->imageUrl(image) == image.tag, "absolute HTTP artwork remains usable");
+
+    // Worker round-trips are barriers: the pending promise is installed before
+    // cancellation/destruction, and release completes it without a timed wait.
+    configure("browse", { { "block", true }, { "result", page({}) } });
+    auto jump = provider->fetchBrowsePage(browse, 100, 20, {}, {});
+    require(QCoro::waitFor(provider->call("state")).value("pending").toInt() == 1, "browse is suspended in JS");
+    provider->cancelBrowseJump(browse, 100);
+    rejects(std::move(jump), "action_cancelled");
+    QCoro::waitFor(provider->call("release"));
+
+    configure("seasons", { { "block", true }, { "result", page({}, false) } });
+    auto alias = std::make_unique<PortableProvider>(&registry, provider->id(), "alias", capabilities, QVariantMap {});
+    auto listing = alias->fetchSeasons("series");
+    require(QCoro::waitFor(provider->call("state")).value("pending").toInt() == 1, "listing is suspended in JS");
+    alias.reset();
+    QCoro::waitFor(provider->call("release"));
+    rejects(std::move(listing), "source_unavailable");
+    configure(
+        "download", { { "block", true }, { "result", QVariantMap { { "url", "https://fixture.invalid/file" } } } });
+    alias = std::make_unique<PortableProvider>(&registry, provider->id(), "alias", capabilities, QVariantMap {});
+    auto download = alias->negotiateDownload({ "film" }, "download");
+    require(QCoro::waitFor(provider->call("state")).value("pending").toInt() == 1, "download is suspended in JS");
+    alias.reset();
+    QCoro::waitFor(provider->call("release"));
+    rejects(std::move(download), "source_unavailable");
+    require(QCoro::waitFor(provider->call("state")).value("pending").toInt() == 0, "all fixture promises released");
+
+    configure("episodes", { { "block", true }, { "result", page({}) } });
+    auto episodes = provider->fetchEpisodes("series");
+    require(QCoro::waitFor(provider->call("state")).value("pending").toInt() == 1,
+        "account removal starts with an active JS operation");
+    QPointer<PortableProvider> stopped(provider);
+    const QString accountId = provider->id();
+    registry.setAccountEnabled(accountId, false);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!stopped && !registry.sourceRunning(accountId), "disabling account destroys its native provider");
+    rejects(std::move(episodes), "source_removed");
+    return 0;
+}
