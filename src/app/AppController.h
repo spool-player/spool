@@ -9,6 +9,7 @@
 #include "../models/WatchHistoryModel.h"
 #include "../player/PlayQueueController.h"
 #include "../player/PlayerController.h"
+#include "../player/UpNextPolicy.h"
 #include "BrowseSessionController.h"
 #include "ContentModelController.h"
 #include "HomeModelController.h"
@@ -64,6 +65,10 @@ class AppController final : public QObject {
     Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerMinutes READ sleepTimerMinutes NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerRemainingSeconds READ sleepTimerRemainingSeconds NOTIFY sleepTimerChanged)
+    Q_PROPERTY(Spool::MovieItem upNextItem READ upNextItem NOTIFY upNextItemChanged)
+    Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
+    Q_PROPERTY(int upNextRemainingSeconds READ upNextRemainingSeconds NOTIFY upNextCountdownChanged)
+    Q_PROPERTY(double upNextProgress READ upNextProgress NOTIFY upNextCountdownChanged)
 
 public:
     AppController(DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player,
@@ -150,6 +155,7 @@ public:
     bool handleLocalControl(const QVariantMap& command);
     Q_INVOKABLE void transferPlaybackToRemote();
     void stopPlayback();
+    void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
     Q_INVOKABLE void playQueueItem(int index);
@@ -162,6 +168,26 @@ public:
     int sleepTimerRemainingSeconds() const;
     Q_INVOKABLE void setSleepTimerMinutes(int minutes);
     Q_INVOKABLE void stopAfterCurrentItem();
+    const MovieItem& upNextItem() const
+    {
+        return m_upNextItem;
+    }
+    QString upNextEpisodeCode() const
+    {
+        return itemEpisodeCode(m_upNextItem);
+    }
+    int upNextRemainingSeconds() const
+    {
+        return m_upNextCountdown.remainingSeconds;
+    }
+    double upNextProgress() const
+    {
+        return m_upNextCountdown.progress;
+    }
+    Q_INVOKABLE void setUpNextScrubbing(bool scrubbing);
+    Q_INVOKABLE void playUpNext();
+    Q_INVOKABLE void watchUpNextCredits();
+    Q_INVOKABLE void dismissUpNext();
     // The queue panel edits through these rather than reaching for the
     // PlayQueue singleton, so a SyncPlay group cannot be desynchronised by a
     // drag that never passed a guard. A reorder gesture previews locally on
@@ -203,6 +229,8 @@ signals:
     void busyChanged();
     void playbackTransitionChanged();
     void sleepTimerChanged();
+    void upNextItemChanged();
+    void upNextCountdownChanged();
     void streamingQualityChanged();
     void errorTextChanged();
     void initializedChanged();
@@ -260,6 +288,11 @@ private:
     RequestGeneration::Token cancelPendingPlaybackRequests(bool cancelGroup = false);
     void cancelSleepTimer();
     bool stopIfSleepTimerExpired();
+    bool autoAdvanceEpisodes() const;
+    bool upNextEligible() const;
+    void scheduleUpNextUpdate();
+    void updateUpNext();
+    void chooseUpNext(UpNextPolicy::Choice choice);
     void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
         PlayDestination destination, std::optional<qint64> explicitPositionTicks = {});
     bool modelIsOrderedList(MovieGridModel *model) const;
@@ -282,8 +315,8 @@ private:
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
     // Folder-like containers open their child listing; everything else plays directly.
     void playOrOpen(const MovieItem& item, bool fromStart = false);
-    void handlePlaybackStopped(
-        const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId);
+    void handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
+        quint64 reportId, bool autoAdvanceAllowed);
 
     struct SourceAnalysis {
         qint64 bitrate = 0;
@@ -339,6 +372,10 @@ private:
     // completion notifications must not treat its target as stale.
     bool m_playbackLookupPending = false;
     PlaybackStopPolicy m_playbackStopPolicy;
+    UpNextPolicy m_upNextPolicy;
+    UpNextPolicy::Countdown m_upNextCountdown;
+    MovieItem m_upNextItem;
+    bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
     QTimer m_sleepTimer;
     bool m_initialized = false;

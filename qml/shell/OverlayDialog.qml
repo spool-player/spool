@@ -9,6 +9,7 @@ FocusScope {
     property real preferredWidth: 620
     property real preferredHeight: -1
     property real padding: 24
+    property real viewportMargin: 48
     property color panelColor: Theme.bgPanel
     signal dismissed
 
@@ -26,12 +27,12 @@ FocusScope {
 
     Surface {
         anchors.centerIn: parent
-        width: Math.min(parent.width - Metrics.scaled(96), Metrics.scaled(root.preferredWidth))
-        height: Math.min(parent.height - Metrics.scaled(96), root.preferredHeight > 0 ? Metrics.scaled(
-                                                                                            root.preferredHeight) :
-                                                                                        body.implicitHeight
-                                                                                        + Metrics.scaled(root.padding
-                                                                                                         * 2))
+        width: Math.min(Math.max(0, parent.width - Metrics.scaled(root.viewportMargin * 2)), Metrics.scaled(
+                            root.preferredWidth))
+        height: Math.min(Math.max(0, parent.height - Metrics.scaled(root.viewportMargin * 2)), root.preferredHeight > 0
+                         ? Metrics.scaled(root.preferredHeight) : body.implicitHeight + Metrics.scaled(root.padding
+                                                                                                       * 2))
+
         elevated: true
         baseColor: root.panelColor
 

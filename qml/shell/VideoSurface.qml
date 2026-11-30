@@ -6,6 +6,7 @@ FocusScope {
     id: root
 
     property bool active: false
+    property bool canMinimize: false
     property bool mediaInfoVisible: false
     property bool diagnosticsVisible: false
     readonly property bool directionRelease: true
@@ -24,6 +25,7 @@ FocusScope {
     property var longPress: playerOverlay.queuePanelVisible ? root.queuePanelLongPress : undefined
 
     signal playbackBackRequested(var item)
+    signal minimizeRequested
 
     visible: active
     enabled: active
@@ -47,6 +49,10 @@ FocusScope {
 
     function activate() {
         playerOverlay.activate()
+    }
+
+    function togglePlayback() {
+        playerOverlay.togglePlayback()
     }
 
     function queuePanelLongPress() {
@@ -141,7 +147,9 @@ FocusScope {
             id: playerOverlay
             anchors.fill: parent
             visible: root.active
+            canMinimize: root.canMinimize
             onPlaybackBackRequested: item => root.playbackBackRequested(item)
+            onMinimizeRequested: root.minimizeRequested()
             z: 2
         }
 

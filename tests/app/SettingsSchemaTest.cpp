@@ -95,6 +95,7 @@ void requiredPersistedKeysArePresentExactlyOnce()
         QStringLiteral("artwork/jpegQuality"),
         QStringLiteral("audio/trackMode"),
         QStringLiteral("playback/rememberSeriesAudioTrack"),
+        QString::fromLatin1(kAutoAdvanceEpisodesKey),
         QStringLiteral("settings/nightMode"),
         QStringLiteral("playback/maxStreamingHeight"),
         QStringLiteral("playback/manualStreamingBitrate"),
@@ -163,6 +164,9 @@ void requiredPersistedKeysArePresentExactlyOnce()
         require(counts.value(key) == 1,
             QStringLiteral("persisted setting key %1 appeared %2 times").arg(key).arg(counts.value(key)));
     }
+    const SettingSpec& autoAdvance = requiredSpec(QString::fromLatin1(kAutoAdvanceEpisodesKey));
+    require(autoAdvance.type == SettingType::Toggle && settingDefaultValue(autoAdvance).toBool(),
+        QStringLiteral("auto-advance is an enabled-by-default Playback toggle"));
 }
 
 void audioOutputChoicesMatchPlatform()

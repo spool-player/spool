@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import "../theme"
 import "../primitives"
 import "SettingsNavigation.js" as SettingsNavigation
@@ -184,8 +185,8 @@ FocusScope {
 
     function unhandledKey(key, phase, repeat, modifiers) {
         const focused = root.Window.window ? root.Window.window.activeFocusItem : null
-        if (key !== Qt.Key_F || !(modifiers & Qt.ControlModifier) || InputKeys.isTextInputItem(focused) || modalVisible
-                || editingKey.length || inputCompositionActive())
+        if (Shortcuts.action(Shortcuts.InSettings, key, modifiers) !== Shortcuts.SearchSettings
+                || InputKeys.isTextInputItem(focused) || modalVisible || editingKey.length || inputCompositionActive())
             return false
         return phase !== "press" || repeat || openSearch()
     }
