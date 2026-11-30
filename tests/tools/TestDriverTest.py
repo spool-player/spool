@@ -628,5 +628,57 @@ class TestSimulatorCrashReport(unittest.TestCase):
         ])
 
 
+class TestAndroidSelectorCrashReport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.adapter = runpy.run_path(str(ROOT / "tools/run-device-tests.py"))
+
+    def test_matches_victim_with_late_report_from_separate_debuggerd_pid(self):
+        bundle = "com.sachk.spool.tests"
+        start, finish = 1780000000, 1780000002
+
+        def log(writer, stamp, tag, *messages):
+            return "".join(f"[ {stamp:.6f} {writer}: 321 F/{tag} ]\n{message}\n\n" for message in messages)
+
+        crash = log(1234, finish - 1, "libc", "Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) "
+                    "in tid 1235 (QtThread), pid 1234 (chk.spool.tests)")
+        dump = log(5678, finish + 1, "DEBUG", f"pid: 1234, tid: 1235, name: QtThread  >>> {bundle} <<<",
+                   "signal 6 (SIGABRT), code -1 (SI_QUEUE), fault addr --------",
+                   "Abort message: 'FORTIFY: pthread_mutex_lock called on a destroyed mutex (private)'",
+                   "backtrace:")
+        dump += log(8888, finish + 1, "DEBUG", "    #00 pc 00000000 /private/libc.so")
+        dump += log(5678, finish + 1, "DEBUG",
+                    "    #00 pc 00000000  [anon_shmem:dalvik-jit-code-cache]",
+                    "    #01 pc 00001234  /private/libspool-tests_x86_64.so (private_symbol+8) "
+                    "(BuildId: ABCDEF0123456789)")
+        parse = self.adapter["android_crash_fields"]
+        self.assertIsNone(parse(dump, bundle, 1234, start, finish))
+        self.assertIsNone(parse(crash + dump, bundle, 1236, start, finish))
+        self.assertIsNone(parse(crash + dump, "com.sachk.other", None, start, finish))
+        self.assertIsNone(parse(crash + dump, bundle, 1234, finish + 2, finish + 3))
+        result = self.adapter["safe_native_diagnostic"](parse(crash + dump, bundle, 1234, start, finish))
+        self.assertEqual(result["faultingThread"], 1235)
+        self.assertEqual(result["exception"], {"signal": 6, "codes": [-1]})
+        self.assertEqual(result["abortKind"], "destroyed-mutex")
+        self.assertEqual(result["frames"], [{"imageIndex": 0, "imageOffset": 0x1234}])
+        self.assertEqual(result["images"], [{"imageIndex": 0, "module": "libspool-tests_x86_64.so",
+                                             "buildId": "abcdef0123456789"}])
+        self.assertNotIn("private", json.dumps(result))
+
+    def test_receipt_committed_during_last_pid_probe_still_counts(self):
+        android = self.adapter["Android"]
+        device = android.__new__(android)
+        device.bundle = "com.sachk.spool.tests"
+        device.receipt = "/receipt.json"
+        device.crash_launch = None
+        device.read = Mock(side_effect=[FileNotFoundError, FileNotFoundError,
+                                        '{"format":1,"nonce":"fresh","status":"passed"}'])
+        device.call = Mock(side_effect=[subprocess.CompletedProcess([], code, "") for code in (0, 0, 1, 1, 0)])
+        device.device_time = Mock(return_value=1780000000)
+        with patch("time.sleep"):
+            self.assertEqual(device.execute(["--nonce", "fresh"], 1), (None, ""))
+        self.assertIsNone(device.crash_launch)
+
+
 if __name__ == "__main__":
     unittest.main()

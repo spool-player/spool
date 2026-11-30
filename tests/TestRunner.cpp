@@ -675,11 +675,15 @@ int main(int argc, char **argv)
     qputenv("QML_DISABLE_DISK_CACHE", "1");
     if (!initializeDiagnosticLog(argc, argv))
         return 2;
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+    nativeStage("runner-entry");
+#endif
     if (!initializeReceipt(argc, argv))
         return 2;
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
     if (!SpoolTests::prepareMobileFixtures())
         return 2;
+    nativeStage("fixtures-ready");
 #endif
     // Construct QCoreApplication ONLY in supervisor/list mode. The isolated
     // selector owns its one Q(Core/Gui)Application and its complete environment.
