@@ -1275,7 +1275,8 @@ public:
         }
         return lines;
     }
-    QRect label(const QString& text, bool scroll = false, TextSurface surface = TextSurface::Window)
+    QRect label(
+        const QString& text, bool scroll = false, TextSurface surface = TextSurface::Window, bool exactLine = false)
     {
         QRect found;
         QRect previous;
@@ -1309,9 +1310,20 @@ public:
             return summary;
         };
         const auto locate = [&](const QList<Words>& lines) {
-            for (const auto& line : lines)
+            for (const auto& line : lines) {
                 if (line.text.compare(text, Qt::CaseInsensitive) == 0)
                     return line.phraseBounds(text);
+                if (!exactLine)
+                    continue;
+                // Sparse OCR can include punctuation from a neighboring checkbox.
+                const auto alphanumeric = [](QChar character) { return character.isLetterOrNumber(); };
+                const auto start = std::find_if(line.text.cbegin(), line.text.cend(), alphanumeric);
+                const auto end = std::find_if(line.text.crbegin(), line.text.crend(), alphanumeric).base();
+                if (start < end && QStringView(&*start, end - start).compare(text, Qt::CaseInsensitive) == 0)
+                    return line.phraseBounds(text);
+            }
+            if (exactLine)
+                return QRect {};
             for (const auto& line : lines) {
                 const QRect bounds = line.phraseBounds(text);
                 if (!bounds.isEmpty())
@@ -1456,6 +1468,10 @@ public:
     void click(const QString& text, bool scroll = false, bool right = false, TextSurface surface = TextSurface::Window)
     {
         tap(label(text, scroll, surface), right);
+    }
+    void clickExactLabel(const QString& text)
+    {
+        tap(label(text, false, TextSurface::Window, true));
     }
     void openLibrary(const QString& title)
     {
@@ -1967,7 +1983,7 @@ SPOOL_TEST_MAIN("app-journey")
         const int filtersBefore = fixture.playedFilterRequests;
         journey.openLibraryFilters();
         journey.click("Watched state");
-        journey.click("Watched");
+        journey.clickExactLabel("Watched");
         journey.await(
             [&] {
                 return fixture.playedFilterRequests > filtersBefore && !journey.state()["browseLoading"].toBool()
@@ -2329,14 +2345,25 @@ SPOOL_TEST_MAIN("app-journey")
             journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeReopen; },
                 "reopened episode details did not fetch stale provider UserData");
             const int episodesBeforeResume = fixture.episodeRequests;
+            const int negotiationsBeforeResume = fixture.playbackNegotiations;
             const qsizetype reportsBeforeResume = fixture.reports.size();
             journey.click("Resume", false, false, TextSurface::DetailPrimaryCaption);
-            journey.await(
-                [&] {
-                    return fixture.episodeRequests > episodesBeforeResume
-                        && journey.state()["playback"].toObject()["loaded"].toBool();
-                },
-                "Resume did not hydrate the selected episode queue and load real media");
+            bool loaded = false;
+            try {
+                journey.await(
+                    [&] {
+                        loaded = journey.state()["playback"].toObject()["loaded"].toBool();
+                        return fixture.episodeRequests > episodesBeforeResume && loaded;
+                    },
+                    "Resume did not hydrate the selected episode queue and load real media");
+            } catch (const std::runtime_error& error) {
+                throw std::runtime_error(QStringLiteral("%1 (episode requests=%2, playback negotiations=%3, loaded=%4)")
+                        .arg(QString::fromUtf8(error.what()))
+                        .arg(fixture.episodeRequests - episodesBeforeResume)
+                        .arg(fixture.playbackNegotiations - negotiationsBeforeResume)
+                        .arg(loaded)
+                        .toStdString());
+            }
             journey.pauseForObservation("resumed episode did not pause before observing its saved position");
             journey.await(
                 [&] {
