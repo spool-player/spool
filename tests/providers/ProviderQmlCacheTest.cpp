@@ -20,7 +20,8 @@ using SpoolTests::require;
 
 void waitUntil(const std::function<bool()>& condition)
 {
-    require(SpoolTests::waitForEvent(condition), "asynchronous QML compilation must finish");
+    // Mobile simulators compile QML slowly; keep the bound set for them.
+    require(SpoolTests::waitForEvent(condition, 15000), "asynchronous QML compilation must finish");
 }
 }
 

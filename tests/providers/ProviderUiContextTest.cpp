@@ -32,7 +32,8 @@ void waitFor(const std::function<bool()>& condition, std::source_location where 
 {
     const auto failure
         = QByteArrayLiteral("provider UI action did not complete at test line ") + QByteArray::number(where.line());
-    require(SpoolTests::waitForEvent(condition), failure.constData());
+    // Mobile simulators run provider UI actions slowly; keep the bound set for them.
+    require(SpoolTests::waitForEvent(condition, 15000), failure.constData());
 }
 }
 
@@ -126,7 +127,7 @@ SPOOL_TEST_MAIN("provider-ui-context")
             && registry.sourceRunning(privateAccount);
     });
     // The credential worker writes the store without notifying the GUI event loop.
-    require(QTest::qWaitFor([&] { return CredentialStore::load(privateAccount).contains("ui-private-token"); }, 5000),
+    require(QTest::qWaitFor([&] { return CredentialStore::load(privateAccount).contains("ui-private-token"); }, 15000),
         "private login credentials reach the store");
     require(!engine.globalObject().property("publicLoginResult").toString().contains("ui-private-token")
             && !completedLogin.contains("configuration")
@@ -137,7 +138,7 @@ SPOOL_TEST_MAIN("provider-ui-context")
         { { "account", "ui-linked" }, { "group", "other-server" }, { "label", "Private" },
             { "configuration", QVariantMap { { "token", "rotated-private-token" } } } }));
     require(
-        QTest::qWaitFor([&] { return CredentialStore::load(privateAccount).contains("rotated-private-token"); }, 5000),
+        QTest::qWaitFor([&] { return CredentialStore::load(privateAccount).contains("rotated-private-token"); }, 15000),
         "rotated credentials reach the store");
     require(!forwardedEvents.contains("configuration")
             && !QJsonDocument::fromVariant(forwardedPayloads).toJson().contains("rotated-private-token"),
