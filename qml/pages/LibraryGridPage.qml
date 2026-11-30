@@ -21,6 +21,7 @@ FocusScope {
     readonly property int contentTopMargin: Math.max(Metrics.scaled(8), Math.round(Metrics.pageMarginPx * 0.4))
     property bool sortOpen: false
     property bool filtersOpen: false
+    property Item filterMenuReturnFocus: filterButton
     property bool libraryOpen: false
     property int sortIndex: 0
     property int filterIndex: 0
@@ -594,6 +595,7 @@ FocusScope {
     function openFilterMenu() {
         libraryOpen = false
         sortOpen = false
+        filterMenuReturnFocus = filterButton
         filterEntries = buildFilterEntries()
         filterIndex = 0
         filtersOpen = true
@@ -616,11 +618,11 @@ FocusScope {
     }
 
     function closeMenus() {
-        const opener = filtersOpen ? filterButton : sortOpen ? sortButton : libraryOpen ? libraryButton : grid
+        const target = filtersOpen ? filterMenuReturnFocus : sortOpen ? sortButton : libraryOpen ? libraryButton : grid
         libraryOpen = false
         sortOpen = false
         filtersOpen = false
-        InputKeys.focus(opener.visible ? opener : grid)
+        InputKeys.focus(target.visible ? target : grid)
     }
 
     function hasShell() {
@@ -786,6 +788,8 @@ FocusScope {
         if (!entry)
             return
         if (entry.kind === "reset") {
+            // Return to the results when the person dismisses the cleared menu.
+            filterMenuReturnFocus = grid
             clearFilters()
             return
         }

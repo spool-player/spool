@@ -13,9 +13,11 @@
 #include <QByteArray>
 #include <QDir>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
 #include <QSettings>
+#include <QStyleHints>
 #include <QTemporaryDir>
 #include <QtQuickTest/quicktest.h>
 #include <vector>
@@ -95,6 +97,8 @@ public slots:
         m_latency = new Spool::InputLatencyMonitor(this);
         qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
         if (qEnvironmentVariableIsSet("SPOOL_WATCH_HISTORY_TEST")) {
+            // Exercise the full native tab order even on hosts that only tab through text fields by default.
+            QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
             auto *history = new WatchHistoryFixture(m_settings.filePath(QStringLiteral("watch-history.json")), this);
             qmlRegisterSingletonInstance("Spool", 1, 0, "App", history);
             auto *window = QQmlPropertyMap::create(this);

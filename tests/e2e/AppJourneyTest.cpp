@@ -1467,6 +1467,18 @@ public:
             },
             "actual library-card activation did not navigate to its browse page");
     }
+    void openLibraryFilters()
+    {
+        // Compact libraries render this control as an icon without a text label.
+        QRect button;
+        await(
+            [&] {
+                button = visualBounds(state(), QStringLiteral("libraryFilterButton"));
+                return !button.isEmpty();
+            },
+            "the library filter button was not visible");
+        tap(button);
+    }
     void openPlaybackSettings()
     {
         if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1") {
@@ -1474,12 +1486,7 @@ public:
             QRect button;
             await(
                 [&] {
-                    const auto observed = command({ "key", "up" });
-                    const auto bounds = observed["visual"].toObject()["playerSettings"].toObject();
-                    const double ratio = observed["window"].toObject()["devicePixelRatio"].toDouble(1);
-                    button = QRectF(bounds["x"].toDouble() * ratio, bounds["y"].toDouble() * ratio,
-                        bounds["width"].toDouble() * ratio, bounds["height"].toDouble() * ratio)
-                                 .toAlignedRect();
+                    button = visualBounds(command({ "key", "up" }), QStringLiteral("playerSettings"));
                     return !button.isEmpty();
                 },
                 "Android TV transport controls did not reveal the Playback settings button");
@@ -1615,6 +1622,14 @@ public:
     QProcess app;
 
 private:
+    static QRect visualBounds(const QJsonObject& observed, const QString& key)
+    {
+        const auto bounds = observed["visual"].toObject()[key].toObject();
+        const double ratio = observed["window"].toObject()["devicePixelRatio"].toDouble(1);
+        return QRectF(bounds["x"].toDouble() * ratio, bounds["y"].toDouble() * ratio,
+            bounds["width"].toDouble() * ratio, bounds["height"].toDouble() * ratio)
+            .toAlignedRect();
+    }
     QString libraryTextPath() const
     {
         return QFileInfo(screenshotPath).dir().filePath("library-text.png");
@@ -1950,17 +1965,17 @@ SPOOL_TEST_MAIN("app-journey")
 
         fixturePhase = QStringLiteral("filter-empty-recovery");
         const int filtersBefore = fixture.playedFilterRequests;
-        journey.click("Filter");
-        journey.click("Status");
-        journey.click("Played");
+        journey.openLibraryFilters();
+        journey.click("Watched state");
+        journey.click("Watched");
         journey.await(
             [&] {
                 return fixture.playedFilterRequests > filtersBefore && !journey.state()["browseLoading"].toBool()
                     && journey.command({ "items", "browse" })["count"].toInt(-1) == 0;
             },
-            "Played filter did not reach the provider and replace the library with its empty result");
+            "Watched filter did not reach the provider and replace the library with its empty result");
         require(journey.state()["route"] == "libraryGrid", "empty filtering abandoned the library route");
-        journey.click("Reset");
+        journey.click("Clear all filters");
         journey.await(
             [&] {
                 return !journey.state()["browseLoading"].toBool()
