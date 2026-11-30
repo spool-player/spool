@@ -12,10 +12,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
 #include <QSettings>
+#include <QStyleHints>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QtQuickTest/quicktest.h>
@@ -153,8 +155,11 @@ public slots:
 
     void applicationAvailable()
     {
-        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST"))
+        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST")) {
+            // Exercise the full tab order independently of the host keyboard setting.
+            QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
             m_accessibility = std::make_unique<QmlAccessibilityProbe>();
+        }
         const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
         for (const auto& file : fonts.entryList({ "*.ttf", "*.otf" }, QDir::Files))
             if (QFontDatabase::addApplicationFont(fonts.filePath(file)) < 0)
