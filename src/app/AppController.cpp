@@ -170,7 +170,7 @@ AppController::AppController(
     });
     connect(m_player, &PlayerController::localEntryEnded, this, [this](const QString&, qint64, bool) {
         if (!m_player->errorText().isEmpty())
-            showToast(Diagnostics::userError(m_player->errorText(), UserErrorFormatter::Context::Playback));
+            showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
     });
     m_settings = new SettingsController(database, player, artwork, this);
     const auto applyWatchedThreshold = [this] {
@@ -291,15 +291,16 @@ AppController::AppController(
                 this, startPlayback(item, true), []() {},
                 [this](const std::exception_ptr& error) {
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "group playback startup");
         });
     }
-    connect(m_content, &ContentModelController::errorOccurred, this, &AppController::showToast);
-    connect(m_search, &SearchController::errorOccurred, this, &AppController::showToast);
+    connect(
+        m_content, &ContentModelController::errorOccurred, this, [this](const QString& error) { showFailure(error); });
+    connect(m_search, &SearchController::errorOccurred, this, [this](const QString& error) { showFailure(error); });
     connect(m_itemState, &UserItemStateController::errorOccurred, this, &AppController::setErrorText);
-    connect(m_settings, &SettingsController::errorOccurred, this, &AppController::showToast);
+    connect(m_settings, &SettingsController::errorOccurred, this, [this](const QString& error) { showFailure(error); });
     connect(m_provider, &Provider::toastRequested, this, &AppController::showToast);
     connect(m_provider, &Provider::errorOccurred, this, &AppController::setErrorText);
     connect(m_provider, &SourceHub::browseSourcesChanged, this, [this] {
@@ -369,7 +370,7 @@ AppController::AppController(
                 []() {},
                 [this](const std::exception_ptr& error) {
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "seek outside stream");
         });
@@ -393,7 +394,7 @@ AppController::AppController(
                 [this](const std::exception_ptr& error) {
                     setPlaybackTransition(false);
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "interrupted playback resume");
         });
@@ -419,7 +420,7 @@ AppController::AppController(
             []() {},
             [this](const std::exception_ptr& error) {
                 setBusy(false);
-                showToast(exceptionMessage(error));
+                showFailure(exceptionMessage(error));
             },
             "render quality fallback");
     });
@@ -473,7 +474,7 @@ AppController::AppController(
                     this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
                     [this](const std::exception_ptr& error) {
                         setBusy(false);
-                        showToast(exceptionMessage(error));
+                        showFailure(exceptionMessage(error));
                     },
                     "playback quality restore");
                 return;
@@ -497,7 +498,7 @@ AppController::AppController(
                 this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex), []() {},
                 [this](const std::exception_ptr& error) {
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "playback codec fallback");
         });
@@ -733,7 +734,7 @@ void AppController::fetchPlayItem(
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
                         return;
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "play item by id");
         },
@@ -906,7 +907,7 @@ void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
     m_settings->preparePlayback({});
     m_player->playLocalFiles(urls);
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
-        showToast(Diagnostics::userError(m_player->errorText(), UserErrorFormatter::Context::Playback));
+        showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
 }
 
 void AppController::stepLocalPlaybackQueue(int direction)
@@ -1267,7 +1268,7 @@ void AppController::loadMoreCurrentItems()
     };
     const auto onError = [this](const std::exception_ptr& error) {
         m_browse->setLoadingMore(false);
-        showToast(exceptionMessage(error));
+        showFailure(exceptionMessage(error));
     };
 
     Async::runLatest(this,
@@ -1429,7 +1430,7 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
             setBusy(false);
             if (!destinationIsCurrent(destination))
                 return;
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "episodic container playback");
 }
@@ -1545,7 +1546,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
                 return;
             }
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "episode queue context");
 }
@@ -1581,7 +1582,7 @@ void AppController::startQueuedPlayback(bool fromStart, std::optional<qint64> ex
                 return;
             m_group->cancelPendingUnpause();
             setBusy(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "syncplay queue update");
 }
@@ -1615,7 +1616,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
         this, startPlayback(item), []() {},
         [this](const std::exception_ptr& error) {
             setBusy(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "playback startup");
 }
@@ -1839,18 +1840,22 @@ void AppController::setErrorText(const QString& errorText)
 
 void AppController::showToast(const QString& message)
 {
-    const QString safe = Diagnostics::userError(message);
-    if (!safe.isEmpty())
-        emit toastMessage(safe);
+    if (!message.trimmed().isEmpty())
+        emit toastMessage(message);
+}
+
+void AppController::showFailure(const QString& detail, UserErrorFormatter::Context context)
+{
+    showToast(Diagnostics::userError(detail, context));
 }
 
 void AppController::showProblem(const QString& message, bool background)
 {
-    const QString safe = Diagnostics::userError(message);
     QElapsedTimer now;
     now.start();
-    if (!safe.isEmpty() && (!background || m_problemCooldown.shouldShow(safe, now.msecsSinceReference())))
-        emit toastMessage(safe);
+    if (!message.trimmed().isEmpty()
+        && (!background || m_problemCooldown.shouldShow(message, now.msecsSinceReference())))
+        emit toastMessage(message);
 }
 
 bool AppController::hasMissingSourceLibraries() const
@@ -1957,7 +1962,7 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
         m_browse->setPage(page, cacheKey, append);
     } catch (const std::exception& error) {
         setBusy(false);
-        showToast(QString::fromUtf8(error.what()));
+        showFailure(QString::fromUtf8(error.what()));
         return;
     }
     // Keep the warm cache in sync with what the user just saw so the next
@@ -2019,7 +2024,7 @@ void AppController::beginBrowse(BrowseLoad mode)
         },
         [this](const std::exception_ptr& error) {
             m_browse->setLoadingMore(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         });
 }
 
@@ -2168,7 +2173,7 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
         this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
         [this](const std::exception_ptr& error) {
             setBusy(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "playback quality change");
 }

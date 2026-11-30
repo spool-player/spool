@@ -164,14 +164,27 @@ SPOOL_TEST_MAIN("user-error-formatter")
         [&toasts](const QString& message) { toasts.append(message); });
     QObject::connect(&registry, &Spool::ProviderRegistry::problem, &controller, &Spool::AppController::showProblem);
     QObject::connect(&store, &Spool::ProviderStore::problem, &controller, &Spool::AppController::showProblem);
-    registry.problem(raw, true);
-    store.problem(raw, true);
-    require(toasts == QStringList { displayed },
-        "all provider problem routes must sanitize and deduplicate before emitting a toast");
-    controller.showToast(raw);
-    store.problem(raw);
-    require(toasts.size() == 3 && toasts.last() == displayed,
-        "explicit retries bypass background deduplication but remain sanitized");
+    // Registry and store problems are written for the viewer and may name a
+    // provider or account; the formatter would reject them as raw detail.
+    const QString stopped = QStringLiteral("Jellyfin stopped responding and was turned off");
+    registry.problem(stopped, true);
+    store.problem(stopped, true);
+    require(toasts == QStringList { stopped },
+        "provider problem routes must keep their copy and deduplicate background repeats");
+    store.problem(stopped);
+    require(toasts.size() == 2 && toasts.last() == stopped, "explicit retries bypass background deduplication");
+    // Success notices from Spool and providers are not failures, whatever
+    // words or punctuation a title or a provider's message contains.
+    for (const QString& notice : { QStringLiteral("Renamed"), QStringLiteral("Added to Sci-Fi & Fantasy: Classics"),
+             QStringLiteral("Heat downloaded. Available in Downloads offline."),
+             QString::fromUtf8("Enable Allow downloads in Settings → Downloads first.") }) {
+        controller.showToast(notice);
+        require(toasts.last() == notice, "app and provider notices must be shown as written");
+    }
+    const auto toastCount = toasts.size();
+    emit controller.settings()->errorOccurred(raw);
+    require(toasts.size() == toastCount + 1 && toasts.last() == displayed,
+        "raw failure detail reaching a toast must be sanitized");
     hub.errorOccurred(raw);
     require(controller.property("errorText").toString() == displayed,
         "the persistent error surface must use the same guard");

@@ -124,7 +124,7 @@ signals:
     void fileInstallationFinished(const QString& token, const QString& moduleId, const QString& error);
 
 private:
-    void reportProblem(const QString& detail, bool background = false);
+    void reportProblem(const QString& message, bool background = false);
     void update(const QString& id, bool background);
     struct Origin {
         QString channel; // official, community, url or file

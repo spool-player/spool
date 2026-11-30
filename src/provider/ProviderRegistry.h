@@ -210,7 +210,7 @@ signals:
     void contextSourceStopped(const QString& sourceId);
 
 private:
-    void reportProblem(const QString& detail, bool background = false);
+    void reportProblem(const QString& message, bool background = false);
     struct CapabilityCall {
         QString capability;
         QString scope;

@@ -32,9 +32,11 @@
 
 namespace Spool {
 
-void ProviderRegistry::reportProblem(const QString& detail, bool background)
+// Callers pass viewer-facing copy (often with an account or provider name);
+// raw provider codes are classified by activationError() before they get here.
+void ProviderRegistry::reportProblem(const QString& message, bool background)
 {
-    emit problem(Diagnostics::userError(detail), background);
+    emit problem(message, background);
 }
 
 namespace {

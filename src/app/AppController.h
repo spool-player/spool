@@ -209,10 +209,14 @@ public:
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE QString diagnosticsPreview() const;
     Q_INVOKABLE QString saveDiagnosticsReport();
-    // All external feedback passes the formatter; background provider problems
-    // also share a cooldown. Explicit actions bypass it for immediate retry.
+    // Copy written for the viewer by Spool or a provider (including successes
+    // and names) is shown as written. Raw failure detail must go through
+    // showFailure instead: the formatter rejects or reclassifies anything that
+    // is not a plain sentence. Background problems share a cooldown; explicit
+    // actions bypass it for immediate retry.
     void showToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
+    void showFailure(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
 
     // Quality picker for the player overlay. Row zero is Auto and carries a
     // description of where the automatic ceiling came from; the rest are fixed

@@ -29,9 +29,10 @@
 
 namespace Spool {
 
-void ProviderStore::reportProblem(const QString& detail, bool background)
+// Callers pass viewer-facing copy; failInspection() formats raw package errors.
+void ProviderStore::reportProblem(const QString& message, bool background)
 {
-    emit problem(Diagnostics::userError(detail, UserErrorFormatter::Context::Update), background);
+    emit problem(message, background);
 }
 
 namespace {
