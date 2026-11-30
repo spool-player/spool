@@ -366,6 +366,7 @@ public:
     void teardownMpv(bool async = false);
 
 private:
+    friend struct GroupPlaybackControllerTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     void playSession(
         const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive);

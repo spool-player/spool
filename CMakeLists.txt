@@ -876,9 +876,10 @@ target_link_libraries(spool PRIVATE
 if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     # Registry sources are shared by host binaries and real emulator bundles.
     # Each phase links once; selectors run in isolated instances of that binary.
-    set(SPOOL_TEST_GROUPS app cache common diagnostics platform player providers)
+    set(SPOOL_TEST_GROUPS app cache common diagnostics media platform player providers)
 
     set(SPOOL_TESTS_app
+        movie-grid-model tests/models/MovieGridModelTest.cpp
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
@@ -892,12 +893,14 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         library-list-model tests/app/LibraryListModelTest.cpp
         watch-history-model tests/app/WatchHistoryModelTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
+        home-model-controller tests/app/HomeModelControllerTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
         search-controller tests/app/SearchControllerTest.cpp
         group-clock tests/app/GroupClockTest.cpp
         group-playback-policy tests/app/GroupPlaybackPolicyTest.cpp
+        group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
@@ -921,6 +924,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         route-transition-timing tests/diagnostics/RouteTransitionTimingTest.cpp
         system-performance-monitor tests/diagnostics/SystemPerformanceMonitorTest.cpp
     )
+    set(SPOOL_TESTS_media
+        media-types tests/media/MediaTypesTest.cpp
+    )
     set(SPOOL_TESTS_platform
         screensaver-inhibitor tests/platform/ScreenSaverInhibitorTest.cpp
         native-window-input tests/platform/NativeAppWindowInputTest.cpp
@@ -943,6 +949,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         script-runtime tests/providers/ScriptRuntimeTest.cpp
         provider-logging tests/providers/ProviderLoggingTest.cpp
         script-runtime-network tests/providers/ScriptRuntimeNetworkTest.cpp
+        script-bridge tests/providers/ScriptBridgeTest.cpp
+        portable-provider tests/providers/PortableProviderTest.cpp
         provider-media-page tests/providers/ProviderMediaPageTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
@@ -966,6 +974,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     endif()
     set(SPOOL_TESTS_player
         playback-timeline tests/player/PlaybackTimelineTest.cpp
+        playback-reporter tests/player/PlaybackReporterTest.cpp
         playback-track-parser tests/player/PlaybackTrackParserTest.cpp
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
@@ -980,6 +989,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(ANDROID OR SPOOL_APPLE_MOBILE)
         # Keep the existing mobile audio/stop owner in its traditional bundle.
         list(APPEND SPOOL_TESTS_player player-controller tests/player/PlayerControllerTest.cpp)
+    endif()
+    if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+        # Exercise the updater with an injected network transport and without
+        # a device installer. Android/webOS own the real install integration.
+        list(APPEND SPOOL_TESTS_platform update-controller tests/platform/UpdateControllerTest.cpp)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_platform
@@ -1089,6 +1103,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TEST_PLATFORM_SOURCES ${SPOOL_APP_SOURCES})
     list(FILTER SPOOL_TEST_PLATFORM_SOURCES INCLUDE REGEX "/[A-Za-z]+PlatformCapabilities\\.cpp$")
     add_executable(spool-tests tests/TestRunner.cpp tests/TestVariants.cpp ${SPOOL_TRADITIONAL_TEST_SOURCES})
+    if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+        target_sources(spool-tests PRIVATE src/platform/UpdateController.cpp src/platform/UpdateController.h)
+        target_compile_definitions(spool-tests PRIVATE SPOOL_VERSION="${PROJECT_VERSION}")
+    endif()
     target_include_directories(spool-tests PRIVATE tests src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(spool-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         SPOOL_TEST_RUNNER=1)
@@ -1096,7 +1114,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     target_sources(spool-tests PRIVATE sdk/provider-contract-runner.cpp ${SPOOL_TEST_PLATFORM_SOURCES})
     if(TARGET spoolet)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
-            tests/automation/LocalControlAdmissionTest.cpp src/automation/LocalControlProtocol.cpp
+            tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp
+            src/automation/LocalControlProtocol.cpp
             src/automation/LocalCommandServer.cpp)
         add_dependencies(spool-tests spoolet)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TEST_SPOOLET="$<TARGET_FILE:spoolet>")
@@ -1259,6 +1278,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             row-stack-view tests/qml/tst_RowStackView.qml
             key-router tests/qml/tst_KeyRouter.qml
             player-overlay-input tests/qml/tst_PlayerOverlayInput.qml
+            player-queue-panel tests/qml/tst_PlayerQueuePanel.qml
+            item-context-menu tests/qml/tst_ItemContextMenu.qml
+            media-info-overlay tests/qml/tst_MediaInfoOverlay.qml
+            top-bar tests/qml/tst_TopBar.qml
+            search-page tests/qml/tst_SearchPage.qml
             popup-menu-input tests/qml/tst_PopupMenuInput.qml
             option-picker-input tests/qml/tst_OptionPickerInput.qml
             media-row tests/qml/tst_MediaRow.qml
@@ -1313,6 +1337,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             FILES
                 tests/qml/tst_MediaRow.qml
                 tests/qml/tst_HomeSearch.qml
+                tests/qml/SurfaceTestUtils.js
+                tests/qml/tst_PlayerQueuePanel.qml
+                tests/qml/tst_ItemContextMenu.qml
+                tests/qml/tst_MediaInfoOverlay.qml
+                tests/qml/tst_TopBar.qml
+                tests/qml/tst_SearchPage.qml
                 tests/qml/tst_RowStackView.qml
                 tests/qml/tst_WatchHistoryPage.qml
                 tests/qml/tst_SubtitleSettingsPanel.qml
@@ -1337,13 +1367,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|home-search|row-stack-view|extension-integration|provider-forms|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page)$")
+            if(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|home-search|row-stack-view|extension-integration|provider-forms|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
             endif()
             set(qml_environment "")
-            if(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
+            if(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page)$")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
+            elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
             elseif(qml_test_name STREQUAL "watch-history-page")
                 set(qml_environment "qputenv(\"SPOOL_WATCH_HISTORY_TEST\", \"1\");")

@@ -1,0 +1,161 @@
+#include "media/MediaTypes.h"
+
+#include "TestMain.h"
+#include "TestRequire.h"
+
+#include <QLocale>
+
+#include <limits>
+
+using namespace Spool;
+using SpoolTests::require;
+
+namespace {
+
+constexpr qint64 ticksPerSecond = 10'000'000;
+constexpr qint64 maximumTicks = std::numeric_limits<qint64>::max();
+constexpr qint64 minimumTicks = std::numeric_limits<qint64>::min();
+
+void testResume()
+{
+    constexpr qint64 threshold = 5 * ticksPerSecond;
+    constexpr qint64 runtime = 100 * ticksPerSecond;
+    const struct {
+        qint64 position;
+        qint64 duration;
+        bool meaningful;
+        const char *description;
+    } cases[] = {
+        { minimumTicks, maximumTicks, false, "minimum signed position" },
+        { -1, 0, false, "negative position with unknown duration" },
+        { 0, 0, false, "zero position with unknown duration" },
+        { threshold - 1, runtime, false, "one tick below the resume threshold" },
+        { threshold, runtime, true, "exactly at the resume threshold" },
+        { threshold + 1, runtime, true, "one tick above the resume threshold" },
+        { threshold, 0, true, "threshold with no known duration" },
+        { threshold, minimumTicks, true, "negative duration treated as unknown" },
+        { threshold, threshold - 1, false, "resume threshold beyond a short clip" },
+        { runtime - 1, runtime, true, "one tick before completion" },
+        { runtime, runtime, false, "exactly at completion" },
+        { runtime + 1, runtime, false, "one tick past completion" },
+        { maximumTicks - 1, maximumTicks, true, "adjacent ticks at the signed limit" },
+        { maximumTicks, maximumTicks, false, "equal ticks at the signed limit" },
+        { maximumTicks, 0, true, "largest exact position with unknown duration" },
+    };
+    for (const auto& test : cases) {
+        require(isMeaningfulResumePosition(test.position, test.duration) == test.meaningful, test.description);
+        require(normalizedResumeTicks(test.position, test.duration) == (test.meaningful ? test.position : 0),
+            test.description);
+        MovieItem item;
+        item.resumeTicks = test.position;
+        item.runtimeTicks = test.duration;
+        require(item.playActionLabel() == (test.meaningful ? QStringLiteral("Resume") : QStringLiteral("Play")),
+            test.description);
+    }
+}
+
+void testRuntimeFormatting()
+{
+    QLocale::setDefault(QLocale::c());
+    MovieItem item;
+    require(formatMediaInfo(item, {}).isEmpty(), "missing item id produces no media info");
+    item.id = QStringLiteral("movie");
+    const struct {
+        qint64 ticks;
+        const char *label;
+    } cases[] = {
+        { minimumTicks, "" },
+        { -ticksPerSecond, "" },
+        { 0, "" },
+        { ticksPerSecond - 1, "" },
+        { ticksPerSecond, "0:01" },
+        { 60 * ticksPerSecond - 1, "0:59" },
+        { 60 * ticksPerSecond, "1:00" },
+        { 3600 * ticksPerSecond - 1, "59:59" },
+        { 3600 * ticksPerSecond, "1:00:00" },
+        { 24 * 3600 * ticksPerSecond, "24:00:00" },
+        { maximumTicks, "256204778:48:05" },
+    };
+    for (const auto& test : cases) {
+        item.runtimeTicks = test.ticks;
+        require(formatMediaInfo(item, {}).value(QStringLiteral("runtime")).toString() == QLatin1String(test.label),
+            "runtime formatting uses whole seconds and preserves large hour counts");
+    }
+    item.premiereDate = QStringLiteral("2024-02-29T22:00:00-05:00");
+    require(formatMediaInfo(item, {}).value(QStringLiteral("date")).toString() == QStringLiteral("29 Feb 2024"),
+        "release date keeps the local calendar day and accepts a leap day");
+    item.premiereDate = QStringLiteral("2023-02-29");
+    require(formatMediaInfo(item, {}).value(QStringLiteral("date")).toString().isEmpty(),
+        "invalid release date does not produce a label");
+}
+
+void testEpisodeFormatting()
+{
+    MovieItem item;
+    item.itemType = QStringLiteral("Episode");
+    const struct {
+        int season;
+        int episode;
+        const char *subtitle;
+        const char *code;
+    } cases[] = {
+        { 0, 0, "Episode", "" },
+        { 1, -1, "Episode", "" },
+        { -1, 2, "Episode 2", "" },
+        { 0, 2, "Episode 2", "" },
+        { 1, 9, "S01:E09", "S01E09" },
+        { 10, 100, "S10:E100", "S10E100" },
+        { std::numeric_limits<int>::max(), 1, "S2147483647:E01", "S2147483647E01" },
+    };
+    for (const auto& test : cases) {
+        item.seasonNumber = test.season;
+        item.episodeNumber = test.episode;
+        require(item.subtitle() == QLatin1String(test.subtitle) && itemEpisodeCode(item) == QLatin1String(test.code),
+            "episode number formatting and fallback mismatch");
+        require(itemDisplaySubtitle(item) == item.subtitle(), "empty title leaves the episode subtitle intact");
+    }
+
+    item.seasonNumber = 2;
+    item.episodeNumber = 7;
+    item.title = QStringLiteral(" \tEPISODE\u00a0  07 \n");
+    require(isGenericEpisodeTitle(item), "generic episode detection handles case, padding and Unicode whitespace");
+    item.title = QStringLiteral("Episode 2147483648");
+    require(!isGenericEpisodeTitle(item), "an overflowing episode title number is descriptive text");
+    item.title = QStringLiteral("العربية שלום e\u0301 \U0001f3ac %1 ").repeated(2048);
+    item.episodeLabel = QStringLiteral("\u200fالحلقة ٧ %2");
+    require(!isGenericEpisodeTitle(item) && item.subtitle() == item.episodeLabel,
+        "explicit episode labels preserve RTL text and format markers");
+    require(itemDisplaySubtitle(item) == item.episodeLabel + QStringLiteral(" · ") + item.title,
+        "mixed-direction extended titles are preserved without truncation or placeholder expansion");
+    require(itemEpisodeCode(item) == QStringLiteral("S02E07"), "custom labels do not change the numeric episode code");
+
+    item.itemType = QStringLiteral("Season");
+    require(item.subtitle() == QStringLiteral("Season") && itemDisplaySubtitle(item) == item.subtitle()
+            && itemEpisodeCode(item).isEmpty(),
+        "season rows keep their category label even with stale episode metadata");
+    item.itemType = QStringLiteral("Series");
+    require(item.subtitle() == item.episodeLabel, "explicit series label wins");
+    item.episodeLabel.clear();
+    item.status = QStringLiteral("continuing");
+    require(item.subtitle() == QStringLiteral("Series"), "continuing series without a year has a category label");
+    item.year = 2020;
+    require(item.subtitle() == QStringLiteral("2020 - Present"), "continuing series has an open-ended year range");
+    item.status = QStringLiteral("Ended");
+    item.endDate = QStringLiteral("2024-02-29T00:00:00Z");
+    require(item.subtitle() == QStringLiteral("2020 - 2024"), "ended series shows a later valid end year");
+    for (const QString& end :
+        { QStringLiteral("2024-02-30"), QStringLiteral("2020-12-31"), QStringLiteral("2019-12-31") }) {
+        item.endDate = end;
+        require(item.subtitle() == QStringLiteral("2020"), "invalid, same or earlier end years collapse to start year");
+    }
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("media-types")
+{
+    testResume();
+    testRuntimeFormatting();
+    testEpisodeFormatting();
+    return EXIT_SUCCESS;
+}
