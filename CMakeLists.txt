@@ -1494,6 +1494,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             set_tests_properties(transport-packet-performance PROPERTIES LABELS performance
                 RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 2400 SKIP_RETURN_CODE 77)
+            add_test(NAME transport-lan-slow-origin COMMAND bash
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
+                --libmpv "${SPOOL_CURL_TEST_MPV}" --lan-slow-origin)
+            set_tests_properties(transport-lan-slow-origin PROPERTIES LABELS performance
+                RESOURCE_LOCK transport-network TIMEOUT 60 SKIP_RETURN_CODE 77)
+            add_test(NAME transport-auto-wan COMMAND bash
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
+                --libmpv "${SPOOL_CURL_TEST_MPV}" --auto-wan)
+            set_tests_properties(transport-auto-wan PROPERTIES LABELS performance
+                RESOURCE_LOCK transport-network TIMEOUT 90 SKIP_RETURN_CODE 77)
         endif()
     endif()
     if(SPOOL_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

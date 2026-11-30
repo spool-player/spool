@@ -35,6 +35,45 @@ def free_port(host):
     raise RuntimeError("could not reserve a TCP/UDP fixture port pair")
 
 
+def check_auto_path(transport, library, root, port, expected, wan):
+    output = root / "auto.pcm"
+    player = transport.Player(library, **{
+        "tls-ca-file": root / "cert.pem", "ao": "pcm",
+        "ao-pcm-file": output, "ao-pcm-waveheader": "no", "audio-format": "s16",
+        "curl-max-request-size": str(2 << 20),
+        "curl-receive-mode": "fixed", "curl-receive-bytes": str(4 << 20),
+    })
+    try:
+        player.configure(1, max_requests=4, http_mode=0,
+                         receive_mode=2, receive_bytes=4 << 20, direct_file=True,
+                         source_size_bytes=44 + len(expected), source_duration_seconds=8,
+                         source_bitrate=16000000)
+        player.check(player.transport_control({"format": 2, "op": 1, "playback-epoch": 1,
+            "joint-extra-grant-bytes": 64 << 20, "background-network": False}), "grant")
+        result = player.play(f"https://127.0.0.1:{port}/fixture.wav", timeout=60)
+    finally:
+        player.close()
+    if output.read_bytes() != expected:
+        raise AssertionError("automatic HTTPS routing altered decoded PCM")
+    snapshots = [sample for _, sample in result["samples"]] + [result["metrics"]]
+    protocols = {row["effective-http-version"] for sample in snapshots
+                 for row in sample["streams"] if row["effective-http-version"] > 0}
+    protocols.update(row["http-version"] for sample in snapshots
+                     for row in sample["connections"] if row["http-version"] > 0)
+    peak_physical = max(sample["physical-connections"] for sample in snapshots)
+    tcp_rtt = max(sample["tcp-rtt-min-ms"] for sample in snapshots)
+    if wan and (tcp_rtt < 50 or 11 not in protocols or 30 in protocols or peak_physical < 2):
+        raise AssertionError(f"auto HTTPS failed to escape a high-RTT path: "
+                             f"RTT={tcp_rtt:.1f} ms, protocols={sorted(protocols)}, sockets={peak_physical}")
+    if not wan and (protocols != {20} or peak_physical != 1):
+        raise AssertionError(f"auto HTTPS left HTTP/2 on a near path with slow responses: "
+                             f"protocols={sorted(protocols)}, sockets={peak_physical}")
+    return {"scenario": "auto-https-multisocket-h1-escape" if wan else "auto-https-slow-response",
+            "protocols": sorted(protocols), "peak-physical-connections": peak_physical,
+            "tcp-rtt-ms": round(tcp_rtt, 3), "seconds": round(result["seconds"], 3),
+            "pcm-bytes": len(expected)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--libmpv', required=True)
@@ -44,6 +83,7 @@ def main():
     parser.add_argument('--app-revision')
     parser.add_argument('--mpv-revision')
     parser.add_argument('--harness-revision')
+    parser.add_argument('--auto-wan', action='store_true')
     args = parser.parse_args()
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -60,6 +100,13 @@ def main():
     def record(row):
         rows.append(row)
         print(json.dumps(row), flush=True)
+
+    def write_report():
+        if args.output:
+            args.output.write_text(json.dumps({'format': 1, 'identity': {'libmpv_sha256': library_sha256,
+                'app_revision': args.app_revision, 'mpv_revision': args.mpv_revision,
+                'harness_revision': args.harness_revision}, 'performance': args.performance,
+                'scenarios': rows}, indent=2) + '\n')
     with (tempfile.TemporaryDirectory(prefix='spool-protocols-') as directory,
           socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as blocked_udp):
         root = Path(directory)
@@ -134,17 +181,23 @@ http {{
                                   '-g', 'daemon off;'], stdout=subprocess.DEVNULL,
                                  stderr=subprocess.PIPE)
         try:
-            deadline = time.monotonic() + (20 if args.performance else 5)
+            # A shaped path needs at least one round trip to connect.
+            shaped = args.performance or args.auto_wan
+            deadline = time.monotonic() + (20 if shaped else 5)
             while True:
                 if nginx.poll() is not None:
                     raise AssertionError('nginx fixture failed: ' + nginx.stderr.read().decode())
                 try:
-                    with socket.create_connection(('127.0.0.1', tls), timeout=1 if args.performance else .1):
+                    with socket.create_connection(('127.0.0.1', tls), timeout=1 if shaped else .1):
                         break
                 except OSError:
                     if time.monotonic() > deadline:
                         raise AssertionError('nginx fixture not ready')
                     time.sleep(.025)
+            if args.auto_wan:
+                record(check_auto_path(transport, args.libmpv, root, tcp, expected, wan=True))
+                write_report()
+                return
             counts = [1, 4, 0] if args.performance else [4]
             for mode, version, port in [('http1', 11, tls), ('tcp', 20, tls),
                                          ('prefer-h3', 30, tls), ('prefer-h3', 20, tcp)]:
@@ -313,9 +366,9 @@ http {{
                     record({'scenario': 'h3-connection-failure-with-zero-retry-budget',
                                       'http-fallbacks': fallback_count, 'cooldown-reused': True,
                                       'pcm-bytes': len(expected)})
-                # Verify curl-http-mode=auto escapes a window-capped high-RTT
-                # HTTPS HTTP/2 single-socket bottleneck onto multiple HTTP/1.1
-                # connections while preserving bit-exact decoded PCM.
+                # The proxy delays application data while local TCP still
+                # has a short RTT. Response delay alone is no reason to leave
+                # the negotiated HTTP/2; only a measured shortfall is.
                 shaper_port = free_port('127.0.0.1')
                 while shaper_port in (tls, tcp, broken_quic):
                     shaper_port = free_port('127.0.0.1')
@@ -339,42 +392,7 @@ http {{
                             if time.monotonic() > shaper_deadline:
                                 raise AssertionError('network-shaper not ready')
                             time.sleep(.025)
-                    output = root / 'auto-h1-escape.pcm'
-                    player = transport.Player(args.libmpv, **{
-                        'tls-ca-file': root / 'cert.pem', 'ao': 'pcm', 'ao-pcm-file': output,
-                        'ao-pcm-waveheader': 'no', 'audio-format': 's16',
-                        'curl-http-mode': 'auto', 'curl-fixed-requests': '0',
-                        'curl-max-request-size': str(2 << 20),
-                        'curl-receive-mode': 'fixed', 'curl-receive-bytes': str(4 << 20)})
-                    try:
-                        player.configure(1, max_requests=4, fixed_requests=0, http_mode=0,
-                                         receive_mode=2, receive_bytes=4 << 20,
-                                         direct_file=True, source_size_bytes=len(header) + len(expected),
-                                         source_duration_seconds=8, source_bitrate=16000000)
-                        player.check(player.transport_control({'format': 2, 'op': 1, 'playback-epoch': 1,
-                            'joint-extra-grant-bytes': 64 << 20, 'background-network': False}), 'grant')
-                        result = player.play(f'https://127.0.0.1:{shaper_port}/fixture.wav', timeout=60)
-                    finally:
-                        player.close()
-                    if output.read_bytes() != expected:
-                        raise AssertionError('auto HTTPS multi-socket HTTP/1.1 escape altered decoded PCM')
-                    snapshots = [sample for _, sample in result['samples']]
-                    if result['metrics']:
-                        snapshots.append(result['metrics'])
-                    auto_protocols = {row.get('effective-http-version', 0) for sample in snapshots
-                                      for row in sample.get('streams', [])}
-                    auto_protocols.update(row.get('http-version', 0) for sample in snapshots
-                                          for row in sample.get('connections', []))
-                    peak_physical = max((sample.get('physical-connections', 0) for sample in snapshots), default=0)
-                    if 11 not in auto_protocols or 30 in auto_protocols or peak_physical < 2:
-                        raise AssertionError(
-                            f'auto HTTPS did not escape to multi-socket HTTP/1.1: '
-                            f'protocols={sorted(auto_protocols)} peak_physical={peak_physical}')
-                    record({'scenario': 'auto-https-multisocket-h1-escape',
-                                      'protocols': sorted(auto_protocols),
-                                      'peak-physical-connections': peak_physical,
-                                      'seconds': round(result['seconds'], 3),
-                                      'pcm-bytes': len(expected)})
+                    record(check_auto_path(transport, args.libmpv, root, shaper_port, expected, wan=False))
                 finally:
                     shaper.terminate()
                     try:
@@ -389,10 +407,7 @@ http {{
             except subprocess.TimeoutExpired:
                 nginx.kill()
                 nginx.wait()
-    if args.output:
-        args.output.write_text(json.dumps({'format': 1, 'identity': {'libmpv_sha256': library_sha256,
-            'app_revision': args.app_revision, 'mpv_revision': args.mpv_revision,
-            'harness_revision': args.harness_revision}, 'performance': args.performance, 'scenarios': rows}, indent=2) + '\n')
+    write_report()
 
 
 if __name__ == '__main__':
