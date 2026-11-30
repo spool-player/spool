@@ -5,6 +5,7 @@
 
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
@@ -14,7 +15,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QTimer>
 #include <QtEndian>
 #include <cstdlib>
 #include <iostream>
@@ -32,11 +33,19 @@ namespace {
 using SpoolTests::require;
 template <typename Predicate> void waitUntil(Predicate predicate, const char *message = "native preview did not finish")
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!predicate() && timer.elapsed() < 10000) {
-        QCoreApplication::processEvents();
-        QThread::msleep(1);
+    if (!predicate()) {
+        QEventLoop loop;
+        QTimer poll, timeout;
+        poll.setInterval(0);
+        timeout.setSingleShot(true);
+        QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+            if (predicate())
+                loop.quit();
+        });
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        poll.start();
+        timeout.start(10000);
+        loop.exec();
     }
     require(predicate(), message);
 }
@@ -113,9 +122,11 @@ QString fixture(QTemporaryDir& directory, const char *name, const QByteArray& by
 class FixtureSource final : public ArtworkSource {
 public:
     mutable int resolutions = 0;
+    mutable QHash<QUrl, int> resolutionsByUrl;
     ImageResource resolveImage(const QUrl& url) const override
     {
         ++resolutions;
+        ++resolutionsByUrl[url];
         return { url, {} };
     }
     QString imageUrl(const ImageRequest&) const override
@@ -156,6 +167,256 @@ QImage frame(TrickplayService& service, double seconds, bool success = true, QIm
     require(QRect(QPoint(), image.size()).contains(crop), "descriptor crop stays within delivered texture");
     return image.copy(crop);
 }
+
+void coordinateBoundaries()
+{
+    FixtureSource source;
+    TrickplayService service(&source, nullptr);
+    for (const QSize grid : { QSize(1, 1), QSize(1, 4), QSize(5, 1), QSize(3, 2) }) {
+        TrickplayInfo info;
+        info.width = 17;
+        info.height = 11;
+        info.tileWidth = grid.width();
+        info.tileHeight = grid.height();
+        const int tiles = grid.width() * grid.height();
+        info.thumbnailCount = tiles * 2 + 1;
+        info.intervalMs = 250;
+        info.urlTemplate = "file:///unused-coordinate-{index}.jpg";
+        service.setSession(info, 0);
+        for (int index = 0; index < info.thumbnailCount; ++index) {
+            const auto descriptor = service.frame(index * .25);
+            const int tile = index % tiles;
+            const QString id = QUrl(descriptor.value("url").toString()).path().section('/', -1);
+            require(descriptor.value("available").toBool() && descriptor.value("frameIndex").toInt() == index
+                    && descriptor.value("offsetX").toInt() == -(tile % grid.width()) * 17
+                    && descriptor.value("offsetY").toInt() == -(tile / grid.width()) * 11
+                    && descriptor.value("width").toInt() == 17 && descriptor.value("height").toInt() == 11
+                    && descriptor.value("sheetWidth").toInt() == 17 * grid.width()
+                    && descriptor.value("sheetHeight").toInt() == 11 * grid.height()
+                    && id.toInt() == index / tiles * tiles,
+                "every tile, row transition, sheet transition and partial last sheet has correct coordinates");
+            if (index > 0)
+                require(service.frame(index * .25 - .0001).value("frameIndex").toInt() == index - 1,
+                    "interval boundaries select the preceding frame until the exact timestamp");
+        }
+        require(service.frame(-100).value("frameIndex").toInt() == 0
+                && !service.frame(info.thumbnailCount * .25).value("available").toBool()
+                && !service.frame(std::numeric_limits<double>::quiet_NaN()).value("available").toBool()
+                && !service.frame(std::numeric_limits<double>::max()).value("available").toBool(),
+            "negative timestamps clamp while end, nonfinite and overflowing timestamps are rejected");
+        service.clear();
+    }
+    TrickplayInfo invalid;
+    invalid.width = invalid.height = invalid.tileWidth = invalid.tileHeight = invalid.intervalMs = 1;
+    invalid.urlTemplate = "file:///unused.jpg";
+    for (int which = 0; which < 6; ++which) {
+        auto info = invalid;
+        if (which == 0)
+            info.intervalMs = 0;
+        else if (which == 1)
+            info.width = 0;
+        else if (which == 2)
+            info.tileHeight = 0;
+        else if (which == 3)
+            info.width = info.height = 1025;
+        else if (which == 4)
+            info.tileWidth = 16385;
+        else
+            info.format = "unsupported";
+        service.setSession(info, 0);
+        require(!service.available() && !service.fetching(), "invalid descriptors never allocate or fetch images");
+    }
+}
+
+void corruptDecodes()
+{
+    QImage image(33, 19, QImage::Format_RGB32);
+    image.fill(Qt::green);
+    const QByteArray encoded = jpegSampling(image, 2, 2);
+    QByteArray png;
+    QBuffer buffer(&png);
+    require(buffer.open(QIODevice::WriteOnly) && image.save(&buffer, "PNG"), "PNG fixture encodes");
+    for (const QByteArray& bytes :
+        { QByteArray(), QByteArray("not an image"), encoded.first(2), encoded.first(20), png.first(16) }) {
+        for (bool accurate : { false, true }) {
+            QString error;
+            require(!decodeTrickplayTexture(bytes, {}, image.size(), false, accurate, &error) && !error.isEmpty(),
+                "empty, corrupt and header-truncated JPEG/PNG fail explicitly without a texture");
+        }
+    }
+    for (const QRect crop : { QRect(-1, 0, 10, 10), QRect(30, 0, 10, 10), QRect(0, 18, 1, 2) }) {
+        QString error;
+        require(!decodeTrickplayTexture(encoded, crop, image.size(), true, false, &error) && !error.isEmpty(),
+            "out-of-bounds crops are rejected before allocation");
+    }
+    QString error;
+    require(!decodeTrickplayTexture(encoded, {}, QSize(34, 19), false, false, &error) && !error.isEmpty(),
+        "header geometry must match the promised dimensions");
+    const auto clipped = decodeTrickplayTexture(encoded, QRect(16, 8, 17, 11), image.size(), false, false, &error);
+    require(clipped && clipped->size == QSize(17, 11) && !clipped->planar(),
+        "a valid edge crop uses clipped RGB output with exact odd dimensions");
+    color(clipped->image(), Qt::green);
+    const auto fallback = decodeTrickplayTexture(png, {}, image.size(), false, false, &error);
+    require(fallback && !fallback->planar() && fallback->rgb.format() == QImage::Format_RGB32,
+        "small non-JPEG images retain the accounted RGB fallback");
+    color(fallback->image(), Qt::green);
+    require(trickplayTextureCost(QSize(0, 10)) == 0 && trickplayTextureCost(QSize(-1, 10)) == 0
+            && trickplayTextureCost(QSize(1, 1)) == 256 && trickplayTextureCost(QSize(33, 19)) >= 33 * 19 * 4
+            && trickplayTextureCost(QSize(5000, 2500)) == TrickplayDecodedByteBudget
+            && trickplayTextureCost(QSize(5000, 2510)) > TrickplayDecodedByteBudget,
+        "texture reservation accounts for MCU padding, invalid sizes and the exact decoded-byte budget");
+
+    BifSequence sequence;
+    require(sequence.parse(bif(encoded, encoded), &error), "backing ownership fixture parses");
+    qsizetype offset = -1, length = -1;
+    const QByteArray backing = sequence.frameBacking(1, &offset, &length);
+    require(backing.sliced(offset, length) == encoded && sequence.frameSize(1) == image.size(),
+        "BIF frame ranges reference exactly the owned JPEG bytes");
+    require(!sequence.parse({}, &error) && backing.sliced(offset, length) == encoded,
+        "borrowers retain backing when the sequence is reset by an invalid parse");
+    require(sequence.frameBacking(-1, &offset, &length).isEmpty() && offset == 0 && length == 0
+            && sequence.frameBacking(0, &offset, &length).isEmpty() && !sequence.frameSize(0).isValid(),
+        "invalid or reset BIF indices return neither bytes nor dimensions");
+}
+
+std::weak_ptr<const TrickplayTexture> backingFor(TrickplayService& service, double seconds)
+{
+    auto factory = textureForSeconds(service, seconds);
+    const auto *texture = dynamic_cast<TrickplayTextureFactory *>(factory.get());
+    require(texture != nullptr, "service returns an owned decoded texture");
+    return texture->texture;
+}
+
+void cacheBudget(QTemporaryDir& directory)
+{
+    QImage sheet(3000, 2000, QImage::Format_RGB32);
+    sheet.fill(Qt::green);
+    const QByteArray encoded = jpeg(sheet);
+    TrickplayInfo info;
+    info.width = info.height = 1000;
+    info.tileWidth = 3;
+    info.tileHeight = 2;
+    info.intervalMs = 1000;
+    info.thumbnailCount = 18;
+    info.urlTemplate = fixture(directory, "budget-0.jpg", encoded);
+    fixture(directory, "budget-1.jpg", encoded);
+    fixture(directory, "budget-2.jpg", encoded);
+    info.urlTemplate.replace("budget-0", "budget-{index}");
+    FixtureSource source;
+    TrickplayService service(&source, nullptr);
+    service.setSession(info, 0);
+    const auto first = backingFor(service, 0);
+    const auto second = backingFor(service, 6);
+    const QUrl speculativeUrl = QUrl::fromLocalFile(directory.filePath("budget-2.jpg"));
+    waitUntil(
+        [&] { return source.resolutionsByUrl.value(speculativeUrl) >= 3; }, "next sheet's speculative fetch completes");
+    require(
+        !first.expired() && !second.expired() && 2 * trickplayTextureCost(sheet.size()) <= TrickplayDecodedByteBudget,
+        "over-budget speculation preserves both resident sheets after response/factory owners leave");
+    const auto third = backingFor(service, 12);
+    require((first.expired() || second.expired()) && !third.expired()
+            && 3 * trickplayTextureCost(sheet.size()) > TrickplayDecodedByteBudget,
+        "foreground reservation releases old decoded sheets before admitting a sheet beyond budget");
+    require(QFile::remove(directory.filePath("budget-0.jpg")), "remove source to prove encoded cache reuse");
+    const auto reloaded = backingFor(service, 0);
+    require(!reloaded.expired(), "evicted decoded sheet reloads from the encoded cache without its source file");
+    service.clear();
+    require(first.expired() && second.expired() && third.expired() && reloaded.expired(),
+        "clear releases every cache-owned decoded texture");
+    service.setSession(info, 0);
+    frame(service, 0, false); // clear must also have discarded the encoded bytes.
+}
+
+void teardown(QTemporaryDir& directory)
+{
+    FixtureSource source;
+    QTcpServer server;
+    require(server.listen(QHostAddress::LocalHost), "teardown server listens");
+    QPointer<QTcpSocket> held;
+    bool received = false;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        held = socket;
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            const QByteArray bytes = socket->property("request").toByteArray() + socket->readAll();
+            socket->setProperty("request", bytes);
+            received = bytes.contains("\r\n\r\n");
+        });
+    });
+    TrickplayInfo info;
+    info.width = 32;
+    info.height = 18;
+    info.tileWidth = info.tileHeight = info.thumbnailCount = 1;
+    info.intervalMs = 1000;
+    info.urlTemplate = QStringLiteral("http://127.0.0.1:%1/held.jpg").arg(server.serverPort());
+    auto service = std::make_unique<TrickplayService>(&source, nullptr);
+    TrickplayImageProvider provider(service.get());
+    service->setSession(info, 0);
+    waitUntil([&] { return received; }, "foreground reaches held server");
+    const QString id = QUrl(service->frame(0).value("url").toString()).path().mid(1);
+    std::unique_ptr<QQuickImageResponse> cancelled(service->requestImageResponse(id));
+    int cancelledFinishes = 0;
+    QObject::connect(cancelled.get(), &QQuickImageResponse::finished, [&] { ++cancelledFinishes; });
+    cancelled->cancel();
+    waitUntil([&] { return cancelledFinishes == 1; });
+    require(cancelled->errorString() == "Cancelled" && !cancelled->textureFactory(),
+        "cancelling a queued provider request finishes once without delivering a texture");
+    std::unique_ptr<QQuickImageResponse> pending(service->requestImageResponse(id));
+    int pendingFinishes = 0;
+    QObject::connect(pending.get(), &QQuickImageResponse::finished, [&] { ++pendingFinishes; });
+    // A queued marker runs after request registration, without a timing delay.
+    bool registered = false;
+    QMetaObject::invokeMethod(service.get(), [&] { registered = true; }, Qt::QueuedConnection);
+    waitUntil([&] { return registered; });
+    require(pendingFinishes == 0, "held foreground response is pending before teardown");
+    QPointer<QObject> lifetime(service.get());
+    service.reset();
+    require(!lifetime && pendingFinishes == 1 && cancelledFinishes == 1 && !pending->errorString().isEmpty()
+            && !pending->textureFactory(),
+        "service teardown finishes pending responses exactly once and preserves prior cancellation");
+    waitUntil([&] { return !held || held->state() == QAbstractSocket::UnconnectedState; },
+        "teardown aborts the outstanding connection");
+    std::unique_ptr<QQuickImageResponse> orphan(provider.requestImageResponse(id, {}));
+    bool orphanFinished = false;
+    QObject::connect(orphan.get(), &QQuickImageResponse::finished, [&] { orphanFinished = true; });
+    waitUntil([&] { return orphanFinished; });
+    require(!orphan->errorString().isEmpty() && !orphan->textureFactory(),
+        "an image provider outliving its service safely rejects requests");
+
+    QImage small(32, 18, QImage::Format_RGB32);
+    small.fill(Qt::blue);
+    info.urlTemplate = fixture(directory, "teardown.jpg", jpeg(small));
+    service = std::make_unique<TrickplayService>(&source, nullptr);
+    service->setSession(info, 0);
+    auto factory = textureForSeconds(*service, 0);
+    const auto *texture = dynamic_cast<TrickplayTextureFactory *>(factory.get());
+    require(texture != nullptr, "teardown fixture delivers a decoded backing");
+    const std::weak_ptr<const TrickplayTexture> backing = texture->texture;
+    service.reset();
+    color(factory->image(), Qt::blue);
+    factory.reset();
+    require(backing.expired(), "the last external factory releases its backing after service destruction");
+
+    service = std::make_unique<TrickplayService>(&source, nullptr);
+    service->setSession(info, 0);
+    // Queue destruction before file delivery starts its decode worker, so
+    // destruction precedes that worker's queued completion even on a fast CPU.
+    bool destroyed = false;
+    QPointer<QObject> decodingLifetime(service.get());
+    QObject::connect(service.get(), &TrickplayService::fetchingChanged, [&](bool active) {
+        if (!active)
+            QMetaObject::invokeMethod(
+                &server,
+                [&] {
+                    service.reset();
+                    destroyed = true;
+                },
+                Qt::QueuedConnection);
+    });
+    waitUntil([&] { return destroyed; }, "service is destroyed before worker completion delivery");
+    require(!decodingLifetime, "destruction joins a running decode and retires its queued completion");
+}
 }
 
 SPOOL_TEST_MAIN("trickplay")
@@ -164,6 +425,8 @@ SPOOL_TEST_MAIN("trickplay")
     qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
     QGuiApplication application(argc, argv);
+    coordinateBoundaries();
+    corruptDecodes();
     QImage odd(33, 19, QImage::Format_RGB32);
     odd.fill(Qt::cyan);
     const QByteArray odd420 = jpegSampling(odd, 2, 2);
@@ -199,6 +462,9 @@ SPOOL_TEST_MAIN("trickplay")
         "grayscale JPEG uses the RGB fallback rather than interpreting missing chroma planes");
     color(grayTexture->image(), QColor(96, 96, 96));
     QTemporaryDir directory;
+    require(directory.isValid(), "preview fixtures have an isolated directory");
+    cacheBudget(directory);
+    teardown(directory);
     QImage green(32, 18, QImage::Format_RGB32), blue(48, 27, QImage::Format_RGB32);
     green.fill(Qt::green);
     blue.fill(Qt::blue);
@@ -454,6 +720,14 @@ SPOOL_TEST_MAIN("trickplay")
     info.urlTemplate = fixture(directory, "wrong-geometry.jpg", jpeg(blue));
     service.setSession(info, 0);
     frame(service, 0, false);
+    for (const QByteArray& corrupt : { QByteArray("corrupt image"), jpeg(green).first(20) }) {
+        info.urlTemplate = fixture(directory, "corrupt.jpg", corrupt);
+        service.setSession(info, 0);
+        frame(service, 0, false);
+    }
+    info.urlTemplate = fixture(directory, "recovered.jpg", jpeg(green));
+    service.setSession(info, 0);
+    color(frame(service, 0), Qt::green);
 
     QTcpServer windowServer;
     require(windowServer.listen(QHostAddress::LocalHost), "directional prefetch fixture listens");
@@ -502,12 +776,11 @@ SPOOL_TEST_MAIN("trickplay")
     const auto backward = service.frame(6);
     require(forward.value("url") == backward.value("url"), "direction reversal can be offset-only");
     waitUntil([&] { return sheetRequests[2] == 1; }, "offset-only reversal prefetches backward neighbour");
-    QElapsedTimer settle;
-    settle.start();
-    while (settle.elapsed() < 100) {
-        QCoreApplication::processEvents();
-        QThread::msleep(1);
-    }
+    // The source is consulted at admission, fetch, fetch completion and decode
+    // completion. The last consultation fences the speculative decode without
+    // a fixed settling delay or changing selection (which could start more work).
+    const QUrl backwardUrl(QStringLiteral("http://127.0.0.1:%1/window/2.jpg").arg(windowServer.serverPort()));
+    waitUntil([&] { return source.resolutionsByUrl.value(backwardUrl) >= 4; }, "backward speculative decode completes");
     require(sheetRequests[0] == 1 && sheetRequests[1] == 1 && sheetRequests[2] == 1 && sheetRequests[3] == 1,
         "speculative completion does not walk the timeline or retry abandoned neighbours");
     service.setSession(info, 0);
