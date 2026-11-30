@@ -2,14 +2,18 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/RequestGeneration.h"
+#include "../common/UserErrorFormatter.h"
 #include "../media/MediaTypes.h"
 #include "../models/LibraryListModel.h"
 #include "../models/MovieGridModel.h"
+#include "../models/WatchHistoryModel.h"
 #include "../player/PlayQueueController.h"
 #include "../player/PlayerController.h"
+#include "../player/UpNextPolicy.h"
 #include "BrowseSessionController.h"
 #include "ContentModelController.h"
 #include "HomeModelController.h"
+#include "LibraryQuery.h"
 #include "PlaybackStopPolicy.h"
 #include "RemoteTargetsController.h"
 #include "SearchController.h"
@@ -47,6 +51,7 @@ class TlsTrustController;
 // which stands for every enabled account at once.
 class AppController final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // True only while the queue is stepping from one item to the next, so the
     // shell can hold the player surface up instead of dropping to the page
@@ -60,6 +65,10 @@ class AppController final : public QObject {
     Q_PROPERTY(QString sleepTimerMode READ sleepTimerMode NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerMinutes READ sleepTimerMinutes NOTIFY sleepTimerChanged)
     Q_PROPERTY(int sleepTimerRemainingSeconds READ sleepTimerRemainingSeconds NOTIFY sleepTimerChanged)
+    Q_PROPERTY(Spool::MovieItem upNextItem READ upNextItem NOTIFY upNextItemChanged)
+    Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
+    Q_PROPERTY(int upNextRemainingSeconds READ upNextRemainingSeconds NOTIFY upNextCountdownChanged)
+    Q_PROPERTY(double upNextProgress READ upNextProgress NOTIFY upNextCountdownChanged)
 
 public:
     AppController(DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player,
@@ -74,6 +83,10 @@ public:
     }
     void revokeAccountIdentity(const QString& accountId);
 
+    WatchHistoryModel *watchHistory()
+    {
+        return &m_watchHistory;
+    }
     ArtworkService *artwork() const
     {
         return m_artwork;
@@ -133,6 +146,7 @@ public:
     Q_INVOKABLE void openLibrary(int index);
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
     Q_INVOKABLE void playFromModel(QObject *model, int index, bool fromStart = false);
+    Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
     // Explicit local launch path: inbound/CLI playback must never be relayed.
     void playLocalItemId(const QString& itemId, bool fromStart = false);
@@ -141,6 +155,7 @@ public:
     bool handleLocalControl(const QVariantMap& command);
     Q_INVOKABLE void transferPlaybackToRemote();
     void stopPlayback();
+    void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
     Q_INVOKABLE void playQueueItem(int index);
@@ -153,6 +168,26 @@ public:
     int sleepTimerRemainingSeconds() const;
     Q_INVOKABLE void setSleepTimerMinutes(int minutes);
     Q_INVOKABLE void stopAfterCurrentItem();
+    const MovieItem& upNextItem() const
+    {
+        return m_upNextItem;
+    }
+    QString upNextEpisodeCode() const
+    {
+        return itemEpisodeCode(m_upNextItem);
+    }
+    int upNextRemainingSeconds() const
+    {
+        return m_upNextCountdown.remainingSeconds;
+    }
+    double upNextProgress() const
+    {
+        return m_upNextCountdown.progress;
+    }
+    Q_INVOKABLE void setUpNextScrubbing(bool scrubbing);
+    Q_INVOKABLE void playUpNext();
+    Q_INVOKABLE void watchUpNextCredits();
+    Q_INVOKABLE void dismissUpNext();
     // The queue panel edits through these rather than reaching for the
     // PlayQueue singleton, so a SyncPlay group cannot be desynchronised by a
     // drag that never passed a guard. A reorder gesture previews locally on
@@ -174,6 +209,14 @@ public:
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE QString diagnosticsPreview() const;
     Q_INVOKABLE QString saveDiagnosticsReport();
+    // Copy written for the viewer by Spool or a provider (including successes
+    // and names) is shown as written. Raw failure detail must go through
+    // showFailure instead: the formatter rejects or reclassifies anything that
+    // is not a plain sentence. Background problems share a cooldown; explicit
+    // actions bypass it for immediate retry.
+    void showToast(const QString& message);
+    void showProblem(const QString& message, bool background = false);
+    void showFailure(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
 
     // Quality picker for the player overlay. Row zero is Auto and carries a
     // description of where the automatic ceiling came from; the rest are fixed
@@ -190,6 +233,8 @@ signals:
     void busyChanged();
     void playbackTransitionChanged();
     void sleepTimerChanged();
+    void upNextItemChanged();
+    void upNextCountdownChanged();
     void streamingQualityChanged();
     void errorTextChanged();
     void initializedChanged();
@@ -207,7 +252,6 @@ private:
     int claimInstanceSlot();
     void setBusy(bool busy, const QString& busyText = {});
     void setErrorText(const QString& errorText);
-    void showToast(const QString& message);
     QCoro::Task<void> initializeAsync();
     void resetApplicationState();
     void resetVisibleModels();
@@ -221,9 +265,15 @@ private:
         m_home->refresh(m_libraries.libraries());
     }
     void showCurrentItemsPage(const PagedMovieItems& page, const QString& cacheKey, bool append);
-    void loadLibraryFilterOptions(RequestGeneration::Token generation, const LibraryItem& library);
+    void loadLibraryFilterOptions(const LibraryItem& library, bool deferBrowse);
     enum class BrowseLoad { Reset, UseCache, Refresh };
-    RequestGeneration::Token beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
+    struct BrowsePageResult {
+        PagedMovieItems page;
+        int nextSourceOffset = 0;
+    };
+    QCoro::Task<BrowsePageResult> fetchCurrentBrowsePage(BrowseDescriptor descriptor, LibraryQueryPlan plan,
+        int startIndex, int sourceOffset, std::optional<QString> cursor, RequestGeneration::Token generation);
+    void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false);
     // nullopt is an explicitly local internal operation. A user operation captures
@@ -234,15 +284,21 @@ private:
     bool dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items, int startIndex,
         bool fromStart, const QString& mode = QStringLiteral("now"),
         std::optional<qint64> positionTicks = std::nullopt);
-    void fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination);
+    void fetchPlayItem(
+        const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount = {});
     // One play request spans item details, album/episode expansion and
     // negotiation. A newer request or an explicit Stop retires every earlier
     // stage and its callbacks.
     RequestGeneration::Token cancelPendingPlaybackRequests(bool cancelGroup = false);
     void cancelSleepTimer();
     bool stopIfSleepTimerExpired();
-    void playQueuedItems(
-        const std::vector<MovieItem>& items, int startIndex, bool fromStart, PlayDestination destination);
+    bool autoAdvanceEpisodes() const;
+    bool upNextEligible() const;
+    void scheduleUpNextUpdate();
+    void updateUpNext();
+    void chooseUpNext(UpNextPolicy::Choice choice);
+    void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
+        PlayDestination destination, std::optional<qint64> explicitPositionTicks = {});
     bool modelIsOrderedList(MovieGridModel *model) const;
     void playAlbumFrom(const MovieItem& track, bool fromStart, PlayDestination destination);
     bool inGroup() const;
@@ -250,8 +306,10 @@ private:
     void setPlaybackTransition(bool transition);
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
-    void playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination);
-    void playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart, PlayDestination destination);
+    void playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
+        std::optional<qint64> explicitPositionTicks = {});
+    void playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart, PlayDestination destination,
+        std::optional<qint64> explicitPositionTicks = {});
     void playLocalQueueNext(PlayDestination destination);
     void playLocalQueuePrevious(PlayDestination destination);
     void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {});
@@ -261,8 +319,8 @@ private:
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
     // Folder-like containers open their child listing; everything else plays directly.
     void playOrOpen(const MovieItem& item, bool fromStart = false);
-    void handlePlaybackStopped(
-        const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId);
+    void handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
+        quint64 reportId, bool autoAdvanceAllowed);
 
     struct SourceAnalysis {
         qint64 bitrate = 0;
@@ -296,6 +354,11 @@ private:
     bool m_episodeQueuePending = false;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;
+    WatchHistoryModel m_watchHistory;
+    // A new lookup may replace m_activePlaybackItem before the old player
+    // session emits its final checkpoint, including when the IDs are equal.
+    MovieItem m_historyPlaybackItem;
+    QString m_historyPlaybackAccount;
     MovieItem m_activePlaybackItem;
     QString m_activeMediaSourceId;
     qint64 m_activeSourceBitrate = 0;
@@ -303,7 +366,6 @@ private:
     int m_activeSourceWidth = 0;
     QString m_activePlayMethod;
     QString m_playingAccountId;
-    QList<MediaStreamInfo> m_activePlaybackStreams;
     int m_activeAudioStreamIndex = -1;
     int m_activeSubtitleStreamIndex = -1;
     bool m_busy = false;
@@ -313,12 +375,20 @@ private:
     // completion notifications must not treat its target as stale.
     bool m_playbackLookupPending = false;
     PlaybackStopPolicy m_playbackStopPolicy;
+    UpNextPolicy m_upNextPolicy;
+    UpNextPolicy::Countdown m_upNextCountdown;
+    MovieItem m_upNextItem;
+    bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
     QTimer m_sleepTimer;
     bool m_initialized = false;
     QString m_busyText;
     QString m_errorText;
+    ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
+    RequestGeneration m_libraryFilterOptionsGeneration;
+    LibraryQueryPlan m_libraryQueryPlan;
+    int m_librarySourceOffset = 0;
     RequestGeneration m_libraryListGeneration;
     RequestGeneration m_playbackLoadGeneration;
     RequestGeneration m_syncPlayQueueRequestGeneration;

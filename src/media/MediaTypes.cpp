@@ -9,14 +9,17 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <stdexcept>
+#include <tuple>
 
 namespace Spool {
 
 namespace {
 
     constexpr qint64 kTicksPerSecond = 10000000;
+    constexpr std::array kMediaSegmentTypes { "Intro", "Outro", "Recap", "Preview", "Commercial" };
     std::atomic_bool g_diagnosticUrlsUnredacted { false };
 
     bool streamLanguagesMatch(const QString& requested, const QString& available)
@@ -473,6 +476,44 @@ QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls)
     }
     result += sanitizedLogText(message.mid(offset));
     return result;
+}
+
+std::optional<MediaSegment::Kind> MediaSegment::kind() const
+{
+    const QString name = type.trimmed();
+    if (name.compare(QLatin1String("Credits"), Qt::CaseInsensitive) == 0)
+        return Kind::Outro;
+    for (size_t i = 0; i < kMediaSegmentTypes.size(); ++i) {
+        if (name.compare(QLatin1String(kMediaSegmentTypes[i]), Qt::CaseInsensitive) == 0)
+            return static_cast<Kind>(i);
+    }
+    return std::nullopt;
+}
+
+bool MediaSegment::sameRange(const MediaSegment& other) const
+{
+    return std::tie(type, startTicks, endTicks) == std::tie(other.type, other.startTicks, other.endTicks);
+}
+
+std::vector<MediaSegment> sanitizeMediaSegments(std::vector<MediaSegment> segments)
+{
+    for (MediaSegment& segment : segments) {
+        const auto kind = segment.kind();
+        segment.type = kind ? QString::fromLatin1(kMediaSegmentTypes[static_cast<size_t>(*kind)]) : QString();
+    }
+    std::erase_if(segments, [](const MediaSegment& segment) {
+        return segment.type.isEmpty() || segment.startTicks < 0 || segment.startTicks >= segment.endTicks;
+    });
+    std::ranges::sort(segments, [](const MediaSegment& left, const MediaSegment& right) {
+        if (left.startTicks != right.startTicks)
+            return left.startTicks < right.startTicks;
+        if (left.endTicks != right.endTicks)
+            return left.endTicks > right.endTicks;
+        return std::tie(left.type, left.id) < std::tie(right.type, right.id);
+    });
+    const auto duplicates = std::ranges::unique(segments, &MediaSegment::sameRange);
+    segments.erase(duplicates.begin(), duplicates.end());
+    return segments;
 }
 
 QUrl serverUrlWithPath(const QString& serverUrl, const QStringList& segments)

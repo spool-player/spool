@@ -98,18 +98,24 @@ namespace {
         { "dolby", "Dolby Digital and Dolby Digital Plus" }, { "all", "Dolby, DTS and Dolby TrueHD" } };
     constexpr SettingChoice kMpvConfigModeChoices[]
         = { { "disabled", "Off" }, { "standard", "Standard mpv directory" }, { "custom", "Custom directory" } };
-    constexpr SettingChoice kSubtitleStylingChoices[] = { { "Auto", "Automatic" },
-        { "Native", "Keep the subtitle's own style" }, { "Custom", "Always use my style" } };
+    constexpr SettingChoice kSubtitlePresetChoices[] = { { "classic", "Classic" }, { "cinema", "Cinema" },
+        { "high-contrast", "High Contrast" }, { "minimal", "Minimal" } };
+    constexpr SettingChoice kSubtitleStylingChoices[]
+        = { { "Auto", "Automatic" }, { "Native", "Keep the subtitle's own style" }, { "Scale", "Scale authored text" },
+              { "Custom", "Apply my style to dialogue" }, { "Strip", "Remove all authored formatting" } };
     constexpr SettingChoice kSubtitleTextWeightChoices[] = { { "normal", "Normal" }, { "bold", "Bold" } };
     constexpr SettingChoice kSubtitleFontChoices[]
         = { { "", "Atkinson Hyperlegible" }, { "interface", "IBM Plex Sans" } };
-    constexpr SettingChoice kSubtitleTextColorChoices[] = { { "#ffffff", "White" }, { "#d3d3d3", "Light gray" },
-        { "#808080", "Gray" }, { "#ffff00", "Yellow" }, { "#008000", "Green" }, { "#00ffff", "Cyan" },
-        { "#0000ff", "Blue" }, { "#ff00ff", "Magenta" }, { "#ff0000", "Red" }, { "#000000", "Black" } };
+    constexpr SettingChoice kSubtitleTextColorChoices[]
+        = { { "#ffffff", "White" }, { "#d3d3d3", "Light gray" }, { "#808080", "Gray" }, { "#ffff00", "Yellow" },
+              { "#008000", "Green" }, { "#00ffff", "Cyan" }, { "#0000ff", "Blue" }, { "#ff00ff", "Magenta" },
+              { "#ff0000", "Red" }, { "#000000", "Black" }, { "#fff1d6", "Warm white" } };
+    constexpr SettingChoice kSubtitleEdgeColorChoices[] = { { "#000000", "Black" }, { "#202020", "Charcoal" },
+        { "#172439", "Midnight blue" }, { "#4a2338", "Plum" }, { "#808080", "Gray" }, { "#ffffff", "White" } };
     constexpr SettingChoice kSubtitleDropShadowChoices[] = { { "none", "None" }, { "raised", "Raised" },
-        { "depressed", "Depressed" }, { "uniform", "Uniform" }, { "", "Drop shadow" } };
-    constexpr SettingChoice kSubtitleBackgroundChoices[]
-        = { { "transparent", "None" }, { "translucent", "Translucent black" }, { "opaque", "Solid black" } };
+        { "depressed", "Depressed" }, { "uniform", "Uniform outline" }, { "", "Drop shadow" } };
+    constexpr SettingChoice kSubtitleBackgroundChoices[] = { { "transparent", "None" },
+        { "translucent", "Translucent black" }, { "opaque", "Solid black" }, { "custom", "Custom box" } };
 
     constexpr SettingChoice kButtonActionChoices[] = { { "none", "No action" }, { "togglePause", "Play / Pause" },
         { "toggleSubs", "Toggle subtitles" }, { "cycleSubs", "Cycle subtitles" }, { "cycleAudio", "Cycle audio track" },
@@ -234,15 +240,15 @@ namespace {
         return QLatin1String(spec.defaultValue);
     }
 
-    QString normalizedSubtitleColor(QString color)
+    QString normalizedSubtitleColor(QString color, const char *fallback)
     {
         color = color.trimmed().toLower();
         if (!color.startsWith(QLatin1Char('#')) || color.size() != 7)
-            return QStringLiteral("#ffffff");
+            return QString::fromLatin1(fallback);
         for (int i = 1; i < color.size(); ++i) {
             const QChar ch = color.at(i);
-            if (!ch.isDigit() && (ch < QLatin1Char('a') || ch > QLatin1Char('f')))
-                return QStringLiteral("#ffffff");
+            if ((ch < QLatin1Char('0') || ch > QLatin1Char('9')) && (ch < QLatin1Char('a') || ch > QLatin1Char('f')))
+                return QString::fromLatin1(fallback);
         }
         return color;
     }
@@ -384,8 +390,17 @@ const QVector<SettingSpec>& settingSpecs()
                 SettingTarget::AudioTrackMode),
             toggleSpec("playback/rememberSeriesAudioTrack", "Playback", "Remember audio track per series", "", true,
                 SettingTarget::RememberSeriesAudioTrack),
-            toggleSpec("settings/nightMode", "Playback", "Night mode", "Lifts quiet dialogue and tames loud scenes",
-                false, SettingTarget::NightMode),
+            toggleSpec(kAutoAdvanceEpisodesKey, "Playback", "Auto-play next episode",
+                "Show Up Next near the end of an episode", true, SettingTarget::External),
+            toggleSpec("playback/autoSkipIntro", "Playback", "Automatically skip intros",
+                "With this turned off, show a Skip intro button", false, SettingTarget::AutoSkipIntro),
+            toggleSpec("playback/autoSkipCredits", "Playback", "Automatically skip credits",
+                "With this turned off, show a Skip credits button", false, SettingTarget::AutoSkipCredits),
+            toggleSpec("settings/nightMode", "Playback", "Night mode",
+                "Lifts quiet dialogue and tames loud scenes. Pauses while audio passthrough is enabled", false,
+                SettingTarget::NightMode),
+            pageSpec("action/watchHistory", "Playback", "Watch history",
+                "Manage playback and resume points on this device", SettingType::Action),
             sliderSpec("playback/watchedThresholdPercent", "Playback", "Mark watched at",
                 "Spool marks watched when playback stops at this percentage. Your server may mark it sooner. "
                 "Applies only on this device; does not change the server's resume policy",
@@ -567,15 +582,21 @@ const QVector<SettingSpec>& settingSpecs()
             pageSpec("action/subtitleSettings", "Subtitles", "Subtitle appearance", "", SettingType::Action),
 
             // Shown by the subtitle appearance panel, which can sit over live video.
-            selectSpec("subtitles/styling", "Subtitle Appearance", "Style",
-                "Automatic styles plain text and leaves authored subtitles alone", "Auto", kSubtitleStylingChoices,
+            selectSpec("action/subtitleAppearancePreset", "Subtitle Appearance", "Text preset",
+                "Choose a starting style for text subtitles", "classic", kSubtitlePresetChoices,
+                SettingTarget::External),
+            selectSpec("subtitles/styling", "Subtitle Appearance", "Authored formatting",
+                "Choose how to apply your style to formatted subtitles", "Auto", kSubtitleStylingChoices,
                 SettingTarget::SubtitleStyling)
                 .advanced(),
-            sliderSpec("subtitles/scalePercent", "Subtitle Appearance", "Text Size",
+            sliderSpec("subtitles/scalePercent", "Subtitle Appearance", "Subtitle size",
                 "Matches text and image subtitle size", "100", 50, 200, 5, "%", SettingTarget::SubtitleScale),
             sliderSpec("subtitles/verticalPositionPercent", "Subtitle Appearance", "Vertical position",
-                "Higher values move subtitles up the screen", "95", 0, 100, 1, "%",
+                "Lower values move subtitles up the screen", "95", 0, 100, 1, "%",
                 SettingTarget::SubtitleVerticalPosition),
+            sliderSpec("subtitles/textMargin", "Subtitle Appearance", "Text margin",
+                "Add space below plain text subtitles", "0", 0, 80, 2, "px", SettingTarget::SubtitleTextMargin)
+                .advanced(),
             toggleSpec("subtitles/alwaysOverridePositionAndSize", "Subtitle Appearance",
                 "Always override size and position", "Also moves subtitles that place themselves", false,
                 SettingTarget::SubtitlePositionAndSizeOverride),
@@ -591,15 +612,32 @@ const QVector<SettingSpec>& settingSpecs()
             selectSpec("subtitles/textWeight", "Subtitle Appearance", "Text weight", "Bold reads better on busy scenes",
                 "normal", kSubtitleTextWeightChoices, SettingTarget::SubtitleTextWeight)
                 .advanced(),
+            toggleSpec("subtitles/textItalic", "Subtitle Appearance", "Italic text", "", false,
+                SettingTarget::SubtitleTextItalic)
+                .advanced(),
             selectSpec("subtitles/font", "Subtitle Appearance", "Font", "", "", kSubtitleFontChoices,
                 SettingTarget::SubtitleFont, SettingNormalizer::SubtitleFont)
                 .advanced(),
-            selectSpec("subtitles/dropShadow", "Subtitle Appearance", "Outline", "", "", kSubtitleDropShadowChoices,
+            selectSpec("subtitles/dropShadow", "Subtitle Appearance", "Text shadow", "", "", kSubtitleDropShadowChoices,
                 SettingTarget::SubtitleDropShadow)
                 .advanced(),
-            selectSpec("subtitles/textBackground", "Subtitle Appearance", "Background", "", "transparent",
+            selectSpec("subtitles/outlineColor", "Subtitle Appearance", "Outline colour", "", "#000000",
+                kSubtitleEdgeColorChoices, SettingTarget::SubtitleOutlineColor, SettingNormalizer::SubtitleColor)
+                .advanced(),
+            sliderSpec("subtitles/outlineSizePercent", "Subtitle Appearance", "Outline thickness",
+                "Relative to the standard outline", "100", 0, 200, 5, "%", SettingTarget::SubtitleOutlineSize)
+                .advanced(),
+            selectSpec("subtitles/textBackground", "Subtitle Appearance", "Background box", "", "transparent",
                 kSubtitleBackgroundChoices, SettingTarget::SubtitleTextBackground)
                 .advanced(),
+            selectSpec("subtitles/backgroundColor", "Subtitle Appearance", "Box colour", "", "#000000",
+                kSubtitleEdgeColorChoices, SettingTarget::SubtitleBackgroundColor, SettingNormalizer::SubtitleColor)
+                .advanced()
+                .whenSetTo("subtitles/textBackground", "custom"),
+            sliderSpec("subtitles/backgroundOpacityPercent", "Subtitle Appearance", "Box opacity", "", "65", 0, 100, 5,
+                "%", SettingTarget::SubtitleBackgroundOpacity)
+                .advanced()
+                .whenSetTo("subtitles/textBackground", "custom"),
             toggleSpec("subtitles/recolorImageSubtitles", "Subtitle Appearance", "Use text colour for images", "",
                 false, SettingTarget::SubtitleRecolorImages)
                 .advanced(),
@@ -736,14 +774,18 @@ const QVector<SettingSpec>& settingSpecs()
         const QStringList portable { QStringLiteral("i18n/locale"), QStringLiteral("theme/accent"),
             QStringLiteral("theme/reducedMotion"), QStringLiteral("theme/technicalMetadata"),
             QStringLiteral("theme/railLabels"), QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
-            QStringLiteral("playback/rememberSeriesAudioTrack"), QStringLiteral("settings/nightMode"),
-            QStringLiteral("playback/preferRemux"), QStringLiteral("subtitles/language"),
-            QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
+            QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
+            QStringLiteral("settings/nightMode"), QStringLiteral("playback/autoSkipIntro"),
+            QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
+            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
             QStringLiteral("subtitles/scalePercent"), QStringLiteral("subtitles/verticalPositionPercent"),
             QStringLiteral("subtitles/alwaysOverridePositionAndSize"), QStringLiteral("subtitles/allowInBlackBars"),
             QStringLiteral("subtitles/overrideTextColor"), QStringLiteral("subtitles/textColor"),
-            QStringLiteral("subtitles/textWeight"), QStringLiteral("subtitles/font"),
-            QStringLiteral("subtitles/dropShadow"), QStringLiteral("subtitles/textBackground"),
+            QStringLiteral("subtitles/textWeight"), QStringLiteral("subtitles/textItalic"),
+            QStringLiteral("subtitles/font"), QStringLiteral("subtitles/dropShadow"),
+            QStringLiteral("subtitles/outlineColor"), QStringLiteral("subtitles/outlineSizePercent"),
+            QStringLiteral("subtitles/textBackground"), QStringLiteral("subtitles/backgroundColor"),
+            QStringLiteral("subtitles/backgroundOpacityPercent"), QStringLiteral("subtitles/textMargin"),
             QStringLiteral("subtitles/recolorImageSubtitles"), QStringLiteral("subtitles/bitmapSharpnessPercent"),
             QStringLiteral("subtitles/bitmapShadowEnabled"), QStringLiteral("subtitles/bitmapShadowCoreSize"),
             QStringLiteral("subtitles/bitmapShadowCoreGrow"),
@@ -793,6 +835,8 @@ const QVector<SettingSpec>& settingSpecs()
             else
                 spec.categoryId = "diagnostics";
             spec.destinationKey = spec.key;
+            if (key == QLatin1String("action/subtitleAppearancePreset"))
+                spec.persisted = false;
             if (group == QLatin1String("Subtitle Appearance"))
                 spec.destination = "subtitleSettings";
             else if (key == QLatin1String("settings/audioDelayMs"))
@@ -884,14 +928,78 @@ QVariant normalizedSettingValue(const SettingSpec& spec, const QVariant& value)
         // Desktop offers installed families on top of the bundled ones, so a
         // "system:" family is valid even though it is not a declared choice.
         const QString font = value.toString();
-        return font.startsWith(QStringLiteral("system:")) && font.size() > 7 ? font : choiceOrDefault(spec, font);
+        if (font.startsWith(QLatin1String("system:"))) {
+            const QString family = font.sliced(7).trimmed();
+            if (!family.isEmpty() && std::none_of(family.cbegin(), family.cend(), [](QChar ch) {
+                    return ch.category() == QChar::Other_Control;
+                }))
+                return QStringLiteral("system:") + family;
+        }
+        return choiceOrDefault(spec, font);
     }
     case SettingNormalizer::SubtitleColor:
-        return normalizedSubtitleColor(value.toString());
+        return normalizedSubtitleColor(value.toString(), spec.defaultValue);
     case SettingNormalizer::String:
         break;
     }
     return value.toString();
+}
+
+QVariantMap subtitleAppearancePresetValues(const QString& preset)
+{
+    // The concrete style settings are the source of truth on disk and in sync.
+    // Apply every preset key, including defaults, when switching between looks.
+    static const QVariantMap classic = [] {
+        QVariantMap defaults;
+        for (const char *key :
+            { "subtitles/font", "subtitles/textWeight", "subtitles/textItalic", "subtitles/textColor",
+                "subtitles/dropShadow", "subtitles/outlineColor", "subtitles/outlineSizePercent",
+                "subtitles/textBackground", "subtitles/backgroundColor", "subtitles/backgroundOpacityPercent",
+                "subtitles/verticalPositionPercent", "subtitles/textMargin", "subtitles/scalePercent" }) {
+            const QString name = QString::fromLatin1(key);
+            defaults.insert(name, settingDefaultValue(*findSettingSpec(name)));
+        }
+        return defaults;
+    }();
+
+    QVariantMap values = classic;
+    if (preset == QLatin1String("classic"))
+        return values;
+    if (preset == QLatin1String("cinema")) {
+        values[QStringLiteral("subtitles/font")] = QStringLiteral("interface");
+        values[QStringLiteral("subtitles/textColor")] = QStringLiteral("#fff1d6");
+        values[QStringLiteral("subtitles/dropShadow")] = QStringLiteral("raised");
+        values[QStringLiteral("subtitles/outlineSizePercent")] = 85;
+        values[QStringLiteral("subtitles/verticalPositionPercent")] = 91;
+    } else if (preset == QLatin1String("high-contrast")) {
+        values[QStringLiteral("subtitles/textWeight")] = QStringLiteral("bold");
+        values[QStringLiteral("subtitles/textColor")] = QStringLiteral("#ffff00");
+        values[QStringLiteral("subtitles/scalePercent")] = 115;
+        values[QStringLiteral("subtitles/outlineSizePercent")] = 125;
+        values[QStringLiteral("subtitles/textBackground")] = QStringLiteral("custom");
+        values[QStringLiteral("subtitles/backgroundOpacityPercent")] = 90;
+    } else if (preset == QLatin1String("minimal")) {
+        values[QStringLiteral("subtitles/dropShadow")] = QStringLiteral("none");
+        values[QStringLiteral("subtitles/outlineSizePercent")] = 40;
+        values[QStringLiteral("subtitles/scalePercent")] = 90;
+    } else {
+        return {};
+    }
+    return values;
+}
+
+QString subtitleAppearancePreset(const QVariantMap& values)
+{
+    const auto classic = subtitleAppearancePresetValues(QStringLiteral("classic"));
+    for (const auto& choice : kSubtitlePresetChoices) {
+        const QString name = QString::fromLatin1(choice.value);
+        const auto preset = subtitleAppearancePresetValues(name);
+        const bool matches = std::all_of(preset.keyValueBegin(), preset.keyValueEnd(),
+            [&](const auto& entry) { return values.value(entry.first, classic.value(entry.first)) == entry.second; });
+        if (matches)
+            return name;
+    }
+    return QStringLiteral("custom");
 }
 
 QString serializedSettingValue(const SettingSpec& spec, const QVariant& value)

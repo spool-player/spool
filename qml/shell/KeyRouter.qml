@@ -1,4 +1,5 @@
 import QtQuick
+import Spool
 import "../theme"
 import "../primitives"
 
@@ -12,14 +13,23 @@ FocusScope {
     property bool tvOsRemote: false
     property var backHandler: null
     property var globalHandler: null
+    property var shortcutsHelp: null
+    property bool shortcutsHelpAvailable: false
     property int longPressInterval: 520
 
+    // The route stays selected while the dialog temporarily owns input.
+    readonly property bool shortcutsHelpOpen: Boolean(shortcutsHelp && shortcutsHelp.opened)
+    readonly property var inputTarget: shortcutsHelpOpen ? shortcutsHelp : activeTarget
+    property int shortcutsHelpKey: 0
     property var armedTarget: null
     property int armedKey: 0
     property bool longPressHandled: false
     property bool pressActivated: false
     // null means no press was seen, so a release-only remote can still go Back.
     property var backClaimed: null
+    // Backspace keeps the meaning of its press: closing a menu with it can
+    // re-enable the playback shortcut before the release arrives.
+    property var backspaceBack: null
     property int typeAheadKey: 0
     property int pressedDirectionKey: 0
 
@@ -87,7 +97,7 @@ FocusScope {
     property int heldReleaseModifiers: 0
 
     focus: true
-    onActiveTargetChanged: {
+    onInputTargetChanged: {
         flushHeldRelease()
         stopSustaining()
         pressedDirectionKey = 0
@@ -98,12 +108,15 @@ FocusScope {
                               flushHeldRelease()
                               stopSustaining()
                               pressedDirectionKey = 0
+                              shortcutsHelpKey = 0
                           }
     Connections {
         target: router.Window.window
         function onActiveChanged() {
-            if (!router.Window.window || !router.Window.window.active)
+            if (!router.Window.window || !router.Window.window.active) {
                 router.backClaimed = null
+                router.backspaceBack = null
+            }
         }
     }
     Keys.priority: Keys.BeforeItem
@@ -195,10 +208,12 @@ FocusScope {
     }
 
     function backspaceNavigates() {
-        return backspaceNavigatesInTextInput || !textInputActive
+        if (textInputActive)
+            return backspaceNavigatesInTextInput
+        return !inputTarget?.handlesBackspaceShortcut
     }
 
-    function normalizedKey(event) {
+    function normalizedKey(event, phase) {
         // Qt's UIKit plugin reports Siri Remote Back/Menu as Menu. Normalize
         // both phases so a handled Back cannot leak its release to UIKit.
         // An unhandled root Back remains unaccepted for the system launcher.
@@ -229,7 +244,23 @@ FocusScope {
         }
         if (InputKeys.isIgnoredPlayerNoise(event))
             return 0
-        return InputKeys.isBackEvent(event, backspaceNavigates()) ? Qt.Key_Back : event.key
+        const key = event.key
+        const scanCode = Number(event.nativeScanCode || 0)
+        const virtualKey = Number(event.nativeVirtualKey || 0)
+        if (key === 0x01200003 || key === 461 || scanCode === 420 || scanCode === 461 || virtualKey === 420
+                || virtualKey === 461)
+            return Qt.Key_Back
+        if (key === Qt.Key_Backspace) {
+            const repeat = Boolean(event.isAutoRepeat)
+            if ((phase === "press" && !repeat) || backspaceBack === null)
+                backspaceBack = backspaceNavigates()
+            const includeBackspace = backspaceBack
+            if (phase === "release" && !repeat)
+                backspaceBack = null
+            if (!includeBackspace)
+                return key
+        }
+        return Shortcuts.action(Shortcuts.Navigation, key) === Shortcuts.GoBack ? Qt.Key_Back : key
     }
 
     function routeDirection(key, phase, repeat, modifiers) {
@@ -239,8 +270,8 @@ FocusScope {
                 pressedDirectionKey = 0
                 stopSustaining()
             }
-            if (activeTarget && activeTarget.directionRelease)
-                router.deliver(activeTarget, key, phase, repeat)
+            if (inputTarget && inputTarget.directionRelease)
+                router.deliver(inputTarget, key, phase, repeat)
             return true
         }
 
@@ -273,12 +304,12 @@ FocusScope {
     // The delivery half of a directional press, without the bookkeeping, so a
     // repeat this file made for itself takes exactly the path a real one does.
     function deliverDirection(key, repeat, modifiers) {
-        const handled = router.deliver(activeTarget, key, "press", repeat)
+        const handled = router.deliver(inputTarget, key, "press", repeat)
         return handled || Boolean(globalHandler && globalHandler(key, "press", repeat, modifiers))
     }
 
-    function deliver(target, key, phase, repeat) {
-        return Boolean(target && target.routeKey && target.routeKey(key, phase, repeat))
+    function deliver(target, key, phase, repeat, modifiers = Qt.NoModifier) {
+        return Boolean(target && target.routeKey && target.routeKey(key, phase, repeat, modifiers))
     }
 
     function clearAccept() {
@@ -292,7 +323,7 @@ FocusScope {
     function pressAccept(key, repeat) {
         if (repeat || armedTarget)
             return true
-        const target = activeTarget
+        const target = inputTarget
         if (!target || (!target.activate && !target.longPress))
             return router.deliver(target, key, "press", false)
         armedTarget = target
@@ -315,13 +346,13 @@ FocusScope {
             return true
         const target = armedTarget
         if (!target)
-            return router.deliver(activeTarget, key, "release", false)
+            return router.deliver(inputTarget, key, "release", false)
         longPressTimer.stop()
         const swallowed = longPressHandled
         const activatedOnPress = pressActivated
         clearAccept()
-        if (swallowed && activeTarget && activeTarget.finishOpeningGesture)
-            activeTarget.finishOpeningGesture()
+        if (swallowed && inputTarget && inputTarget.finishOpeningGesture)
+            inputTarget.finishOpeningGesture()
         else if (!swallowed && !activatedOnPress && target.activate)
             target.activate()
         return true
@@ -338,7 +369,7 @@ FocusScope {
             backClaimed = null
             return claimed
         }
-        const target = activeTarget
+        const target = inputTarget
         let claimed = router.deliver(target, Qt.Key_Back, phase, repeat)
         if (!claimed && target && target.back)
             claimed = Boolean(target.back())
@@ -359,13 +390,36 @@ FocusScope {
         if (phase !== "press" || !event.text || event.text.length <= 0 || event.modifiers & (Qt.ControlModifier | Qt.AltModifier
                                                                                              | Qt.MetaModifier))
             return false
-        if (!activeTarget || !activeTarget.typeAhead || !activeTarget.typeAhead(event.text))
+        if (!inputTarget || !inputTarget.typeAhead || !inputTarget.typeAhead(event.text))
             return false
         typeAheadKey = key
         return true
     }
 
+    function routeShortcutsHelp(event, key, phase, repeat) {
+        if (key === shortcutsHelpKey) {
+            if (phase === "release" && !repeat)
+                shortcutsHelpKey = 0
+            return true
+        }
+        if (!shortcutsHelp || (!shortcutsHelpAvailable && !shortcutsHelpOpen) || phase !== "press" || repeat
+                || Shortcuts.action(Shortcuts.Shell, key, event.modifiers, textInputActive) !== Shortcuts.ShowHelp)
+            return false
+        shortcutsHelpKey = key
+        flushHeldRelease()
+        if (pressedDirectionKey)
+            routeDirection(pressedDirectionKey, "release", false, 0)
+        clearAccept()
+        if (shortcutsHelpOpen)
+            shortcutsHelp.close()
+        else
+            shortcutsHelp.open()
+        return true
+    }
+
     function dispatchNormalized(event, key, phase, repeat) {
+        if (routeShortcutsHelp(event, key, phase, repeat))
+            return true
         if (globalHandler && globalHandler(key, phase, repeat, event.modifiers))
             return true
         if (InputKeys.isBack(key, false))
@@ -379,23 +433,23 @@ FocusScope {
         // typed into.
         if (textInputActive && !InputKeys.isVertical(key))
             return false
-        if (InputKeys.isDirection(key))
+        const action = Shortcuts.action(Shortcuts.Navigation, key)
+        if (action === Shortcuts.Navigate)
             return routeDirection(key, phase, repeat, event.modifiers)
         if (textInputActive)
             return false
-        if (InputKeys.isAccept(key))
+        if (action === Shortcuts.Activate)
             return phase === "press" ? pressAccept(key, repeat) : releaseAccept(key, repeat)
-        if (router.deliver(activeTarget, key, phase, repeat))
+        if (router.deliver(inputTarget, key, phase, repeat, event.modifiers))
             return true
         // What no one here has a use for is not nothing: a page may forward it
         // somewhere with bindings of its own. Text entry keeps its keys.
-        return Boolean(activeTarget && activeTarget.unhandledKey && activeTarget.unhandledKey(key, phase, repeat,
-                                                                                              event.modifiers,
-                                                                                              event.text))
+        return Boolean(inputTarget && inputTarget.unhandledKey && inputTarget.unhandledKey(key, phase, repeat,
+                                                                                           event.modifiers, event.text))
     }
 
     function dispatch(event, phase) {
-        const key = normalizedKey(event)
+        const key = normalizedKey(event, phase)
         const repeat = Boolean(event.isAutoRepeat)
         if (key === 0)
             return true
@@ -411,6 +465,7 @@ FocusScope {
             }
             return dispatchNormalized(event, key, phase, repeat)
         }
+        Metrics.keyboardFocusActive = true
         return dispatchNormalized(event, key, phase, repeat || pressContinuesHold(key))
     }
 

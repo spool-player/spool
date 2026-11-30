@@ -205,13 +205,14 @@ signals:
     void accountSetupStarted(const QString& accountId);
     // Selection has committed or settled without changing the viewer.
     void accountSelectionFinished(const QString& accountId, bool selected);
-    void problem(const QString& message);
+    void problem(const QString& message, bool background = false);
     // A provider component the shell should mount now (a picker).
     void componentRequested(QObject *context);
     // Includes private prepared sources, which are never announced to SourceHub.
     void contextSourceStopped(const QString& sourceId);
 
 private:
+    void reportProblem(const QString& message, bool background = false);
     struct CapabilityCall {
         QString capability;
         QString scope;

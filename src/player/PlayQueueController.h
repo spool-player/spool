@@ -121,6 +121,7 @@ public:
         return m_orderIndex >= 0
             && (m_orderIndex + 1 < static_cast<int>(m_order.size()) || m_repeatMode == QStringLiteral("RepeatAll"));
     }
+    int nextIndex() const;
     bool canGoPrevious() const
     {
         return m_orderIndex > 0

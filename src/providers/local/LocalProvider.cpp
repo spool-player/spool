@@ -132,7 +132,7 @@ public:
     }
     QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool) override
     {
-        co_return m_provider->playbackSession(item.id);
+        co_return m_provider->playbackSession(item.id, item.resumeTicks);
     }
     QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
     {
@@ -653,9 +653,7 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
     }
     const QString sortBy = options.value(QStringLiteral("sortBy"), QStringLiteral("SortName")).toString();
     const bool descending = options.value(QStringLiteral("sortOrder")).toString() == QLatin1String("Descending");
-    if (sortBy != QLatin1String("DateCreated") && sortBy != QLatin1String("DateLastContentAdded")
-        && sortBy != QLatin1String("PlayCount") && sortBy != QLatin1String("Runtime")
-        && sortBy != QLatin1String("Random")) {
+    if (sortBy == QLatin1String("SortName") || sortBy.isEmpty()) {
         if (descending)
             std::reverse(selected.begin(), selected.end());
         return selected;
@@ -665,10 +663,20 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
         int compared = 0;
         if (sortBy == QLatin1String("DateCreated") || sortBy == QLatin1String("DateLastContentAdded"))
             compared = compare(left->modified, right->modified);
+        else if (sortBy == QLatin1String("DatePlayed") || sortBy == QLatin1String("SeriesDatePlayed"))
+            compared = compare(left->item.datePlayed, right->item.datePlayed);
+        else if (sortBy == QLatin1String("PremiereDate"))
+            compared = compare(left->item.year, right->item.year);
         else if (sortBy == QLatin1String("PlayCount"))
             compared = compare(left->item.playCount, right->item.playCount);
         else if (sortBy == QLatin1String("Runtime"))
             compared = compare(left->item.runtimeTicks, right->item.runtimeTicks);
+        else if (sortBy == QLatin1String("CommunityRating"))
+            compared = compare(left->item.communityRating, right->item.communityRating);
+        else if (sortBy == QLatin1String("CriticRating"))
+            compared = compare(left->item.criticRating, right->item.criticRating);
+        else if (sortBy == QLatin1String("OfficialRating"))
+            compared = compare(left->item.officialRating, right->item.officialRating);
         else if (sortBy == QLatin1String("Random"))
             // Stable across pages and refreshes; never reshuffle while paging.
             compared = QString::compare(left->item.id, right->item.id);
@@ -815,12 +823,21 @@ QCoro::Task<QVariantMap> LocalProvider::fetchLibraryFilterOptions(QString librar
 {
     if (libraryId != QLatin1String(kLibraryId))
         co_return {};
+    QSet<int> years;
+    for (const Record& record : m_records) {
+        if (record.item.year > 0)
+            years.insert(record.item.year);
+    }
+    QVariantList yearOptions;
+    for (const int year : years)
+        yearOptions.append(year);
     co_return QVariantMap { { QStringLiteral("supported"),
                                 QStringList { QStringLiteral("includeItemTypes:Video"),
                                     QStringLiteral("includeItemTypes:Movie"), QStringLiteral("includeItemTypes:Audio"),
                                     QStringLiteral("alphabet"), QStringLiteral("filters:IsPlayed"),
                                     QStringLiteral("filters:IsUnplayed"), QStringLiteral("filters:IsFavorite"),
                                     QStringLiteral("filters:IsResumable") } },
+        { QStringLiteral("years"), yearOptions },
         { QStringLiteral("itemTypes"),
             QVariantList { QVariantMap { { QStringLiteral("label"), QStringLiteral("Video") },
                                { QStringLiteral("value"), QStringLiteral("Video") } },
@@ -913,7 +930,7 @@ QString LocalProvider::imageUrl(const ImageRequest& request) const
     return url.toString(QUrl::FullyEncoded);
 }
 
-PlaybackSession LocalProvider::playbackSession(const QString& itemId) const
+PlaybackSession LocalProvider::playbackSession(const QString& itemId, qint64 positionTicks) const
 {
     const Record *entry = record(itemId);
     if (!entry)
@@ -926,7 +943,7 @@ PlaybackSession LocalProvider::playbackSession(const QString& itemId) const
                                                                        : QUrl::fromLocalFile(entry->path).toString();
     session.mediaSourceId = entry->item.id;
     session.container = entry->item.mediaSources.front().container;
-    session.startTimeTicks = entry->item.resumeTicks;
+    session.startTimeTicks = positionTicks;
     session.runtimeTicks = entry->item.runtimeTicks;
     // A local file is delivered as itself.
     session.sourceSizeBytes = session.deliverySizeBytes = std::max<qint64>(0, entry->item.mediaSources.front().size);

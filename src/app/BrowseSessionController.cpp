@@ -155,7 +155,6 @@ void BrowseSessionController::clear()
 void BrowseSessionController::reset()
 {
     clearBrowseIdentity();
-    m_libraryQueries.clear();
     m_query.clear();
     m_filterOptions.clear();
     m_items.clear();
@@ -247,6 +246,8 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         m_seenCursors.insert(*page.nextCursor);
     m_nextCursor = page.exhausted ? std::nullopt : page.nextCursor;
 
+    observeFilterFacets(page.items);
+
     const bool sparseListing = !append && page.seekable && page.startIndex == 0 && supportsSparse(m_descriptor.kind)
         && page.totalRecordCount > static_cast<int>(page.items.size());
     if (sparseListing) {
@@ -309,6 +310,7 @@ void BrowseSessionController::applyBlock(int start, const PagedMovieItems& page,
     m_blockFailures.erase(start);
     if (!m_items.isSparse() || cacheKey != m_cacheKey)
         return;
+    observeFilterFacets(page.items);
     if (page.totalRecordCount > 0 && page.totalRecordCount != m_items.rowCount()) {
         // The library changed underneath; start the listing over from here.
         qInfo() << "browse page: sparse listing changed size" << m_items.rowCount() << "->" << page.totalRecordCount;
@@ -676,18 +678,21 @@ void BrowseSessionController::updatePlayed(const QString& itemId, bool played)
     m_items.updatePlayed(itemId, played);
 }
 
-void BrowseSessionController::enterLibrary(const LibraryItem& library, const QVariantMap& defaultQuery)
+void BrowseSessionController::enterLibrary(
+    const LibraryItem& library, const QString& accountId, const QVariantMap& defaultQuery)
 {
     resetPaging();
     m_libraryId = library.id;
+    m_libraryViewKey = libraryViewSettingsKey(accountId, library.id);
     m_libraryCollectionType = library.collectionType;
     m_title = library.name;
     m_viewKind = QStringLiteral("library");
     m_seriesId.clear();
     m_seasonId.clear();
     m_descriptor = BrowseDescriptor::library(library.id, library.collectionType, library.name);
-    m_query = m_libraryQueries.value(
-        library.id, QSettings().value(QStringLiteral("browse/libraryQueries/") + library.id, defaultQuery).toMap());
+    m_query = normalizedLibraryQuery(QSettings().value(m_libraryViewKey, defaultQuery).toMap());
+    m_observedGenres.clear();
+    m_observedYears.clear();
     m_filterOptions.clear();
     emit changed();
 }
@@ -766,6 +771,14 @@ void BrowseSessionController::setQueryListValue(const QString& key, const QStrin
     requestQuery(std::move(next));
 }
 
+void BrowseSessionController::setYearRange(int from, int to)
+{
+    QVariantMap next = m_query;
+    next.insert(QStringLiteral("yearFrom"), from);
+    next.insert(QStringLiteral("yearTo"), to);
+    requestQuery(std::move(next));
+}
+
 void BrowseSessionController::setQueryValue(const QString& key, const QVariant& value)
 {
     if (key.isEmpty())
@@ -792,13 +805,18 @@ void BrowseSessionController::clearFilters()
 
 bool BrowseSessionController::setQuery(QVariantMap query)
 {
+    if (!m_libraryId.isEmpty())
+        query = normalizedLibraryQuery(query);
     if (m_query == query)
         return false;
     m_query = std::move(query);
     resetPaging();
     if (!m_libraryId.isEmpty()) {
-        m_libraryQueries.insert(m_libraryId, m_query);
-        QSettings().setValue(QStringLiteral("browse/libraryQueries/") + m_libraryId, m_query);
+        QSettings settings;
+        if (m_query == defaultLibraryQuery({}))
+            settings.remove(m_libraryViewKey);
+        else
+            settings.setValue(m_libraryViewKey, m_query);
     }
     emit changed();
     return true;
@@ -810,10 +828,44 @@ void BrowseSessionController::requestQuery(QVariantMap query)
         emit reloadRequested();
 }
 
-void BrowseSessionController::clearFilterOptions()
+QVariantMap BrowseSessionController::filterOptions() const
 {
-    m_filterOptions.clear();
-    emit changed();
+    QVariantMap options = m_filterOptions;
+    QStringList genres = libraryQueryStringList(options, QStringLiteral("genres"));
+    for (const QString& genre : m_observedGenres) {
+        if (!genres.contains(genre, Qt::CaseInsensitive))
+            genres.append(genre);
+    }
+    genres.sort(Qt::CaseInsensitive);
+    QStringList years = libraryQueryStringList(options, QStringLiteral("years"));
+    for (const int year : m_observedYears)
+        years.append(QString::number(year));
+    years.removeDuplicates();
+    years.sort();
+    options.insert(QStringLiteral("genres"), genres);
+    options.insert(QStringLiteral("years"), years);
+    return options;
+}
+
+void BrowseSessionController::observeFilterFacets(const std::vector<MovieItem>& items)
+{
+    if (m_libraryId.isEmpty())
+        return;
+    const auto genreCount = m_observedGenres.size();
+    const auto yearCount = m_observedYears.size();
+    for (const MovieItem& item : items) {
+        for (const QString& genre : item.genres) {
+            if (m_observedGenres.size() >= 256)
+                break;
+            const QString name = genre.trimmed();
+            if (!name.isEmpty() && name.size() <= 256)
+                m_observedGenres.insert(name);
+        }
+        if (item.year >= kFirstLibraryYear && item.year <= kLastLibraryYear)
+            m_observedYears.insert(item.year);
+    }
+    if (genreCount != m_observedGenres.size() || yearCount != m_observedYears.size())
+        emit changed();
 }
 
 void BrowseSessionController::setFilterOptions(const QVariantMap& options)
@@ -826,6 +878,9 @@ void BrowseSessionController::clearBrowseIdentity()
 {
     resetPaging();
     m_libraryId.clear();
+    m_libraryViewKey.clear();
+    m_observedGenres.clear();
+    m_observedYears.clear();
     m_libraryCollectionType.clear();
     m_seriesId.clear();
     m_seasonId.clear();

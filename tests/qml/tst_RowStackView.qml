@@ -1,20 +1,18 @@
-// Requires an application-aware fixture supplying the theme and native
-// singletons used by MediaRow. The stock qmltestrunner CTest launcher does
-// not provide those services, so this scenario is not registered there.
 import QtQuick
 import QtTest
-import "../../qml/browse" as Browse
+import Spool
 
 TestCase {
     id: testCase
     name: "RowStackView"
     width: 640
     height: 900
+    visible: true
     when: windowShown
 
     Component {
         id: stackComponent
-        Browse.RowStackView {
+        RowStackView {
             width: 640
             height: 900
             loading: true
@@ -50,6 +48,10 @@ TestCase {
         signalName: "activated"
     }
 
+    function init() {
+        failOnWarning(/.*/)
+    }
+
     function latestSection(libraryId, itemId, position) {
         return {
             "key": "latestLibrary:" + libraryId,
@@ -65,6 +67,19 @@ TestCase {
             ],
             "contextSource": "latestLibrary:" + position
         }
+    }
+
+    function test_defersAnEmptyRowUntilNeeded() {
+        const stack = createTemporaryObject(stackComponent, testCase, {
+                                                "loading": false
+                                            })
+        verify(stack)
+        tryVerify(() => stack.rowAt(0) !== null)
+        compare(stack.rowAt(1), null)
+
+        stack.loading = true
+        tryVerify(() => stack.rowAt(1) !== null)
+        verify(stack.rowAt(1).rowVisible)
     }
 
     function test_loadingPreservesRowsAndHorizontalSelection() {
@@ -88,6 +103,7 @@ TestCase {
 
         stack.loading = true
         tryCompare(pending, "rowVisible", true)
+        compare(stack.rowAt(1), pending)
         compare(stack.rowAt(0), populated)
         compare(populated.currentIndex, 1)
         compare(sectionsSpy.count, 0)

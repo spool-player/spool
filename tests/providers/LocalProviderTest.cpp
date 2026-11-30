@@ -101,8 +101,8 @@ void persistentFoldersAndBrowsing()
         bravoId = all.items[3].id;
         QCoro::waitFor(local.setItemFavorite(alphaId, true));
         QCoro::waitFor(local.setItemPlayed(alphaId, true));
-        QCoro::waitFor(
-            local.playback()->reportPlaybackProgress(local.playbackSession(bravoId), 76543210, false, 1.0, 0, false));
+        const auto session = QCoro::waitFor(local.playback()->resolvePlayback(all.items[3], false));
+        QCoro::waitFor(local.playback()->reportPlaybackProgress(session, 76543210, false, 1.0, 0, false));
         require(QCoro::waitFor(local.fetchLibraries())[0].name == "media",
             "a folder with a state store retains its folder name");
         require(storedStates(state).isEmpty(), "mutations are batched rather than writing inline");
@@ -173,7 +173,7 @@ void persistentFoldersAndBrowsing()
         require(alpha.played && alpha.favorite && alpha.playCount == 1 && alpha.resumeTicks == 0,
             "folder watched, favorite and play count survive restart");
         require(bravo.resumeTicks == 76543210 && !bravo.played, "folder progress survives restart");
-        require(reloaded.playbackSession(bravoId).startTimeTicks == bravo.resumeTicks,
+        require(QCoro::waitFor(reloaded.playback()->resolvePlayback(bravo, false)).startTimeTicks == bravo.resumeTicks,
             "reloaded playback resumes at durable position");
     }
     {
@@ -363,6 +363,17 @@ SPOOL_TEST_MAIN("local-provider")
         BrowseDescriptor::library(QStringLiteral("local"), QStringLiteral("movies")), 3, 1, {}, paged.nextCursor));
     require(last.items.size() == 1 && last.exhausted && !last.nextCursor, "a full final page is terminal");
 
+    const QVariantMap descending { { QStringLiteral("sortBy"), QStringLiteral("SortName") },
+        { QStringLiteral("sortOrder"), QStringLiteral("Descending") } };
+    const auto reversed = QCoro::waitFor(catalog->fetchBrowsePage(
+        BrowseDescriptor::library(QStringLiteral("local"), QStringLiteral("movies")), 0, 2, descending, std::nullopt));
+    const auto reversedTail = QCoro::waitFor(
+        catalog->fetchBrowsePage(BrowseDescriptor::library(QStringLiteral("local"), QStringLiteral("movies")), 2, 2,
+            descending, reversed.nextCursor));
+    require(reversed.seekable && reversed.items.front().id == page.items.back().id && reversedTail.exhausted
+            && reversedTail.items.back().id == page.items.front().id,
+        "descending name order is applied to the entire local library before paging");
+
     const auto other = QCoro::waitFor(
         catalog->fetchBrowsePage(BrowseDescriptor::person(QStringLiteral("nobody")), 0, 72, {}, std::nullopt));
     require(other.items.empty() && other.totalRecordCount == 0, "browse shapes a folder cannot serve are empty");
@@ -419,6 +430,14 @@ SPOOL_TEST_MAIN("local-provider")
     require(!expectedPath.isEmpty() && url.isLocalFile() && url.toLocalFile() == expectedPath,
         "the session URL is the canonical file itself");
     require(session.container == QStringLiteral("mkv"), "the container is the file's suffix");
+    MovieItem historyItem = mkv;
+    historyItem.resumeTicks = 120'000'000;
+    require(QCoro::waitFor(playback->resolvePlayback(historyItem, false)).startTimeTicks == historyItem.resumeTicks,
+        "local playback uses the requested history position instead of provider state");
+    QCoro::waitFor(state->setItemPlaybackPosition(mkv.id, 90'000'000));
+    historyItem.resumeTicks = 0;
+    require(QCoro::waitFor(playback->resolvePlayback(historyItem, false)).startTimeTicks == 0,
+        "an explicit start over does not use an old provider bookmark");
     require(QCoro::waitFor(playback->fetchMediaSegments(mkv.id)).empty(), "a folder has no segments");
 
     QTemporaryDir combined;

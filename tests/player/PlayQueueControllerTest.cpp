@@ -396,6 +396,7 @@ SPOOL_TEST_MAIN("play-queue-controller")
     require(queue.get(1).value(QStringLiteral("director")).toString() == QStringLiteral("Jane Director"),
         "a single director should read as the name alone");
     require(queue.canGoPrevious() && queue.canGoNext(), "middle current item should allow both directions");
+    require(queue.nextIndex() == 2 && queue.currentIndex() == 1, "peeking at the successor keeps the current row");
     require(episodeSnapshot.value(QStringLiteral("resumeTicks")).toLongLong() == 200'000'000
             && episodeSnapshot.value(QStringLiteral("runtimeTicks")).toLongLong() == 1'000'000'000,
         "queue snapshots should expose playback progress");
@@ -420,12 +421,17 @@ SPOOL_TEST_MAIN("play-queue-controller")
     require(idAt(queue, 2) == QStringLiteral("d"),
         "playNext should land beside the playing row so list order matches play order");
     require(idAt(queue, 4) == QStringLiteral("e"), "addToQueue should land at the end of the list");
+    require(idAt(queue, queue.nextIndex()) == QStringLiteral("d"), "peek follows the queue after an insertion");
     require(queue.next(), "next should move to playNext item");
     require(queue.currentItem().id == QStringLiteral("d"), "playNext item should be first upcoming item");
     require(queue.next(), "next should move past playNext item");
     require(queue.currentItem().id == QStringLiteral("c"), "natural successor should follow inserted playNext item");
     require(queue.next(), "next should move to appended queue item");
     require(queue.currentItem().id == QStringLiteral("e"), "addToQueue item should play after existing upcoming items");
+    require(queue.nextIndex() == -1, "the final row has no successor without repeat");
+    queue.setRepeatMode(QStringLiteral("RepeatAll"));
+    require(queue.nextIndex() == 0, "peek wraps to the first row in RepeatAll");
+    queue.setRepeatMode(QStringLiteral("RepeatNone"));
     require(queue.previous(), "previous should move to prior queue entry");
     require(queue.currentItem().id == QStringLiteral("c"), "previous should restore the prior queue entry");
     require(queue.playAt(0), "playAt should accept natural row indexes");

@@ -222,15 +222,17 @@ function consumeRecoveryGesture(view, clipItem, inputKeys, gesture, key, phase, 
     return inputKeys.consumeRecoveryGesture(gesture, key, phase, repeat, true)
 }
 
+var subtitlePresetKey = "action/subtitleAppearancePreset"
 var subtitleSections = [
-    { "title": "Size and position", "keys": ["subtitles/scalePercent", "subtitles/verticalPositionPercent",
+    { "title": "Appearance", "keys": [subtitlePresetKey, "subtitles/scalePercent", "subtitles/verticalPositionPercent",
         "subtitles/alwaysOverridePositionAndSize", "subtitles/allowInBlackBars"] },
     { "title": "Colour", "keys": ["subtitles/overrideTextColor", "subtitles/textColor"] },
     { "title": "Which subtitles", "keys": ["subtitles/language", "subtitles/mode"] }
 ]
 var subtitleAdvancedSections = [
-    { "title": "Text style", "keys": ["subtitles/styling", "subtitles/textWeight", "subtitles/font",
-        "subtitles/dropShadow", "subtitles/textBackground"] },
+    { "title": "Text style", "keys": ["subtitles/styling", "subtitles/font", "subtitles/textWeight", "subtitles/textItalic",
+        "subtitles/dropShadow", "subtitles/outlineColor", "subtitles/outlineSizePercent", "subtitles/textBackground",
+        "subtitles/backgroundColor", "subtitles/backgroundOpacityPercent", "subtitles/textMargin"] },
     { "title": "Image subtitles", "keys": ["subtitles/recolorImageSubtitles", "subtitles/bitmapSharpnessPercent",
         "subtitles/bitmapShadowEnabled"] },
     { "title": "Image subtitle shadow", "keys": ["subtitles/bitmapShadowCoreSize", "subtitles/bitmapShadowCoreGrow",

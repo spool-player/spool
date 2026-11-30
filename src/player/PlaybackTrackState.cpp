@@ -1,5 +1,7 @@
 #include "PlaybackTrackState.h"
 
+#include <utility>
+
 namespace Spool {
 
 QStringList PlaybackTrackState::subtitleTracks() const
@@ -42,8 +44,13 @@ int PlaybackTrackState::currentChapter() const
     return m_currentChapter;
 }
 
-void PlaybackTrackState::resetForPlayback()
+void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferences)
 {
+    m_pendingPreferences = preferences;
+    m_explicitAudio = false;
+    m_explicitSubtitle = false;
+    m_audioPreferences.clear();
+    m_subtitlePreferences = { SeriesTrackPreference {} };
     m_subtitleTracks = { QStringLiteral("Off") };
     m_subtitleIds = { -1 };
     m_selectedSubtitleIndex = 0;
@@ -51,6 +58,40 @@ void PlaybackTrackState::resetForPlayback()
     m_audioTracks.clear();
     m_audioIds.clear();
     m_selectedAudioIndex = -1;
+}
+
+const QList<SeriesTrackPreference>& PlaybackTrackState::trackPreferences(TrackKind kind) const
+{
+    return kind == TrackKind::Audio ? m_audioPreferences : m_subtitlePreferences;
+}
+
+std::optional<SeriesTrackPreference>& PlaybackTrackState::pendingPreference(TrackKind kind)
+{
+    return kind == TrackKind::Audio ? m_pendingPreferences.audio : m_pendingPreferences.subtitle;
+}
+
+std::optional<int> PlaybackTrackState::takeRememberedTrackTarget(TrackKind kind)
+{
+    const auto preference = std::exchange(pendingPreference(kind), std::nullopt);
+    if (!preference)
+        return std::nullopt;
+    const int index = trackPreferences(kind).indexOf(*preference);
+    return index >= 0 ? std::optional<int>(index) : std::nullopt;
+}
+
+std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference(TrackKind kind, int index)
+{
+    pendingPreference(kind).reset();
+    (kind == TrackKind::Audio ? m_explicitAudio : m_explicitSubtitle) = true;
+    const auto& preferences = trackPreferences(kind);
+    if (index < 0 || index >= preferences.size() || preferences[index].occurrence < 0)
+        return std::nullopt;
+    return preferences[index];
+}
+
+bool PlaybackTrackState::explicitlySelected(TrackKind kind) const
+{
+    return kind == TrackKind::Audio ? m_explicitAudio : m_explicitSubtitle;
 }
 
 bool PlaybackTrackState::clearChapters()
@@ -65,10 +106,12 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
 {
     m_subtitleTracks = tracks.subtitleLabels;
     m_subtitleIds = tracks.subtitleIds;
+    m_subtitlePreferences = tracks.subtitlePreferences;
     m_selectedSubtitleIndex = tracks.selectedSubtitleIndex;
     m_subtitlesEnabled = tracks.selectedSubtitleIndex > 0;
     m_audioTracks = tracks.audioLabels;
     m_audioIds = tracks.audioIds;
+    m_audioPreferences = tracks.audioPreferences;
     m_selectedAudioIndex = tracks.selectedAudioIndex;
 }
 

@@ -2,6 +2,7 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
+#include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
 #include "PortableProvider.h"
 #include "ProviderCapabilityContract.h"
@@ -30,6 +31,13 @@
 #include <string_view>
 
 namespace Spool {
+
+// Callers pass viewer-facing copy (often with an account or provider name);
+// raw provider codes are classified by activationError() before they get here.
+void ProviderRegistry::reportProblem(const QString& message, bool background)
+{
+    emit problem(message, background);
+}
 
 namespace {
     const QString kAccountsKey = QStringLiteral("providers/accounts/2");
@@ -205,9 +213,7 @@ namespace {
             return QStringLiteral("That PIN wasn't accepted. Try again.");
         if (code == "permission_denied")
             return QStringLiteral("This profile doesn't have access to this server.");
-        if (connectionFailure(error))
-            return QStringLiteral("Couldn't reach the server. Check the connection and try again.");
-        return QStringLiteral("Couldn't open this profile. Try again.");
+        return UserErrorFormatter::format(QString::fromUtf8(error.what()));
     }
 
     const QHash<QString, Provider::Capability>& capabilityNames()
@@ -772,9 +778,10 @@ QCoro::Task<void> ProviderRegistry::start(
     ProviderModule& module = m_modules[candidate.module];
     if (m_unavailableConfigurations.contains(accountId)
         && (!replacement || !select || candidate.configuration.isEmpty())) {
-        emit problem(QStringLiteral("Saved configuration for %1 is unavailable. Unlock your credential store "
-                                    "and restart Spool, or sign in again.")
-                .arg(candidate.label));
+        reportProblem(QStringLiteral("Saved configuration for %1 is unavailable. Unlock your credential store "
+                                     "and restart Spool, or sign in again.")
+                          .arg(candidate.label),
+            !select);
         co_return;
     }
     m_failedAccounts.remove(accountId);
@@ -958,6 +965,7 @@ QCoro::Task<void> ProviderRegistry::start(
     } catch (const std::exception& error) {
         if (!current())
             co_return;
+        Diagnostics::userError(QString::fromUtf8(error.what()));
         const bool signIn = requiresSignIn(error);
         if (signIn)
             m_expired.insert(accountId);
@@ -971,13 +979,12 @@ QCoro::Task<void> ProviderRegistry::start(
             else
                 m_failedAccounts.insert(accountId);
         }
-        // Provider errors may contain credentials; log only that it happened,
-        // so a source that never opens is not silent in a device log.
+        // Keep a stable summary alongside the redacted diagnostic cause.
         qWarning("providers: %s account did not open (%s)", qPrintable(candidate.module),
             signIn ? "sign-in required" : "failed");
         // Explicit setup and switches report beside their actionable profile tile.
         if (!select)
-            emit problem(QStringLiteral("%1: %2").arg(candidate.label, message));
+            reportProblem(message, true);
         co_return;
     }
     if (!current())
@@ -1122,6 +1129,8 @@ void ProviderRegistry::persist(bool credentials)
     }
     if (credentials) {
         QStringList removed = std::exchange(m_removedAccounts, {});
+        for (const QString& id : removed)
+            m_database->clearSeriesTrackPreferences(id);
         // One thread, so saves land in the order they were made.
         Async::background(
             [secrets, removed] {
@@ -1448,20 +1457,20 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
     } catch (const std::exception& error) {
         // A live runtime is not proof that its server is reachable or still
         // accepts these credentials. Surface each failure until recovery.
+        Diagnostics::userError(QString::fromUtf8(error.what()));
         if (guard && m_running.value(sourceId).generation == generation) {
             if (requiresSignIn(error) && !m_expired.contains(sourceId)) {
                 m_expired.insert(sourceId);
                 m_accountErrors.insert(sourceId, activationError(error));
                 if (const ProviderAccount *entry = account(sourceId))
-                    emit problem(QStringLiteral("Sign in to %1 again").arg(entry->label));
+                    reportProblem(QStringLiteral("Sign in to %1 again").arg(entry->label), true);
                 emit accountsChanged();
             } else if (connectionFailure(error) && !m_failedAccounts.contains(sourceId)) {
                 m_failedAccounts.insert(sourceId);
                 const QString message = activationError(error);
                 m_accountErrors.insert(sourceId, message);
-                if (const ProviderAccount *entry = account(sourceId))
-                    emit problem(
-                        QStringLiteral("%1: %2").arg(entry->detail.isEmpty() ? entry->label : entry->detail, message));
+                if (account(sourceId))
+                    reportProblem(message, true);
                 emit accountsChanged();
             }
         }
@@ -1777,7 +1786,7 @@ void ProviderRegistry::handleInterrupted(const QString& moduleId)
             stop(id, true);
         }
     }
-    emit problem(QStringLiteral("%1 stopped responding and was turned off").arg(module.manifest.name));
+    reportProblem(QStringLiteral("%1 stopped responding and was turned off").arg(module.manifest.name), true);
     emit modulesChanged();
     emit accountsChanged();
 }
@@ -1960,7 +1969,7 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
             [](QVariantMap) {},
             [this, draftId](const std::exception_ptr&) {
                 stop(draftId);
-                emit problem(QStringLiteral("This provider could not start"));
+                reportProblem(QStringLiteral("This provider could not start"));
             },
             "provider setup");
     }
@@ -2141,7 +2150,7 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
         const ProviderAccount *target = account(context.value(QStringLiteral("accountId")).toString());
         if (!target || target->module != moduleId || target->key != key
             || target->group != result.value(QStringLiteral("group")).toString()) {
-            emit problem(QStringLiteral("Sign in as the saved profile on its original server."));
+            reportProblem(QStringLiteral("Sign in as the saved profile on its original server."));
             return {};
         }
     }
@@ -2282,7 +2291,7 @@ void ProviderRegistry::useAccount(const QString& accountId)
     if (!chosen)
         return;
     if (m_expired.contains(accountId)) {
-        emit problem(QStringLiteral("Sign in to %1 again").arg(chosen->label));
+        reportProblem(QStringLiteral("Sign in to %1 again").arg(chosen->label));
         emit accountSelectionFinished(accountId, false);
         return;
     }

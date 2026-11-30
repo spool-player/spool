@@ -48,6 +48,12 @@ function(spool_configure_linux_targets native_target core_target)
         src/platform/common/UnixProcessIntegration.cpp
     )
     target_link_libraries(${native_target} PRIVATE Qt6::DBus)
+    if(TARGET Qt6::DBus)
+        target_sources(${core_target} PRIVATE
+            src/platform/linux/LinuxMprisMediaSession.cpp
+            src/platform/linux/LinuxMprisMediaSession.h)
+        target_link_libraries(${core_target} PUBLIC Qt6::DBus)
+    endif()
     target_link_libraries(${core_target} PUBLIC PkgConfig::MPV OpenGL::GL)
     target_link_libraries(${core_target} PRIVATE PkgConfig::WAYLAND_CLIENT Qt6::GuiPrivate)
     target_include_directories(${core_target} PUBLIC "${OPENGL_INCLUDE_DIR}")
