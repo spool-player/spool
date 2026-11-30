@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
@@ -35,12 +36,17 @@ void require(bool condition, const char *message)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < 10000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    }
+    if (condition())
+        return;
+    QEventLoop loop;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (condition())
+            loop.quit();
+    });
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    poll.start(5);
+    loop.exec();
     require(condition(), message);
 }
 
@@ -121,6 +127,7 @@ private:
         }
         head += "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
         if (drip) {
+            socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
             socket->write(head + body.left(1));
             auto *timer = new QTimer(socket);
             connect(timer, &QTimer::timeout, socket, [socket] { socket->write("x"); });
@@ -278,23 +285,24 @@ try {
     {
         FileServer server(body);
         auto network = std::make_unique<QNetworkAccessManager>();
+        network->setProxy(QNetworkProxy::NoProxy);
         RangedDownload download(network.get(), QNetworkRequest(server.url()), path);
         std::optional<QString> result;
         QObject::connect(
             &download, &RangedDownload::finished, &download, [&](const QString& error) { result = error; });
         download.start();
         network.reset();
-        QCoreApplication::processEvents();
-        require(result && !result->isEmpty(), "destroying the network manager finishes an in-flight range request");
+        waitUntil([&] { return result.has_value(); }, "destroying the network manager did not finish the request");
+        require(!result->isEmpty(), "destroying the network manager fails the in-flight range request");
     }
     {
         FileServer server("abcdefgh");
         server.stallAfter = 3;
-        const Outcome outcome = fetch(server, path, 1, 8, 100);
+        const Outcome outcome = fetch(server, path, 1, 8, 1000);
         require(outcome.error.isEmpty() && outcome.file == "abcdefgh", "a stalled lane should finish after retry");
         require(server.ranges == QList<QByteArray> { "bytes=0-7", "bytes=3-7" },
             "a stalled lane resumes at the first missing byte");
-        require(server.closed >= 1, "the stalled connection was closed before recovery");
+        waitUntil([&] { return server.closed == 2; }, "both the stalled connection and its retry closed");
     }
     {
         FileServer server("abcdefgh");
@@ -382,8 +390,9 @@ try {
         QNetworkAccessManager network;
         network.setProxy(QNetworkProxy::NoProxy);
         QNetworkRequest request(server.url());
-        Spool::Http::configure(request, 100);
+        Spool::Http::configure(request, 1000);
         auto *reply = network.get(request);
+        waitUntil([&] { return reply->bytesAvailable() == 1; }, "the idle response began before its transfer timeout");
         waitUntil([&] { return reply->isFinished(); }, "the native transfer timer did not abort an idle reply");
         require(reply->error() != QNetworkReply::NoError, "an incomplete response fails at the transfer timeout");
         waitUntil([&] { return server.closed == 1; }, "the native timeout closed its connection");
@@ -402,10 +411,13 @@ try {
             ++reads;
             reply->readAll();
         });
-        Spool::Http::watchDownloadStall(reply, 1000);
-        Spool::Http::abortAfter(reply, 250);
+        Spool::Http::watchDownloadStall(reply, 3000);
+        waitUntil([&] { return reads > 0; }, "the drip feed began before arming the wall deadline");
+        const int readsBeforeDeadline = reads;
+        Spool::Http::abortAfter(reply, 1000);
         waitUntil([&] { return reply->isFinished(); }, "a drip feed must stop at the wall deadline");
-        require(reads > 1 && Spool::Http::failure(reply) == QStringLiteral("The network request timed out."),
+        require(reads > readsBeforeDeadline
+                && Spool::Http::failure(reply) == QStringLiteral("The network request timed out."),
             "data progress does not reset the wall deadline, and the timeout has a safe message");
         waitUntil([&] { return server.closed == 1; }, "wall timeout closed the drip feed socket");
         reply->deleteLater();
@@ -428,6 +440,6 @@ try {
     }
     return 0;
 } catch (const std::runtime_error& error) {
-    std::cerr << "ranged-download: " << error.what() << '\n';
+    std::cerr << "spool-test-require: " << error.what() << '\n';
     return 1;
 }
