@@ -174,6 +174,21 @@ OverlayDialog {
                                                                  "/") : path)
     }
 
+    function moveFocus(current, forward) {
+        // Arrow navigation must include buttons even when the OS Tab chain skips them.
+        const controls = [downloadButton, chooseFolderButton, resetFolderButton, folderPath, saveFolderButton]
+        for (let index = 0; index < destinationChoices.count; ++index)
+            controls.push(destinationChoices.itemAt(index))
+        if (list.count > 0)
+            controls.push(list)
+        controls.push(pauseButton, resumeButton, cancelButton, retryButton, chooseVersionButton, playButton,
+                      removeButton, closeButton)
+        const available = controls.filter(control => control && control.visible && control.enabled)
+        const index = available.indexOf(current)
+        if (index >= 0)
+            InputKeys.focus(available[index + (forward ? 1 : -1)])
+    }
+
     function routeKey(key, phase, repeat) {
         if (InputKeys.isBack(key, false, false))
             return false
@@ -196,12 +211,7 @@ OverlayDialog {
                 return true
             }
         }
-        if (current) {
-            const forward = key === Qt.Key_Down || key === Qt.Key_Right
-            const next = current.nextItemInFocusChain(forward)
-            if (next && root.contains(root.mapFromItem(next, 0, 0)))
-                InputKeys.focus(next)
-        }
+        moveFocus(current, key === Qt.Key_Down || key === Qt.Key_Right)
         return true
     }
 
@@ -336,6 +346,7 @@ OverlayDialog {
             onClicked: root.chooseDestination()
         }
         ActionButton {
+            id: resetFolderButton
             text: "Use default folder"
             kind: "flat"
             onClicked: root.downloads.resetDestination()
@@ -354,6 +365,7 @@ OverlayDialog {
     }
 
     ActionButton {
+        id: saveFolderButton
         visible: folderPath.visible
         text: "Use this folder"
         enabled: !!folderPath.text.trim()
@@ -361,6 +373,7 @@ OverlayDialog {
     }
 
     Repeater {
+        id: destinationChoices
         model: root.folderControls && root.destinationExpanded && root.downloads.mobile
                ? root.downloads.destinationChoices : []
         delegate: ActionButton {
@@ -535,6 +548,7 @@ OverlayDialog {
             onClicked: root.downloads.retry(root.selectedJob.id)
         }
         ActionButton {
+            id: chooseVersionButton
             visible: root.downloads.enabled && !root.editingDestination && !root.selecting && !!root.itemId
                      && root.selectedJob.state === "failed"
             text: "Choose another version"

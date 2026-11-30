@@ -82,6 +82,9 @@ TestCase {
         tryCompare(dialog, "selectedJobId", "job")
         const pause = findChild(dialog, "pauseDownloadButton")
         const resume = findChild(dialog, "resumeDownloadButton")
+        const cancel = findChild(dialog, "cancelDownloadButton")
+        // macOS can exclude buttons from the Tab chain.
+        cancel.activeFocusOnTab = false
         verify(pause.visible)
         verify(!resume.visible)
         dialog.focusJobAction()
@@ -97,7 +100,7 @@ TestCase {
         tryCompare(pause, "activeFocus", true)
         verify(dialog.statusText(dialog.selectedJob).startsWith("Queued"))
         verify(dialog.routeKey(Qt.Key_Right, "press", false))
-        tryCompare(findChild(dialog, "cancelDownloadButton"), "activeFocus", true)
+        tryCompare(cancel, "activeFocus", true)
         verify(dialog.routeKey(Qt.Key_Left, "press", false))
         tryCompare(pause, "activeFocus", true)
         verify(dialog.routeKey(Qt.Key_Tab, "press", false) === false)
