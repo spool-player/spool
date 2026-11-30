@@ -107,9 +107,11 @@ namespace {
 
     bool validArtworkUrl(const QUrl& url)
     {
+        // Local folders publish generated thumbnails as spool-thumbnail file paths.
         return Http::validUrl(url)
             || (url.isValid() && url.authority().isEmpty()
-                && (url.isLocalFile() || url.scheme() == QStringLiteral("qrc")));
+                && (url.isLocalFile() || url.scheme() == QStringLiteral("qrc")
+                    || url.scheme() == QStringLiteral("spool-thumbnail")));
     }
 
     QString cacheKeyForUrl(const QUrl& url)

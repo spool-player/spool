@@ -5,6 +5,7 @@
 #include "TestMain.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QQuickImageResponse>
 #include <QUrl>
 #include <QUrlQuery>
@@ -164,6 +165,20 @@ SPOOL_TEST_MAIN("artwork-url")
         QCoreApplication::processEvents();
         require(finished == 1 && !response->errorString().isEmpty(),
             QStringLiteral("a queued image response settles once when its service is destroyed"));
+    }
+    {
+        auto artwork = service();
+        const QString thumbnail = QStringLiteral("spool-thumbnail:///spool-missing/item.mkv?revision=1");
+        std::unique_ptr<QQuickImageResponse> response(
+            artwork->requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(thumbnail)), {}));
+        bool finished = false;
+        QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
+        QElapsedTimer wait;
+        wait.start();
+        while (!finished && wait.elapsed() < 5000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(finished && response->errorString() == QStringLiteral("The local media file is unavailable"),
+            QStringLiteral("local folder thumbnail URLs reach the thumbnail decoder"));
     }
     return EXIT_SUCCESS;
 }
