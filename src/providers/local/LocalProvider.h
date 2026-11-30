@@ -10,7 +10,6 @@
 #include <QCoroTask>
 
 #include <QDateTime>
-#include <QFileSystemWatcher>
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QHash>
@@ -21,7 +20,10 @@
 #include <vector>
 
 #ifdef Q_OS_WIN
-#include <thread>
+#include <map>
+#include <memory>
+#else
+#include <QFileSystemWatcher>
 #endif
 
 // Native providers live here, one directory each. Every other provider is
@@ -142,14 +144,12 @@ private:
     QHash<QString, size_t> m_index;
     QJsonObject m_states;
     QJsonObject m_pendingStates;
-    QFileSystemWatcher m_filesystem;
 #ifdef Q_OS_WIN
-    void ensureWindowsWatches();
-    void clearWindowsWatches();
-    std::vector<void *> m_windowsWatchHandles;
-    void *m_windowsStopEvent = nullptr;
-    std::thread m_windowsWatchThread;
-    bool m_windowsWatchesArmed = false;
+    struct WindowsWatch;
+    void syncWindowsWatches(const ScanResult& result);
+    std::map<QString, std::unique_ptr<WindowsWatch>> m_windowsWatches;
+#else
+    QFileSystemWatcher m_filesystem;
 #endif
     QTimer m_rescanTimer;
     QTimer m_pollTimer;
