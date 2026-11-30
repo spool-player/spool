@@ -93,6 +93,7 @@ TestCase {
         keyRouter.pressedDirectionKey = 0
         keyRouter.clearAccept()
         keyRouter.backClaimed = null
+        keyRouter.backspaceBack = null
         keyRouter.typeAheadKey = 0
         keyRouter.textInputActive = false
         keyRouter.backspaceNavigatesInTextInput = false
@@ -375,6 +376,24 @@ TestCase {
         compare(lastRouteKey, Qt.Key_Backspace)
         compare(routeCalls, 2)
         compare(backCalls, 0)
+    }
+
+    function test_backspaceReleaseKeepsTheMeaningOfItsPress() {
+        // Backspace closes a playback menu as Back; the speed shortcut it
+        // re-enables must not take the release and strand the Back claim.
+        routeResult = false
+        verify(keyRouter.dispatch(backspaceEvent(), "press"))
+        compare(backCalls, 1)
+        target.handlesBackspaceShortcut = true
+        verify(keyRouter.dispatch(backspaceEvent(), "release"))
+        compare(lastRouteKey, Qt.Key_Back)
+        verify(keyRouter.dispatch({
+                                      "key": Qt.Key_Escape,
+                                      "text": "",
+                                      "modifiers": Qt.NoModifier,
+                                      "isAutoRepeat": false
+                                  }, "press"))
+        compare(backCalls, 2)
     }
 
     function test_backspaceStillNavigatesWithoutAPlaybackShortcut() {

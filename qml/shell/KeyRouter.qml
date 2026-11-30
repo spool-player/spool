@@ -20,6 +20,9 @@ FocusScope {
     property bool pressActivated: false
     // null means no press was seen, so a release-only remote can still go Back.
     property var backClaimed: null
+    // Backspace keeps the meaning of its press: closing a menu with it can
+    // re-enable the playback shortcut before the release arrives.
+    property var backspaceBack: null
     property int typeAheadKey: 0
     property int pressedDirectionKey: 0
 
@@ -102,8 +105,10 @@ FocusScope {
     Connections {
         target: router.Window.window
         function onActiveChanged() {
-            if (!router.Window.window || !router.Window.window.active)
+            if (!router.Window.window || !router.Window.window.active) {
                 router.backClaimed = null
+                router.backspaceBack = null
+            }
         }
     }
     Keys.priority: Keys.BeforeItem
@@ -200,7 +205,7 @@ FocusScope {
         return !activeTarget?.handlesBackspaceShortcut
     }
 
-    function normalizedKey(event) {
+    function normalizedKey(event, phase) {
         // Qt's UIKit plugin reports Siri Remote Back/Menu as Menu. Normalize
         // both phases so a handled Back cannot leak its release to UIKit.
         // An unhandled root Back remains unaccepted for the system launcher.
@@ -231,7 +236,16 @@ FocusScope {
         }
         if (InputKeys.isIgnoredPlayerNoise(event))
             return 0
-        return InputKeys.isBackEvent(event, backspaceNavigates()) ? Qt.Key_Back : event.key
+        let includeBackspace = backspaceNavigates()
+        if (event.key === Qt.Key_Backspace) {
+            const repeat = Boolean(event.isAutoRepeat)
+            if ((phase === "press" && !repeat) || backspaceBack === null)
+                backspaceBack = includeBackspace
+            includeBackspace = backspaceBack
+            if (phase === "release" && !repeat)
+                backspaceBack = null
+        }
+        return InputKeys.isBackEvent(event, includeBackspace) ? Qt.Key_Back : event.key
     }
 
     function routeDirection(key, phase, repeat, modifiers) {
@@ -397,7 +411,7 @@ FocusScope {
     }
 
     function dispatch(event, phase) {
-        const key = normalizedKey(event)
+        const key = normalizedKey(event, phase)
         const repeat = Boolean(event.isAutoRepeat)
         if (key === 0)
             return true
