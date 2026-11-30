@@ -1,0 +1,166 @@
+import QtQuick
+import QtTest
+import Spool
+
+TestCase {
+    id: testCase
+    name: "HomeSearch"
+    when: windowShown
+    visible: true
+    width: 960
+    height: 540
+
+    function init() {
+        failOnWarning(/.*/)
+    }
+
+    function openPage(name) {
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/" + name + "Page.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        const page = createTemporaryObject(component, testCase, {
+                                               "width": testCase.width,
+                                               "height": testCase.height
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+        return page
+    }
+
+    function findItem(item, predicate) {
+        if (predicate(item))
+            return item
+        for (const child of item.children) {
+            const match = findItem(child, predicate)
+            if (match)
+                return match
+        }
+        return null
+    }
+
+    function test_coldObjects_data() {
+        return [
+                    {
+                        "tag": "home-empty",
+                        "page": "Home",
+                        "populated": false
+                    },
+                    {
+                        "tag": "home-libraries",
+                        "page": "Home",
+                        "populated": true
+                    },
+                    {
+                        "tag": "search-empty",
+                        "page": "Search",
+                        "populated": false
+                    },
+                    {
+                        "tag": "search-suggestions",
+                        "page": "Search",
+                        "populated": true
+                    }
+                ]
+    }
+
+    function test_coldObjects(data) {
+        HomeSearchFixture.prepare(data.populated)
+        const page = openPage(data.page)
+        if (data.page === "Home")
+            tryCompare(page, "contentReady", true)
+        verify(waitForRendering(page))
+        console.info("COLD_OBJECTS", data.tag, HomeSearchFixture.objectCount(page))
+    }
+
+    function test_homeLibraryNavigation() {
+        HomeSearchFixture.prepare(true)
+        const page = openPage("Home")
+        tryCompare(page, "contentReady", true)
+        const row = findChild(page, "libraryMediaRow")
+        verify(row)
+        verify(row.beginMove(0))
+        verify(row.moveTo(0, 1))
+        compare(Libraries.get(1).libraryId, "fixture:movies")
+        compare(row.currentIndex, 1)
+        row.finishMove()
+
+        const selectedCard = row.currentCard()
+        verify(selectedCard)
+        HomeSearchFixture.refreshLibraries()
+        verify(waitForRendering(page))
+        compare(row.currentCard(), selectedCard)
+        compare(row.currentIndex, 1)
+
+        verify(Libraries.hideLibrary("fixture:series"))
+        verify(Libraries.hideLibrary("fixture:movies"))
+        tryCompare(row, "count", 0)
+        tryCompare(row, "hasHeaderAction", true)
+        verify(row.focusList())
+        verify(Libraries.showLibrary("fixture:movies"))
+        tryCompare(row, "count", 1)
+        verify(Libraries.showLibrary("fixture:series"))
+        tryCompare(row, "hasHeaderAction", false)
+    }
+
+    function test_searchNavigationAndRetry() {
+        HomeSearchFixture.prepare(true)
+        const page = openPage("Search")
+        const suggestions = findItem(page, item => item.title === "Suggestions")
+        verify(suggestions)
+        tryVerify(() => suggestions.height > 0)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        compare(page.currentMediaItem().movieId, "suggestion")
+        verify(page.back())
+
+        Search.search("results")
+        const stack = findItem(page, item => typeof item.focusPreferred === "function")
+        verify(stack)
+        tryVerify(() => stack.rowAt(0) !== null && stack.rowAt(0).height > 0)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        compare(page.currentMediaItem().movieId, "one")
+        verify(page.routeKey(Qt.Key_Right, "press", false))
+        compare(page.currentMediaItem().movieId, "two")
+        page.routeKey(Qt.Key_Right, "release", false)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        tryVerify(() => stack.rowAt(1) && stack.rowAt(1).activeFocus)
+        compare(page.currentMediaItem().movieId, "series")
+        page.routeKey(Qt.Key_Down, "release", false)
+        verify(page.routeKey(Qt.Key_Up, "press", false))
+        tryVerify(() => stack.rowAt(0) && stack.rowAt(0).activeFocus)
+        compare(page.currentMediaItem().movieId, "two")
+        page.routeKey(Qt.Key_Up, "release", false)
+        verify(page.back())
+
+        ignoreWarning("async: latest task failed: fixture search failure")
+        Search.search("retry")
+        tryCompare(Search, "failed", true)
+        const retry = findItem(page, item => item.text === "Try again" && typeof item.clicked === "function")
+        verify(retry)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(retry.activeFocus)
+        page.activate()
+        tryCompare(Search, "failed", false)
+        tryCompare(Search, "resultCount", 2)
+        tryVerify(() => stack.rowAt(0) && stack.rowAt(0).count === 2)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(stack.activeFocus)
+
+        Search.search("empty")
+        tryCompare(Search, "resultCount", 0)
+        tryVerify(() => findItem(page, item => item.visible && item.text === "No Results") !== null)
+        tryCompare(stack, "activeFocus", false)
+        Search.clear()
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        compare(page.currentMediaItem().movieId, "suggestion")
+    }
+
+    function test_searchRecreatedWithResults() {
+        HomeSearchFixture.prepare(false)
+        Search.search("results")
+        const page = openPage("Search")
+        const stack = findItem(page, item => typeof item.focusPreferred === "function")
+        verify(stack)
+        tryVerify(() => stack.rowAt(0) && stack.rowAt(0).height > 0)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        compare(page.currentMediaItem().movieId, "one")
+    }
+}

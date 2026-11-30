@@ -1,0 +1,104 @@
+#pragma once
+
+#include <QAbstractListModel>
+#include <QDateTime>
+#include <QSet>
+
+#include <optional>
+#include <vector>
+
+namespace Spool {
+
+struct MovieItem;
+
+// On-device viewing history. Provider progress is reported separately and is
+// not changed by editing this list. Both IDs are opaque, independent keys.
+class WatchHistoryModel final : public QAbstractListModel {
+    Q_OBJECT
+    Q_PROPERTY(Filter filter READ filter WRITE setFilter NOTIFY filterChanged)
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    Q_PROPERTY(bool hasHistory READ hasHistory NOTIFY countChanged)
+
+public:
+    enum Filter { All, InProgress, Completed };
+    Q_ENUM(Filter)
+
+    enum Role {
+        AccountIdRole = Qt::UserRole + 1,
+        ItemIdRole,
+        TitleRole,
+        SeriesRole,
+        EpisodeRole,
+        ArtworkRole,
+        PositionRole,
+        DurationRole,
+        CompletedRole,
+        LastWatchedRole,
+        ResumeRole,
+    };
+
+    static constexpr int MaxEntries = 300;
+
+    explicit WatchHistoryModel(QString filePath, QObject *parent = nullptr);
+    int rowCount(const QModelIndex& parent = {}) const override;
+    QVariant data(const QModelIndex& index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    Filter filter() const
+    {
+        return m_filter;
+    }
+    void setFilter(Filter filter);
+    bool hasHistory() const;
+
+    // Removed accounts are pruned; inactive accounts stay on disk but are hidden.
+    void setAccounts(const QSet<QString>& retained, const QSet<QString>& visible);
+    void record(const QString& accountId, const MovieItem& item, qint64 positionTicks, qint64 durationTicks,
+        bool completed, const QDateTime& watchedAt = QDateTime::currentDateTimeUtc());
+    // Missing/hidden entries return nullopt; zero means play from the start.
+    std::optional<qint64> resumePosition(const QString& accountId, const QString& itemId) const;
+    Q_INVOKABLE void remove(const QString& accountId, const QString& itemId);
+    Q_INVOKABLE void clearAccount(const QString& accountId);
+    Q_INVOKABLE void clearAll();
+    Q_INVOKABLE void setCompleted(const QString& accountId, const QString& itemId, bool completed);
+
+signals:
+    void filterChanged();
+    void countChanged();
+    void saveFailed();
+
+private:
+    struct Entry {
+        QString accountId;
+        QString itemId;
+        QString title;
+        QString series;
+        QString episode;
+        QString artworkId;
+        QString artworkTag;
+        qint64 positionTicks = 0;
+        qint64 durationTicks = 0;
+        bool completed = false;
+        QDateTime watchedAt;
+
+        bool matches(const QString& account, const QString& item) const
+        {
+            return accountId == account && itemId == item;
+        }
+        qint64 resumePosition() const;
+    };
+
+    void load();
+    bool save(const std::vector<Entry>& entries) const;
+    void replace(std::vector<Entry> entries);
+    void rebuildRows();
+    bool accountVisible(const QString& account) const;
+
+    const QString m_filePath;
+    std::vector<Entry> m_entries;
+    std::vector<int> m_rows;
+    std::optional<QSet<QString>> m_retained;
+    QSet<QString> m_visible;
+    Filter m_filter = All;
+};
+
+} // namespace Spool

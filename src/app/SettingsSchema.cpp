@@ -388,6 +388,8 @@ const QVector<SettingSpec>& settingSpecs()
                 "Show Up Next near the end of an episode", true, SettingTarget::External),
             toggleSpec("settings/nightMode", "Playback", "Night mode", "Lifts quiet dialogue and tames loud scenes",
                 false, SettingTarget::NightMode),
+            pageSpec("action/watchHistory", "Playback", "Watch history",
+                "Manage playback and resume points on this device", SettingType::Action),
             sliderSpec("playback/watchedThresholdPercent", "Playback", "Mark watched at",
                 "Spool marks watched when playback stops at this percentage. Your server may mark it sooner. "
                 "Applies only on this device; does not change the server's resume policy",

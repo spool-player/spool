@@ -93,7 +93,7 @@ public:
 
     // What the player asks for. Sessions come from the scan; reports persist
     // position without undoing played state. Watched uses the item-state sink.
-    PlaybackSession playbackSession(const QString& itemId) const;
+    PlaybackSession playbackSession(const QString& itemId, qint64 positionTicks) const;
 
 private:
     struct Record {

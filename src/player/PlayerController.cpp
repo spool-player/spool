@@ -1575,6 +1575,7 @@ void PlayerController::playSession(
     if (m_sessionActive && !m_localPlaylist) {
         const auto previous = m_session;
         const qint64 position = secondsToTicks(m_positionTracker.position());
+        emitPlaybackCheckpoint(position, false);
         const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed());
         emit playbackStopped(previous.itemId, position, false, false, reportId, false);
     } else if (m_localPlaylist && m_localEntryId >= 0) {
@@ -3026,6 +3027,18 @@ void PlayerController::startProgressReporting()
     m_reporter.start(m_session, effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
 }
 
+void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched)
+{
+    // Never persist a failed load, a resume seed or an outstanding seek as
+    // playback the viewer actually reached.
+    if (m_localPlaylist || m_session.itemId.isEmpty() || !m_fileLoaded
+        || (!watched && (!m_positionTracker.hasPlaybackPosition() || m_pendingSeek || m_seeking)))
+        return;
+    const qint64 durationTicks
+        = m_session.runtimeTicks > 0 ? m_session.runtimeTicks : secondsToTicks(m_positionTracker.duration());
+    emit playbackCheckpoint(m_session.itemId, positionTicks, durationTicks, watched);
+}
+
 void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool explicitStop)
 {
     m_pendingTransportLoads.clear();
@@ -3056,6 +3069,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
             m_positionTracker.duration(), m_watchedThresholdPercent);
     const qint64 positionTicks
         = reachedEnd && session.runtimeTicks > 0 ? session.runtimeTicks : secondsToTicks(m_positionTracker.position());
+    emitPlaybackCheckpoint(positionTicks, watched);
     quint64 reportId = 0;
     if (!m_localPlaylist)
         reportId = m_reporter.stop(positionTicks, failed, effectivePlaybackSpeed(), watched);
