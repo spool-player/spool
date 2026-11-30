@@ -29,7 +29,6 @@ foreach ($package in @(
     @{ Name = $pin.tesseract.package; Version = $pin.tesseract.version },
     @{ Name = 'ffmpeg'; Version = (Get-ToolchainManifest).ffmpeg.version }
 )) {
-    & choco install $package.Name "--version=$($package.Version)" --allow-downgrade -y --no-progress
-    if ($LASTEXITCODE -ne 0) { throw "Installing pinned $($package.Name) test dependency failed." }
+    Install-ChocolateyPackage -Name $package.Name -Version $package.Version -AllowDowngrade
 }
 Write-Host "Installed pinned Mesa $($pin.mesa.version) llvmpipe for real Qt/libmpv OpenGL tests."

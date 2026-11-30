@@ -65,26 +65,7 @@ if (-not $VerifyOnly) {
             Write-Host "$($package.Name) is already installed"
             continue
         }
-        $arguments = @('install', $package.Name, '-y', '--no-progress')
-        if ($pinned) {
-            $arguments += "--version=$($package.Version)"
-        }
-        Write-Host "Installing $($package.Name)"
-        $installLog = & choco @arguments 2>&1
-        $installExitCode = $LASTEXITCODE
-        $installLog | Out-Host
-        # A feed outage can leave a pinned package uninstalled even when
-        # Chocolatey exits zero. Retry only a reported gateway/service error.
-        $feedUnavailable = 'Failed to fetch results from V2 feed at ''https://community\.chocolatey\.org/api/v2/Packages.*(?:503|504)\b'
-        if ($installLog -match $feedUnavailable) {
-            Write-Warning "Chocolatey feed unavailable while installing $($package.Name). Retrying once."
-            Start-Sleep -Seconds 10
-            & choco @arguments
-            $installExitCode = $LASTEXITCODE
-        }
-        if ($installExitCode -ne 0) {
-            throw "Chocolatey failed to install $($package.Name) (exit $installExitCode). See the installation output above."
-        }
+        Install-ChocolateyPackage -Name $package.Name -Version $package['Version']
         Add-ToolDirectoriesToPath
     }
 }
