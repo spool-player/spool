@@ -108,7 +108,7 @@ TestCase {
                                                height: testCase.height
                                            })
         verify(page)
-        const grid = findGrid(page)
+        const grid = findChild(page, "libraryResultsGrid")
         verify(grid)
         compare(grid.count, rows)
         tryVerify(() => grid.cacheBuffer > 0)

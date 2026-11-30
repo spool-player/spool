@@ -73,6 +73,7 @@ AppController::AppController(
     , m_quality(provider->streamQuality())
     , m_artwork(artwork)
     , m_player(player)
+    , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
     m_playQueue = new PlayQueueController(m_playback, this);
     const auto updateReportingQueue = [this] {
@@ -139,7 +140,7 @@ AppController::AppController(
     });
     connect(m_player, &PlayerController::localEntryEnded, this, [this](const QString&, qint64, bool) {
         if (!m_player->errorText().isEmpty())
-            showToast(m_player->errorText());
+            showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
     });
     m_settings = new SettingsController(database, player, artwork, this);
     const auto applyWatchedThreshold = [this] {
@@ -153,7 +154,7 @@ AppController::AppController(
     });
     m_prefetch = new LibraryPrefetchController(m_catalog, artwork, this);
     m_browse = new BrowseSessionController(m_prefetch, this);
-    m_home = new HomeModelController(database, m_catalog, m_prefetch, this);
+    m_home = new HomeModelController(database, m_catalog, m_prefetch, m_libraries, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
@@ -261,15 +262,16 @@ AppController::AppController(
                 this, startPlayback(item, true), []() {},
                 [this](const std::exception_ptr& error) {
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "group playback startup");
         });
     }
-    connect(m_content, &ContentModelController::errorOccurred, this, &AppController::showToast);
-    connect(m_search, &SearchController::errorOccurred, this, &AppController::showToast);
+    connect(
+        m_content, &ContentModelController::errorOccurred, this, [this](const QString& error) { showFailure(error); });
+    connect(m_search, &SearchController::errorOccurred, this, [this](const QString& error) { showFailure(error); });
     connect(m_itemState, &UserItemStateController::errorOccurred, this, &AppController::setErrorText);
-    connect(m_settings, &SettingsController::errorOccurred, this, &AppController::showToast);
+    connect(m_settings, &SettingsController::errorOccurred, this, [this](const QString& error) { showFailure(error); });
     connect(m_provider, &Provider::toastRequested, this, &AppController::showToast);
     connect(m_provider, &Provider::errorOccurred, this, &AppController::setErrorText);
     connect(m_provider, &SourceHub::browseSourcesChanged, this, [this] {
@@ -318,6 +320,14 @@ AppController::AppController(
         cancelSleepTimer();
         cancelPendingPlaybackRequests(true);
     });
+    connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this,
+        [this] { showToast(tr("Could not save watch history on this device.")); });
+    connect(m_player, &PlayerController::playbackCheckpoint, this,
+        [this](const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched) {
+            if (m_historyPlaybackItem.id == itemId)
+                m_watchHistory.record(
+                    m_historyPlaybackAccount, m_historyPlaybackItem, positionTicks, durationTicks, watched);
+        });
     connect(m_player, &PlayerController::playbackStopped, this, &AppController::handlePlaybackStopped);
     connect(m_player, &PlayerController::playbackSeekOutsideStream, this,
         [this](const QString& itemId, qint64 positionTicks) {
@@ -331,7 +341,7 @@ AppController::AppController(
                 []() {},
                 [this](const std::exception_ptr& error) {
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "seek outside stream");
         });
@@ -355,7 +365,7 @@ AppController::AppController(
                 [this](const std::exception_ptr& error) {
                     setPlaybackTransition(false);
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "interrupted playback resume");
         });
@@ -381,7 +391,7 @@ AppController::AppController(
             []() {},
             [this](const std::exception_ptr& error) {
                 setBusy(false);
-                showToast(exceptionMessage(error));
+                showFailure(exceptionMessage(error));
             },
             "render quality fallback");
     });
@@ -433,7 +443,7 @@ AppController::AppController(
                     this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
                     [this](const std::exception_ptr& error) {
                         setBusy(false);
-                        showToast(exceptionMessage(error));
+                        showFailure(exceptionMessage(error));
                     },
                     "playback quality restore");
                 return;
@@ -457,7 +467,7 @@ AppController::AppController(
                 this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex), []() {},
                 [this](const std::exception_ptr& error) {
                     setBusy(false);
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "playback codec fallback");
         });
@@ -544,6 +554,7 @@ void AppController::resetVisibleModels()
     m_search->reset();
     m_itemState->reset();
     m_libraryLoadGeneration.invalidate();
+    m_libraryFilterOptionsGeneration.invalidate();
     m_libraryListGeneration.invalidate();
     m_browse->reset();
     setBusy(false);
@@ -577,6 +588,7 @@ void AppController::goHome()
 
     qInfo() << "app: go home viewKind=" << m_browse->viewKind();
     m_libraryLoadGeneration.invalidate();
+    m_libraryFilterOptionsGeneration.invalidate();
     setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
@@ -595,10 +607,17 @@ bool AppController::openLibraryById(const QString& libraryId)
     if (library.id.isEmpty())
         return false;
     const QVariantMap defaultQuery = defaultLibraryQuery(library);
-    m_browse->enterLibrary(library, defaultQuery);
+    m_browse->enterLibrary(library, m_provider->accountOf(library.id), defaultQuery);
     m_home->recordLibraryUse(library);
-    loadLibraryFilterOptions(
-        beginBrowse(m_browse->query() == defaultQuery ? BrowseLoad::UseCache : BrowseLoad::Reset), library);
+    const bool deferBrowse = m_browse->filterActiveCount() > 0;
+    if (deferBrowse) {
+        m_libraryLoadGeneration.invalidate();
+        m_browse->clear();
+        m_browse->setLoadingMore(true);
+    } else {
+        beginBrowse(m_browse->query() == defaultQuery ? BrowseLoad::UseCache : BrowseLoad::Reset);
+    }
+    loadLibraryFilterOptions(library, deferBrowse);
     return true;
 }
 
@@ -622,7 +641,23 @@ void AppController::playLocalItemId(const QString& itemId, bool fromStart)
     fetchPlayItem(itemId, fromStart, std::nullopt);
 }
 
-void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination)
+void AppController::playFromHistory(const QString& accountId, const QString& itemId)
+{
+    if (!m_watchHistory.resumePosition(accountId, itemId) || m_provider->accountOf(itemId) != accountId
+        || !m_provider->source(accountId)) {
+        showToast(tr("This item's account is not available."));
+        return;
+    }
+    if (inGroup()) {
+        showToast(tr("Leave the playback group before playing from local history."));
+        return;
+    }
+    // Local history never relays a position or play request to a remote device.
+    fetchPlayItem(itemId, false, std::nullopt, accountId);
+}
+
+void AppController::fetchPlayItem(
+    const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount)
 {
     if (itemId.isEmpty() || !m_catalog || m_shuttingDown)
         return;
@@ -638,27 +673,36 @@ void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDes
     // Do not enter the player's render-surface handoff on the input stack.
     QMetaObject::invokeMethod(
         this,
-        [this, itemId, fromStart, destination, generation] {
+        [this, itemId, fromStart, destination, historyAccount, generation] {
             if (m_shuttingDown || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             Async::runLatest(
                 this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-                [this, fromStart, destination](const MovieItem& item) {
+                [this, itemId, fromStart, destination, historyAccount](const MovieItem& item) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
                         return;
-                    if (!item.id.isEmpty())
-                        playQueuedItem(item, fromStart, destination);
-                    else
+                    if (item.id.isEmpty()) {
                         showToast(QStringLiteral("Item not found."));
+                        return;
+                    }
+                    std::optional<qint64> position;
+                    if (!historyAccount.isEmpty()) {
+                        position = m_watchHistory.resumePosition(historyAccount, itemId);
+                        if (!position || item.id != itemId || m_provider->accountOf(item.id) != historyAccount
+                            || inGroup())
+                            return;
+                        position = normalizedResumeTicks(*position, item.runtimeTicks);
+                    }
+                    playQueuedItem(item, fromStart, destination, position);
                 },
                 [this, destination](const std::exception_ptr& error) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
                         return;
-                    showToast(exceptionMessage(error));
+                    showFailure(exceptionMessage(error));
                 },
                 "play item by id");
         },
@@ -831,7 +875,7 @@ void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
     m_settings->preparePlayback({});
     m_player->playLocalFiles(urls);
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
-        showToast(m_player->errorText());
+        showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
 }
 
 void AppController::stepLocalPlaybackQueue(int direction)
@@ -1182,19 +1226,22 @@ void AppController::loadMoreCurrentItems()
     const int startIndex = std::max(m_browse->nextStartIndex(), m_browse->rowCount());
     const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
-    const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
     if (m_artwork)
         m_artwork->cancelPrefetches();
     m_browse->setLoadingMore(true);
 
-    const auto onDone = [this, cacheKey](const PagedMovieItems& page) { showCurrentItemsPage(page, cacheKey, true); };
+    const auto onDone = [this, cacheKey](const BrowsePageResult& result) {
+        m_librarySourceOffset = result.nextSourceOffset;
+        showCurrentItemsPage(result.page, cacheKey, true);
+    };
     const auto onError = [this](const std::exception_ptr& error) {
         m_browse->setLoadingMore(false);
-        showToast(exceptionMessage(error));
+        showFailure(exceptionMessage(error));
     };
 
     Async::runLatest(this,
-        m_catalog->fetchBrowsePage(descriptor, startIndex, kLibraryPageSize, query, m_browse->nextCursor()),
+        fetchCurrentBrowsePage(
+            descriptor, m_libraryQueryPlan, startIndex, m_librarySourceOffset, m_browse->nextCursor(), loadGeneration),
         m_libraryLoadGeneration, loadGeneration, onDone, onError);
 }
 
@@ -1207,7 +1254,7 @@ void AppController::loadBrowseBlock(int start)
     }
     const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
-    const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
+    const QVariantMap query = m_libraryQueryPlan.providerQuery;
     Async::runLatest(
         this, m_catalog->fetchBrowsePage(descriptor, start, m_browse->blockSize(), query, std::nullopt),
         m_libraryLoadGeneration, loadGeneration,
@@ -1222,11 +1269,11 @@ void AppController::loadBrowseBlock(int start)
 void AppController::loadBrowseIndex()
 {
     const BrowseDescriptor descriptor = m_browse->descriptor();
-    if (!descriptor.isValid() || !m_catalog->signedIn())
+    if (!descriptor.isValid() || !m_catalog->signedIn() || !m_libraryQueryPlan.localFilters.isEmpty())
         return;
     const RequestGeneration::Token loadGeneration = m_libraryLoadGeneration.current();
     const QString cacheKey = m_browse->cacheKey();
-    QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
+    QVariantMap query = m_libraryQueryPlan.providerQuery;
     Async::runLatest(
         this, m_catalog->fetchBrowseIndex(descriptor, std::move(query)), m_libraryLoadGeneration, loadGeneration,
         [this, cacheKey](const std::vector<BrowseIndexEntry>& entries) { m_browse->setExactIndex(entries, cacheKey); },
@@ -1236,8 +1283,8 @@ void AppController::loadBrowseIndex()
         });
 }
 
-void AppController::playQueuedItems(
-    const std::vector<MovieItem>& items, int startIndex, bool fromStart, PlayDestination destination)
+void AppController::playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
+    PlayDestination destination, std::optional<qint64> explicitPositionTicks)
 {
     cancelPendingPlaybackRequests();
     if (dispatchRemotePlay(destination, items, startIndex, fromStart))
@@ -1246,7 +1293,7 @@ void AppController::playQueuedItems(
         showToast(QStringLiteral("This item cannot be queued."));
         return;
     }
-    startQueuedPlayback(fromStart);
+    startQueuedPlayback(fromStart, explicitPositionTicks);
 }
 
 void AppController::playModel(MovieGridModel *model, bool shuffled)
@@ -1351,7 +1398,7 @@ void AppController::playEpisodicContainer(const QString& seriesId, const QString
             setBusy(false);
             if (!destinationIsCurrent(destination))
                 return;
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "episodic container playback");
 }
@@ -1366,10 +1413,11 @@ void AppController::cancelEpisodicPlaybackSelection()
     setBusy(false);
 }
 
-void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination)
+void AppController::playQueuedItem(
+    const MovieItem& item, bool fromStart, PlayDestination destination, std::optional<qint64> explicitPositionTicks)
 {
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
-        playEpisodeWithContext(item, 0, fromStart, destination);
+        playEpisodeWithContext(item, 0, fromStart, destination, explicitPositionTicks);
         return;
     }
     cancelPendingPlaybackRequests();
@@ -1379,15 +1427,15 @@ void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDe
         showToast(QStringLiteral("This item cannot be queued."));
         return;
     }
-    startQueuedPlayback(fromStart);
+    startQueuedPlayback(fromStart, explicitPositionTicks);
 }
 
-void AppController::playEpisodeWithContext(
-    const MovieItem& episode, int direction, bool fromStart, PlayDestination destination)
+void AppController::playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart,
+    PlayDestination destination, std::optional<qint64> explicitPositionTicks)
 {
     if (episode.itemType != QStringLiteral("Episode") || episode.seriesId.isEmpty()) {
         if (direction == 0)
-            playQueuedItems({ episode }, 0, fromStart, destination);
+            playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
         return;
     }
 
@@ -1398,13 +1446,14 @@ void AppController::playEpisodeWithContext(
     setBusy(true, direction == 0 ? QStringLiteral("Loading episode queue…") : QStringLiteral("Finding episode…"));
     Async::runScoped(
         this, m_catalog->fetchEpisodes(episode.seriesId),
-        [this, generation, episode, direction, fromStart, destination](std::vector<MovieItem> episodes) {
+        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks](
+            std::vector<MovieItem> episodes) {
             if (generation != m_episodeQueueGeneration)
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
             setBusy(false);
-            if (!destinationIsCurrent(destination))
+            if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             for (MovieItem& item : episodes)
                 m_catalog->applyLocalPlaybackState(item);
@@ -1413,7 +1462,7 @@ void AppController::playEpisodeWithContext(
             if (current == episodes.end()) {
                 setBusy(false);
                 if (direction == 0)
-                    playQueuedItems({ episode }, 0, fromStart, destination);
+                    playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
                 else
                     showToast(QStringLiteral("This episode was not found in its series."));
                 return;
@@ -1450,21 +1499,22 @@ void AppController::playEpisodeWithContext(
                 return;
             }
             qInfo() << "play queue: loaded episode context" << episodes.size() << "items, target" << targetIndex;
-            startQueuedPlayback(direction == 0 ? fromStart : true);
+            startQueuedPlayback(direction == 0 ? fromStart : true, explicitPositionTicks);
         },
-        [this, generation, episode, direction, fromStart, destination](const std::exception_ptr& error) {
+        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks](
+            const std::exception_ptr& error) {
             if (generation != m_episodeQueueGeneration)
                 return;
             m_episodeQueuePending = false;
             m_playbackLookupPending = false;
             setBusy(false);
-            if (!destinationIsCurrent(destination))
+            if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             if (direction == 0) {
-                playQueuedItems({ episode }, 0, fromStart, destination);
+                playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
                 return;
             }
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "episode queue context");
 }
@@ -1500,7 +1550,7 @@ void AppController::startQueuedPlayback(bool fromStart, std::optional<qint64> ex
                 return;
             m_group->cancelPendingUnpause();
             setBusy(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "syncplay queue update");
 }
@@ -1534,7 +1584,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
         this, startPlayback(item), []() {},
         [this](const std::exception_ptr& error) {
             setBusy(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "playback startup");
 }
@@ -1627,9 +1677,11 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         co_return;
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
     m_player->play(session, startPaused, restartActive);
-    m_playingAccountId = m_provider->accountOf(session.itemId);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
+    m_playingAccountId = m_provider->accountOf(session.itemId);
+    m_historyPlaybackAccount = m_playingAccountId;
+    m_historyPlaybackItem = playItem;
     if (restartActive) {
         m_player->setFileAudioDelayMs(fileAudioDelayMs);
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
@@ -1692,7 +1744,7 @@ void AppController::clearError()
 void AppController::clearLogs()
 {
     emit clearLogsRequested();
-    emit toastMessage(QStringLiteral("Logs cleared."));
+    showToast(QStringLiteral("Logs cleared."));
 }
 QString AppController::diagnosticsPreview() const
 {
@@ -1710,13 +1762,13 @@ QString AppController::saveDiagnosticsReport()
 {
     const QString path = Diagnostics::saveSupportReport();
     if (path.isEmpty()) {
-        emit toastMessage(QStringLiteral("Could not save diagnostics."));
+        showToast(QStringLiteral("Could not save diagnostics."));
         return {};
     }
 #ifdef SPOOL_ANDROID
     emit diagnosticsReportSaved(path);
 #else
-    emit toastMessage(QStringLiteral("Diagnostics saved to %1").arg(path));
+    showToast(QStringLiteral("Diagnostics saved."));
 #endif
     return path;
 }
@@ -1732,17 +1784,31 @@ void AppController::setBusy(bool busy, const QString& busyText)
 
 void AppController::setErrorText(const QString& errorText)
 {
-    if (m_errorText == errorText)
+    const QString message = Diagnostics::userError(errorText);
+    if (m_errorText == message)
         return;
-    m_errorText = errorText;
+    m_errorText = message;
     emit errorTextChanged();
 }
 
 void AppController::showToast(const QString& message)
 {
-    if (message.trimmed().isEmpty())
-        return;
-    emit toastMessage(message);
+    if (!message.trimmed().isEmpty())
+        emit toastMessage(message);
+}
+
+void AppController::showFailure(const QString& detail, UserErrorFormatter::Context context)
+{
+    showToast(Diagnostics::userError(detail, context));
+}
+
+void AppController::showProblem(const QString& message, bool background)
+{
+    QElapsedTimer now;
+    now.start();
+    if (!message.trimmed().isEmpty()
+        && (!background || m_problemCooldown.shouldShow(message, now.msecsSinceReference())))
+        emit toastMessage(message);
 }
 
 bool AppController::hasMissingSourceLibraries() const
@@ -1780,25 +1846,67 @@ void AppController::loadLibraries()
         });
 }
 
-void AppController::loadLibraryFilterOptions(RequestGeneration::Token generation, const LibraryItem& library)
+void AppController::loadLibraryFilterOptions(const LibraryItem& library, bool deferBrowse)
 {
     if (!m_catalog->signedIn() || library.id.isEmpty())
         return;
 
-    Async::runLatest(
-        this, m_catalog->fetchLibraryFilterOptions(library.id, library.collectionType), m_libraryLoadGeneration,
-        generation,
-        [this, library](const QVariantMap& options) {
-            if (library.id != m_browse->libraryId())
-                return;
-            m_browse->setFilterOptions(options);
-        },
-        [this, library](const std::exception_ptr& error) {
-            if (library.id != m_browse->libraryId())
-                return;
-            qWarning() << "library filters: failed" << library.name << exceptionMessage(error);
-            m_browse->clearFilterOptions();
+    const auto generation = m_libraryFilterOptionsGeneration.next();
+    const auto loadGeneration = m_libraryLoadGeneration.current();
+    const auto applyOptions = [this, libraryId = library.id, deferBrowse, loadGeneration](const QVariantMap& options) {
+        if (libraryId != m_browse->libraryId())
+            return;
+        m_browse->setFilterOptions(options);
+        if ((deferBrowse && m_libraryLoadGeneration.isCurrent(loadGeneration))
+            || planLibraryQuery(m_browse->query(), options) != m_libraryQueryPlan)
+            beginBrowse();
+    };
+    Async::runLatest(this, m_catalog->fetchLibraryFilterOptions(library.id, library.collectionType),
+        m_libraryFilterOptionsGeneration, generation, applyOptions, [applyOptions](const std::exception_ptr& error) {
+            qWarning() << "library filters: failed" << exceptionMessage(error);
+            applyOptions({});
         });
+}
+
+QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePage(BrowseDescriptor descriptor,
+    LibraryQueryPlan plan, int startIndex, int sourceOffset, std::optional<QString> cursor,
+    RequestGeneration::Token generation)
+{
+    if (plan.localFilters.isEmpty()) {
+        co_return BrowsePageResult { co_await m_catalog->fetchBrowsePage(
+            descriptor, startIndex, kLibraryPageSize, std::move(plan.providerQuery), std::move(cursor)) };
+    }
+
+    // A residual predicate applies to the entire server listing, not just
+    // one page. Consume its cursor until there is something to display or
+    // the source is exhausted. Filtered rows have no server offsets or total.
+    QPointer<AppController> guard(this);
+    QSet<QString> seen;
+    if (cursor)
+        seen.insert(*cursor);
+    while (true) {
+        auto page = co_await m_catalog->fetchBrowsePage(
+            descriptor, sourceOffset, kLibraryPageSize, plan.providerQuery, cursor);
+        if (!guard || !guard->m_libraryLoadGeneration.isCurrent(generation))
+            co_return BrowsePageResult {};
+        sourceOffset += static_cast<int>(page.items.size());
+        if (!page.exhausted) {
+            if (!page.nextCursor || page.nextCursor->isEmpty() || seen.contains(*page.nextCursor))
+                throw std::runtime_error("invalid_pagination");
+            seen.insert(*page.nextCursor);
+        }
+        for (MovieItem& item : page.items)
+            m_catalog->applyLocalPlaybackState(item);
+        std::erase_if(
+            page.items, [&](const MovieItem& item) { return !matchesLibraryFilters(item, plan.localFilters); });
+        if (page.exhausted || !page.items.empty()) {
+            page.startIndex = startIndex;
+            page.totalRecordCount = 0;
+            page.seekable = false;
+            co_return BrowsePageResult { std::move(page), sourceOffset };
+        }
+        cursor = std::move(page.nextCursor);
+    }
 }
 
 void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QString& cacheKey, bool append)
@@ -1807,24 +1915,26 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
         m_browse->setPage(page, cacheKey, append);
     } catch (const std::exception& error) {
         setBusy(false);
-        showToast(QString::fromUtf8(error.what()));
+        showFailure(QString::fromUtf8(error.what()));
         return;
     }
     // Keep the warm cache in sync with what the user just saw so the next
     // open of this library can skip the refresh while the data is fresh.
-    if (!append && page.startIndex == 0 && m_prefetch)
+    if (!append && page.startIndex == 0 && m_prefetch && m_libraryQueryPlan.localFilters.isEmpty())
         m_prefetch->storePage(cacheKey, page);
     setBusy(false);
 }
 
-RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
+void AppController::beginBrowse(BrowseLoad mode)
 {
     const BrowseDescriptor descriptor = m_browse->descriptor();
     if (!descriptor.isValid() || !m_catalog->signedIn())
-        return 0;
+        return;
 
     const RequestGeneration::Token generation = m_libraryLoadGeneration.next();
     const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
+    m_libraryQueryPlan = planLibraryQuery(query, m_browse->providerFilterOptions());
+    m_librarySourceOffset = 0;
     QString cacheKey = descriptor.cacheKey(query);
     if (descriptor.kind == BrowseKind::Library) {
         LibraryItem library;
@@ -1849,7 +1959,7 @@ RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
                 qInfo() << "library open: cache fresh, skipping refresh" << descriptor.name << cachedCount
                         << "age_ms=" << ageMs;
                 m_browse->setLoadingMore(false);
-                return generation;
+                return;
             }
             qInfo() << "library open: showing cached page while refreshing" << descriptor.name << cachedCount;
         }
@@ -1859,13 +1969,16 @@ RequestGeneration::Token AppController::beginBrowse(BrowseLoad mode)
     }
 
     Async::runLatest(
-        this, m_catalog->fetchBrowsePage(descriptor, 0, kLibraryPageSize, query, std::nullopt), m_libraryLoadGeneration,
-        generation, [this, cacheKey](const PagedMovieItems& page) { showCurrentItemsPage(page, cacheKey, false); },
+        this, fetchCurrentBrowsePage(descriptor, m_libraryQueryPlan, 0, 0, std::nullopt, generation),
+        m_libraryLoadGeneration, generation,
+        [this, cacheKey](const BrowsePageResult& result) {
+            m_librarySourceOffset = result.nextSourceOffset;
+            showCurrentItemsPage(result.page, cacheKey, false);
+        },
         [this](const std::exception_ptr& error) {
             m_browse->setLoadingMore(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         });
-    return generation;
 }
 
 void AppController::openNamedCollection(const QString& kind, const QString& value, const QString& collectionType)
@@ -2013,7 +2126,7 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
         this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
         [this](const std::exception_ptr& error) {
             setBusy(false);
-            showToast(exceptionMessage(error));
+            showFailure(exceptionMessage(error));
         },
         "playback quality change");
 }

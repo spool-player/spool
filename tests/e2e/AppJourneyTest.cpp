@@ -1275,7 +1275,8 @@ public:
         }
         return lines;
     }
-    QRect label(const QString& text, bool scroll = false, TextSurface surface = TextSurface::Window)
+    QRect label(
+        const QString& text, bool scroll = false, TextSurface surface = TextSurface::Window, bool exactLine = false)
     {
         QRect found;
         QRect previous;
@@ -1309,9 +1310,20 @@ public:
             return summary;
         };
         const auto locate = [&](const QList<Words>& lines) {
-            for (const auto& line : lines)
+            for (const auto& line : lines) {
                 if (line.text.compare(text, Qt::CaseInsensitive) == 0)
                     return line.phraseBounds(text);
+                if (!exactLine)
+                    continue;
+                // Sparse OCR can include punctuation from a neighboring checkbox.
+                const auto alphanumeric = [](QChar character) { return character.isLetterOrNumber(); };
+                const auto start = std::find_if(line.text.cbegin(), line.text.cend(), alphanumeric);
+                const auto end = std::find_if(line.text.crbegin(), line.text.crend(), alphanumeric).base();
+                if (start < end && QStringView(&*start, end - start).compare(text, Qt::CaseInsensitive) == 0)
+                    return line.phraseBounds(text);
+            }
+            if (exactLine)
+                return QRect {};
             for (const auto& line : lines) {
                 const QRect bounds = line.phraseBounds(text);
                 if (!bounds.isEmpty())
@@ -1457,6 +1469,10 @@ public:
     {
         tap(label(text, scroll, surface), right);
     }
+    void clickExactLabel(const QString& text)
+    {
+        tap(label(text, false, TextSurface::Window, true));
+    }
     void openLibrary(const QString& title)
     {
         tap(label(title, false, TextSurface::LibraryRow));
@@ -1467,6 +1483,18 @@ public:
             },
             "actual library-card activation did not navigate to its browse page");
     }
+    void openLibraryFilters()
+    {
+        // Compact libraries render this control as an icon without a text label.
+        QRect button;
+        await(
+            [&] {
+                button = visualBounds(state(), QStringLiteral("libraryFilterButton"));
+                return !button.isEmpty();
+            },
+            "the library filter button was not visible");
+        tap(button);
+    }
     void openPlaybackSettings()
     {
         if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1") {
@@ -1474,12 +1502,7 @@ public:
             QRect button;
             await(
                 [&] {
-                    const auto observed = command({ "key", "up" });
-                    const auto bounds = observed["visual"].toObject()["playerSettings"].toObject();
-                    const double ratio = observed["window"].toObject()["devicePixelRatio"].toDouble(1);
-                    button = QRectF(bounds["x"].toDouble() * ratio, bounds["y"].toDouble() * ratio,
-                        bounds["width"].toDouble() * ratio, bounds["height"].toDouble() * ratio)
-                                 .toAlignedRect();
+                    button = visualBounds(command({ "key", "up" }), QStringLiteral("playerSettings"));
                     return !button.isEmpty();
                 },
                 "Android TV transport controls did not reveal the Playback settings button");
@@ -1615,6 +1638,14 @@ public:
     QProcess app;
 
 private:
+    static QRect visualBounds(const QJsonObject& observed, const QString& key)
+    {
+        const auto bounds = observed["visual"].toObject()[key].toObject();
+        const double ratio = observed["window"].toObject()["devicePixelRatio"].toDouble(1);
+        return QRectF(bounds["x"].toDouble() * ratio, bounds["y"].toDouble() * ratio,
+            bounds["width"].toDouble() * ratio, bounds["height"].toDouble() * ratio)
+            .toAlignedRect();
+    }
     QString libraryTextPath() const
     {
         return QFileInfo(screenshotPath).dir().filePath("library-text.png");
@@ -1950,17 +1981,17 @@ SPOOL_TEST_MAIN("app-journey")
 
         fixturePhase = QStringLiteral("filter-empty-recovery");
         const int filtersBefore = fixture.playedFilterRequests;
-        journey.click("Filter");
-        journey.click("Status");
-        journey.click("Played");
+        journey.openLibraryFilters();
+        journey.click("Watched state");
+        journey.clickExactLabel("Watched");
         journey.await(
             [&] {
                 return fixture.playedFilterRequests > filtersBefore && !journey.state()["browseLoading"].toBool()
                     && journey.command({ "items", "browse" })["count"].toInt(-1) == 0;
             },
-            "Played filter did not reach the provider and replace the library with its empty result");
+            "Watched filter did not reach the provider and replace the library with its empty result");
         require(journey.state()["route"] == "libraryGrid", "empty filtering abandoned the library route");
-        journey.click("Reset");
+        journey.click("Clear all filters");
         journey.await(
             [&] {
                 return !journey.state()["browseLoading"].toBool()
@@ -2314,14 +2345,25 @@ SPOOL_TEST_MAIN("app-journey")
             journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeReopen; },
                 "reopened episode details did not fetch stale provider UserData");
             const int episodesBeforeResume = fixture.episodeRequests;
+            const int negotiationsBeforeResume = fixture.playbackNegotiations;
             const qsizetype reportsBeforeResume = fixture.reports.size();
             journey.click("Resume", false, false, TextSurface::DetailPrimaryCaption);
-            journey.await(
-                [&] {
-                    return fixture.episodeRequests > episodesBeforeResume
-                        && journey.state()["playback"].toObject()["loaded"].toBool();
-                },
-                "Resume did not hydrate the selected episode queue and load real media");
+            bool loaded = false;
+            try {
+                journey.await(
+                    [&] {
+                        loaded = journey.state()["playback"].toObject()["loaded"].toBool();
+                        return fixture.episodeRequests > episodesBeforeResume && loaded;
+                    },
+                    "Resume did not hydrate the selected episode queue and load real media");
+            } catch (const std::runtime_error& error) {
+                throw std::runtime_error(QStringLiteral("%1 (episode requests=%2, playback negotiations=%3, loaded=%4)")
+                        .arg(QString::fromUtf8(error.what()))
+                        .arg(fixture.episodeRequests - episodesBeforeResume)
+                        .arg(fixture.playbackNegotiations - negotiationsBeforeResume)
+                        .arg(loaded)
+                        .toStdString());
+            }
             journey.pauseForObservation("resumed episode did not pause before observing its saved position");
             journey.await(
                 [&] {

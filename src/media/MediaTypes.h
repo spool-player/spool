@@ -31,6 +31,8 @@ public:
     QString name;
     QString collectionType;
     QString imageTag;
+
+    friend bool operator==(const LibraryItem&, const LibraryItem&) = default;
 };
 
 enum class BrowseKind {

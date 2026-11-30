@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../common/UserErrorFormatter.h"
+
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -11,6 +13,8 @@ namespace Spool::Diagnostics {
 void initialize(const QString& appId, const QString& rootPath);
 void shutdown();
 void logEvent(const QString& category, const QString& event, QJsonObject data = {});
+// Retain the redacted cause before returning copy suitable for a UI boundary.
+QString userError(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
 void setInstanceState(const QString& state, QJsonObject extra = {});
 void dumpDiagnostics(const QString& reason);
 QString supportReportPreview();

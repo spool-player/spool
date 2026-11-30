@@ -35,6 +35,7 @@ FocusScope {
         case "libraryGrid":
         case "collectionEditor":
         case "remoteControl":
+        case "watchHistory":
             return nextRoute
         case "itemDetails":
             return "itemDetails"
@@ -79,6 +80,8 @@ FocusScope {
             return Qt.resolvedUrl("../pages/SearchPage.qml")
         case "openSourceNotices":
             return Qt.resolvedUrl("../pages/OpenSourceNoticesPage.qml")
+        case "watchHistory":
+            return Qt.resolvedUrl("../pages/WatchHistoryPage.qml")
         case "settings":
             return Qt.resolvedUrl("../pages/SettingsPage.qml")
         case "settingsSync":
@@ -380,78 +383,78 @@ FocusScope {
     // outside, without the harness having to know how any page is built. The
     // application itself never calls it.
     function invokeOnActivePage(name: string): var {
-    if (!activeItem || typeof activeItem[name] !== "function")
-    return undefined
-    return activeItem[name]()
-}
+        if (!activeItem || typeof activeItem[name] !== "function")
+            return undefined
+        return activeItem[name]()
+    }
 
     function typeAhead(text) {
         return Boolean(activeItem && activeItem.typeAhead && activeItem.typeAhead(text))
     }
 
-        function activate() {
-            if (activeItem && activeItem.activate)
+    function activate() {
+        if (activeItem && activeItem.activate)
             activeItem.activate()
-        }
+    }
 
-            function longPress() {
-                return Boolean(activeItem && activeItem.longPress && activeItem.longPress())
+    function longPress() {
+        return Boolean(activeItem && activeItem.longPress && activeItem.longPress())
+    }
+
+    function back() {
+        return Boolean(activeItem && activeItem.back && activeItem.back())
+    }
+
+    // Cold page construction costs 300-700 ms on TV hardware while warm hits
+    // land in tens of ms, so build every resident page during post-launch
+    // idle, one at a time to keep the GUI thread responsive between them.
+    property var prewarmQueue: []
+    property bool prewarmScheduled: false
+
+    Timer {
+        id: prewarmTimer
+        interval: 1500
+        repeat: true
+        onTriggered: {
+            if (root.prewarmQueue.length === 0) {
+                stop()
+                return
             }
+            // Never build past what is going to be kept: filling the budget
+            // with pages nobody asked for would evict the ones they did.
+            if (Object.keys(root.pages).length >= root.residentPageBudget) {
+                stop()
+                return
+            }
+            // Not while somebody is waiting for a page. These are the
+            // expensive pages now that the queue is ordered by cost, and
+            // incubating one while a switch is still coming together spends
+            // the television's one useful core on a page nobody asked for
+            // instead of the one on screen. The queue is not going
+            // anywhere; take the next tick instead.
+            if (root.pendingLoader || (root.activeItem && !PageReadiness.isSettled(root.activeItem)))
+                return
+            const key = root.prewarmQueue.shift()
+            if (!root.pages[key]) {
+                root.loaderFor(key)
+                console.info("route host: prewarming", key)
+            }
+            interval = 600
+        }
+    }
 
-                function back() {
-                    return Boolean(activeItem && activeItem.back && activeItem.back())
-                }
+    Component {
+        id: pageLoaderComponent
 
-                    // Cold page construction costs 300-700 ms on TV hardware while warm hits
-                    // land in tens of ms, so build every resident page during post-launch
-                    // idle, one at a time to keep the GUI thread responsive between them.
-                    property var prewarmQueue: []
-                    property bool prewarmScheduled: false
-
-                    Timer {
-                        id: prewarmTimer
-                        interval: 1500
-                        repeat: true
-                        onTriggered: {
-                            if (root.prewarmQueue.length === 0) {
-                                stop()
-                                return
-                            }
-                            // Never build past what is going to be kept: filling the budget
-                            // with pages nobody asked for would evict the ones they did.
-                            if (Object.keys(root.pages).length >= root.residentPageBudget) {
-                                stop()
-                                return
-                            }
-                            // Not while somebody is waiting for a page. These are the
-                            // expensive pages now that the queue is ordered by cost, and
-                            // incubating one while a switch is still coming together spends
-                            // the television's one useful core on a page nobody asked for
-                            // instead of the one on screen. The queue is not going
-                            // anywhere; take the next tick instead.
-                            if (root.pendingLoader || (root.activeItem && !PageReadiness.isSettled(root.activeItem)))
-                                return
-                            const key = root.prewarmQueue.shift()
-                            if (!root.pages[key]) {
-                                root.loaderFor(key)
-                                console.info("route host: prewarming", key)
-                            }
-                            interval = 600
-                        }
-                    }
-
-                    Component {
-                        id: pageLoaderComponent
-
-                        Loader {
-                            id: pageLoader
-                            property string pageCacheKey: ""
-                            anchors.fill: parent
-                            asynchronous: true
-                            visible: false
-                            onLoaded: root.handleLoaded(pageLoader)
-                            onStatusChanged: if (status === Loader.Error)
-                                                 console.warn("route host: failed to load", source)
-                        }
-                    }
-                }
+        Loader {
+            id: pageLoader
+            property string pageCacheKey: ""
+            anchors.fill: parent
+            asynchronous: true
+            visible: false
+            onLoaded: root.handleLoaded(pageLoader)
+            onStatusChanged: if (status === Loader.Error)
+                                 console.warn("route host: failed to load", source)
+        }
+    }
+}

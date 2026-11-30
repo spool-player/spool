@@ -11,70 +11,39 @@ FocusScope {
     id: root
 
     property var shell
-    readonly property bool directionRelease: results.directionRelease
-    readonly property var search: Search
-    readonly property string query: search ? search.query : ""
-    readonly property int resultCount: search ? search.resultCount : 0
-    readonly property int suggestionCount: search && search.suggestions ? search.suggestions.count : 0
-    readonly property bool searchBusy: search ? search.busy : false
-    readonly property bool suggestionsBusy: search ? search.suggestionsBusy : false
-    readonly property bool showSuggestions: query.length < 2 && suggestionCount > 0
-    readonly property bool showSearchFailure: query.length >= 2 && Boolean(search && search.failed) && !searchBusy
-    readonly property var resultSections: [
-        {
-            "key": "movies",
-            "title": "Movies",
-            "model": search ? search.movieResults : null,
-            "cardBadge": item => root.sourceBadge(item)
-        },
-        {
-            "key": "series",
-            "title": "Series",
-            "model": search ? search.seriesResults : null,
-            "cardBadge": item => root.sourceBadge(item)
-        },
-        {
-            "key": "episodes",
-            "title": "Episodes",
-            "model": search ? search.episodeResults : null,
-            "useSeriesPoster": true,
-            "preferEpisodeTitle": true,
-            "cardBadge": item => root.sourceBadge(item)
-        },
-        {
-            "key": "other",
-            "title": "More",
-            "model": search ? search.otherResults : null,
-            "cardBadge": item => root.sourceBadge(item)
-        }
-    ]
-    // Result kind the user last interacted with; picks the row to focus
-    // when results rebuild. Page-local — the page is resident.
+    readonly property bool directionRelease: true
+    readonly property bool queryReady: Search.query.length >= 2
+    readonly property bool showSuggestions: !queryReady && Search.suggestions.count > 0
+    readonly property bool showSearchFailure: queryReady && Search.failed && !Search.busy
+    readonly property var results: resultsLoader.item
+    readonly property var suggestionsRow: suggestionsLoader.item
+    readonly property Item retryButton: failureLoader.item ? failureLoader.item.action : null
+    // Keep the last result kind while the search page is resident.
     property string preferredKind: "movies"
 
     focus: true
 
     Component.onCompleted: {
-        if (search)
-            search.loadSuggestions()
-        field.text = query
+        Search.loadSuggestions()
+        field.text = Search.query
         field.focusField()
     }
 
     Connections {
-        target: root.search
+        target: Search
 
         function onQueryChanged() {
-            if (field.text !== root.query)
-                field.text = root.query
+            if (field.text !== Search.query)
+                field.text = Search.query
         }
         function onResultsChanged() {
-            root.repairResultFocus()
+            if (root.results && root.results.activeFocus)
+                Qt.callLater(root.repairResultFocus)
         }
     }
 
     function repairResultFocus() {
-        if (!results.repair() && results.activeFocus)
+        if (results && results.activeFocus && !results.repair())
             field.focusField()
     }
 
@@ -97,25 +66,20 @@ FocusScope {
                             }, App, shell, section.model, index)
     }
 
-    function setQuery(text) {
-        if (search)
-            search.setQuery(text)
-    }
-
     function routeKey(key, phase, repeat) {
-        if (retryButton.activeFocus) {
+        if (retryButton && retryButton.activeFocus) {
             if (key === Qt.Key_Up && phase !== "release")
                 field.focusField()
             return InputKeys.isDirection(key)
         }
         if (phase === "release" && InputKeys.isDirection(key)) {
-            if (results.activeFocus)
+            if (results && results.activeFocus)
                 results.routeKey(key, phase, repeat)
-            else if (suggestionsRow.activeFocus)
+            else if (suggestionsRow && suggestionsRow.activeFocus)
                 suggestionsRow.routeKey(key, phase, repeat)
             return true
         }
-        if (suggestionsRow.activeFocus) {
+        if (suggestionsRow && suggestionsRow.activeFocus) {
             if (key === Qt.Key_Up) {
                 field.focusField()
                 return true
@@ -125,7 +89,7 @@ FocusScope {
             return suggestionsRow.routeKey(key, phase, repeat)
         }
 
-        if (results.activeFocus)
+        if (results && results.activeFocus)
             return results.routeKey(key, phase, repeat)
 
         if (key === Qt.Key_Up && field.activeFocus && !field.editing) {
@@ -139,23 +103,23 @@ FocusScope {
             InputKeys.focus(retryButton)
             return true
         }
-        if (query.length >= 2)
-            return results.focusPreferred(preferredKind)
-        return showSuggestions && suggestionsRow.focusList()
+        if (queryReady)
+            return Boolean(results && results.focusPreferred(preferredKind))
+        return Boolean(suggestionsRow && showSuggestions && suggestionsRow.focusList())
     }
 
     function activateSuggestion(index) {
         if (index < 0)
             return
-        ItemActivation.open(search.suggestions.get(index), {
+        ItemActivation.open(Search.suggestions.get(index), {
                                 "source": "suggestion",
                                 "returnRoute": "search",
                                 "browseRoute": ""
-                            }, App, shell, search.suggestions, index)
+                            }, App, shell, Search.suggestions, index)
     }
 
     function activate() {
-        if (retryButton.activeFocus) {
+        if (retryButton && retryButton.activeFocus) {
             retrySearch()
             return
         }
@@ -163,25 +127,27 @@ FocusScope {
             field.activate()
             return
         }
-        if (suggestionsRow.activeFocus) {
+        if (suggestionsRow && suggestionsRow.activeFocus) {
             activateSuggestion(suggestionsRow.currentIndex)
             return
         }
-        results.activate()
+        if (results)
+            results.activate()
     }
 
     function currentMediaItem() {
-        if (suggestionsRow.activeFocus && suggestionsRow.currentIndex >= 0)
+        if (suggestionsRow && suggestionsRow.activeFocus && suggestionsRow.currentIndex >= 0)
             return suggestionsRow.itemAt(suggestionsRow.currentIndex)
-        return results.activeFocus ? results.currentItem() : ({})
+        return results && results.activeFocus ? results.currentItem() : ({})
     }
 
     function longPress() {
-        return results.activeFocus && results.longPress()
+        return Boolean(results && results.activeFocus && results.longPress())
     }
 
     function back() {
-        if (!suggestionsRow.activeFocus && !results.activeFocus && !retryButton.activeFocus)
+        if (!(suggestionsRow && suggestionsRow.activeFocus) && !(results && results.activeFocus) && !(retryButton
+                                                                                                      && retryButton.activeFocus))
             return false
         field.focusField()
         return true
@@ -189,8 +155,7 @@ FocusScope {
 
     function retrySearch() {
         field.focusField()
-        if (search)
-            search.submit()
+        Search.submit()
     }
 
     readonly property real keyboardInset: {
@@ -201,6 +166,15 @@ FocusScope {
             return 0
         const pageBottom = root.mapToItem(null, 0, root.height).y
         return Math.max(0, Math.min(root.height, pageBottom - keyboard.y))
+    }
+
+    // Keep the row selection and scroll offset after the first visit.
+    component RetainedLoader: Loader {
+        active: false
+        onVisibleChanged: if (visible)
+                              active = true
+        Component.onCompleted: if (visible)
+                                   active = true
     }
 
     ColumnLayout {
@@ -228,122 +202,157 @@ FocusScope {
                 placeholderText: "Search everything"
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 enterKeyType: Qt.EnterKeySearch
-                onTextEdited: text => root.setQuery(text)
-                onAccepted: if (root.search)
-                                root.search.submit()
+                onTextEdited: text => Search.setQuery(text)
+                onAccepted: Search.submit()
             }
 
-            BusySpinner {
+            RetainedLoader {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.rightMargin: Metrics.scaled(18)
                 width: Metrics.scaled(28)
                 height: width
-                running: root.searchBusy
-                visible: running
+                visible: Search.busy
+                sourceComponent: BusySpinner {
+                    running: Search.busy
+                }
             }
         }
 
-        MediaRow {
-            id: suggestionsRow
+        RetainedLoader {
+            id: suggestionsLoader
 
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
-            title: "Suggestions"
-            model: root.search ? root.search.suggestions : null
-            shell: root.shell
-            cardBadge: item => root.sourceBadge(item)
-            cardWidth: Metrics.cardWidth(root.width)
-            cardGap: Metrics.gapPx
-            enabledRow: root.query.length < 2
-            reserveWhenEmpty: root.query.length < 2 && root.suggestionsBusy
-            loading: root.suggestionsBusy
-            emptyText: "Loading suggestions..."
             visible: root.showSuggestions
-            onActivated: index => root.activateSuggestion(index)
+
+            sourceComponent: MediaRow {
+                title: "Suggestions"
+                model: Search.suggestions
+                shell: root.shell
+                cardBadge: root.sourceBadge
+                cardWidth: Metrics.cardWidth(root.width)
+                cardGap: Metrics.gapPx
+                enabledRow: !root.queryReady
+                onActivated: index => root.activateSuggestion(index)
+            }
         }
 
         EmptyPlaceholder {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.query.length < 2 && !root.showSuggestions && !root.suggestionsBusy
+            visible: !root.queryReady && !root.showSuggestions && !Search.suggestionsBusy
             title: "Start typing"
             detail: "Enter at least two characters."
         }
 
-        RowStackView {
-            id: results
-
+        RetainedLoader {
+            id: resultsLoader
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.query.length >= 2 && !root.showSearchFailure
-            sections: root.resultSections
-            shell: root.shell
-            contextReturnRoute: "search"
-            rowSpacing: Metrics.sectionGapPx
+            visible: root.queryReady && !root.showSearchFailure
 
-            // Coming back to results should land on the kind you were last
-            // looking at rather than always on Movies.
-            onCurrentSectionChanged: {
-                const section = sectionAt(currentSection)
-                if (section && activeFocus)
-                    root.preferredKind = String(section.key || "")
-            }
-            onEdgeUp: field.focusField()
-            onActivated: (section, index, item) => root.activateResult(section, index, item)
+            sourceComponent: RowStackView {
+                id: stack
+                sections: [
+                    {
+                        "key": "movies",
+                        "title": "Movies",
+                        "model": Search.movieResults,
+                        "cardBadge": root.sourceBadge
+                    },
+                    {
+                        "key": "series",
+                        "title": "Series",
+                        "model": Search.seriesResults,
+                        "cardBadge": root.sourceBadge
+                    },
+                    {
+                        "key": "episodes",
+                        "title": "Episodes",
+                        "model": Search.episodeResults,
+                        "useSeriesPoster": true,
+                        "preferEpisodeTitle": true,
+                        "cardBadge": root.sourceBadge
+                    },
+                    {
+                        "key": "other",
+                        "title": "More",
+                        "model": Search.otherResults,
+                        "cardBadge": root.sourceBadge
+                    }
+                ]
+                shell: root.shell
+                contextReturnRoute: "search"
+                rowSpacing: Metrics.sectionGapPx
 
-            footer: Item {
-                width: results.width
-                height: results.height
-                visible: root.resultCount === 0 && !root.searchBusy
+                onCurrentSectionChanged: {
+                    const section = sectionAt(currentSection)
+                    if (section && activeFocus)
+                        root.preferredKind = String(section.key || "")
+                }
+                onEdgeUp: field.focusField()
+                onActivated: (section, index, item) => root.activateResult(section, index, item)
 
-                AppText {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "No Results"
-                    font.pixelSize: Metrics.bodySizePx + Metrics.scaled(10)
-                    font.weight: Font.DemiBold
+                footer: Item {
+                    width: stack.width
+                    height: stack.height
+                    visible: Search.resultCount === 0 && !Search.busy
+
+                    AppText {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "No Results"
+                        font.pixelSize: Metrics.bodySizePx + Metrics.scaled(10)
+                        font.weight: Font.DemiBold
+                    }
                 }
             }
         }
 
-        ColumnLayout {
+        Loader {
+            id: failureLoader
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: root.showSearchFailure
-            spacing: Metrics.scaled(14)
+            active: visible
 
-            Item {
-                Layout.fillHeight: true
-            }
+            sourceComponent: ColumnLayout {
+                property alias action: retryAction
+                spacing: Metrics.scaled(14)
 
-            AppText {
-                Layout.fillWidth: true
-                text: "Couldn't search"
-                font.pixelSize: Metrics.titleSizePx
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-            }
+                Item {
+                    Layout.fillHeight: true
+                }
 
-            SecondaryText {
-                Layout.fillWidth: true
-                text: "Check your connection to the server, then try again."
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-            }
+                AppText {
+                    Layout.fillWidth: true
+                    text: "Couldn't search"
+                    font.pixelSize: Metrics.titleSizePx
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
 
-            ActionButton {
-                id: retryButton
-                Layout.alignment: Qt.AlignHCenter
-                Layout.maximumWidth: parent.width
-                text: "Try again"
-                iconName: "refresh"
-                onClicked: root.retrySearch()
-            }
+                SecondaryText {
+                    Layout.fillWidth: true
+                    text: "Check your connection to the server, then try again."
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
 
-            Item {
-                Layout.fillHeight: true
+                ActionButton {
+                    id: retryAction
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.maximumWidth: parent.width
+                    text: "Try again"
+                    iconName: "refresh"
+                    onClicked: root.retrySearch()
+                }
+
+                Item {
+                    Layout.fillHeight: true
+                }
             }
         }
     }
