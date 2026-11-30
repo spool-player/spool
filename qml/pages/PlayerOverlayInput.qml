@@ -1,4 +1,5 @@
 import QtQuick
+import Spool
 import "../primitives"
 
 Item {
@@ -37,8 +38,8 @@ Item {
             overlay.cancelSeekPreview()
     }
 
-    function seekDelta(key) {
-        return key === Qt.Key_Left ? -1 : key === Qt.Key_Right ? 1 : 0
+    function seekDelta(action) {
+        return action === Shortcuts.SeekBackward ? -1 : action === Shortcuts.SeekForward ? 1 : 0
     }
 
     // Every repeat moves the preview, never mpv: the seek lands once, when the
@@ -56,7 +57,7 @@ Item {
         rampShape: 2.2
         stepCallback: function (key, steps, source) {
             const seconds = source === "press" ? root.tapSeconds : steps
-            root.overlay.seekPreviewBy(root.seekDelta(key) * seconds)
+            root.overlay.seekPreviewBy(root.seekDelta(Shortcuts.action(Shortcuts.Playback, key)) * seconds)
         }
         onHoldReleased: root.overlay.commitSeekPreview()
     }
@@ -70,18 +71,18 @@ Item {
     function pressed(key, repeat) {
         // These actions run on release, but their press belongs to Spool too.
         // Otherwise an unhandled press could also trigger the user's mpv binding.
-        if (key === Qt.Key_F || key === Qt.Key_I || key === Qt.Key_Info || key === Qt.Key_Q || key === Qt.Key_S || key
-                === Qt.Key_A || key === Qt.Key_T || InputKeys.isMedia(key) || InputKeys.isMediaPrevious(key)
-                || InputKeys.isMediaNext(key) || InputKeys.isColor(key))
+        const action = Shortcuts.action(Shortcuts.Playback, key)
+        const delta = seekDelta(action)
+        if (action !== Shortcuts.NoAction && action !== Shortcuts.ShowControls && delta === 0)
             return true
-        const delta = seekDelta(key)
         if (delta !== 0 && overlay.controlsVisible && overlay.focusZone !== "timeline")
             return true
         if (delta !== 0 && overlay.hasPlayer && overlay.canPreviewSeek()) {
             seekKey = key
             return seekHold.routeKey(key, "press", repeat)
         }
-        if (key === Qt.Key_Down && repeat && overlay.hasPlayer) {
+        const cycleKey = Shortcuts.action(Shortcuts.PlaybackHold, key) === Shortcuts.CycleSubtitles
+        if (cycleKey && repeat && overlay.hasPlayer) {
             ++downRepeats
             if (downRepeats === 1 || downRepeats % 4 === 0) {
                 overlay.player.cycleSubtitles()
@@ -89,7 +90,7 @@ Item {
             }
             return true
         }
-        if (!repeat && key !== Qt.Key_Down)
+        if (!repeat && !cycleKey)
             downRepeats = 0
         return false
     }
@@ -222,54 +223,55 @@ Item {
             }
             return true
         }
-        if (key === Qt.Key_Down && downRepeats > 0) {
+        if (downRepeats > 0 && Shortcuts.action(Shortcuts.PlaybackHold, key) === Shortcuts.CycleSubtitles) {
             downRepeats = 0
             return true
         }
         if (overlay.controlsVisible && handleControlsKey(key))
             return true
-        if (key === Qt.Key_T)
+        const action = Shortcuts.action(Shortcuts.Playback, key)
+        if (action === Shortcuts.SkipSegment)
             return overlay.skipActiveSegment()
-        if (key === Qt.Key_F && overlay.hasPlayer) {
+        if (action === Shortcuts.Fullscreen && overlay.hasPlayer) {
             overlay.toggleFullScreen()
             return true
         }
-        if (!overlay.controlsVisible && (key === Qt.Key_Up || key === Qt.Key_Down)) {
+        if (!overlay.controlsVisible && action === Shortcuts.ShowControls) {
             overlay.showControls(key === Qt.Key_Up && overlay.segmentPromptVisible ? "skip" : "timeline")
             return true
         }
         if (key === Qt.Key_Meta || key === Qt.Key_Control || key === Qt.Key_Alt || key === Qt.Key_Shift)
             return false
-        if (InputKeys.isColor(key) && dispatchRemapAction(overlay.colorAction(key)))
+        if (action === Shortcuts.ColorActions && dispatchRemapAction(overlay.colorAction(key)))
             return true
-        if ((key === Qt.Key_I || key === Qt.Key_Info) && overlay.hasPlayer) {
+        if (action === Shortcuts.PlaybackStats && overlay.hasPlayer) {
             overlay.toggleDebugStats()
             return true
         }
-        if (key === Qt.Key_Q && overlay.hasPlayer) {
+        if (action === Shortcuts.Stop && overlay.hasPlayer) {
             overlay.player.stopWithReason("player-q", true)
             return true
         }
-        if (InputKeys.isMediaPrevious(key)) {
+        if (action === Shortcuts.PreviousItem) {
             overlay.playPrevious()
             return true
         }
-        if (InputKeys.isMediaNext(key)) {
+        if (action === Shortcuts.NextItem) {
             overlay.playNext()
             return true
         }
-        if (InputKeys.isMedia(key) && overlay.hasPlayer) {
+        if (action === Shortcuts.TogglePlayback && overlay.hasPlayer) {
             if (!repeat) {
                 overlay.togglePlayback()
                 overlay.showControls("actions")
             }
             return true
         }
-        if (key === Qt.Key_S) {
+        if (action === Shortcuts.SubtitleMenu) {
             overlay.openMenu("subtitles")
             return true
         }
-        if (key === Qt.Key_A) {
+        if (action === Shortcuts.AudioMenu) {
             overlay.openMenu("audio")
             return true
         }
@@ -279,13 +281,14 @@ Item {
     function routeKey(key, phase, repeat, modifiers = Qt.NoModifier) {
         // Release can arrive after a modifier is lifted. Let mpv pair it with
         // any modified press it received for the same key.
-        const speedKey = key === Qt.Key_BracketLeft || key === Qt.Key_BracketRight || key === Qt.Key_Backspace
-        if (phase === "press" && speedKey && modifiers === Qt.NoModifier && overlay.playbackSpeedShortcutsEnabled) {
+        const speedAction = Shortcuts.action(Shortcuts.PlaybackSpeed, key, modifiers)
+        if (phase === "press" && speedAction !== Shortcuts.NoAction && overlay.playbackSpeedShortcutsEnabled) {
             if (!repeat) {
                 if (overlay.playbackSpeedLocked) {
                     speedFeedback = qsTr("Playback speed is controlled by SyncPlay")
                 } else {
-                    const direction = key === Qt.Key_BracketLeft ? -1 : key === Qt.Key_BracketRight ? 1 : 0
+                    const direction = speedAction === Shortcuts.DecreaseSpeed ? -1 : speedAction
+                                                                                === Shortcuts.IncreaseSpeed ? 1 : 0
                     const speed = overlay.player.stepPlaybackSpeed(direction)
                     speedFeedback = qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed))
                 }

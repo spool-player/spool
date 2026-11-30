@@ -84,4 +84,13 @@ void MediaSegmentTracker::dismiss(double position, double duration)
         m_dismissed.push_back(*segment);
 }
 
+std::optional<double> MediaSegmentTracker::creditsStartSeconds() const
+{
+    for (const auto& segment : m_segments) {
+        if (segment.startTicks > 0 && segment.kind() == MediaSegment::Kind::Outro)
+            return segment.startTicks / kTicksPerSecond;
+    }
+    return std::nullopt;
+}
+
 } // namespace Spool

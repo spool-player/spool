@@ -24,6 +24,8 @@ FocusScope {
     readonly property bool playbackSpeedLocked: syncPlayActive
     readonly property int controlAutohideMs: Number(Settings.values["playback/controlFadeDelaySeconds"] || 4) * 1000
     signal playbackBackRequested(var item)
+    signal minimizeRequested
+    property bool canMinimize: false
 
     property bool tooltipSessionHadFile: false
     property bool controlsVisible: false
@@ -52,6 +54,11 @@ FocusScope {
     property string controlsReason: ""
 
     readonly property bool previewing: input.previewing
+    readonly property bool upNextScrubbing: visible && (scrubbing || previewing || remoteScrubbing)
+    readonly property bool upNextVisible: hasPlayer && App.upNextRemainingSeconds > 0 && !upNextScrubbing &&
+                                          !player.paused && !player.seeking && !syncPlayActive && !isMenuOpen() &&
+                                          !audioSyncVisible && !subtitleSettingsVisible && !queuePanelVisible &&
+                                          !browsePanelVisible
     // The same yardstick the pages behind size their cards with, so controls
     // stay in proportion to them however the window is shaped.
     readonly property real uiScale: Math.max(0.65, Math.min(1.25, Metrics.chromeScale * Metrics.uiScale))
@@ -62,7 +69,8 @@ FocusScope {
     readonly property bool audioSelectable: hasPlayer && player.audioTracks.length > 1
     readonly property bool hasActiveSegment: ProviderCapabilities.segments && hasPlayer
                                              && player.activeSegmentEndSeconds > 0
-    readonly property bool segmentPromptVisible: hasActiveSegment && !scrubbing && !remoteScrubbing &&
+    readonly property bool segmentPromptVisible: hasActiveSegment && (!upNextVisible || player.activeSegmentType
+                                                                      !== "Outro") && !scrubbing && !remoteScrubbing &&
                                                  !subtitleSettingsVisible && !audioSyncVisible && !queuePanelVisible &&
                                                  !browsePanelVisible && !isMenuOpen() && !syncPlayWaiting
     // Nothing hides over a now playing stage, and the controls that only make
@@ -357,7 +365,9 @@ FocusScope {
     }
 
     function isPinned() {
-        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible
+        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || (upNextVisible
+                                                                                                   && focusZone
+                                                                                                   === "upNext")
     }
 
     function isControlsActive() {
@@ -379,7 +389,7 @@ FocusScope {
     // never went away on its own.
     function showControlsFromPointer() {
         if (!controlsVisible) {
-            raiseControls("local", "timeline")
+            raiseControls("local", upNextVisible ? focusZone : "timeline")
             return
         }
         showControls(focusZone)
@@ -992,6 +1002,13 @@ FocusScope {
         return true
     }
 
+    function leavePlayback() {
+        if (!canMinimize)
+            return stopPlayback("overlay-back")
+        minimizeRequested()
+        return true
+    }
+
     function back() {
         // Back abandons a scrub — a held seek included — rather than leaving
         // playback, so read it before the input hand-back clears it.
@@ -1021,15 +1038,19 @@ FocusScope {
         }
         if (input.segmentFocused && dismissActiveSegment())
             return true
+        if (upNextVisible && focusZone === "upNext") {
+            App.dismissUpNext()
+            return true
+        }
 
         if (touchscreenControls)
-            return stopPlayback("overlay-back")
+            return leavePlayback()
         if (desktopControlsAvailable && NativeWindow.fullScreen) {
             toggleFullScreen()
             return true
         }
         if (desktopControlsAvailable)
-            return stopPlayback("overlay-back")
+            return leavePlayback()
 
         if (controlsVisible)
             return hideControls()
@@ -1056,6 +1077,23 @@ FocusScope {
             return phase === "press" ? chrome.routeMenuKey(key, repeat) : true
         if (audioSyncVisible && InputKeys.isDirection(key))
             return phase === "press" ? handleAudioSyncKey(key) : true
+        if (upNextVisible) {
+            if (focusZone === "upNext") {
+                if (chrome.upNext.routeKey(key, phase, repeat))
+                    return true
+                if (InputKeys.isVertical(key)) {
+                    if (phase === "release" && !repeat)
+                        showControls(key === Qt.Key_Up ? (segmentPromptVisible ? "skip" : "back") : "timeline")
+                    return true
+                }
+            } else if (key === Qt.Key_Tab || key === Qt.Key_Backtab || (focusZone === "timeline" && key === Qt.Key_Up)
+                       || ((input.segmentFocused || (focusZone === "back" && !segmentPromptVisible)) && key
+                           === Qt.Key_Down)) {
+                if (phase === "release" && !repeat)
+                    showControls("upNext")
+                return true
+            }
+        }
         return input.routeKey(key, phase, repeat, modifiers)
     }
 
@@ -1087,6 +1125,10 @@ FocusScope {
                 toggleNightMode()
             return
         }
+        if (upNextVisible && focusZone === "upNext") {
+            chrome.upNext.activate()
+            return
+        }
         if (!controlsVisible) {
             if (hasPlayer)
                 togglePlayback()
@@ -1094,7 +1136,7 @@ FocusScope {
             return
         }
         if (focusZone === "back") {
-            stopPlayback("overlay-back")
+            leavePlayback()
             return
         }
         if (input.activateSegment())
@@ -1135,6 +1177,15 @@ FocusScope {
                             maybeRestartAutohide()
     onSegmentPromptVisibleChanged: if (!segmentPromptVisible && input.segmentFocused)
                                        focusZone = "timeline"
+    onUpNextScrubbingChanged: App.setUpNextScrubbing(upNextScrubbing)
+    onUpNextVisibleChanged: {
+        if (upNextVisible && !controlsVisible)
+            focusZone = "upNext"
+        else if (!upNextVisible && focusZone === "upNext") {
+            focusZone = "timeline"
+            maybeRestartAutohide()
+        }
+    }
 
     Connections {
         target: syncPlay

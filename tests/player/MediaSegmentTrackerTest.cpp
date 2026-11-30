@@ -105,6 +105,20 @@ void suppressDuringReplay()
         "a fresh playback clears suppression while retaining settings");
 }
 
+void creditsCue()
+{
+    MediaSegmentTracker tracker;
+    tracker.setSegments({ segment("Outro", 100, 110), segment("Outro", 50, 40), segment("Intro", 10, 30),
+        segment("Outro", 0, 5), segment(" Credits ", 90, 100) });
+    require(tracker.creditsStartSeconds() == 90, "Up Next uses the earliest valid positive credits cue");
+    tracker.dismiss(92, 120);
+    require(tracker.creditsStartSeconds() == 90, "dismissing a skip prompt does not remove the credits cue");
+    tracker.setSegments({ segment("Outro", 102, 110) });
+    require(tracker.creditsStartSeconds() == 102, "refreshed segment metadata updates the credits cue");
+    tracker.reset();
+    require(!tracker.creditsStartSeconds(), "reset clears the credits cue");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("media-segment-tracker")
@@ -113,5 +127,6 @@ SPOOL_TEST_MAIN("media-segment-tracker")
     sanitizeAndPrioritize();
     promptAndAutoSkip();
     suppressDuringReplay();
+    creditsCue();
     return 0;
 }

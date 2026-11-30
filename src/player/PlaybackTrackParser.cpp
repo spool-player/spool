@@ -11,6 +11,7 @@ extern "C" {
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace Spool {
 
@@ -48,8 +49,11 @@ namespace {
             return fallback;
         if (node->format == MPV_FORMAT_INT64)
             return node->u.int64;
-        if (node->format == MPV_FORMAT_STRING && node->u.string)
-            return QByteArray(node->u.string).toLongLong();
+        if (node->format == MPV_FORMAT_STRING && node->u.string) {
+            bool valid = false;
+            const auto value = QByteArray(node->u.string).toLongLong(&valid);
+            return valid ? value : fallback;
+        }
         return fallback;
     }
 
@@ -167,9 +171,10 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
     for (int i = 0; i < tracks->num; ++i) {
         const mpv_node *track = &tracks->values[i];
         const QString type = nodeString(mapValue(track, "type"));
-        const int id = static_cast<int>(nodeInt(mapValue(track, "id"), -1));
-        if (id < 0)
+        const int64_t rawId = nodeInt(mapValue(track, "id"), -1);
+        if (rawId < 0 || rawId > std::numeric_limits<int>::max())
             continue;
+        const int id = static_cast<int>(rawId);
 
         if (type == QStringLiteral("sub")) {
             const QString language = prettyLanguage(nodeString(mapValue(track, "lang")));

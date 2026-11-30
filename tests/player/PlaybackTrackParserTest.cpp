@@ -1,6 +1,7 @@
 #include "player/PlaybackTrackParser.h"
 
 #include "TestMain.h"
+#include "player/PlaybackTrackState.h"
 
 extern "C" {
 #include <mpv/client.h>
@@ -9,6 +10,7 @@ extern "C" {
 #include <QDebug>
 
 #include <cstdlib>
+#include <limits>
 
 using Spool::ParsedPlaybackTracks;
 using Spool::PlaybackTrackParser;
@@ -76,6 +78,7 @@ SPOOL_TEST_MAIN("playback-track-parser")
         const_cast<char *>("forced"),
         const_cast<char *>("external"),
         const_cast<char *>("selected"),
+        const_cast<char *>("default"),
     };
     mpv_node subtitleValues[] = {
         stringNode("sub"),
@@ -86,9 +89,10 @@ SPOOL_TEST_MAIN("playback-track-parser")
         flagNode(true),
         flagNode(false),
         flagNode(true),
+        flagNode(true),
     };
     mpv_node_list subtitleMap {
-        8,
+        9,
         subtitleValues,
         subtitleKeys,
     };
@@ -160,6 +164,33 @@ SPOOL_TEST_MAIN("playback-track-parser")
     audioValues[3] = stringNode("");
     const auto untagged = PlaybackTrackParser::parseTracks(&tracksNode);
     require(untagged.audioPreferences.front().occurrence < 0, "untagged tracks cannot be reliably remembered");
+    audioValues[2] = stringNode("jpn");
+    audioValues[3] = stringNode("Main");
+    subtitleValues[5] = flagNode(true);
+
+    Spool::PlaybackTrackState state;
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 1 && state.subtitlesEnabled(),
+        "state reflects the forced track that mpv actually selected");
+    subtitleValues[2] = stringNode("  en_US  ");
+    subtitleValues[3] = stringNode("English forced [PGS]");
+    subtitleValues[7] = flagNode(false);
+    state.applyParsedTracks(PlaybackTrackParser::parseTracks(&tracksNode));
+    require(state.subtitleTracks().value(1) == QStringLiteral("English (English forced) - PGS"),
+        "regional language is recognized and a forced title gets no duplicate marker");
+    require(state.selectedSubtitleIndex() == 0 && !state.subtitlesEnabled(),
+        "forced and default flags alone do not override mpv's subtitle selection");
+
+    for (const mpv_node& id : { stringNode("invalid"), stringNode("9223372036854775808"), intNode(-1),
+             intNode(int64_t { 1 } << 32), intNode(std::numeric_limits<int64_t>::max()) }) {
+        subtitleValues[1] = id;
+        const auto parsed = PlaybackTrackParser::parseTracks(&tracksNode);
+        require(parsed.subtitleIds == QList<int> { -1 } && parsed.audioIds == QList<int> { 7 },
+            "malformed or out-of-range subtitle ids never masquerade as real tracks");
+    }
+    subtitleValues[1] = stringNode("2147483647");
+    require(PlaybackTrackParser::parseTracks(&tracksNode).subtitleIds == QList<int> { -1, 2147483647 },
+        "largest supported decimal track id stays exact");
 
     char *chapterKeys[] = {
         const_cast<char *>("title"),

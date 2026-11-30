@@ -361,17 +361,20 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     bool watched = false;
     bool reachedEnd = false;
+    bool autoAdvanceAllowed = false;
     qint64 stoppedTicks = 0;
     quint64 stoppedReportId = 0;
     int stops = 0;
-    const auto stopped = [&](const QString& id, qint64 ticks, bool isWatched, bool ended, quint64 reportId) {
-        ++stops;
-        watched = isWatched;
-        reachedEnd = ended;
-        stoppedTicks = ticks;
-        stoppedReportId = reportId;
-        itemState.recordPlaybackStopped(item, id, ticks, isWatched, {}, reportId);
-    };
+    const auto stopped
+        = [&](const QString& id, qint64 ticks, bool isWatched, bool ended, quint64 reportId, bool advance) {
+              ++stops;
+              watched = isWatched;
+              reachedEnd = ended;
+              autoAdvanceAllowed = advance;
+              stoppedTicks = ticks;
+              stoppedReportId = reportId;
+              itemState.recordPlaybackStopped(item, id, ticks, isWatched, {}, reportId);
+          };
     QObject::connect(&player, &PlayerController::playbackStopped, &itemState, stopped);
     QObject::connect(&player, &PlayerController::watchedPersistenceRequested, &itemState,
         &UserItemStateController::persistPlaybackWatched);
@@ -449,6 +452,32 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         [&] { return stops > previousStops && !player.sessionActive(); }, "failed media produces a stopped event");
     require(!watched && !reachedEnd && !details().played, "failed loading at a qualifying seed never marks watched");
     player.teardownMpv();
+
+    startAt(player, 0.0);
+    player.finishForUpNext();
+    require(player.sessionActive(), "Up Next cannot complete a paused session");
+    player.setPaused(false);
+    waitUntil([&] { return player.positionAdvancing(); }, "Up Next fixture has a running playback clock");
+    player.setScrubbing(true);
+    player.finishForUpNext();
+    require(player.sessionActive(), "Up Next cannot complete while the viewer scrubs");
+    player.setScrubbing(false);
+    player.finishForUpNext();
+    require(!player.sessionActive() && watched && reachedEnd && autoAdvanceAllowed,
+        "Up Next emits the same watched completion as the end of a playing episode");
+    waitUntil([&] { return details().played; }, "Up Next completion persists watched through the normal sink");
+    player.teardownMpv();
+    itemState.setPlayed(item.id, false);
+
+    startAt(player, 19.75);
+    player.setScrubbing(true);
+    player.setPaused(false);
+    waitUntil([&] { return !player.sessionActive(); }, "the underlying stream can finish during a scrub preview");
+    require(watched && reachedEnd && !autoAdvanceAllowed,
+        "natural EOF still reports completion without advancing during a scrub");
+    waitUntil([&] { return details().played; }, "scrubbed EOF still reaches the normal watched sink");
+    player.teardownMpv();
+    itemState.setPlayed(item.id, false);
 
     // A successor can replace the reporter's current session while the old
     // progress is in flight. Its eventual stop must retain the old report ID.

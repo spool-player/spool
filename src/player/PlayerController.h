@@ -63,6 +63,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool buffering READ buffering NOTIFY playbackStateChanged)
     Q_PROPERTY(int bufferingPercent READ bufferingPercent NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
     Q_PROPERTY(bool debugOsdVisible READ debugOsdVisible NOTIFY playbackStateChanged)
     Q_PROPERTY(bool embeddedVideoOutput READ embeddedVideoOutput NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 decoderDroppedFrames READ decoderDroppedFrames NOTIFY performanceStatsChanged)
@@ -112,6 +113,10 @@ public:
     QString mediaKind() const;
     bool paused() const;
     QString title() const;
+    const QString& playbackItemId() const
+    {
+        return m_session.itemId;
+    }
     QString statusText() const;
     QString errorText() const;
     bool buffering() const;
@@ -151,6 +156,10 @@ public:
     }
     int bufferingPercent() const;
     bool seeking() const;
+    bool seekable() const
+    {
+        return m_sessionActive && m_seekable;
+    }
     bool debugOsdVisible() const;
     bool embeddedVideoOutput() const;
     qint64 decoderDroppedFrames() const;
@@ -189,6 +198,15 @@ public:
     double positionSeconds() const;
     double estimatedPositionSeconds() const;
     double durationSeconds() const;
+    bool positionAdvancing() const;
+    bool scrubbing() const
+    {
+        return m_scrubbing;
+    }
+    void setScrubbing(bool scrubbing)
+    {
+        m_scrubbing = scrubbing;
+    }
     QVariantList chapters() const;
     bool hasChapters() const;
     int currentChapter() const;
@@ -209,6 +227,11 @@ public:
     double effectivePlaybackSpeed() const;
     QString activeSegmentType() const;
     double activeSegmentEndSeconds() const;
+    std::optional<double> creditsStartSeconds() const
+    {
+        return m_segmentTracker.creditsStartSeconds();
+    }
+    void finishForUpNext();
     bool trickplayAvailable() const;
     Q_INVOKABLE void skipActiveSegment();
     Q_INVOKABLE void dismissActiveSegment();
@@ -341,7 +364,8 @@ signals:
     void chaptersChanged();
     // Also emitted between sessions so Stop cancels pending queue negotiation.
     void stopRequested(const QString& reason);
-    void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId);
+    void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId,
+        bool autoAdvanceAllowed);
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
@@ -379,6 +403,7 @@ public:
     void teardownMpv(bool async = false);
 
 private:
+    friend struct GroupPlaybackControllerTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     void playSession(
         const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive);
@@ -459,7 +484,6 @@ private:
     void setPositionSeconds(double seconds, bool publishImmediately = false);
     void updateMediaSegment();
     void setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt);
-    bool positionAdvancing() const;
     void updateUiPositionTimer();
     void requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
@@ -551,6 +575,7 @@ private:
     bool m_visible = false;
     bool m_sessionActive = false;
     bool m_fileLoaded = false;
+    bool m_seekable = false;
     int m_watchedThresholdPercent = 90;
     bool m_seekDispatchReady = false;
     bool m_paused = false;
@@ -563,6 +588,7 @@ private:
     bool m_buffering = false;
     int m_bufferingPercent = 0;
     bool m_seeking = false;
+    bool m_scrubbing = false;
     bool m_pendingSeek = false;
     double m_pendingSeekTargetSeconds = 0.0;
     QByteArray m_pendingSeekFlags;

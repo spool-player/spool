@@ -12,6 +12,7 @@ Item {
 
     required property var overlay
     readonly property bool syncPlayMenuOpen: syncPlayMenu.item ? syncPlayMenu.item.menuOpen : false
+    property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
 
@@ -104,13 +105,14 @@ Item {
             if (!pressed)
                 return
             const overSegment = root.containsControl(skipSegment, point.position)
+            const overUpNext = root.containsControl(upNextCard, point.position)
             surfaceTap = root.overlay.touchscreenControls && !root.overlay.audioSyncVisible &&
                     !root.overlay.subtitleSettingsVisible && !root.overlay.queuePanelVisible &&
                     !root.overlay.browsePanelVisible && !root.overlay.isMenuOpen() && !root.syncPlayMenuOpen &&
-                    !root.containsControl(backButton, point.position) && !root.containsControl(hud, point.position) &&
-                    !overSegment
+                    !root.containsControl(backButton, point.position) && !root.containsControl(hud, point.position) && !overSegment
+                    && !overUpNext
 
-            if (root.overlay.touchscreenControls || overSegment)
+            if (root.overlay.touchscreenControls || overSegment || overUpNext)
                 return
             if (root.syncPlayMenuOpen) {
                 // The menu's PopupShield keeps presses inside it from reaching
@@ -198,10 +200,13 @@ Item {
         color: highlighted ? Qt.alpha(Theme.accent, 0.2) : "transparent"
         border.width: highlighted ? Theme.focusBorderWidth : 0
         border.color: Theme.accent
+        Accessible.role: Accessible.Button
+        Accessible.name: root.overlay.canMinimize ? qsTr("Minimize player") : qsTr("Back")
+        Accessible.onPressAction: root.overlay.leavePlayback()
 
         MaterialIcon {
             anchors.centerIn: parent
-            name: "arrow_back"
+            name: root.overlay.canMinimize ? "expand_more" : "arrow_back"
             iconColor: backButton.highlighted ? Theme.textPrimary : Theme.textSecondary
             iconSize: root.dp(34)
         }
@@ -211,7 +216,7 @@ Item {
         }
 
         TapHandler {
-            onTapped: root.overlay.stopPlayback("overlay-back")
+            onTapped: root.overlay.leavePlayback()
         }
     }
 
@@ -225,10 +230,33 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: root.dp(36)
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: hud.width > root.dp(420) ? Math.max(root.dp(12), Math.min(root.height - height - root.dp(12),
-                                                                                        hud.height
-                                                                                        + hud.anchors.bottomMargin
-                                                                                        + root.dp(12))) : root.dp(40)
+        anchors.bottomMargin: upNextCard.visible ? upNextCard.anchors.bottomMargin + upNextCard.height + root.dp(12) :
+                                                   hud.width > root.dp(420) ? Math.max(root.dp(12), Math.min(
+                                                                                           root.height - height
+                                                                                           - root.dp(12), hud.height
+                                                                                           + hud.anchors.bottomMargin
+                                                                                           + root.dp(12))) : root.dp(40)
+    }
+
+    PlayerUpNextOverlay {
+        id: upNextCard
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: root.dp(24)
+        anchors.bottomMargin: Math.min(parent.height * 0.55, parent.height - hud.y + root.dp(8))
+        width: Math.max(0, Math.min(implicitWidth, parent.width - 2 * anchors.rightMargin))
+        visible: root.overlay.upNextVisible
+        z: 31
+        uiScale: root.overlay.uiScale
+        navigationFocused: root.overlay.focusZone === "upNext"
+        episodeTitle: App.upNextItem.title
+        episodeCode: App.upNextEpisodeCode
+        artworkUrl: visible && App.upNextItem.movieId ? Art.url(App.upNextItem, "landscape", root.dp(320)) : ""
+        remainingSeconds: App.upNextRemainingSeconds
+        progress: App.upNextProgress
+        onPlayNowRequested: App.playUpNext()
+        onWatchCreditsRequested: App.watchUpNextCredits()
+        onDismissed: App.dismissUpNext()
     }
 
     Item {

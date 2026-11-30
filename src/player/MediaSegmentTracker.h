@@ -23,6 +23,7 @@ public:
     void setAutoSkip(bool intro, bool credits);
     void noteSeek(double fromSeconds, double toSeconds);
     std::optional<Action> action(double position, double duration, bool allowAutoSkip) const;
+    std::optional<double> creditsStartSeconds() const;
     void dismiss(double position, double duration);
 
 private:

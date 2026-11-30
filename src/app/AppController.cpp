@@ -21,6 +21,7 @@
 #include "LibraryQuery.h"
 #include "SearchController.h"
 #include "SettingsController.h"
+#include "SettingsSchema.h"
 #include "SettingsSyncController.h"
 #include "UserItemStateController.h"
 
@@ -167,6 +168,19 @@ AppController::AppController(
         &UserItemStateController::persistPlaybackWatched);
     connect(m_itemState, &UserItemStateController::playedChanged, m_playQueue, &PlayQueueController::updatePlayed);
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
+    connect(m_player, &PlayerController::positionChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_player, &PlayerController::playbackStateChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_player, &PlayerController::segmentsChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_player, &PlayerController::effectivePlaybackSpeedChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_playQueue, &PlayQueueController::queueChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_group, &GroupPlaybackController::groupChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(this, &AppController::busyChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(this, &AppController::sleepTimerChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(this, &AppController::playbackTransitionChanged, this, &AppController::scheduleUpNextUpdate);
+    connect(m_settings, &SettingsController::settingChanged, this, [this](const QString& key) {
+        if (key == QLatin1String(kAutoAdvanceEpisodesKey))
+            scheduleUpNextUpdate();
+    });
     connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showToast);
     connect(provider, &SourceHub::accountEvent, this,
         [this](const QString& accountId, const QString& type, const QVariantMap& payload) {
@@ -198,7 +212,7 @@ AppController::AppController(
     connect(m_content, &ContentModelController::detailRowsChanged, this, updateProbeActivity);
     connect(m_content, &ContentModelController::personItemsChanged, this, updateProbeActivity);
     connect(m_playQueue, &PlayQueueController::successorLookupFinished, this, [this](bool ready) {
-        if (!ready || inGroup()) {
+        if (!ready || inGroup() || !autoAdvanceEpisodes()) {
             setPlaybackTransition(false);
             return;
         }
@@ -296,6 +310,7 @@ AppController::AppController(
     connect(m_provider, &Provider::sessionEnded, this, &AppController::resetApplicationState);
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
+        m_upNextPolicy = {};
         // The group-switch callback already retired the old App request and
         // owns the new handoff. Other Stops must retire every pending lookup.
         if (reason == QStringLiteral("syncplay-group-switch"))
@@ -540,8 +555,10 @@ void AppController::revokeAccountIdentity(const QString& accountId)
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
-    if (ownsPending)
+    if (ownsPending) {
         m_playbackLoadGeneration.invalidate();
+        setPlaybackTransition(false);
+    }
     if (m_playingAccountId == accountId)
         m_player->stopWithReason(QStringLiteral("account-identity-changed"));
     if (ownsPending)
@@ -817,6 +834,16 @@ void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
         showToast(m_player->errorText());
 }
 
+void AppController::stepLocalPlaybackQueue(int direction)
+{
+    if (m_player->localPlaylist())
+        m_player->stepLocalPlaylist(direction);
+    else if (direction > 0)
+        playLocalQueueNext(std::nullopt);
+    else
+        playLocalQueuePrevious(std::nullopt);
+}
+
 void AppController::playQueueNext()
 {
     if (m_player->localPlaylist()) {
@@ -971,6 +998,103 @@ bool AppController::stopIfSleepTimerExpired()
     stopPlayback();
     showToast(QStringLiteral("Sleep timer finished."));
     return true;
+}
+
+bool AppController::autoAdvanceEpisodes() const
+{
+    return m_settings->value(QString::fromLatin1(kAutoAdvanceEpisodesKey)).toBool();
+}
+
+bool AppController::upNextEligible() const
+{
+    return !m_shuttingDown && !inGroup() && !m_busy && !m_playbackLookupPending && !m_playbackTransition
+        && m_playbackStopPolicy.mode() != PlaybackStopPolicy::Mode::AfterCurrent && m_player->sessionActive()
+        && m_activePlaybackItem.itemType == QStringLiteral("Episode")
+        && m_player->playbackItemId() == m_activePlaybackItem.id
+        && m_playQueue->currentItem().id == m_activePlaybackItem.id
+        && m_playQueue->repeatMode() != QStringLiteral("RepeatOne") && autoAdvanceEpisodes();
+}
+
+void AppController::scheduleUpNextUpdate()
+{
+    if (m_upNextUpdatePending)
+        return;
+    m_upNextUpdatePending = true;
+    // The player may still be updating its state when it publishes position.
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+            m_upNextUpdatePending = false;
+            updateUpNext();
+        },
+        Qt::QueuedConnection);
+}
+
+void AppController::updateUpNext()
+{
+    const bool eligible = upNextEligible();
+    MovieItem next = eligible ? m_playQueue->itemAt(m_playQueue->nextIndex()) : MovieItem {};
+    if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id)
+        next = {};
+
+    const auto countdown = m_upNextPolicy.update({
+        .nextEpisodeId = next.id,
+        .enabled = eligible,
+        .playing = !m_player->scrubbing() && m_player->positionAdvancing(),
+        .seeking = m_player->seeking(),
+        .positionSeconds = m_player->positionSeconds(),
+        .durationSeconds = m_player->durationSeconds(),
+        .speed = m_player->effectivePlaybackSpeed(),
+        .creditsStartSeconds = next.id.isEmpty() ? std::nullopt : m_player->creditsStartSeconds(),
+    });
+
+    if (countdown.remainingSeconds == 0)
+        next = {};
+    if (m_upNextItem != next) {
+        m_upNextItem = std::move(next);
+        emit upNextItemChanged();
+    }
+    const bool countdownChanged = m_upNextCountdown.remainingSeconds != countdown.remainingSeconds
+        || m_upNextCountdown.progress != countdown.progress;
+    m_upNextCountdown = countdown;
+    if (countdownChanged)
+        emit upNextCountdownChanged();
+    if (countdown.advance && !stopIfSleepTimerExpired())
+        m_player->finishForUpNext();
+}
+
+void AppController::setUpNextScrubbing(bool scrubbing)
+{
+    if (m_player->scrubbing() == scrubbing)
+        return;
+    m_player->setScrubbing(scrubbing);
+    scheduleUpNextUpdate();
+}
+
+void AppController::playUpNext()
+{
+    if (m_upNextItem.id.isEmpty() || !upNextEligible() || m_player->scrubbing() || !m_player->positionAdvancing()
+        || m_playQueue->itemAt(m_playQueue->nextIndex()).id != m_upNextItem.id || stopIfSleepTimerExpired())
+        return;
+    m_player->finishForUpNext();
+}
+
+void AppController::chooseUpNext(UpNextPolicy::Choice choice)
+{
+    if (m_upNextItem.id.isEmpty() || !upNextEligible() || m_player->scrubbing() || !m_player->positionAdvancing())
+        return;
+    m_upNextPolicy.choose(choice);
+    updateUpNext();
+}
+
+void AppController::watchUpNextCredits()
+{
+    chooseUpNext(UpNextPolicy::Choice::WatchCredits);
+}
+
+void AppController::dismissUpNext()
+{
+    chooseUpNext(UpNextPolicy::Choice::Dismiss);
 }
 
 // Previewed locally even in a group. Waiting on a round trip per step would
@@ -1393,6 +1517,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
         if (fromStart || !isMeaningfulResumePosition(item.resumeTicks, item.runtimeTicks))
             item.resumeTicks = 0;
     }
+    m_upNextPolicy = {};
     m_activePlaybackItem = item;
     if (item.itemType == QStringLiteral("Movie") && item.people.isEmpty()) {
         const QString itemId = item.id;
@@ -1893,8 +2018,8 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
         "playback quality change");
 }
 
-void AppController::handlePlaybackStopped(
-    const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId)
+void AppController::handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
+    quint64 reportId, bool autoAdvanceAllowed)
 {
     qInfo() << "app: playback stopped" << itemId << positionTicks << watched << reachedEnd;
     const MovieItem successor = watched && itemId == m_activePlaybackItem.id
@@ -1913,12 +2038,20 @@ void AppController::handlePlaybackStopped(
         stopPlayback();
         return;
     }
+    const bool repeatCurrent = m_playQueue->repeatMode() == QStringLiteral("RepeatOne");
+    const MovieItem next = m_playQueue->itemAt(m_playQueue->nextIndex());
+    if (!repeatCurrent && m_activePlaybackItem.itemType == QStringLiteral("Episode")
+        && (!autoAdvanceAllowed || !m_upNextPolicy.allowsEpisodeAdvanceAtEnd()
+            || (!autoAdvanceEpisodes() && (next.id.isEmpty() || next.itemType == QStringLiteral("Episode"))))) {
+        setPlaybackTransition(false);
+        return;
+    }
     const bool continueQueue = m_playQueue->advanceAfterCompletion();
     if (continueQueue) {
         // Hold the surface across the gap while the next (or repeated) item is
         // negotiated and decoded.
         setPlaybackTransition(true);
-        playQueueCurrent(m_playQueue->repeatMode() == QStringLiteral("RepeatOne"));
+        playQueueCurrent(repeatCurrent);
     } else {
         setPlaybackTransition(true);
         m_playQueue->enqueueEpisodeSuccessors(m_activePlaybackItem);
