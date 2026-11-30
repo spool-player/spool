@@ -42,6 +42,8 @@ class SettingsController final : public QObject {
     Q_PROPERTY(QString yellowButtonAction MEMBER m_yellowButtonAction NOTIFY buttonRemapChanged)
     Q_PROPERTY(QString blueButtonAction MEMBER m_blueButtonAction NOTIFY buttonRemapChanged)
     Q_PROPERTY(QStringList systemSubtitleFonts READ systemSubtitleFonts CONSTANT)
+    Q_PROPERTY(QString subtitleAppearancePreset READ subtitleAppearancePreset NOTIFY subtitleSettingsChanged)
+    Q_PROPERTY(QVariantMap subtitlePreview READ subtitlePreview NOTIFY subtitlePreviewChanged)
     Q_PROPERTY(QVariantList settingsSchema READ settingsSchema CONSTANT)
     Q_PROPERTY(QVariantMap values READ values NOTIFY settingsValuesChanged)
     Q_PROPERTY(QVariantMap serverOverrides READ serverOverrides NOTIFY serverOverridesChanged)
@@ -83,6 +85,8 @@ public:
     Q_INVOKABLE void setAudioLanguageIndex(int index);
     QStringList subtitleLanguageOptions() const;
     QStringList systemSubtitleFonts() const;
+    QString subtitleAppearancePreset() const;
+    QVariantMap subtitlePreview() const;
     QVariantList settingsSchema() const;
     // The active provider's capabilities decide which rows exist (the
     // account rows need auth). Set before QML first reads the schema; the
@@ -126,6 +130,7 @@ public:
     QCoro::Task<void> loadLocalAsync();
     Q_INVOKABLE void setValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void previewValue(const QString& key, const QVariant& value);
+    Q_INVOKABLE void clearSubtitlePreview();
     Q_INVOKABLE void completePlayerControlTooltipSession();
     Q_INVOKABLE void setNightModeEnabled(bool enabled);
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
@@ -133,6 +138,8 @@ public:
     Q_INVOKABLE void setSubtitleLanguageIndex(int index);
 
     Q_INVOKABLE void resetSubtitleAppearance();
+    Q_INVOKABLE void applySubtitleAppearancePreset(const QString& preset);
+    Q_INVOKABLE void restoreSubtitleAppearance(QVariantMap values);
     QString mpvConfigMode() const
     {
         return m_mpvConfigMode;
@@ -154,6 +161,7 @@ signals:
     void audioDelayChanged();
     void audioOutputDeviceChanged();
     void subtitleSettingsChanged();
+    void subtitlePreviewChanged();
     void buttonRemapChanged();
     void appearanceChanged();
     void settingChanged(const QString& key);
@@ -174,6 +182,7 @@ private:
     void applySchemaValue(const SettingSpec& spec, const QVariant& value, bool apply);
     void emitBatchSignals(const QVariantMap& values);
     void applyPlaybackPreferences();
+    void applySegmentPreferences();
     void applyArtworkEncoding();
     void applyAudioDelayToPlayer();
     void loadCurrentAudioDelay();
@@ -225,6 +234,7 @@ private:
     int m_uiScalePercent;
     int m_playerControlTooltipSessions = 0;
     SubtitlePreferences m_subtitlePreferences;
+    std::optional<SubtitlePreferences> m_subtitlePreview;
     mutable QStringList m_subtitleLanguageCodes { QString() };
     mutable QStringList m_subtitleLanguageLabels { QStringLiteral("Any language") };
     QString m_redButtonAction = QStringLiteral("none");

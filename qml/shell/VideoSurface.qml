@@ -13,6 +13,7 @@ FocusScope {
     readonly property bool modalInputActive: playerOverlay.subtitleSettingsVisible || playerOverlay.audioSyncVisible
                                              || playerOverlay.queuePanelVisible || playerOverlay.browsePanelVisible
                                              || playerOverlay.isMenuOpen()
+    readonly property bool handlesBackspaceShortcut: playerOverlay.playbackSpeedShortcutsEnabled && !Platform.isTV
     readonly property bool titlebarVisible: !active || playerOverlay.controlsVisible
     onTitlebarVisibleChanged: {
         if (Qt.platform.os === "osx")
@@ -39,8 +40,8 @@ FocusScope {
         return playerOverlay.back()
     }
 
-    function routeKey(key, phase, repeat) {
-        return playerOverlay.routeKey(key, phase, repeat)
+    function routeKey(key, phase, repeat, modifiers) {
+        return playerOverlay.routeKey(key, phase, repeat, modifiers)
     }
 
     function unhandledKey(key, phase, repeat, modifiers, text) {

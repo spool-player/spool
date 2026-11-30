@@ -142,6 +142,32 @@ SPOOL_TEST_MAIN("playback-track-parser")
         "audio labels were not normalized");
     require(tracks.selectedAudioIndex == 0, "selected audio track was not preserved");
 
+    auto laterEpisodeTracks = [&] {
+        audioValues[2] = stringNode("JA_jp");
+        subtitleValues[2] = stringNode("en-US");
+        return PlaybackTrackParser::parseTracks(&tracksNode);
+    }();
+    require(tracks.audioPreferences == laterEpisodeTracks.audioPreferences
+            && tracks.audioPreferences.front().key == QStringLiteral("lang:ja"),
+        "mpv language aliases and region codes should share an identity");
+    require(tracks.subtitlePreferences == laterEpisodeTracks.subtitlePreferences
+            && tracks.subtitlePreferences.last().forced && tracks.subtitlePreferences.last().occurrence == 1,
+        "forced tracks should preserve their role across language spellings");
+    subtitleValues[5] = flagNode(false);
+    const auto fullSubtitle = PlaybackTrackParser::parseTracks(&tracksNode);
+    require(fullSubtitle.subtitlePreferences.last() != tracks.subtitlePreferences.last(),
+        "a forced and a full subtitle track are distinct identities");
+    audioValues[2] = stringNode("und");
+    const auto titleOnly = PlaybackTrackParser::parseTracks(&tracksNode);
+    require(titleOnly.audioPreferences.front().key == QStringLiteral("title:main"),
+        "a title identifies tracks without a tagged language");
+    audioValues[3] = stringNode("");
+    const auto untagged = PlaybackTrackParser::parseTracks(&tracksNode);
+    require(untagged.audioPreferences.front().occurrence < 0, "untagged tracks cannot be reliably remembered");
+    audioValues[2] = stringNode("jpn");
+    audioValues[3] = stringNode("Main");
+    subtitleValues[5] = flagNode(true);
+
     Spool::PlaybackTrackState state;
     state.applyParsedTracks(tracks);
     require(state.selectedSubtitleIndex() == 1 && state.subtitlesEnabled(),

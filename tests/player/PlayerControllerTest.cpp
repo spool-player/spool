@@ -200,6 +200,71 @@ PlaybackSession audioSession(const QString& directory, const QString& id, int se
     return session;
 }
 
+void mediaSegmentsFollowSettledPlayback(const QString& directory, NativeAppWindow& window)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    PlaybackSession media = audioSession(directory, QStringLiteral("media-segments"), 30);
+    constexpr qint64 ticksPerSecond = 10'000'000;
+    media.segments = {
+        { {}, QStringLiteral("Intro"), 0, 3 * ticksPerSecond },
+        { {}, QStringLiteral("Recap"), 4 * ticksPerSecond, 5 * ticksPerSecond },
+        { {}, QStringLiteral("Commercial"), 6 * ticksPerSecond, 7 * ticksPerSecond },
+        { {}, QStringLiteral("Credits"), 9 * ticksPerSecond, 20 * ticksPerSecond },
+    };
+    QStringList prompts;
+    QObject::connect(&player, &PlayerController::segmentsChanged, &player, [&] {
+        if (!player.activeSegmentType().isEmpty())
+            prompts.append(player.activeSegmentType());
+    });
+    int settledSamples = 0;
+    QObject::connect(&player, &PlayerController::positionChanged, &player, [&] {
+        if (!player.seeking())
+            ++settledSamples;
+    });
+    const auto waitForSeek = [&](int previousSamples, double target, const char *message) {
+        waitUntil(
+            [&] {
+                return settledSamples > previousSamples && !player.seeking()
+                    && std::abs(player.positionSeconds() - target) < 0.1;
+            },
+            message);
+    };
+
+    player.play(media, true);
+    waitUntil([&] { return player.activeSegmentType() == QStringLiteral("Intro"); }, "paused load offers the intro");
+    int previousSamples = settledSamples;
+    player.skipActiveSegment();
+    waitForSeek(previousSamples, 3.0, "skip seeks to the intro end");
+
+    previousSamples = settledSamples;
+    player.seek(5.5);
+    waitForSeek(previousSamples, 5.5, "forward seek settles past recap");
+    previousSamples = settledSamples;
+    player.seek(4.5);
+    waitForSeek(previousSamples, 4.5, "rewind settles inside recap");
+    player.seek(6.5);
+    waitUntil(
+        [&] { return player.activeSegmentType() == QStringLiteral("Commercial"); }, "forward seek offers commercial");
+    require(!prompts.contains(QStringLiteral("Recap")), "rewinding into the recap never prompts");
+    player.dismissActiveSegment();
+    require(player.activeSegmentType().isEmpty(), "dismissal clears the active offer immediately");
+
+    player.setAutoSkipSegments(false, true);
+    player.seek(9.5);
+    waitUntil([&] { return player.activeSegmentType() == QStringLiteral("Outro"); }, "paused auto-skip offers credits");
+    bool autoSeekStarted = false;
+    QObject::connect(&player, &PlayerController::playbackStateChanged, &player, [&] {
+        if (player.seeking() && player.positionSeconds() >= 19.9)
+            autoSeekStarted = true;
+    });
+    player.setPaused(false);
+    waitUntil([&] { return autoSeekStarted && !player.seeking(); }, "unpause automatically seeks through credits");
+    require(player.activeSegmentType().isEmpty(), "automatic skip consumes the active offer");
+    player.stop();
+    player.teardownMpv();
+}
+
 // Only delivery timing is controlled; every report and state mutation still
 // reaches the real local provider and its durable state file.
 class DelayedPlaybackSource final : public PlaybackSource {
@@ -667,6 +732,7 @@ SPOOL_TEST_MAIN("player-controller")
     require(player.paused(), "same-item renderer restart carries a pause that the previous core had not acknowledged");
     player.stop();
     player.teardownMpv();
+    mediaSegmentsFollowSettledPlayback(directory.path(), window);
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)

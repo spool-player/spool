@@ -23,7 +23,13 @@
 class ArtworkIntegration final : public QObject, public Spool::ArtworkSource {
     Q_OBJECT
     Q_PROPERTY(QStringList requestedItems MEMBER requestedItems NOTIFY requestsChanged)
+    Q_PROPERTY(bool multipleSources READ multipleSources CONSTANT)
 public:
+    bool multipleSources() const
+    {
+        return false;
+    }
+
     ArtworkIntegration()
         : artwork(directory.path(), 0, 1024 * 1024, 1, nullptr)
     {
@@ -83,7 +89,7 @@ public:
                 .arg(request.imageType, request.itemId);
         return {};
     }
-    Q_INVOKABLE void prepareLibrary(QObject *browse, QObject *libraries, QObject *window, QObject *settings)
+    Q_INVOKABLE void prepareLibrary(QObject *window, QObject *settings)
     {
         std::vector<Spool::MovieItem> items;
         for (int i = 0; i < 300; ++i) {
@@ -94,12 +100,11 @@ public:
             item.posterTag = "poster";
             items.push_back(std::move(item));
         }
-        model.setMovies(items);
-        requestedItems.clear();
-        engine->rootContext()->setContextProperty("Browse", browse);
-        engine->rootContext()->setContextProperty("Libraries", libraries);
-        engine->rootContext()->setContextProperty("NativeWindow", window);
-        engine->rootContext()->setContextProperty("Settings", settings);
+        dense = std::make_unique<Spool::BrowseSessionController>(nullptr);
+        const Spool::LibraryItem library { "01234567:dense", "Movies", "movies", {} };
+        dense->enterLibrary(library, QStringLiteral("test-artwork"));
+        dense->setPage({ std::move(items), 300, 0, 300 }, QStringLiteral("dense"), false);
+        exposeBrowse(dense.get(), window, settings);
     }
     // A name-sorted library of `rows` titles behind a server that answers
     // each block `latencyMs` later, through the real browse controller: the
@@ -119,10 +124,6 @@ public:
         std::sort(sparseTitles.begin(), sparseTitles.end(),
             [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
         sparse = std::make_unique<Spool::BrowseSessionController>(nullptr);
-        // Returned to QML below: without this the engine would own, and
-        // delete, what the unique_ptr also deletes.
-        QQmlEngine::setObjectOwnership(sparse.get(), QQmlEngine::CppOwnership);
-        QQmlEngine::setObjectOwnership(sparse->items(), QQmlEngine::CppOwnership);
         blockRequests = 0;
         QObject::connect(
             sparse.get(), &Spool::BrowseSessionController::blockRequested, this, [this, latencyMs](int start) {
@@ -138,8 +139,11 @@ public:
         library.name = QStringLiteral("Films");
         library.collectionType = QStringLiteral("movies");
         sparseLibraries.setLibraries({ library });
-        sparse->enterLibrary(library, { { QStringLiteral("sortBy"), QStringLiteral("SortName") } });
+        sparse->enterLibrary(
+            library, QStringLiteral("test-artwork"), { { QStringLiteral("sortBy"), QStringLiteral("SortName") } });
         sparse->setPage(sparsePage(0), QStringLiteral("profile:library"), false);
+        QQmlEngine::setObjectOwnership(sparse.get(), QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(sparse->items(), QQmlEngine::CppOwnership);
         requestedItems.clear();
         engine->rootContext()->setContextProperty("Browse", sparse.get());
         engine->rootContext()->setContextProperty("Libraries", &sparseLibraries);
@@ -188,6 +192,20 @@ signals:
     void requestsChanged();
 
 public:
+    void exposeBrowse(Spool::BrowseSessionController *browse, QObject *window, QObject *settings)
+    {
+        QQmlEngine::setObjectOwnership(browse, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(browse->items(), QQmlEngine::CppOwnership);
+        requestedItems.clear();
+        engine->rootContext()->setContextProperty("Browse", browse);
+        engine->rootContext()->setContextProperty("Libraries", &libraries);
+        engine->rootContext()->setContextProperty("Sources", this);
+        engine->rootContext()->setContextProperty("NativeWindow", window);
+        engine->rootContext()->setContextProperty("Settings", settings);
+    }
+
+    Spool::LibraryListModel libraries;
+    std::unique_ptr<Spool::BrowseSessionController> dense;
     QQmlEngine *engine = nullptr;
     QStringList requestedItems;
     QTemporaryDir directory;

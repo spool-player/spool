@@ -156,7 +156,7 @@ void openLibrary(BrowseSessionController& session, const std::vector<QString>& t
     library.id = descending ? QStringLiteral("lib-desc") : QStringLiteral("lib");
     library.name = QStringLiteral("Movies");
     library.collectionType = QStringLiteral("movies");
-    session.enterLibrary(library,
+    session.enterLibrary(library, QStringLiteral("test-sparse"),
         { { QStringLiteral("sortBy"), QStringLiteral("SortName") },
             { QStringLiteral("sortOrder"), descending ? QStringLiteral("Descending") : QStringLiteral("Ascending") } });
     session.setPage(serverPage(titles, 0), QStringLiteral("cache:") + library.id, false);

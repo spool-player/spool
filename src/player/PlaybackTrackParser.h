@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../media/SeriesTrackPreferences.h"
+
 #include <QList>
 #include <QStringList>
 #include <QVariantList>
@@ -11,9 +13,11 @@ namespace Spool {
 struct ParsedPlaybackTracks {
     QStringList subtitleLabels { QStringLiteral("Off") };
     QList<int> subtitleIds { -1 };
+    QList<SeriesTrackPreference> subtitlePreferences { SeriesTrackPreference {} };
     int selectedSubtitleIndex = 0;
     QStringList audioLabels;
     QList<int> audioIds;
+    QList<SeriesTrackPreference> audioPreferences;
     int selectedAudioIndex = -1;
 };
 

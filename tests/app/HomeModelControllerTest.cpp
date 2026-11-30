@@ -259,7 +259,9 @@ void testMergeAndScope(const QString& path)
     const QString alpha2 = add(QStringLiteral("home.alpha"), QStringLiteral("a2"));
     const auto libraries = QCoro::waitFor(hub.fetchLibraries());
     LibraryPrefetchController prefetch(&hub);
-    HomeModelController home(nullptr, &hub, &prefetch);
+    LibraryListModel libraryModel;
+    libraryModel.setLibraries(libraries);
+    HomeModelController home(nullptr, &hub, &prefetch, libraryModel);
     home.refresh(libraries);
     require(!home.loading() && home.resumeItems()->count() == 6 && home.nextUpItems()->count() == 6,
         "all providers fill both playback shelves");
@@ -298,7 +300,8 @@ void testCacheAndFailures()
 {
     HomeCatalog catalog;
     LibraryPrefetchController prefetch(&catalog);
-    HomeModelController home(nullptr, &catalog, &prefetch);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
     const auto shelf = library(QStringLiteral("lib"));
     const auto warm = movie(QStringLiteral("warm"));
     require(!home.applyCachedPayload({}), "empty cache is ignored");
@@ -358,7 +361,8 @@ void testSupersededRequests()
 {
     HomeCatalog catalog;
     LibraryPrefetchController prefetch(&catalog);
-    HomeModelController home(nullptr, &catalog, &prefetch);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
     const auto oldShelf = library("old");
     const auto newShelf = library("new");
     const auto old = gate();
@@ -391,16 +395,17 @@ void testDiskCache(const QString& path)
     require(database.initialize(path), "home payload database opens");
     HomeCatalog catalog;
     LibraryPrefetchController prefetch(&catalog);
+    LibraryListModel libraries;
     const auto shelf = library("disk-library");
     catalog.latest.insert(shelf.id, { movie("disk-latest") });
     {
-        HomeModelController writer(&database, &catalog, &prefetch);
+        HomeModelController writer(&database, &catalog, &prefetch, libraries);
         writer.refresh({ shelf });
         require(!writer.loading(), "network home publishes before writing warm payload");
     }
     // A queued read fences the worker's preceding cache write.
     QCoro::waitFor(database.loadSettingAsync("cache-write-barrier"));
-    HomeModelController restored(&database, &catalog, &prefetch);
+    HomeModelController restored(&database, &catalog, &prefetch, libraries);
     QEventLoop loop;
     QTimer deadline;
     deadline.setSingleShot(true);
@@ -416,7 +421,7 @@ void testDiskCache(const QString& path)
             && rowModel(restored.latestLibraryRows()[0])->get(0).id == "disk-latest"
             && catalog.resumeRequests == requests && !restored.loading(),
         "disk payload restores all home shelves without provider requests");
-    HomeModelController racing(&database, &catalog, &prefetch);
+    HomeModelController racing(&database, &catalog, &prefetch, libraries);
     racing.loadCachedPayload();
     catalog.resume = { movie("fresh-network") };
     racing.refresh({ shelf });
@@ -444,7 +449,8 @@ void testPlaybackReconciliation()
 {
     HomeCatalog catalog;
     LibraryPrefetchController prefetch(&catalog);
-    HomeModelController home(nullptr, &catalog, &prefetch);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
     auto completed = movie("episode-1", "Episode");
     completed.seriesId = QStringLiteral("series");
     auto successor = completed;

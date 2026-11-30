@@ -27,6 +27,9 @@ FocusScope {
     property bool pressActivated: false
     // null means no press was seen, so a release-only remote can still go Back.
     property var backClaimed: null
+    // Backspace keeps the meaning of its press: closing a menu with it can
+    // re-enable the playback shortcut before the release arrives.
+    property var backspaceBack: null
     property int typeAheadKey: 0
     property int pressedDirectionKey: 0
 
@@ -110,8 +113,10 @@ FocusScope {
     Connections {
         target: router.Window.window
         function onActiveChanged() {
-            if (!router.Window.window || !router.Window.window.active)
+            if (!router.Window.window || !router.Window.window.active) {
                 router.backClaimed = null
+                router.backspaceBack = null
+            }
         }
     }
     Keys.priority: Keys.BeforeItem
@@ -203,10 +208,12 @@ FocusScope {
     }
 
     function backspaceNavigates() {
-        return backspaceNavigatesInTextInput || !textInputActive
+        if (textInputActive)
+            return backspaceNavigatesInTextInput
+        return !inputTarget?.handlesBackspaceShortcut
     }
 
-    function normalizedKey(event) {
+    function normalizedKey(event, phase) {
         // Qt's UIKit plugin reports Siri Remote Back/Menu as Menu. Normalize
         // both phases so a handled Back cannot leak its release to UIKit.
         // An unhandled root Back remains unaccepted for the system launcher.
@@ -243,8 +250,16 @@ FocusScope {
         if (key === 0x01200003 || key === 461 || scanCode === 420 || scanCode === 461 || virtualKey === 420
                 || virtualKey === 461)
             return Qt.Key_Back
-        if (key === Qt.Key_Backspace && !backspaceNavigates())
-            return key
+        if (key === Qt.Key_Backspace) {
+            const repeat = Boolean(event.isAutoRepeat)
+            if ((phase === "press" && !repeat) || backspaceBack === null)
+                backspaceBack = backspaceNavigates()
+            const includeBackspace = backspaceBack
+            if (phase === "release" && !repeat)
+                backspaceBack = null
+            if (!includeBackspace)
+                return key
+        }
         return Shortcuts.action(Shortcuts.Navigation, key) === Shortcuts.GoBack ? Qt.Key_Back : key
     }
 
@@ -293,8 +308,8 @@ FocusScope {
         return handled || Boolean(globalHandler && globalHandler(key, "press", repeat, modifiers))
     }
 
-    function deliver(target, key, phase, repeat) {
-        return Boolean(target && target.routeKey && target.routeKey(key, phase, repeat))
+    function deliver(target, key, phase, repeat, modifiers = Qt.NoModifier) {
+        return Boolean(target && target.routeKey && target.routeKey(key, phase, repeat, modifiers))
     }
 
     function clearAccept() {
@@ -425,7 +440,7 @@ FocusScope {
             return false
         if (action === Shortcuts.Activate)
             return phase === "press" ? pressAccept(key, repeat) : releaseAccept(key, repeat)
-        if (router.deliver(inputTarget, key, phase, repeat))
+        if (router.deliver(inputTarget, key, phase, repeat, event.modifiers))
             return true
         // What no one here has a use for is not nothing: a page may forward it
         // somewhere with bindings of its own. Text entry keeps its keys.
@@ -434,7 +449,7 @@ FocusScope {
     }
 
     function dispatch(event, phase) {
-        const key = normalizedKey(event)
+        const key = normalizedKey(event, phase)
         const repeat = Boolean(event.isAutoRepeat)
         if (key === 0)
             return true

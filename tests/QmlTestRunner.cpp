@@ -4,11 +4,14 @@
 #include "app/ShortcutRegistry.h"
 #include "app/TrickplayPreviewItem.h"
 #include "diagnostics/InputLatencyMonitor.h"
+#include "media/MediaTypes.h"
+#include "models/WatchHistoryModel.h"
 #include "platform/PlatformCapabilities.h"
 #include "player/PlayQueueController.h"
 
 #include "ArtworkIntegration.h"
 #include "ExtensionIntegration.h"
+#include "HomeSearchFixture.h"
 
 #include <QAccessible>
 #include <QByteArray>
@@ -127,6 +130,51 @@ private:
 
     inline static QmlAccessibilityProbe *s_instance = nullptr;
     QAccessible::UpdateHandler m_previousHandler = nullptr;
+};
+
+class WatchHistoryFixture final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ model CONSTANT)
+
+public:
+    WatchHistoryFixture(const QString& path, QObject *parent)
+        : QObject(parent)
+        , m_model(path)
+    {
+    }
+    Spool::WatchHistoryModel *model()
+    {
+        return &m_model;
+    }
+
+    Q_INVOKABLE void seed()
+    {
+        m_model.clearAll();
+        const QSet<QString> accounts { QStringLiteral("profile:a"), QStringLiteral("profile:b") };
+        m_model.setAccounts(accounts, accounts);
+        m_model.setFilter(Spool::WatchHistoryModel::All);
+        Spool::MovieItem item;
+        item.id = QStringLiteral("c0ffee00:电影:2");
+        item.title = QStringLiteral("The other title");
+        const auto now = QDateTime::currentDateTimeUtc();
+        m_model.record(QStringLiteral("profile:b"), item, 600'000'000, 600'000'000, true, now.addSecs(-10));
+        item.id = QStringLiteral("f00dbeef:episode:1");
+        item.title = QStringLiteral("The first episode");
+        item.seriesName = QStringLiteral("A series");
+        item.episodeLabel = QStringLiteral("S1 E1");
+        m_model.record(QStringLiteral("profile:a"), item, 280'000'000, 600'000'000, false, now);
+    }
+
+    Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId)
+    {
+        emit historyPlayRequested(accountId, itemId);
+    }
+
+signals:
+    void historyPlayRequested(const QString& accountId, const QString& itemId);
+
+private:
+    Spool::WatchHistoryModel m_model;
 };
 
 // These selectors exercise production QML with the real queue/outline and
@@ -271,6 +319,10 @@ public slots:
         }
         if (m_artwork)
             m_artwork->expose(engine);
+        if (qEnvironmentVariableIsSet("SPOOL_HOME_SEARCH_FIXTURE")) {
+            m_homeSearch = std::make_unique<HomeSearchFixture>();
+            m_homeSearch->expose(engine);
+        }
     }
 
     void applicationAvailable()
@@ -292,6 +344,18 @@ public slots:
         // window attached to the input-latency monitor.
         if (!qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST"))
             qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
+        if (qEnvironmentVariableIsSet("SPOOL_WATCH_HISTORY_TEST")) {
+            // Exercise the full native tab order even on hosts that only tab through text fields by default.
+            QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
+            auto *history = new WatchHistoryFixture(m_settings.filePath(QStringLiteral("watch-history.json")), this);
+            qmlRegisterSingletonInstance("Spool", 1, 0, "App", history);
+            auto *window = QQmlPropertyMap::create(this);
+            window->insert(QStringLiteral("systemMemoryBytes"), 0);
+            qmlRegisterSingletonInstance("Spool", 1, 0, "NativeWindow", window);
+            auto *providers = QQmlPropertyMap::create(this);
+            providers->insert(QStringLiteral("hasAccounts"), false);
+            qmlRegisterSingletonInstance("Spool", 1, 0, "Providers", providers);
+        }
         const auto& capabilities = Spool::platformCapabilities();
         m_platform->insert(QStringLiteral("isTV"), capabilities.isTV);
         m_platform->insert(QStringLiteral("isWebOS"), capabilities.isWebOS);
@@ -318,6 +382,7 @@ private:
     std::unique_ptr<QmlAccessibilityProbe> m_accessibility;
     ExtensionIntegration *m_integration = nullptr;
     std::unique_ptr<ArtworkIntegration> m_artwork;
+    std::unique_ptr<HomeSearchFixture> m_homeSearch;
     std::unique_ptr<Spool::ArtworkService> m_componentArtwork;
     QQmlPropertyMap *m_platform = QQmlPropertyMap::create(this);
     QTemporaryDir m_settings;

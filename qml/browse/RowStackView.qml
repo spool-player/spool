@@ -155,7 +155,8 @@ FocusScope {
     }
 
     function rowAt(index) {
-        return index >= 0 && index < sectionList.count ? sectionList.itemAtIndex(index) : null
+        const slot = index >= 0 && index < sectionList.count ? sectionList.itemAtIndex(index) : null
+        return slot ? slot.item : null
     }
 
     function currentRow() {
@@ -273,7 +274,7 @@ FocusScope {
         sectionList.forceLayout()
         let best = null
         for (let index = 0; index < sectionList.count; ++index) {
-            const row = sectionList.itemAtIndex(index)
+            const row = rowAt(index)
             if (!row || !row.topLeftVisibleCandidate)
                 continue
             const card = row.topLeftVisibleCandidate(sectionList)
@@ -384,54 +385,77 @@ FocusScope {
         onDraggingChanged: if (dragging)
                                root.beginPointerNavigation(null)
 
-        delegate: MediaRow {
-            id: mediaRow
+        delegate: Loader {
+            id: slot
 
             required property int index
             required property var sectionObject
-            readonly property var sectionDescriptor: sectionObject.descriptor
-
+            readonly property var sectionDescriptor: sectionObject && sectionObject.descriptor || ({})
+            readonly property bool enabledRow: sectionDescriptor.enabled === undefined || Boolean(
+                                                   sectionDescriptor.enabled)
+            readonly property bool reserveWhenEmpty: Boolean(sectionDescriptor.reserveWhenEmpty) || (root.loading
+                                                                                                     && Boolean(
+                                                                                                         sectionDescriptor.reserveWhileLoading))
+            // Loading a row for the first time costs a list view and all its
+            // input handlers. Keep populated or reserved rows once visited so
+            // a loading or visibility change preserves horizontal selection.
+            readonly property bool needsRow: enabledRow && (reserveWhenEmpty || ModelAccess.count(
+                                                                sectionDescriptor.model) > 0)
+            active: false
             width: sectionList.width
-            title: String(sectionDescriptor.title || "")
-            model: sectionDescriptor.model
-            shell: root.shell
-            cardKind: String(sectionDescriptor.kind || "poster")
-            useSeriesPoster: Boolean(sectionDescriptor.useSeriesPoster)
-            preferEpisodeTitle: Boolean(sectionDescriptor.preferEpisodeTitle)
-            enabledRow: sectionDescriptor.enabled === undefined ? true : Boolean(sectionDescriptor.enabled)
-            reserveWhenEmpty: Boolean(sectionDescriptor.reserveWhenEmpty) || (root.loading && Boolean(
-                                                                                  sectionDescriptor.reserveWhileLoading))
-            loading: Boolean(sectionDescriptor.loading)
-            emptyText: String(sectionDescriptor.emptyText || "")
-            headerBadge: sectionDescriptor.headerBadge || null
-            cardBadge: sectionDescriptor.cardBadge || null
-            focusVisible: root.navigationFocusVisible
-            moveItem: sectionDescriptor.moveItem || null
-            contextMenu: sectionDescriptor.contextMenu || null
-            headerAction: sectionDescriptor.headerAction || null
-            headerActionText: String(sectionDescriptor.headerActionText || "")
-            onCountChanged: Qt.callLater(root.repair)
-            onHasHeaderActionChanged: Qt.callLater(root.repair)
-            // This view is already inset by its host; use its usable width.
-            cardWidth: Math.round(Metrics.rowCardWidth(root.width) * (cardKind === "poster" || cardKind === "square"
-                                                                      ? 1 : Metrics.landscapeCardRatio))
-
-            cardGap: Metrics.gapPx
-            wheelFlickable: sectionList
-            atomicPopulate: root.measureFirstRow && index === 0
-            itemContextSource: String(sectionDescriptor.contextSource || sectionDescriptor.key || "")
-            itemContextReturnRoute: root.contextReturnRoute
-
-            onVerticalWheelScrolled: controller => root.beginPointerNavigation(controller)
-            onPointerSelected: {
-                root.clearPendingPointerNavigation()
-                root.currentSection = index
+            focus: true
+            onNeedsRowChanged: if (needsRow)
+                                   active = true
+            Component.onCompleted: if (needsRow)
+                                       active = true
+            onLoaded: {
+                if (root.measureFirstRow && index === 0 && item.count === 0)
+                    root.firstRowReady = true
+                Qt.callLater(root.repair)
             }
-            onDelegatesPresentedChanged: if (root.measureFirstRow && index === 0 && delegatesPresented)
-                                             root.firstRowReady = true
-            onActivated: (itemIndex, item) => {
-                root.currentSection = index
-                root.activated(sectionDescriptor, itemIndex, item)
+
+            sourceComponent: MediaRow {
+                readonly property var section: slot.sectionDescriptor
+                title: String(section.title || "")
+                model: section.model
+                shell: root.shell
+                cardKind: String(section.kind || "poster")
+                useSeriesPoster: Boolean(section.useSeriesPoster)
+                preferEpisodeTitle: Boolean(section.preferEpisodeTitle)
+                enabledRow: slot.enabledRow
+                reserveWhenEmpty: slot.reserveWhenEmpty
+                loading: Boolean(section.loading)
+                emptyText: String(section.emptyText || "")
+                headerBadge: section.headerBadge || null
+                cardBadge: section.cardBadge || null
+                focusVisible: root.navigationFocusVisible
+                moveItem: section.moveItem || null
+                contextMenu: section.contextMenu || null
+                headerAction: section.headerAction || null
+                headerActionText: String(section.headerActionText || "")
+                onCountChanged: Qt.callLater(root.repair)
+                onHasHeaderActionChanged: Qt.callLater(root.repair)
+                // This view is already inset by its host; use its usable width.
+                cardWidth: Math.round(Metrics.rowCardWidth(root.width) * (cardKind === "poster" || cardKind === "square"
+                                                                          ? 1 : Metrics.landscapeCardRatio))
+
+                cardGap: Metrics.gapPx
+                wheelFlickable: sectionList
+                atomicPopulate: root.measureFirstRow && slot.index === 0
+                itemContextSource: String(section.contextSource || section.key || "")
+                itemContextReturnRoute: root.contextReturnRoute
+
+                onVerticalWheelScrolled: controller => root.beginPointerNavigation(controller)
+                onPointerSelected: {
+                    root.clearPendingPointerNavigation()
+                    root.currentSection = slot.index
+                }
+                onDelegatesPresentedChanged: if (root.measureFirstRow && slot.index === 0 && delegatesPresented)
+                                                 root.firstRowReady = true
+                onActivated: (itemIndex, item) => {
+                    root.currentSection = slot.index
+                    root.activated(section, itemIndex, item)
+                }
             }
         }
     }

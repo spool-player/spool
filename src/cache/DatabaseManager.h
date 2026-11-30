@@ -52,6 +52,11 @@ public:
     void saveSetting(const QString& key, const QString& value);
     QCoro::Task<void> saveSettings(QVariantMap serializedValues);
 
+    QCoro::Task<SeriesTrackPreferences> loadSeriesTrackPreferences(SeriesTrackScope scope);
+    void saveSeriesTrackPreference(
+        const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
+    void clearSeriesTrackPreferences(const QString& accountId);
+
     QCoro::Task<int> schemaVersionAsync();
     QCoro::Task<QByteArray> loadCacheEntryAsync(QString nameSpace, QString key, qint64 maxAgeMs = -1);
     void saveCacheEntry(const QString& nameSpace, const QString& key, const QByteArray& value, qint64 ttlMs = 0);

@@ -156,6 +156,63 @@ public:
         }
     }
 
+    SeriesTrackPreferences seriesTrackPreferences(const SeriesTrackScope& scope)
+    {
+        SeriesTrackPreferences result;
+        QSqlQuery query(m_database);
+        query.prepare(QStringLiteral("SELECT kind, track_key, occurrence, forced FROM series_track_preferences "
+                                     "WHERE account_id = ? AND series_id = ?"));
+        query.addBindValue(scope.accountId);
+        query.addBindValue(scope.seriesId);
+        if (query.exec()) {
+            while (query.next()) {
+                auto& track = query.value(0).toString() == QLatin1String("audio") ? result.audio : result.subtitle;
+                track = SeriesTrackPreference { query.value(1).toString(), query.value(2).toInt(),
+                    query.value(3).toBool() };
+            }
+        }
+        return result;
+    }
+
+    void setSeriesTrackPreference(
+        const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference)
+    {
+        QSqlQuery query(m_database);
+        const QString kindName = kind == TrackKind::Audio ? QStringLiteral("audio") : QStringLiteral("subtitle");
+        if (!preference) {
+            query.prepare(QStringLiteral("DELETE FROM series_track_preferences "
+                                         "WHERE account_id = ? AND series_id = ? AND kind = ?"));
+            query.addBindValue(scope.accountId);
+            query.addBindValue(scope.seriesId);
+            query.addBindValue(kindName);
+            if (!query.exec())
+                qWarning() << "database: could not delete series track preference" << query.lastError().text();
+            return;
+        }
+        query.prepare(QStringLiteral(
+            "INSERT INTO series_track_preferences "
+            "(account_id, series_id, kind, track_key, occurrence, forced) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(account_id, series_id, kind) DO UPDATE SET "
+            "track_key = excluded.track_key, occurrence = excluded.occurrence, forced = excluded.forced"));
+        query.addBindValue(scope.accountId);
+        query.addBindValue(scope.seriesId);
+        query.addBindValue(kindName);
+        query.addBindValue(preference->key.isEmpty() ? QStringLiteral("") : preference->key);
+        query.addBindValue(preference->occurrence);
+        query.addBindValue(preference->forced);
+        if (!query.exec())
+            qWarning() << "database: could not save series track preference" << query.lastError().text();
+    }
+
+    void clearSeriesTrackPreferences(const QString& accountId)
+    {
+        QSqlQuery query(m_database);
+        query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
+        query.addBindValue(accountId);
+        if (!query.exec())
+            qWarning() << "database: could not clear series track preferences" << query.lastError().text();
+    }
+
 private:
     static bool quickCheck(QSqlDatabase& database)
     {
@@ -231,6 +288,15 @@ private:
                                           ")"))
             || !query.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS profiles_usage "
                                           "ON profiles(last_used_at DESC, created_at ASC)"))
+            || !query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS series_track_preferences ("
+                                          "account_id TEXT NOT NULL,"
+                                          "series_id TEXT NOT NULL,"
+                                          "kind TEXT NOT NULL,"
+                                          "track_key TEXT NOT NULL,"
+                                          "occurrence INTEGER NOT NULL,"
+                                          "forced INTEGER NOT NULL,"
+                                          "PRIMARY KEY(account_id, series_id, kind)"
+                                          ")"))
             || !query.exec(QStringLiteral("PRAGMA user_version = 3"))) {
             qWarning() << "database: durable schema creation failed" << query.lastError().text();
             return false;
@@ -248,11 +314,11 @@ private:
         if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next())
             return false;
         const int existingVersion = query.value(0).toInt();
-        if (existingVersion > 2)
+        if (existingVersion > 3)
             return false;
-        // Cached rows now preserve collection occurrence identity and continuations.
-        // Disposable data is rebuilt; durable settings/accounts live separately.
-        if (existingVersion == 1) {
+        // Discard the old series selections from the cache; their account and
+        // track identities cannot be recovered. Durable settings live separately.
+        if (existingVersion > 0 && existingVersion < 3) {
             if (!m_cacheDatabase.transaction())
                 return false;
             if (!query.exec(QStringLiteral("DROP TABLE IF EXISTS cache_entries"))
@@ -281,7 +347,7 @@ private:
                                           "payload BLOB NOT NULL,"
                                           "saved_at INTEGER NOT NULL"
                                           ")"))
-            || !query.exec(QStringLiteral("PRAGMA user_version = 2"))) {
+            || !query.exec(QStringLiteral("PRAGMA user_version = 3"))) {
             qWarning() << "database: cache schema creation failed" << query.lastError().text();
             return false;
         }
@@ -818,6 +884,31 @@ QCoro::Task<void> DatabaseManager::saveSettings(QVariantMap serializedValues)
         worker->setValues(values);
         return true;
     });
+}
+
+QCoro::Task<SeriesTrackPreferences> DatabaseManager::loadSeriesTrackPreferences(SeriesTrackScope scope)
+{
+    if (!scope.isValid() || !co_await awaitInitialization())
+        co_return {};
+    const QPointer<DatabaseWorker> worker(m_worker);
+    co_return co_await workerTask(worker,
+        [worker, scope]() { return worker ? worker->seriesTrackPreferences(scope) : SeriesTrackPreferences {}; });
+}
+
+void DatabaseManager::saveSeriesTrackPreference(
+    const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference)
+{
+    if (!m_worker || !scope.isValid())
+        return;
+    invokeOnWorkerAsync(
+        [this, scope, kind, preference] { m_worker->setSeriesTrackPreference(scope, kind, preference); });
+}
+
+void DatabaseManager::clearSeriesTrackPreferences(const QString& accountId)
+{
+    if (!m_worker || accountId.isEmpty())
+        return;
+    invokeOnWorkerAsync([this, accountId] { m_worker->clearSeriesTrackPreferences(accountId); });
 }
 
 QCoro::Task<int> DatabaseManager::schemaVersionAsync()

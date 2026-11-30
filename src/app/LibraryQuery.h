@@ -7,6 +7,21 @@
 
 namespace Spool {
 
+inline constexpr int kFirstLibraryYear = 1800;
+inline constexpr int kLastLibraryYear = 2200;
+
+struct LibraryQueryPlan {
+    QVariantMap providerQuery;
+    QVariantMap localFilters;
+
+    friend bool operator==(const LibraryQueryPlan&, const LibraryQueryPlan&) = default;
+};
+
+QString libraryViewSettingsKey(const QString& accountId, const QString& libraryId);
+QVariantMap normalizedLibraryQuery(const QVariantMap& query);
+LibraryQueryPlan planLibraryQuery(const QVariantMap& query, const QVariantMap& filterOptions);
+bool matchesLibraryFilters(const MovieItem& item, const QVariantMap& filters);
+
 bool supportsLatestLibraryRow(const LibraryItem& library);
 QVariantMap defaultLibraryQuery(const LibraryItem& library);
 QStringList libraryQueryStringList(const QVariantMap& query, const QString& key);
