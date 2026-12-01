@@ -25,6 +25,7 @@ struct mpv_handle {
     mpv_event event {};
     bool wakePending = false;
     bool holdWaitEntry = false;
+    bool eventThreadExited = false;
     int waitCalls = 0;
     int timedWaits = 0;
     int wakeups = 0;
@@ -33,6 +34,18 @@ struct mpv_handle {
 
 mpv_event *mpv_wait_event(mpv_handle *handle, double timeout)
 {
+    // Observe actual event-thread termination, including a shutdown event that
+    // must exit the loop before teardown sets its stop flag.
+    struct ThreadExit {
+        mpv_handle *handle;
+        ~ThreadExit()
+        {
+            std::lock_guard lock(handle->mutex);
+            handle->eventThreadExited = true;
+            handle->changed.notify_all();
+        }
+    };
+    thread_local ThreadExit threadExit { handle };
     std::unique_lock lock(handle->mutex);
     ++handle->waitCalls;
     if (timeout >= 0)
@@ -102,8 +115,9 @@ void idleWaitAndSynchronousDestroy()
     waitFor(handle, [&] { return handle.waitCalls == 1; }, "event loop did not start");
     {
         std::unique_lock lock(handle.mutex);
-        require(!handle.changed.wait_for(lock, 250ms, [&] { return handle.waitCalls > 1; }),
-            "an idle player must not repeatedly wake to poll");
+        // The fake is blocked in its first wait under this mutex. Its requested
+        // timeout proves the no-polling contract without an observation window.
+        require(handle.waitCalls == 1, "an idle player waits until explicitly woken");
         require(handle.timedWaits == 0, "event loop must use an interruptible indefinite wait");
     }
     enqueue(handle, MPV_EVENT_CLIENT_MESSAGE);
@@ -152,19 +166,16 @@ void shutdownEventStopsItsOwnLoop()
     require(lifecycle.adopt(&handle,
                 [&](mpv_event *event) {
                     require(event->event_id == MPV_EVENT_SHUTDOWN, "unexpected shutdown event");
+                    std::lock_guard lock(handle.mutex);
                     ++events;
+                    handle.changed.notify_all();
                 }),
         "adoption failed");
     waitFor(handle, [&] { return handle.waitCalls == 1; }, "event loop did not start");
     enqueue(handle, MPV_EVENT_SHUTDOWN);
-    for (int attempt = 0; events == 0 && attempt < 200; ++attempt)
-        std::this_thread::sleep_for(1ms);
-    require(events == 1, "shutdown was not dispatched");
-    {
-        std::unique_lock lock(handle.mutex);
-        require(!handle.changed.wait_for(lock, 50ms, [&] { return handle.waitCalls > 1; }),
-            "shutdown must stop without consulting a later adoption's state");
-    }
+    waitFor(handle, [&] { return events == 1; }, "shutdown was not dispatched");
+    waitFor(handle, [&] { return handle.eventThreadExited; }, "shutdown did not stop its own event thread");
+    require(handle.waitCalls == 1, "shutdown must stop without consulting a later adoption's state");
     lifecycle.destroy();
     require(handle.destroyed == 1, "shutdown must still release its mpv core");
 }
@@ -193,11 +204,10 @@ void asynchronousDestroyJoinsCallbacksThenAllowsReuse()
             require(callbackChanged.wait_for(lock, 2s, [&] { return callbackStarted; }), "callback did not start");
         }
         std::thread destroyer([&] { lifecycle.destroyAsync(); });
-        // The handle is withdrawn before the callback join begins.
-        for (int attempt = 0; lifecycle.handle() && attempt < 2000; ++attempt)
-            std::this_thread::sleep_for(1ms);
-        require(!lifecycle.handle(), "async teardown must withdraw its handle");
+        // Waking the old core happens after withdrawing the handle and before
+        // joining the held callback, providing an explicit teardown barrier.
         waitFor(oldHandle, [&] { return oldHandle.wakeups >= 1; }, "teardown did not wake the event loop");
+        require(!lifecycle.handle(), "async teardown must withdraw its handle");
         {
             std::lock_guard lock(callbackMutex);
             releaseCallback = true;

@@ -1,6 +1,7 @@
 #include "provider/ProviderRegistry.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
@@ -9,14 +10,13 @@
 
 #include <QCoreApplication>
 #include <QDirIterator>
-#include <QElapsedTimer>
 #include <QLocale>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QtCore/qtestsupport_core.h>
 
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
 #include "platform/common/CredentialStoreFileBackend.h"
@@ -45,13 +45,7 @@ void require(bool condition, const char *message)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition), message);
 }
 
 const ProviderAccount *find(const ProviderRegistry& registry, const QString& label)
@@ -262,12 +256,14 @@ void networkProfileCleanupDuringRestore()
     interrupted->loadModules();
     auto restore = interrupted->restore();
     int writer = -1;
-    waitUntil(
-        [&] {
-            if (writer == -1)
-                writer = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
-            return writer != -1;
-        },
+    // A credential worker opens the FIFO without waking this event loop: poll.
+    require(QTest::qWaitFor(
+                [&] {
+                    if (writer == -1)
+                        writer = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
+                    return writer != -1;
+                },
+                5000),
         "restore reaches the pending credential read");
     require(!interrupted->restored() && interrupted->accountList().empty(), "credential restore is suspended");
     ::close(writer);
