@@ -85,17 +85,19 @@ struct LocalProvider::WindowsWatch {
             CloseHandle(request.hEvent);
     }
 
-    bool arm()
+    bool arm(bool subtree)
     {
         if (directory == INVALID_HANDLE_VALUE || !request.hEvent)
             return false;
-        ResetEvent(request.hEvent);
-        // Every discovered directory has its own watch. Watching each parent
-        // also detects the deletion or return of a library root.
-        pending = ReadDirectoryChangesW(directory, buffer.data(), static_cast<DWORD>(sizeof(buffer)), FALSE,
-            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE
-                | FILE_NOTIFY_CHANGE_LAST_WRITE,
-            nullptr, &request, nullptr);
+        const HANDLE event = request.hEvent;
+        ResetEvent(event);
+        request = {};
+        request.hEvent = event;
+        DWORD filter = FILE_NOTIFY_CHANGE_DIR_NAME;
+        if (subtree)
+            filter |= FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        pending = ReadDirectoryChangesW(
+            directory, buffer.data(), static_cast<DWORD>(sizeof(buffer)), subtree, filter, nullptr, &request, nullptr);
         return pending;
     }
 
@@ -192,7 +194,11 @@ LocalProvider::LocalProvider(
     m_rescanTimer.setSingleShot(true);
     m_rescanTimer.setInterval(200);
     connect(&m_rescanTimer, &QTimer::timeout, this, &LocalProvider::rescan);
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+    // The Windows dispatcher posts precise timer events directly to Qt. Keep a
+    // short window to combine a file creation and its subsequent write events.
+    m_rescanTimer.setTimerType(Qt::PreciseTimer);
+#else
     connect(&m_filesystem, &QFileSystemWatcher::directoryChanged, this, [this] { m_rescanTimer.start(); });
     connect(&m_filesystem, &QFileSystemWatcher::fileChanged, this, [this] { m_rescanTimer.start(); });
 #endif
@@ -235,6 +241,7 @@ void LocalProvider::shutdown()
     m_saveTimer.stop();
 #ifdef Q_OS_WIN
     m_windowsWatches.clear();
+    m_windowsParentWatches.clear();
 #endif
     // An older snapshot must finish before the final snapshot replaces it.
     if (m_saveWatcher.future().isValid())
@@ -296,6 +303,10 @@ void LocalProvider::rescan()
         m_rescanPending = true;
         return;
     }
+#ifdef Q_OS_WIN
+    // Cover changes made during the scan, including in directories it has already traversed.
+    syncWindowsWatches();
+#endif
     m_scanWatcher = new QFutureWatcher<ScanResult>(this);
     auto *watcher = m_scanWatcher;
     connect(watcher, &QFutureWatcher<ScanResult>::finished, this, [this, watcher] {
@@ -336,9 +347,7 @@ void LocalProvider::setRecords(ScanResult result)
             restoreState(item, m_states.value(item.id).toObject());
         m_index.insert(item.id, index);
     }
-#ifdef Q_OS_WIN
-    syncWindowsWatches(result);
-#else
+#ifndef Q_OS_WIN
     // Keep existing directory watches attached so platforms with asynchronous
     // watcher threads do not drop events during a rescan, while dropping stale
     // paths and re-arming any newly discovered or replaced paths.
@@ -366,77 +375,77 @@ void LocalProvider::setRecords(ScanResult result)
 }
 
 #ifdef Q_OS_WIN
-void LocalProvider::syncWindowsWatches(const ScanResult& result)
+void LocalProvider::syncWindowsWatches()
 {
-    const QSet<QString> desired(result.watchPaths.cbegin(), result.watchPaths.cend());
-    std::erase_if(
-        m_windowsWatches, [&](const auto& entry) { return entry.second->stale || !desired.contains(entry.first); });
-
-    bool missed = result.watchOverflow;
-    bool added = false;
-    for (const QString& path : result.watchPaths) {
-        const auto existing = m_windowsWatches.find(path);
-        if (existing != m_windowsWatches.end()) {
-            missed |= !existing->second->pending;
-            continue;
-        }
+    bool missed = false;
+    const auto ensureWatch = [this, &missed](auto& watches, const QString& path, bool subtree) {
+        const auto existing = watches.find(path);
+        if (existing != watches.end() && existing->second->pending && !existing->second->stale)
+            return;
+        if (existing != watches.end())
+            watches.erase(existing);
         auto watch = std::make_unique<WindowsWatch>(path);
-        if (!watch->arm()) {
+        if (!watch->arm(subtree)) {
             missed = true;
-            continue;
+            return;
         }
         auto *active = watch.get();
-        connect(&active->notifier, &QWinEventNotifier::activated, this, [this, path, active] {
+        connect(&active->notifier, &QWinEventNotifier::activated, this, [this, path, subtree, active] {
             DWORD bytes = 0;
             const bool complete = GetOverlappedResult(active->directory, &active->request, &bytes, FALSE);
             const DWORD error = complete ? ERROR_SUCCESS : GetLastError();
-            active->pending = error == ERROR_IO_INCOMPLETE;
-            if (active->pending)
+            if (error == ERROR_IO_INCOMPLETE)
                 return;
-            if (error == ERROR_NOTIFY_ENUM_DIR || (complete && bytes == 0)) {
-                // The OS dropped notification details. Reopen descendant watches in case
-                // a directory was replaced under the same path.
-                const QString prefix = path.endsWith(QLatin1Char('/')) ? path : path + QLatin1Char('/');
-                for (auto& entry : m_windowsWatches) {
-                    if (entry.first != path && entry.first.startsWith(prefix, Qt::CaseInsensitive))
-                        entry.second->stale = true;
-                }
-            } else if (complete) {
-                const auto *begin = reinterpret_cast<const char *>(active->buffer.data());
-                for (DWORD offset = 0; offset < bytes;) {
-                    const auto *event = reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(begin + offset);
-                    if (event->Action == FILE_ACTION_REMOVED || event->Action == FILE_ACTION_RENAMED_OLD_NAME) {
-                        const QString name
-                            = QString::fromWCharArray(event->FileName, event->FileNameLength / sizeof(wchar_t));
-                        const QString removed = QDir(path).filePath(name);
-                        const QString prefix = removed + QLatin1Char('/');
-                        for (auto& entry : m_windowsWatches) {
-                            if (entry.first.compare(removed, Qt::CaseInsensitive) == 0
-                                || entry.first.startsWith(prefix, Qt::CaseInsensitive))
-                                entry.second->stale = true;
-                        }
+            active->pending = false;
+            // Every root completion, including a zero-byte overflow, requires a fresh scan.
+            bool changed = subtree || !complete || bytes == 0;
+            if (!subtree) {
+                const auto invalidateRoot = [&](const QString& name) {
+                    for (const QString& root : m_roots) {
+                        const QFileInfo info(root);
+                        if (info.absolutePath() != path
+                            || (!name.isEmpty() && info.fileName().compare(name, Qt::CaseInsensitive) != 0))
+                            continue;
+                        changed = true;
+                        if (const auto existingRoot = m_windowsWatches.find(root);
+                            existingRoot != m_windowsWatches.end())
+                            existingRoot->second->stale = true;
                     }
+                };
+                // The parent watches directory names because an open handle follows a moved root.
+                // If notification details were lost, reopen all roots under this parent.
+                if (changed)
+                    invalidateRoot({});
+                const auto *begin = reinterpret_cast<const char *>(active->buffer.data());
+                for (DWORD offset = 0; complete && offset < bytes;) {
+                    const auto *event = reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(begin + offset);
+                    invalidateRoot(QString::fromWCharArray(event->FileName, event->FileNameLength / sizeof(wchar_t)));
                     if (!event->NextEntryOffset)
                         break;
                     offset += event->NextEntryOffset;
                 }
             }
-            if (active->stale || (error != ERROR_SUCCESS && error != ERROR_NOTIFY_ENUM_DIR) || !active->arm())
+            if (active->stale || (error != ERROR_SUCCESS && error != ERROR_NOTIFY_ENUM_DIR) || !active->arm(subtree)) {
                 active->notifier.setEnabled(false);
-            if (!m_rescanTimer.isActive())
+                changed = true;
+            }
+            if (changed && !m_rescanTimer.isActive())
                 m_rescanTimer.start();
         });
         active->notifier.setHandle(active->request.hEvent);
         active->notifier.setEnabled(true);
-        m_windowsWatches.emplace(path, std::move(watch));
-        added = true;
+        watches.emplace(path, std::move(watch));
+    };
+    for (const QString& root : m_roots) {
+        const QString parent = QFileInfo(root).absolutePath();
+        if (parent != root)
+            ensureWatch(m_windowsParentWatches, parent, false);
+        ensureWatch(m_windowsWatches, root, true);
     }
-    // Close the gap between enumerating a new subtree and arming its watches.
-    if (added && !m_rescanTimer.isActive())
-        m_rescanTimer.start();
-    if (missed)
-        m_pollTimer.start();
-    else
+    if (missed) {
+        if (!m_pollTimer.isActive())
+            m_pollTimer.start();
+    } else
         m_pollTimer.stop();
 }
 #endif
@@ -491,6 +500,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 {
     ScanResult result;
     QSet<QString> seen;
+#ifndef Q_OS_WIN
     // Bound native watch handles. A periodic scan covers paths beyond the cap
     // and platforms that refuse more handles; explicit refresh is always available.
     constexpr qsizetype maxWatches = 512;
@@ -516,6 +526,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         while (directories.hasNext())
             watch(directories.next());
     }
+#endif
     for (const QString& folder : folders) {
         QDirIterator files(folder, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
         while (files.hasNext()) {

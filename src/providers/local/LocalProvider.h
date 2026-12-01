@@ -119,8 +119,10 @@ private:
     struct ScanResult {
         std::vector<Record> records;
         QJsonObject states;
+#ifndef Q_OS_WIN
         QStringList watchPaths;
         bool watchOverflow = false;
+#endif
     };
     static ScanResult scanFolders(const QStringList& folders, const QVariantList& downloads, const QString& stateRoot);
     static bool saveStates(const QString& stateRoot, const QJsonObject& states);
@@ -146,8 +148,9 @@ private:
     QJsonObject m_pendingStates;
 #ifdef Q_OS_WIN
     struct WindowsWatch;
-    void syncWindowsWatches(const ScanResult& result);
+    void syncWindowsWatches();
     std::map<QString, std::unique_ptr<WindowsWatch>> m_windowsWatches;
+    std::map<QString, std::unique_ptr<WindowsWatch>> m_windowsParentWatches;
 #else
     QFileSystemWatcher m_filesystem;
 #endif
