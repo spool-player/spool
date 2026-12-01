@@ -63,6 +63,8 @@ public:
     Q_INVOKABLE QVariantList folderEntries(const QString& path) const;
     Q_INVOKABLE void close();
     Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option);
+    Q_INVOKABLE void pause(const QString& id);
+    Q_INVOKABLE void resume(const QString& id);
     Q_INVOKABLE void cancel(const QString& id);
     Q_INVOKABLE void retry(const QString& id);
     Q_INVOKABLE void remove(const QString& id);
@@ -82,18 +84,22 @@ signals:
 
 private:
     struct Job;
-    QCoro::Task<void> prepare(std::shared_ptr<Job> job);
+    QCoro::Task<void> prepare(std::shared_ptr<Job> job, int generation);
+    void startQueued();
+    void stop(const std::shared_ptr<Job>& job);
+    static void discardPartial(const std::shared_ptr<Job>& job);
+    bool checkSpace(const std::shared_ptr<Job>& job);
     // Releasing an acquired plan must not depend on the manager's lifetime:
     // the provider hub owns the acquisition and its normal release path.
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void consume(const std::shared_ptr<Job>& job);
-    void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool cancelled = false);
+    void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
     bool persist();
     void restore();
     static QString defaultDestination();
-    SourceHub *m_sources;
+    QPointer<SourceHub> m_sources;
     QString m_dataRoot;
     QString m_destination;
     QString m_problem;
@@ -101,6 +107,9 @@ private:
     AndroidDownloadStorage *m_androidStorage;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
+    QStringList m_queue;
+    static constexpr int maximumActiveDownloads = 2;
+    bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
     mutable QVariantList m_libraryFilesSnapshot;
     mutable bool m_jobsSnapshotValid = false;

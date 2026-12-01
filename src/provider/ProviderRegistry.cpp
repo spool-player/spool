@@ -581,11 +581,22 @@ QCoro::Task<void> ProviderRegistry::restore()
         if (account.enabled)
             modules[account.module].append(account.id);
     }
+    std::vector<QCoro::Task<void>> startup;
     for (auto ids : modules) {
         std::stable_sort(ids.begin(), ids.end(),
             [this](const QString& a, const QString& b) { return account(a)->lastUsed > account(b)->lastUsed; });
-        Async::runScoped(this, startRestored(ids), [] { }, [](const std::exception_ptr&) { }, "provider restore");
+        startup.push_back(startRestored(ids));
     }
+    for (auto& pending : startup) {
+        try {
+            co_await std::move(pending);
+        } catch (...) {
+            // A failed account must not prevent other accounts' queue restoration.
+        }
+        if (!guard)
+            co_return;
+    }
+    emit startupSourcesReady();
 }
 
 QString ProviderRegistry::familyKey(const ProviderAccount& candidate) const
@@ -698,6 +709,7 @@ QCoro::Task<void> ProviderRegistry::startRestored(QStringList ids)
     // Home identities are decided newest-first, before another saved source
     // may reuse the in-memory authorization. Unrelated modules still start normally.
     QPointer<ProviderRegistry> guard(this);
+    std::vector<QCoro::Task<void>> pending;
     for (const auto& id : ids) {
         if (!guard)
             co_return;
@@ -706,8 +718,16 @@ QCoro::Task<void> ProviderRegistry::startRestored(QStringList ids)
             if (owner && owner->manifest.capabilities.contains(activationCapability))
                 co_await start(id);
             else
-                Async::runScoped(this, start(id), [] { }, [](const std::exception_ptr&) { }, "provider restore");
+                pending.push_back(start(id));
         }
+    }
+    for (auto& task : pending) {
+        try {
+            co_await std::move(task);
+        } catch (...) {
+        }
+        if (!guard)
+            co_return;
     }
 }
 
@@ -2356,8 +2376,9 @@ void ProviderRegistry::removeAccount(const QString& accountId)
     const auto forget = [this, accountId] {
         if (const auto *entry = account(accountId)) {
             clearGrants(entry->module, entry->activationFamily);
-            if (!entry->activationFamily.isEmpty() && m_running.value(accountId).provider)
-                emit accountIdentityRevoked(accountId);
+            // Removal revokes every account, including native and already
+            // stopped sources, so their saved local queue cannot survive logout.
+            emit accountIdentityRevoked(accountId);
         }
         stop(accountId);
         m_networkEndpoints.remove(accountId);

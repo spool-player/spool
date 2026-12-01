@@ -216,7 +216,12 @@ nix run .#spoolet -- --instance plex-check back
 nix run .#spoolet -- --instance plex-check items libraries
 nix run .#spoolet -- --instance plex-check library ACCOUNT_PREFIX:LIBRARY_ID
 nix run .#spoolet -- --instance plex-check items browse 0 100
-nix run .#spoolet -- --instance plex-check play ACCOUNT_PREFIX:ITEM_ID
+nix run .#spoolet -- --instance plex-check search 'Film title' --kind movie --limit 10
+nix run .#spoolet -- --instance plex-check play ACCOUNT_PREFIX:ITEM_ID --from-start --muted
+nix run .#spoolet -- --instance plex-check mute off
+nix run .#spoolet -- --instance plex-check settings list
+nix run .#spoolet -- --instance plex-check settings get playback/threadedStreaming
+nix run .#spoolet -- --instance plex-check settings set diagnostics/mpvLogLevel '"info"'
 nix run .#spoolet -- --instance plex-check qualities
 nix run .#spoolet -- --instance plex-check quality 0
 nix run .#spoolet -- --instance plex-check pause
@@ -226,7 +231,26 @@ nix run .#spoolet -- --instance plex-check screenshot /tmp/spool-playback.png
 nix run .#spoolet -- --instance plex-check stop
 ```
 
-Use the qualified IDs returned by `items`, not guessed raw provider IDs.
+`search QUERY [--kind KIND] [--limit N] [--account SOURCE_ID]` searches providers
+without changing the route or the on-screen search. It returns `items` with `id`,
+`name`, `year`, `kind`, and `durationSeconds` and `bitrate` when supplied by the
+provider. Use the eight-character source prefix from a qualified ID for
+`--account`. `--limit` defaults to 20 and accepts 1–100.
+
+`play` accepts qualified IDs from `search` or `items`. A bare ID is accepted when
+exactly one signed-in account is available. `--muted` applies before playback
+starts and restores the previous mute state when the session ends. `mute on|off`
+changes an active session. `play-url URL [--from SECONDS] [--muted]` accepts
+HTTP, HTTPS and file URLs. `play-file PATH [--muted]` opens a file on the machine
+running Spool. Pass an absolute path for `--host`.
+
+`settings list` includes schema defaults, current values, allowed options or
+ranges, and platform and write availability. `settings set KEY JSON_VALUE`
+uses the same validation and change handling as Settings. JSON strings need
+quotes, such as `settings set diagnostics/mpvLogLevel '"info"'`. See the
+[diagnostic settings](docs/debug/lifecycle-diagnostics.md#remote-spoolet-on-webos)
+for when changes take effect.
+
 `items resume`, `items next-up`, and `load-more` expose the existing loaded
 models; browsing and playback requests are asynchronous, so poll `status`
 (`initialized`, `busy`, `homeLoading`, `browseLoading`, `playback.loaded`) before
@@ -333,9 +357,9 @@ before listen with an actionable error; it never falls back to a public socket.
 
 For developer/emulator automation, an explicit `--automation-port=PORT` enables
 the same authenticated command server over IPv4 loopback **127.0.0.1 only**.
-Ports are bounded to 0–65535; zero requests an ephemeral port. Mobile builds do
-not listen without this option, webOS does not support it, and
-`--no-local-control` cannot be combined with it. The private descriptor contains
+Ports are bounded to 0–65535, with zero requesting an ephemeral port. Mobile
+and webOS builds require an explicit opt-in, and `--no-local-control` cannot be
+combined with it. The private descriptor contains
 the selected port and per-instance capability token. Use
 `spoolet --descriptor FILE COMMAND` with a private descriptor obtained from the
 isolated app sandbox; it is mutually exclusive with `--instance`. Tokens belong

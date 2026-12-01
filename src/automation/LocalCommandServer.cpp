@@ -33,6 +33,7 @@
 #include <QUuid>
 #include <climits>
 #include <cmath>
+#include <stdexcept>
 #ifdef Q_OS_UNIX
 #include <cerrno>
 #include <sys/stat.h>
@@ -43,14 +44,37 @@ namespace Spool {
 namespace {
     const QString SyncEnabledKey = QStringLiteral("settingsSync/enabled");
     const QString SyncStatusKey = QStringLiteral("settingsSync/status");
-    const QStringList SettingKeys { QStringLiteral("playback/seekPreviews"),
-        QStringLiteral("playback/accurateTrickplay"), QStringLiteral("playback/trickplayPreviewScalePercent"),
-        QStringLiteral("appearance/uiScalePercent"), QStringLiteral("playback/renderQuality"),
-        QStringLiteral("playback/threadedStreaming"), QStringLiteral("playback/maxStreamingThreads"),
-        QStringLiteral("playback/forceStreamingThreads"), QStringLiteral("playback/logStreamingPerformance"),
-        QStringLiteral("playback/streamingExplore"), QStringLiteral("playback/streamingMemoryLoan"),
-        QStringLiteral("playback/maxExtraStreamingMemoryMiB"), QStringLiteral("playback/streamingReceiveWindowMode"),
-        QStringLiteral("playback/streamingHttpVersion") };
+    bool visibleSetting(const SettingSpec& spec)
+    {
+        static const QRegularExpression sensitiveKey(QStringLiteral("credential|password|passwd|secret|token|"
+                                                                    "api[-_]?key|private[-_]?key|authorization"),
+            QRegularExpression::CaseInsensitiveOption);
+        return !spec.sensitive && !sensitiveKey.match(QLatin1String(spec.key)).hasMatch();
+    }
+
+    bool writableSetting(const SettingSpec& spec)
+    {
+        // mpv loads mpv.conf and scripts from the configured directory, so a
+        // remote client must not be able to choose or enable that code path.
+        const QLatin1String key(spec.key);
+        if (key == QLatin1String("playback/mpvConfigDirectory") || key == QLatin1String("playback/mpvConfigMode"))
+            return false;
+        return settingSupportedOnPlatform(spec)
+            && (spec.persisted || QLatin1String(spec.key) == QLatin1String("action/subtitleAppearancePreset"));
+    }
+
+    QJsonObject searchItemJson(const MovieItem& item)
+    {
+        QJsonObject row { { QStringLiteral("id"), item.id }, { QStringLiteral("name"), item.title },
+            { QStringLiteral("year"), item.year > 0 ? QJsonValue(item.year) : QJsonValue(QJsonValue::Null) },
+            { QStringLiteral("kind"), item.itemType.toLower() } };
+        if (item.runtimeTicks > 0)
+            row.insert(QStringLiteral("durationSeconds"), item.runtimeTicks / 10'000'000.0);
+        if (!item.mediaSources.isEmpty() && item.mediaSources.first().bitRate > 0)
+            row.insert(QStringLiteral("bitrate"), item.mediaSources.first().bitRate);
+        return row;
+    }
+
     QCoro::Task<MovieItem> itemStateTask(QPointer<SourceHub> sources, QString itemId, QString field, QJsonValue value)
     {
         if (field == QStringLiteral("played"))
@@ -382,7 +406,8 @@ QJsonObject LocalCommandServer::state() const
         { QStringLiteral("playback"),
             QJsonObject { { QStringLiteral("active"), player->sessionActive() },
                 { QStringLiteral("loaded"), player->fileLoaded() }, { QStringLiteral("paused"), player->paused() },
-                { QStringLiteral("ready"), player->playbackReady() }, { QStringLiteral("title"), player->title() },
+                { QStringLiteral("muted"), player->muted() }, { QStringLiteral("ready"), player->playbackReady() },
+                { QStringLiteral("title"), player->title() },
                 { QStringLiteral("pauseCommand"), player->pauseCommandState() },
                 { QStringLiteral("positionSampleAgeMs"), player->positionSampleAgeMs() },
                 { QStringLiteral("mpvEventAgeMs"), player->mpvEventAgeMs() },
@@ -605,6 +630,42 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             return;
         }
         done(items(args));
+    } else if (command == QStringLiteral("search")) {
+        const QString query = args.value(QStringLiteral("query")).toString().trimmed();
+        const auto kind = args.value(QStringLiteral("kind"));
+        const auto account = args.value(QStringLiteral("account"));
+        const auto limitArg = args.value(QStringLiteral("limit"));
+        const int limit = limitArg.isUndefined() ? 20 : limitArg.toInt(-1);
+        if (query.isEmpty() || query.size() > 512 || limit < 1 || limit > 100
+            || (!kind.isUndefined()
+                && (!kind.isString() || kind.toString().trimmed().isEmpty() || kind.toString().size() > 64))
+            || (!account.isUndefined() && (!account.isString() || account.toString().size() != 8))) {
+            invalid(QStringLiteral(
+                "Search requires a query (1..512 characters), optional kind and source ID, and limit 1..100"));
+            return;
+        }
+        auto *operation = new QObject(socket);
+        Async::runScoped(
+            operation, m_sources->searchForControl(query, limit, kind.toString().trimmed(), account.toString()),
+            [done, operation](const std::vector<MovieItem>& items) {
+                QJsonArray rows;
+                for (const auto& item : items)
+                    rows.append(searchItemJson(item));
+                done({ { QStringLiteral("items"), rows } });
+                operation->deleteLater();
+            },
+            [this, socket, id, invalid, operation](const std::exception_ptr& error) {
+                try {
+                    std::rethrow_exception(error);
+                } catch (const std::invalid_argument&) {
+                    invalid(QStringLiteral("Select a signed-in source that supports search"));
+                } catch (...) {
+                    reject(
+                        socket, id, QStringLiteral("provider_failed"), QStringLiteral("Search could not be completed"));
+                }
+                operation->deleteLater();
+            },
+            "local control search");
     } else if (command == QStringLiteral("catalog")) {
         const auto library = m_app->libraries()->libraryById(args.value(QStringLiteral("libraryId")).toString());
         const auto offsetValue = args.value(QStringLiteral("offset"));
@@ -837,6 +898,44 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             QCoreApplication::sendEvent(m_window, &release);
         }
         done(state());
+    } else if (command == QStringLiteral("settings-list")) {
+        QJsonArray rows;
+        for (const auto& entry : settingSchemaModel()) {
+            const QVariantMap row = entry.toMap();
+            const QString key = row.value(QStringLiteral("key")).toString();
+            const auto& spec = *findSettingSpec(key);
+            if (!visibleSetting(spec))
+                continue;
+            const bool transport = spec.target == SettingTarget::ThreadedStreaming
+                || spec.target == SettingTarget::LogStreamingPerformance;
+            const bool supported = settingSupportedOnPlatform(spec);
+            QJsonObject info { { QStringLiteral("key"), key },
+                { QStringLiteral("type"), QJsonValue::fromVariant(row.value(QStringLiteral("type"))) },
+                { QStringLiteral("value"), QJsonValue::fromVariant(m_app->settings()->value(key)) },
+                { QStringLiteral("default"), QJsonValue::fromVariant(settingDefaultValue(spec)) },
+                { QStringLiteral("description"), QString::fromUtf8(*spec.description ? spec.description : spec.title) },
+                { QStringLiteral("category"),
+                    transport ? QStringLiteral("diagnostics") : QString::fromLatin1(spec.categoryId) },
+                { QStringLiteral("supported"), supported }, { QStringLiteral("writable"), writableSetting(spec) } };
+            if (spec.type == SettingType::Toggle)
+                info.insert(QStringLiteral("allowedValues"), QJsonArray { false, true });
+            if (spec.choiceCount)
+                info.insert(QStringLiteral("allowedValues"),
+                    QJsonValue::fromVariant(row.value(QStringLiteral("choiceValues"))));
+            if (spec.type == SettingType::Slider) {
+                info.insert(QStringLiteral("minimum"), spec.minimum);
+                info.insert(QStringLiteral("maximum"), spec.maximum);
+                info.insert(QStringLiteral("step"), spec.step);
+                if (spec.normalizer == SettingNormalizer::PowerOfTwoRange) {
+                    QJsonArray values;
+                    for (int power = spec.minimum; power <= spec.maximum; power *= 2)
+                        values.append(power);
+                    info.insert(QStringLiteral("allowedValues"), values);
+                }
+            }
+            rows.append(info);
+        }
+        done({ { QStringLiteral("settings"), rows } });
     } else if (command == QStringLiteral("settings-get") || command == QStringLiteral("settings-set")) {
         const QString key = args.value(QStringLiteral("key")).toString();
         const bool reading = command == QStringLiteral("settings-get");
@@ -861,22 +960,30 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             done({ { QStringLiteral("key"), key }, { QStringLiteral("value"), sync->enabled() } });
             return;
         }
-        if (!key.isEmpty() && !SettingKeys.contains(key)) {
-            invalid(QStringLiteral("Only allowlisted settings are exposed"));
+        auto *settings = m_app->settings();
+        const SettingSpec *spec = findSettingSpec(key);
+        if ((!key.isEmpty() && (!spec || !visibleSetting(*spec)))
+            || (args.contains(QStringLiteral("key")) && key.isEmpty())) {
+            invalid(QStringLiteral("Unknown setting"));
             return;
         }
         if (reading) {
             QJsonObject values;
-            for (const QString& allowed : SettingKeys) {
-                if (key.isEmpty() || key == allowed)
-                    values.insert(allowed, QJsonValue::fromVariant(m_app->settings()->value(allowed)));
+            if (spec) {
+                values.insert(key, QJsonValue::fromVariant(settings->value(key)));
+            } else {
+                for (const auto& row : settingSpecs()) {
+                    if (row.persisted && visibleSetting(row)) {
+                        const QString rowKey = QString::fromLatin1(row.key);
+                        values.insert(rowKey, QJsonValue::fromVariant(settings->value(rowKey)));
+                    }
+                }
             }
             done({ { QStringLiteral("values"), values } });
             return;
         }
-        const SettingSpec *spec = findSettingSpec(key);
         const QVariant value = args.value(QStringLiteral("value")).toVariant();
-        if (!spec || !spec->persisted || !settingSupportedOnPlatform(*spec) || !settingAcceptsValue(*spec, value)) {
+        if (!spec || !writableSetting(*spec) || !settingAcceptsValue(*spec, value)) {
             invalid(QStringLiteral("Value rejected by the application's settings schema"));
             return;
         }
@@ -884,11 +991,13 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             reject(socket, id, QStringLiteral("busy"), QStringLiteral("A local setting write is still pending"));
             return;
         }
+        const QVariantMap values
+            = spec->persisted ? QVariantMap { { key, value } } : subtitleAppearancePresetValues(value.toString());
         m_settingPending = true;
         QObject *operation = new QObject(socket);
         connect(operation, &QObject::destroyed, this, [this] { m_settingPending = false; });
         Async::runScoped(
-            operation, m_app->settings()->applyValues({ { key, value } }, ChangeOrigin::User),
+            operation, settings->applyValues(values, ChangeOrigin::User),
             [this, done, operation, key] {
                 done({ { QStringLiteral("key"), key },
                     { QStringLiteral("value"), QJsonValue::fromVariant(m_app->settings()->value(key)) } });
@@ -1049,14 +1158,70 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         QCoreApplication::sendEvent(m_window, &release);
         done(state());
     } else if (command == QStringLiteral("play")) {
-        if (!m_app->handleLocalControl({ { QStringLiteral("command"), command },
-                { QStringLiteral("itemId"), args.value(QStringLiteral("id")).toString() },
-                { QStringLiteral("fromStart"), args.value(QStringLiteral("fromStart")).toBool() } })) {
-            invalid(QStringLiteral("Play requires an explicit account-qualified item ID from items"));
+        QString itemId = args.value(QStringLiteral("id")).toString();
+        const auto fromStart = args.value(QStringLiteral("fromStart"));
+        const auto muted = args.value(QStringLiteral("muted"));
+        if (itemId.trimmed().isEmpty() || (!fromStart.isUndefined() && !fromStart.isBool())
+            || (!muted.isUndefined() && !muted.isBool())) {
+            invalid(QStringLiteral("Play requires an item ID and optional boolean flags"));
             return;
         }
-        done({ { QStringLiteral("accepted"), true },
+        if (m_sources->accountOf(itemId).isEmpty()) {
+            static const QRegularExpression scopedPrefix(QStringLiteral("^[0-9a-fA-F]{8}:"));
+            if (scopedPrefix.match(itemId).hasMatch()) {
+                invalid(QStringLiteral("The qualified ID's source is unavailable"));
+                return;
+            }
+            const auto ids = m_sources->signedInSourceIds();
+            if (ids.size() != 1) {
+                invalid(ids.isEmpty() ? QStringLiteral("A bare item ID requires one signed-in account")
+                                      : QStringLiteral("Qualify the item ID with one of these source IDs: %1")
+                                            .arg(ids.join(QStringLiteral(", "))));
+                return;
+            }
+            itemId.prepend(ids.first() + QLatin1Char(':'));
+        }
+        if (!m_app->handleLocalControl({ { QStringLiteral("command"), command }, { QStringLiteral("itemId"), itemId },
+                { QStringLiteral("fromStart"), fromStart.toBool() }, { QStringLiteral("muted"), muted.toBool() } })) {
+            invalid(
+                QStringLiteral("Select an account-qualified item ID and leave group playback before using --muted"));
+            return;
+        }
+        done({ { QStringLiteral("accepted"), true }, { QStringLiteral("id"), itemId },
             { QStringLiteral("completion"), QStringLiteral("Playback starts asynchronously; poll status") } });
+    } else if (command == QStringLiteral("play-url") || command == QStringLiteral("play-file")) {
+        const bool file = command == QStringLiteral("play-file");
+        const QString input = args.value(file ? QStringLiteral("path") : QStringLiteral("url")).toString();
+        const auto muted = args.value(QStringLiteral("muted"));
+        const auto start = args.value(QStringLiteral("seconds"));
+        const double seconds = start.isUndefined() ? 0 : start.toDouble(-1);
+        const QUrl url = file ? QUrl::fromLocalFile(input) : QUrl(input, QUrl::StrictMode);
+        const QString scheme = url.scheme();
+        if (input.isEmpty() || (file && (!QDir::isAbsolutePath(input) || !start.isUndefined()))
+            || (scheme != QLatin1String("http") && scheme != QLatin1String("https") && scheme != QLatin1String("file"))
+            || (url.isLocalFile() && !QDir::isAbsolutePath(url.toLocalFile())) || !std::isfinite(seconds) || seconds < 0
+            || seconds >= double(LLONG_MAX) / 10'000'000.0 || (!muted.isUndefined() && !muted.isBool())) {
+            invalid(QStringLiteral("Use an HTTP(S) URL or absolute file path and a nonnegative start time"));
+            return;
+        }
+        if (!m_app->playExternalFiles({ url }, false, qint64(seconds * 10'000'000.0), muted.toBool())) {
+            reject(socket, id, QStringLiteral("playback_unavailable"),
+                QStringLiteral("The address could not be opened for local playback"));
+            return;
+        }
+        done({ { QStringLiteral("accepted"), true } });
+    } else if (command == QStringLiteral("mute")) {
+        const auto muted = args.value(QStringLiteral("muted"));
+        if (!muted.isBool()) {
+            invalid(QStringLiteral("Muted must be a boolean"));
+            return;
+        }
+        if (!m_app->player()->sessionActive()) {
+            reject(socket, id, QStringLiteral("no_playback"), QStringLiteral("No active local playback session"));
+            return;
+        }
+        m_app->player()->setMuted(muted.toBool());
+        done(state());
     } else if (command == QStringLiteral("pause") || command == QStringLiteral("resume")
         || command == QStringLiteral("stop") || command == QStringLiteral("seek")) {
         // Stop also retires asynchronous item lookup/negotiation. Requiring an

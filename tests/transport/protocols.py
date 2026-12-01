@@ -35,7 +35,9 @@ def free_port(host):
     raise RuntimeError("could not reserve a TCP/UDP fixture port pair")
 
 
-def check_auto_path(transport, library, root, port, expected, wan):
+def check_auto_path(transport, library, root, port, expected, wan, *, capped_proxy_upstream=None):
+    access_log = root / 'access.log'
+    log_start = access_log.stat().st_size if capped_proxy_upstream is not None else 0
     output = root / "auto.pcm"
     player = transport.Player(library, **{
         "tls-ca-file": root / "cert.pem", "ao": "pcm",
@@ -62,13 +64,22 @@ def check_auto_path(transport, library, root, port, expected, wan):
                      for row in sample["connections"] if row["http-version"] > 0)
     peak_physical = max(sample["physical-connections"] for sample in snapshots)
     tcp_rtt = max(sample["tcp-rtt-min-ms"] for sample in snapshots)
-    if wan and (tcp_rtt < 50 or 11 not in protocols or 30 in protocols or peak_physical < 2):
-        raise AssertionError(f"auto HTTPS failed to escape a high-RTT path: "
+    expect_escape = wan or capped_proxy_upstream is not None
+    if expect_escape and ((wan and tcp_rtt < 50) or 11 not in protocols or 30 in protocols or peak_physical < 2):
+        raise AssertionError(f"auto HTTPS failed to escape a limited socket: "
                              f"RTT={tcp_rtt:.1f} ms, protocols={sorted(protocols)}, sockets={peak_physical}")
-    if not wan and (protocols != {20} or peak_physical != 1):
+    if not expect_escape and (protocols != {20} or peak_physical != 1):
         raise AssertionError(f"auto HTTPS left HTTP/2 on a near path with slow responses: "
                              f"protocols={sorted(protocols)}, sockets={peak_physical}")
-    return {"scenario": "auto-https-multisocket-h1-escape" if wan else "auto-https-slow-response",
+    scenario = "auto-https-multisocket-h1-escape" if wan else "auto-https-slow-response"
+    if capped_proxy_upstream is not None:
+        scenario = "auto-https-escape-after-slow-prefix"
+        prefix = f'{capped_proxy_upstream} HTTP/2.0 206 bytes='
+        h2_ranges = [line.removeprefix(prefix) for line in access_log.read_bytes()[log_start:].decode().splitlines()
+                     if line.startswith(prefix)]
+        if not h2_ranges or any(not part.startswith('0-') for part in h2_ranges):
+            raise AssertionError(f"auto HTTPS must switch pools before further ranges: HTTP/2 ranges={h2_ranges}")
+    return {"scenario": scenario,
             "protocols": sorted(protocols), "peak-physical-connections": peak_physical,
             "tcp-rtt-ms": round(tcp_rtt, 3), "seconds": round(result["seconds"], 3),
             "pcm-bytes": len(expected)}
@@ -366,40 +377,42 @@ http {{
                     record({'scenario': 'h3-connection-failure-with-zero-retry-budget',
                                       'http-fallbacks': fallback_count, 'cooldown-reused': True,
                                       'pcm-bytes': len(expected)})
-                # The proxy delays application data while local TCP still
-                # has a short RTT. Response delay alone is no reason to leave
-                # the negotiated HTTP/2; only a measured shortfall is.
+                # The proxy hides WAN latency from the client's TCP probes.
+                # An uncapped body should keep HTTP/2 despite delayed headers.
+                # With a capped body only the probe should use HTTP/2.
                 shaper_port = free_port('127.0.0.1')
                 while shaper_port in (tls, tcp, broken_quic):
                     shaper_port = free_port('127.0.0.1')
                 shaper_script = Path(__file__).resolve().parents[2] / 'tools' / 'network-shaper.py'
-                shaper = subprocess.Popen(
-                    ['python3', str(shaper_script),
-                     '--listen', f'127.0.0.1:{shaper_port}',
-                     '--upstream', f'127.0.0.1:{tcp}',
-                     '--rtt-ms', '140', '--max-window-bytes', str(256 * 1024),
-                     '--initial-window-bytes', str(10 * 1460)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                try:
-                    shaper_deadline = time.monotonic() + 5
-                    while True:
-                        if shaper.poll() is not None:
-                            raise AssertionError('network-shaper failed: ' + shaper.stderr.read().decode())
-                        try:
-                            with socket.create_connection(('127.0.0.1', shaper_port), timeout=.1):
-                                break
-                        except OSError:
-                            if time.monotonic() > shaper_deadline:
-                                raise AssertionError('network-shaper not ready')
-                            time.sleep(.025)
-                    record(check_auto_path(transport, args.libmpv, root, shaper_port, expected, wan=False))
-                finally:
-                    shaper.terminate()
+                for window_args in ([], ['--max-window-bytes', str(256 * 1024),
+                                         '--initial-window-bytes', str(10 * 1460)]):
+                    shaper = subprocess.Popen(
+                        ['python3', str(shaper_script),
+                         '--listen', f'127.0.0.1:{shaper_port}',
+                         '--upstream', f'127.0.0.1:{tcp}',
+                         '--rtt-ms', '140', *window_args],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                     try:
-                        shaper.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        shaper.kill()
-                        shaper.wait()
+                        shaper_deadline = time.monotonic() + 5
+                        while True:
+                            if shaper.poll() is not None:
+                                raise AssertionError('network-shaper failed: ' + shaper.stderr.read().decode())
+                            try:
+                                with socket.create_connection(('127.0.0.1', shaper_port), timeout=.1):
+                                    break
+                            except OSError:
+                                if time.monotonic() > shaper_deadline:
+                                    raise AssertionError('network-shaper not ready')
+                                time.sleep(.025)
+                        record(check_auto_path(transport, args.libmpv, root, shaper_port, expected, wan=False,
+                                               capped_proxy_upstream=tcp if window_args else None))
+                    finally:
+                        shaper.terminate()
+                        try:
+                            shaper.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            shaper.kill()
+                            shaper.wait()
         finally:
             nginx.terminate()
             try:

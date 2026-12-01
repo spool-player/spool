@@ -77,6 +77,14 @@ AppController::AppController(
     , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
     m_playQueue = new PlayQueueController(m_playback, this);
+    m_playQueue->setPersistenceDatabase(database);
+    connect(provider, &SourceHub::startupSourcesReady, this, [this] {
+        Async::runScoped(
+            this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
+                return m_catalog->fetchItemsByIds(std::move(ids));
+            }),
+            [] {}, [](const std::exception_ptr&) {}, "restore local queue");
+    });
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
             return;
@@ -114,10 +122,14 @@ AppController::AppController(
     };
     connect(m_playQueue, &PlayQueueController::queueChanged, this, updateReportingQueue);
     connect(m_player, &PlayerController::localPlaylistChanged, this, [this] {
+        if (m_shuttingDown)
+            return;
         if (!m_player->localPlaylist()) {
             m_playQueue->clear();
+            m_playQueue->setPersistenceEnabled(!inGroup());
             return;
         }
+        m_playQueue->setPersistenceEnabled(false);
         std::vector<MovieItem> items;
         int currentIndex = -1;
         const QVariantList entries = m_player->localPlaylistEntries();
@@ -225,6 +237,9 @@ AppController::AppController(
             m_playQueue->nowPlayingQueue(), inGroup() ? QString() : m_playQueue->repeatMode(), m_playQueue->shuffled());
     });
     connect(m_group, &GroupPlaybackController::groupChanged, this, [this]() {
+        if (m_shuttingDown)
+            return;
+        m_playQueue->setPersistenceEnabled(!inGroup() && !m_player->localPlaylist());
         m_player->setGroupPlaybackActive(inGroup());
         // The server owns group repetition; local modes must not leak out of it.
         if (inGroup()) {
@@ -350,7 +365,7 @@ AppController::AppController(
     // marked played and the next one started. Pick up where the stream broke
     // instead, holding the surface as a queue advance would.
     connect(m_player, &PlayerController::playbackInterrupted, this,
-        [this](const QString& itemId, qint64 positionTicks, bool resumable) {
+        [this](const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute) {
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id)
                 return;
             if (!resumable || inGroup()) {
@@ -361,7 +376,9 @@ AppController::AppController(
             setPlaybackTransition(true);
             setBusy(true, QStringLiteral("Reconnecting…"));
             Async::runScoped(
-                this, startPlayback(resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex),
+                this,
+                startPlayback(
+                    resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, false, retryMute),
                 []() {},
                 [this](const std::exception_ptr& error) {
                     setPlaybackTransition(false);
@@ -419,7 +436,7 @@ AppController::AppController(
         });
     connect(m_player, &PlayerController::playbackLoadFailed, this,
         [this](const QString& itemId, qint64 positionTicks, const QString&, bool retryableCodecFailure,
-            int audioStreamIndex, int subtitleStreamIndex) {
+            int audioStreamIndex, int subtitleStreamIndex, std::optional<bool> retryMute) {
             const bool syncPlayActive = inGroup();
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id || m_playbackLookupPending)
                 return;
@@ -441,7 +458,9 @@ AppController::AppController(
                 setBusy(true, QStringLiteral("Restoring the previous quality…"));
                 showToast(QStringLiteral("That quality could not be played; keeping the previous one."));
                 Async::runScoped(
-                    this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
+                    this,
+                    startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, false, retryMute),
+                    []() {},
                     [this](const std::exception_ptr& error) {
                         setBusy(false);
                         showFailure(exceptionMessage(error));
@@ -465,7 +484,8 @@ AppController::AppController(
             setBusy(true, QStringLiteral("Trying a compatible server stream…"));
             showToast(QStringLiteral("Direct playback was not supported; retrying once with server transcoding."));
             Async::runScoped(
-                this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex), []() {},
+                this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex, false, retryMute),
+                []() {},
                 [this](const std::exception_ptr& error) {
                     setBusy(false);
                     showFailure(exceptionMessage(error));
@@ -539,6 +559,9 @@ QCoro::Task<void> AppController::initializeAsync()
 
 void AppController::resetApplicationState()
 {
+    if (m_shuttingDown)
+        return;
+    m_playQueue->discardPersistedQueue();
     cancelSleepTimer();
     m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     cancelPendingPlaybackRequests(true);
@@ -574,6 +597,10 @@ void AppController::resetVisibleModels()
 
 void AppController::revokeAccountIdentity(const QString& accountId)
 {
+    if (m_shuttingDown)
+        return;
+    m_playQueue->discardPersistedQueue();
+    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
@@ -648,9 +675,9 @@ void AppController::playItemId(const QString& itemId, bool fromStart)
     fetchPlayItem(itemId, fromStart, userPlayDestination());
 }
 
-void AppController::playLocalItemId(const QString& itemId, bool fromStart)
+void AppController::playLocalItemId(const QString& itemId, bool fromStart, bool muted)
 {
-    fetchPlayItem(itemId, fromStart, std::nullopt);
+    fetchPlayItem(itemId, fromStart, std::nullopt, {}, muted);
 }
 
 void AppController::playFromHistory(const QString& accountId, const QString& itemId)
@@ -669,7 +696,7 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
 }
 
 void AppController::fetchPlayItem(
-    const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount)
+    const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount, bool muted)
 {
     if (itemId.isEmpty() || !m_catalog || m_shuttingDown)
         return;
@@ -685,12 +712,12 @@ void AppController::fetchPlayItem(
     // Do not enter the player's render-surface handoff on the input stack.
     QMetaObject::invokeMethod(
         this,
-        [this, itemId, fromStart, destination, historyAccount, generation] {
+        [this, itemId, fromStart, destination, historyAccount, generation, muted] {
             if (m_shuttingDown || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             Async::runLatest(
                 this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-                [this, itemId, fromStart, destination, historyAccount](const MovieItem& item) {
+                [this, itemId, fromStart, destination, historyAccount, muted](const MovieItem& item) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
@@ -707,7 +734,7 @@ void AppController::fetchPlayItem(
                             return;
                         position = normalizedResumeTicks(*position, item.runtimeTicks);
                     }
-                    playQueuedItem(item, fromStart, destination, position);
+                    playQueuedItem(item, fromStart, destination, position, muted);
                 },
                 [this, destination](const std::exception_ptr& error) {
                     m_playbackLookupPending = false;
@@ -866,28 +893,52 @@ void AppController::stopPlayback()
 
 void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
 {
+    playExternalFiles(urls, append, 0, false);
+}
+
+bool AppController::playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted)
+{
     if (urls.isEmpty())
-        return;
+        return false;
+    for (const QUrl& url : urls) {
+        const QString scheme = url.scheme();
+        const bool local = scheme == QLatin1String("file") && !url.toLocalFile().isEmpty();
+        const bool web = (scheme == QLatin1String("http") || scheme == QLatin1String("https")) && !url.host().isEmpty()
+            && url.userInfo().isEmpty();
+#ifdef Q_OS_ANDROID
+        if (url.isValid() && scheme == QLatin1String("content"))
+            continue;
+#endif
+        if (!url.isValid() || (!local && !web)) {
+            showToast(tr("That address cannot be opened here."));
+            return false;
+        }
+    }
     if (append) {
-        if (!m_player->appendLocalFiles(urls))
+        const bool appended = m_player->appendLocalFiles(urls);
+        if (!appended)
             showToast(QStringLiteral("Add to queue is available during local file playback."));
-        return;
+        return appended;
     }
     // Explicit local play never routes through a selected remote target or inherits provider authorization.
     if (inGroup()) {
         showToast(QStringLiteral("Leave the playback group before opening local files."));
-        return;
+        return false;
     }
     cancelPendingPlaybackRequests();
     if (m_player->sessionActive())
         m_player->stopWithReason(QStringLiteral("local-file-switch"));
     m_activePlaybackItem = {};
     m_playingAccountId.clear();
+    m_playQueue->setPersistenceEnabled(false);
     m_playQueue->clear();
     m_settings->preparePlayback({});
-    m_player->playLocalFiles(urls);
+    m_player->playLocalFiles(urls, startTicks, muted);
+    if (!m_player->localPlaylist())
+        m_playQueue->setPersistenceEnabled(!inGroup());
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
         showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
+    return m_player->sessionActive();
 }
 
 void AppController::stepLocalPlaybackQueue(int direction)
@@ -1297,7 +1348,7 @@ void AppController::loadBrowseIndex()
 }
 
 void AppController::playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
-    PlayDestination destination, std::optional<qint64> explicitPositionTicks)
+    PlayDestination destination, std::optional<qint64> explicitPositionTicks, bool muted)
 {
     cancelPendingPlaybackRequests();
     if (dispatchRemotePlay(destination, items, startIndex, fromStart))
@@ -1306,7 +1357,7 @@ void AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
         showToast(QStringLiteral("This item cannot be queued."));
         return;
     }
-    startQueuedPlayback(fromStart, explicitPositionTicks);
+    startQueuedPlayback(fromStart, explicitPositionTicks, muted);
 }
 
 void AppController::playModel(MovieGridModel *model, bool shuffled)
@@ -1426,11 +1477,11 @@ void AppController::cancelEpisodicPlaybackSelection()
     setBusy(false);
 }
 
-void AppController::playQueuedItem(
-    const MovieItem& item, bool fromStart, PlayDestination destination, std::optional<qint64> explicitPositionTicks)
+void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
+    std::optional<qint64> explicitPositionTicks, bool muted)
 {
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
-        playEpisodeWithContext(item, 0, fromStart, destination, explicitPositionTicks);
+        playEpisodeWithContext(item, 0, fromStart, destination, explicitPositionTicks, muted);
         return;
     }
     cancelPendingPlaybackRequests();
@@ -1440,15 +1491,15 @@ void AppController::playQueuedItem(
         showToast(QStringLiteral("This item cannot be queued."));
         return;
     }
-    startQueuedPlayback(fromStart, explicitPositionTicks);
+    startQueuedPlayback(fromStart, explicitPositionTicks, muted);
 }
 
 void AppController::playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart,
-    PlayDestination destination, std::optional<qint64> explicitPositionTicks)
+    PlayDestination destination, std::optional<qint64> explicitPositionTicks, bool muted)
 {
     if (episode.itemType != QStringLiteral("Episode") || episode.seriesId.isEmpty()) {
         if (direction == 0)
-            playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
+            playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks, muted);
         return;
     }
 
@@ -1459,7 +1510,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
     setBusy(true, direction == 0 ? QStringLiteral("Loading episode queue…") : QStringLiteral("Finding episode…"));
     Async::runScoped(
         this, m_catalog->fetchEpisodes(episode.seriesId),
-        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks](
+        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks, muted](
             std::vector<MovieItem> episodes) {
             if (generation != m_episodeQueueGeneration)
                 return;
@@ -1475,7 +1526,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             if (current == episodes.end()) {
                 setBusy(false);
                 if (direction == 0)
-                    playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
+                    playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks, muted);
                 else
                     showToast(QStringLiteral("This episode was not found in its series."));
                 return;
@@ -1512,9 +1563,9 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             }
             qInfo() << "play queue: loaded episode context" << episodes.size() << "items, target" << targetIndex;
-            startQueuedPlayback(direction == 0 ? fromStart : true, explicitPositionTicks);
+            startQueuedPlayback(direction == 0 ? fromStart : true, explicitPositionTicks, muted);
         },
-        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks](
+        [this, generation, episode, direction, fromStart, destination, explicitPositionTicks, muted](
             const std::exception_ptr& error) {
             if (generation != m_episodeQueueGeneration)
                 return;
@@ -1524,7 +1575,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             if (!destinationIsCurrent(destination) || (explicitPositionTicks && inGroup()))
                 return;
             if (direction == 0) {
-                playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks);
+                playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks, muted);
                 return;
             }
             showFailure(exceptionMessage(error));
@@ -1532,10 +1583,10 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
         "episode queue context");
 }
 
-void AppController::startQueuedPlayback(bool fromStart, std::optional<qint64> explicitPositionTicks)
+void AppController::startQueuedPlayback(bool fromStart, std::optional<qint64> explicitPositionTicks, bool muted)
 {
     if (!inGroup()) {
-        playQueueCurrent(fromStart, explicitPositionTicks);
+        playQueueCurrent(fromStart, explicitPositionTicks, muted);
         return;
     }
 
@@ -1568,7 +1619,7 @@ void AppController::startQueuedPlayback(bool fromStart, std::optional<qint64> ex
         "syncplay queue update");
 }
 
-void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> explicitPositionTicks)
+void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> explicitPositionTicks, bool muted)
 {
     MovieItem item = m_playQueue->currentItem();
     if (item.id.isEmpty())
@@ -1591,7 +1642,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
     }
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
-        this, startPlayback(item), []() {},
+        this, startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt), []() {},
         [this](const std::exception_ptr& error) {
             setBusy(false);
             showFailure(exceptionMessage(error));
@@ -1600,7 +1651,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
 }
 
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
-    int audioStreamIndex, int subtitleStreamIndex, bool restartActive)
+    int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -1686,6 +1737,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             || m_provider->accountOf(session.itemId) != session.seriesTrackScope.accountId))
         co_return;
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
+    session.initialMute = initialMute;
     m_player->play(session, startPaused, restartActive);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
@@ -1737,6 +1789,8 @@ void AppController::shutdown()
         return;
     m_shuttingDown = true;
     qInfo() << "app: shutdown requested";
+    m_playQueue->flushPersistence();
+    m_playQueue->setPersistenceEnabled(false);
     cancelSleepTimer();
     m_player->prepareForShutdown();
     m_prefetch->stop();

@@ -125,6 +125,9 @@ struct SourceHub::SearchRun {
     std::vector<SearchTarget> plan;
     std::vector<std::vector<MovieItem>> found;
     QString query;
+    QString kind;
+    QString scope;
+    int providerLimit = 0;
     int limit = 0;
     quint64 serial = 0;
     SearchUpdate update;
@@ -144,6 +147,8 @@ struct SourceHub::SearchRun {
         for (size_t target = 0; target < found.size(); ++target) {
             for (size_t position = 0; position < found[target].size(); ++position) {
                 const MovieItem& item = found[target][position];
+                if (item.id.isEmpty() || (!kind.isEmpty() && item.itemType.compare(kind, Qt::CaseInsensitive) != 0))
+                    continue;
                 const QString key = plan[target].server + QLatin1Char('\n') + SourceHub::rawId(item.id);
                 if (seen.contains(key))
                     continue;
@@ -445,6 +450,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
         updateHomeAccounts();
@@ -731,6 +737,17 @@ Provider *SourceHub::owner(const QString& scopedId) const
     if (scopedId.size() <= kPrefix || scopedId.at(kPrefix) != QLatin1Char(':'))
         return nullptr;
     return m_entries.value(scopedId.left(kPrefix)).provider;
+}
+
+QStringList SourceHub::signedInSourceIds() const
+{
+    QStringList ids;
+    for (const auto& account : m_registry->accountList()) {
+        if (const auto *provider = source(account.id); provider && provider->ready())
+            ids.append(prefixOf(account.id));
+    }
+    ids.sort();
+    return ids;
 }
 
 std::vector<Provider *> SourceHub::sources() const
@@ -1732,9 +1749,9 @@ QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, 
     run->plan = co_await searchPlan();
     if (!guard || serial != m_searchSerial)
         co_return;
-    run->found.resize(run->plan.size());
     run->query = folded(searchTerm);
     run->limit = limit;
+    run->providerLimit = limit;
     run->serial = serial;
     run->update = [guard, update = std::move(update)](std::vector<MovieItem> items) {
         if (!guard)
@@ -1747,6 +1764,38 @@ QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, 
         run->update({});
         co_return;
     }
+    co_await runSearch(run, std::move(searchTerm));
+}
+
+QCoro::Task<std::vector<MovieItem>> SourceHub::searchForControl(
+    QString searchTerm, int limit, QString kind, QString sourceId)
+{
+    const QPointer<SourceHub> guard(this);
+    auto run = std::make_shared<SearchRun>();
+    if (sourceId.isEmpty()) {
+        run->plan = co_await searchPlan();
+        if (!guard)
+            throw std::runtime_error("source_unavailable");
+    } else {
+        const auto accountId = accountOf(sourceId + QStringLiteral(":item"));
+        auto *provider = source(accountId);
+        if (!provider || !provider->ready() || !provider->search() || !provider->search()->signedIn())
+            throw std::invalid_argument("search account unavailable");
+        run->plan.push_back({ accountId, accountId });
+    }
+    run->query = folded(searchTerm);
+    run->kind = std::move(kind);
+    run->limit = limit;
+    run->providerLimit = run->kind.isEmpty() ? limit : 100;
+    run->scope = QStringLiteral("control-search-%1").arg(++m_controlSearchSerial);
+    co_await runSearch(run, std::move(searchTerm));
+    co_return run->merged();
+}
+
+QCoro::Task<void> SourceHub::runSearch(std::shared_ptr<SearchRun> run, QString searchTerm)
+{
+    const QPointer<SourceHub> guard(this);
+    run->found.resize(run->plan.size());
     // Every account is asked before any answer is awaited, and each answer
     // is shown as it lands rather than when the slowest server is done.
     std::vector<QCoro::Task<void>> pending;
@@ -1759,18 +1808,22 @@ QCoro::Task<void> SourceHub::searchProgressively(QString searchTerm, int limit, 
 QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm)
 {
     const QString accountId = run->plan[index].accountId;
-    const QPointer<Provider> provider(source(accountId));
+    const QPointer<Provider> provider = source(accountId);
     if (!provider || !provider->search())
         co_return;
     const QPointer<SourceHub> guard(this);
     try {
-        std::vector<MovieItem> items = co_await provider->search()->searchItems(searchTerm, run->limit);
-        if (!guard || run->serial != m_searchSerial || !provider || source(accountId) != provider)
+        auto items = co_await provider->search()->searchItemsInScope(
+            searchTerm, run->providerLimit, run->scope.isEmpty() ? QStringLiteral("search") : run->scope);
+        if (!guard || !provider || source(accountId) != provider || (run->serial && run->serial != m_searchSerial))
             co_return;
         run->found[index] = scopedItems(std::move(items), accountId);
-        run->update(run->merged());
+        if (run->update)
+            run->update(run->merged());
     } catch (const std::exception&) {
-        if (guard && run->serial == m_searchSerial)
+        if (!run->scope.isEmpty() && run->plan.size() == 1)
+            throw;
+        if (guard && (!run->serial || run->serial == m_searchSerial))
             qWarning() << "hub: one account was left out of search";
     }
 }
