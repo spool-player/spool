@@ -8,10 +8,8 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
-#include <QHttp1Configuration>
 #include <QImageReader>
 #include <QJSValue>
 #include <QMutexLocker>
@@ -19,7 +17,6 @@
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QQueue>
 #include <QQuickTextureFactory>
 #include <QRunnable>
 #include <QScopeGuard>
@@ -37,10 +34,6 @@ namespace Spool {
 
 namespace {
 
-    // Each completed response becomes a texture upload in the next sync pass;
-    // batches of 50+ posters land together, so cap completions per 16 ms tick
-    // to keep individual frames short while a batch trickles in.
-    constexpr int kMaxDeliveriesPerTick = 6;
     constexpr qint64 kMaxArtworkBytes = 32 * 1024 * 1024;
 
     qint64 monotonicNs()
@@ -119,21 +112,6 @@ namespace {
         return url.toString(QUrl::FullyEncoded);
     }
 
-    QString originOf(const QUrl& url)
-    {
-        return url.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment | QUrl::RemoveUserInfo);
-    }
-
-    // Qt opens at most six HTTP/1.1 connections to a host unless told
-    // otherwise, which would quietly cap the adaptive limit. Connections are
-    // opened only as requests need them, so a high ceiling costs nothing.
-    void allowConnections(QNetworkRequest& request)
-    {
-        QHttp1Configuration http1;
-        http1.setNumberOfConnectionsPerHost(ArtworkConcurrency::kMaximum);
-        request.setHttp1Configuration(http1);
-    }
-
 } // namespace
 
 class ArtworkFetchWorker final : public QObject {
@@ -160,12 +138,7 @@ public:
 
     void cancelRender(int requestId)
     {
-        for (auto it = m_renderQueue.begin(); it != m_renderQueue.end();) {
-            if (it->requestId == requestId)
-                it = m_renderQueue.erase(it);
-            else
-                ++it;
-        }
+        m_renderQueue.cancel(requestId);
 
         QNetworkReply *reply = m_renderReplies.take(requestId);
         if (reply)
@@ -176,28 +149,19 @@ public:
     void prefetch(QStringList urls, bool retarget)
     {
         ensureNetwork();
-        if (retarget) {
-            // Fetches already under way finish; only the waiting ones go.
-            m_prefetchQueue.clear();
-            m_prefetchSeen.clear();
-            for (const QNetworkReply *reply : std::as_const(m_prefetchReplies))
-                m_prefetchSeen.insert(cacheKeyForUrl(reply->request().url()));
-        }
+        if (retarget)
+            m_prefetchQueue.retarget();
         for (const QString& urlString : urls) {
             const QUrl url(urlString);
-            const QString key = cacheKeyForUrl(url);
-            if (!validArtworkUrl(url) || key.isEmpty() || m_prefetchSeen.contains(key))
-                continue;
-            m_prefetchSeen.insert(key);
-            m_prefetchQueue.enqueue(url);
+            if (validArtworkUrl(url))
+                m_prefetchQueue.enqueue(url);
         }
         drainPrefetch();
     }
 
     void cancelPrefetches()
     {
-        m_prefetchQueue.clear();
-        m_prefetchSeen.clear();
+        m_prefetchQueue.retarget();
         const auto replies = m_prefetchReplies;
         for (QNetworkReply *reply : replies) {
             if (reply)
@@ -243,14 +207,6 @@ public:
     }
 
 private:
-    struct RenderRequest {
-        int requestId = 0;
-        QUrl url;
-        qint64 queuedNs = 0;
-        QString key;
-        QByteArray headers;
-    };
-
     struct Origin {
         ArtworkConcurrency control;
         int inFlight = 0;
@@ -263,9 +219,8 @@ private:
         int lastLoggedLimit = 0;
     };
 
-    Origin& originFor(const QUrl& url)
+    Origin& originFor(const QString& key)
     {
-        const QString key = originOf(url);
         auto found = m_origins.find(key);
         if (found == m_origins.end()) {
             found = m_origins.insert(key, Origin {});
@@ -333,28 +288,6 @@ private:
         }
     }
 
-    QNetworkRequest cachedRequest(const QUrl& url, const QByteArray& headers = {}) const
-    {
-        QNetworkRequest request(url);
-        Http::configure(request, 15000, QNetworkRequest::UserVerifiedRedirectPolicy);
-        allowConnections(request);
-        if (headers.isEmpty()) {
-            request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
-            return request;
-        }
-        // Qt's disk cache is keyed only by URL, not account/Authorization.
-        // Protected previews use the credential-partitioned memory cache and
-        // must never forward credentials to a redirected foreign origin.
-        request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
-        request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-        for (const QByteArray& line : headers.split('\n')) {
-            const auto colon = line.indexOf(':');
-            if (colon > 0)
-                request.setRawHeader(line.left(colon), line.mid(colon + 1).trimmed());
-        }
-        return request;
-    }
-
     void trackNetworkReply(QNetworkReply *reply)
     {
         const QString scheme = reply->url().scheme();
@@ -382,7 +315,7 @@ private:
 
     QNetworkReply *get(const QUrl& url, const QByteArray& headers = {})
     {
-        QNetworkReply *reply = m_network->get(cachedRequest(url, headers));
+        QNetworkReply *reply = m_network->get(artworkNetworkRequest(url, headers));
         trackNetworkReply(reply);
         Http::verifyRedirects(
             reply, headers.isEmpty() && !url.hasQuery() ? Http::Redirects::Public : Http::Redirects::SameOrigin);
@@ -400,16 +333,13 @@ private:
         ensureNetwork();
         if (!m_network)
             return;
-        // Oldest first, skipping requests whose server is at its limit so a
-        // slow server never holds up another one's posters.
-        for (qsizetype index = 0; index < m_renderQueue.size();) {
-            Origin& origin = originFor(m_renderQueue.at(index).url);
-            if (origin.inFlight >= origin.control.limit()) {
-                ++index;
-                continue;
-            }
-            const RenderRequest request = m_renderQueue.takeAt(index);
-            const QString originKey = originOf(request.url);
+        while (auto next = m_renderQueue.takeNext([this](const QString& key) {
+            Origin& origin = originFor(key);
+            return origin.inFlight < origin.control.limit();
+        })) {
+            const ArtworkRenderRequest request = std::move(*next);
+            const QString originKey = artworkOrigin(request.url);
+            Origin& origin = m_origins[originKey];
             ++origin.inFlight;
             origin.peakOpen.insert(request.requestId, 0);
             for (int& peak : origin.peakOpen)
@@ -456,21 +386,21 @@ private:
     void drainPrefetch()
     {
         ensureNetwork();
-        if (!m_network || !m_renderQueue.isEmpty() || !m_renderReplies.isEmpty())
+        if (!m_network || !m_renderQueue.empty() || !m_renderReplies.isEmpty())
             return;
         // Speculative fetches get half of what the screen would, and only
         // while it is not waiting on anything.
-        const int prefetchLimit = m_prefetchQueue.isEmpty()
+        const int prefetchLimit = m_prefetchQueue.empty()
             ? 0
-            : std::max(2, m_origins.value(originOf(m_prefetchQueue.head())).control.limit() / 2);
-        while (m_prefetchReplies.size() < prefetchLimit && !m_prefetchQueue.isEmpty()) {
-            const QUrl url = m_prefetchQueue.dequeue();
+            : std::max(2, m_origins.value(artworkOrigin(m_prefetchQueue.head())).control.limit() / 2);
+        while (m_prefetchReplies.size() < prefetchLimit && !m_prefetchQueue.empty()) {
+            const QUrl url = m_prefetchQueue.takeNext();
             const QString key = cacheKeyForUrl(url);
             QNetworkReply *reply = get(url);
             m_prefetchReplies.insert(reply);
-            connect(reply, &QNetworkReply::finished, this, [this, reply, key]() {
+            connect(reply, &QNetworkReply::finished, this, [this, reply, key, url]() {
                 m_prefetchReplies.remove(reply);
-                m_prefetchSeen.remove(key);
+                m_prefetchQueue.complete(url);
                 finishReply(reply, [this, key](QByteArray bytes, QString error) {
                     if (error.isEmpty() && !bytes.isEmpty())
                         deliverPrefetch(key, std::move(bytes));
@@ -530,10 +460,9 @@ private:
     QPointer<ArtworkService> m_service;
     TlsTrustController *m_tlsTrust = nullptr;
     QNetworkAccessManager *m_network = nullptr;
-    QQueue<RenderRequest> m_renderQueue;
+    ArtworkRenderQueue m_renderQueue;
     QHash<int, QNetworkReply *> m_renderReplies;
-    QQueue<QUrl> m_prefetchQueue;
-    QSet<QString> m_prefetchSeen;
+    ArtworkPrefetchQueue m_prefetchQueue;
     QSet<QNetworkReply *> m_prefetchReplies;
     QHash<QString, Origin> m_origins;
     int m_fixedLimit = 0;
@@ -687,7 +616,7 @@ ArtworkService::ArtworkService(QString cacheDirectory, qint64 networkCacheBytes,
     m_deliveryTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_deliveryTimer, &QTimer::timeout, this, [this] {
         const QPointer<ArtworkService> guard(this);
-        m_deliveredThisTick = 0;
+        m_pendingDeliveries.beginTick();
         drainDeliveries();
         if (guard && m_pendingDeliveries.empty())
             m_deliveryTimer.stop();
@@ -969,17 +898,14 @@ void ArtworkService::releaseMemory(bool aggressive)
 int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response)
 {
     Q_ASSERT(thread() == QThread::currentThread());
-    QString key = cacheKeyForUrl(url);
+    const QUrl identity = url;
     QByteArray headers;
     if (url.scheme() == QLatin1String("spool-artwork")) {
         const auto resource = m_source ? m_source->resolveImage(url) : ArtworkSource::ImageResource {};
         url = resource.url;
         headers = resource.headers;
-        key += QLatin1Char(':') + cacheKeyForUrl(url);
-        if (!headers.isEmpty())
-            key += QLatin1Char(':')
-                + QString::fromLatin1(QCryptographicHash::hash(headers, QCryptographicHash::Sha256).toHex());
     }
+    const QString key = artworkCacheKey(identity, url, headers);
     if (!validArtworkUrl(url)) {
         if (response)
             response->finish({}, QStringLiteral("Invalid artwork URL"));
@@ -1132,9 +1058,9 @@ void ArtworkService::startDecode(ArtworkImageResponse *response, QByteArray byte
 
 void ArtworkService::enqueueDelivery(std::function<void()> deliver)
 {
-    m_pendingDeliveries.push_back(std::move(deliver));
+    m_pendingDeliveries.enqueue(std::move(deliver));
     if (!m_deliveryTimer.isActive()) {
-        m_deliveredThisTick = 0;
+        m_pendingDeliveries.beginTick();
         m_deliveryTimer.start();
     }
     drainDeliveries();
@@ -1142,13 +1068,7 @@ void ArtworkService::enqueueDelivery(std::function<void()> deliver)
 
 void ArtworkService::drainDeliveries()
 {
-    const QPointer<ArtworkService> guard(this);
-    while (guard && !m_pendingDeliveries.empty() && m_deliveredThisTick < kMaxDeliveriesPerTick) {
-        auto deliver = std::move(m_pendingDeliveries.front());
-        m_pendingDeliveries.pop_front();
-        ++m_deliveredThisTick;
-        deliver();
-    }
+    m_pendingDeliveries.drain(this);
 }
 
 void ArtworkService::finishTiming(Timing timing)
