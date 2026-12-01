@@ -6,8 +6,8 @@ Use `tools/profile-native.py` for low-overhead measurements of the **real app's*
 route construction, GUI CPU time, Qt swap callbacks and frame-budget timer
 lateness. It drives the existing `RenderBenchmark`/`InputLatencyMonitor`, not a
 second timing implementation. No instrumentation runs in normal app launches.
-`spoolet` is a navigation/control CLI; it does not currently expose a performance
-sampling command.
+`spoolet settings set diagnostics/logPlayerStats true` enables five-second
+playback and process memory samples in the app log during an active session.
 
 Build the same optimized binary for every comparison:
 

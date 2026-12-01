@@ -7,6 +7,7 @@
 #include <QString>
 
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace Spool {
@@ -20,6 +21,11 @@ public:
 
     virtual bool signedIn() const = 0;
     virtual QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) = 0;
+    // Separate scope for callers that must not cancel or be cancelled by UI search.
+    virtual QCoro::Task<std::vector<MovieItem>> searchItemsInScope(QString searchTerm, int limit, QString)
+    {
+        return searchItems(std::move(searchTerm), limit);
+    }
     virtual QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) = 0;
 
     // Hands `update` everything found so far each time more arrives, so one

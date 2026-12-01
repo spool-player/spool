@@ -230,7 +230,10 @@ bool AppController::handleLocalControl(const QVariantMap& command)
         const QString id = command.value(QStringLiteral("itemId")).toString();
         if (m_provider->accountOf(id).isEmpty() || SourceHub::rawId(id).isEmpty())
             return false;
-        playLocalItemId(id, command.value(QStringLiteral("fromStart")).toBool());
+        const bool muted = command.value(QStringLiteral("muted")).toBool();
+        if (muted && inGroup())
+            return false;
+        playLocalItemId(id, command.value(QStringLiteral("fromStart")).toBool(), muted);
         return true;
     }
     if (name != QStringLiteral("pause") && name != QStringLiteral("unpause") && name != QStringLiteral("stop")

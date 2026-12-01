@@ -50,6 +50,7 @@ class PlayerController final : public QObject {
     Q_OBJECT
     friend struct AppleMediaControlsTestAccess;
     friend struct PlayerControllerTestAccess;
+    friend struct LocalCommandServerTestAccess;
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
     Q_PROPERTY(QVariantMap transportCapabilities READ transportCapabilities NOTIFY transportCapabilitiesChanged)
     Q_PROPERTY(bool sessionActive READ sessionActive NOTIFY sessionActiveChanged)
@@ -241,7 +242,7 @@ public:
     void setBackgroundNetwork(bool active);
 
     Q_INVOKABLE void play(const Spool::PlaybackSession& session, bool startPaused = false, bool restartActive = false);
-    void playLocalFiles(const QList<QUrl>& urls);
+    void playLocalFiles(const QList<QUrl>& urls, qint64 startTicks = 0, bool muted = false);
     bool appendLocalFiles(const QList<QUrl>& urls);
     bool localPlaylist() const
     {
@@ -340,6 +341,8 @@ public:
     void setMaxStreamingThreads(int threads);
     void setForceStreamingThreads(bool force);
     void setLogStreamingPerformance(bool enabled);
+    void setMpvLogLevel(const QString& level);
+    void setLogPlayerStats(bool enabled);
     void setStreamingExplore(bool enabled);
     void setStreamingMemoryLoan(bool enabled);
     void setMaxExtraStreamingMemoryMiB(int size);
@@ -370,10 +373,11 @@ signals:
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
-    void playbackInterrupted(const QString& itemId, qint64 positionTicks, bool resumable);
+    void playbackInterrupted(
+        const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute);
     void playbackSeekOutsideStream(const QString& itemId, qint64 positionTicks);
     void playbackLoadFailed(const QString& itemId, qint64 positionTicks, const QString& message,
-        bool retryableCodecFailure, int audioStreamIndex, int subtitleStreamIndex);
+        bool retryableCodecFailure, int audioStreamIndex, int subtitleStreamIndex, std::optional<bool> retryMute);
     void streamSelectionChanged(int audioStreamIndex, int subtitleStreamIndex);
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
@@ -491,6 +495,7 @@ private:
     double clampedPosition(double seconds) const;
     double seekAnchorPosition();
     void resetPlaybackUiState();
+    void restoreSessionMute();
     void resetRenderStrain();
     bool applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionApplyMode mode, mpv_handle *handle);
     bool applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection = false,
@@ -538,6 +543,7 @@ private:
     std::shared_ptr<MpvPreparation> m_mpvPreparation;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
+    QTimer m_playerStatsTimer;
     QTimer m_networkTimer;
     QTimer m_idleStreamingMemoryTimer;
     QVariantMap m_networkMetrics;
@@ -610,6 +616,8 @@ private:
     bool m_hardwareDecoding = true;
     QByteArray m_softwareRenderer;
     QByteArray m_audioSpdifCodecs;
+    QByteArray m_mpvLogLevel;
+    bool m_logPlayerStats = false;
     bool m_logStreamingPerformance = false;
     MpvOptionProfile::StreamingOptions m_streamingOptions;
     MpvOptionProfile::StreamingOptions m_sessionStreamingOptions;
@@ -663,6 +671,11 @@ private:
     std::atomic_bool m_muted = false;
     bool m_volumeKnown = false;
     bool m_muteKnown = false;
+    struct MuteState {
+        bool muted;
+        bool known;
+    };
+    std::optional<MuteState> m_restoreMute;
     double m_playbackSpeed = 1.0;
     double m_syncPlaybackSpeed = 1.0;
     bool m_syncPlaybackSpeedActive = false;
