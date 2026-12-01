@@ -314,7 +314,9 @@ void testSettings(const Client& client, DatabaseManager& database)
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", QJsonArray {} } },
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", QJsonObject {} } },
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", QJsonValue::Null } },
-            QJsonObject { { "key", "playback/seekPreviews" } } }) {
+            QJsonObject { { "key", "playback/seekPreviews" } },
+            QJsonObject { { "key", "playback/mpvConfigDirectory" }, { "value", "/tmp/remote-mpv" } },
+            QJsonObject { { "key", "playback/mpvConfigMode" }, { "value", "custom" } } }) {
         require(errorCode(client.command("settings-set", args)) == "invalid_argument",
             "settings-set rejects unknown, non-persisted, unsupported and invalid values");
         require(values() == before, "rejected settings writes have no observable mutation");

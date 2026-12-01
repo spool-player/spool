@@ -54,6 +54,11 @@ namespace {
 
     bool writableSetting(const SettingSpec& spec)
     {
+        // mpv loads mpv.conf and scripts from the configured directory, so a
+        // remote client must not be able to choose or enable that code path.
+        const QLatin1String key(spec.key);
+        if (key == QLatin1String("playback/mpvConfigDirectory") || key == QLatin1String("playback/mpvConfigMode"))
+            return false;
         return settingSupportedOnPlatform(spec)
             && (spec.persisted || QLatin1String(spec.key) == QLatin1String("action/subtitleAppearancePreset"));
     }
