@@ -58,6 +58,17 @@ def failure_detail(error):
     return detail
 
 
+def control_plane_timeout(error):
+    """Whether CoreSimulator, rather than a selector, stopped answering."""
+    argv = getattr(error, "cmd", None)
+    if not (isinstance(error, subprocess.TimeoutExpired) and isinstance(argv, (list, tuple))
+            and len(argv) > 2 and argv[1] == "simctl"):
+        return False
+    # A launch can also time out on a hung consumer; it only counts once
+    # recovery has run and the relaunch still left no consumer evidence.
+    return argv[2] != "launch" or getattr(error, "control_plane", False)
+
+
 def recovery_notice(operation, error):
     detail = timeout_detail(error) if isinstance(error, subprocess.TimeoutExpired) else failure_detail(error)
     print(f"Apple simulator: {operation}: {detail}; recovering CoreSimulator", flush=True)
@@ -225,7 +236,12 @@ class Simulator:
             # as recovery started. Preserve any late receipt or crash report.
             if observed() or consumer_seen(executable, started):
                 raise
-        return run()
+        try:
+            return run()
+        except subprocess.TimeoutExpired as error:
+            error.control_plane = not (getattr(error, "consumer_started", False) or error.output or
+                                       observed() or consumer_seen(executable, started))
+            raise
 
 
 def consumer_seen(executable, started):

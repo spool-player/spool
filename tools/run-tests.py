@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 
+PHASES = ("traditional", "e2e")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -23,6 +25,8 @@ def main():
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--ctest", default="ctest")
     parser.add_argument("--config", help="CTest configuration for multi-configuration builds (for example Release)")
+    parser.add_argument("--phase", action="append", choices=PHASES,
+                        help="run only this phase (repeatable); the default runs every phase in order")
     args = parser.parse_args()
     if not 1 <= args.workers <= 32:
         parser.error("--workers must be between 1 and 32")
@@ -42,7 +46,7 @@ def main():
     environment["SPOOL_TEST_WORKERS"] = str(args.workers)
     state = {"format": 1, "buildDir": str(build), "phases": []}
     failed = False
-    for phase in ("traditional", "e2e"):
+    for phase in (phase for phase in PHASES if args.phase is None or phase in args.phase):
         phase_environment = environment.copy()
         if phase == "e2e":
             # Native graphics lifecycles share the display/driver. Their actual
