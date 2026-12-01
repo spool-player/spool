@@ -187,13 +187,30 @@ SPOOL_TEST_MAIN("test-supervisor")
 #ifdef Q_OS_UNIX
     int memoryFaultSignal = 0;
 #endif
-    for (const auto& selector :
-        { "fixture-crash", "fixture-access-violation", "fixture-forward-crash", "fixture-exit-three" }) {
+    for (const auto& selector : { "fixture-crash", "fixture-uncaught-exception", "fixture-access-violation",
+             "fixture-forward-crash", "fixture-exit-three" }) {
         QProcess process;
         process.start(app.applicationFilePath(),
             { QStringLiteral("--fixture-suite"), QStringLiteral("--child"), QString::fromLatin1(selector) });
         require(process.waitForStarted(10000) && process.waitForFinished(10000),
             "real OS fixture exits promptly without dialogs");
+        const QByteArray crashLog = process.readAllStandardError();
+        const bool aborted = QString::fromLatin1(selector) == QStringLiteral("fixture-crash");
+        const bool uncaught = QString::fromLatin1(selector) == QStringLiteral("fixture-uncaught-exception");
+        if (aborted || uncaught) {
+            require(crashLog.contains("spool-test-crash: fatal signal SIGABRT\n")
+                    && crashLog.contains("spool-test-crash: backtrace\n"),
+                "a crashing selector names its signal and writes its stack to its own log");
+        }
+        if (uncaught) {
+            require(
+                crashLog.contains("spool-test-crash: uncaught exception") && crashLog.contains(": fixture_uncaught\n"),
+                "an uncaught exception is reported with its message before the process aborts");
+#ifndef Q_OS_WIN
+            require(crashLog.contains(" SpoolTests::throwUncaughtFixture()+0x"),
+                "the uncaught exception's backtrace names the throwing function");
+#endif
+        }
         const bool normalThree = QString::fromLatin1(selector) == QStringLiteral("fixture-exit-three");
         require(process.exitStatus() == (normalThree ? QProcess::NormalExit : QProcess::CrashExit),
             "abort and access violation are actual OS crashes; ordinary exit 3 is never inferred as crash");
@@ -201,11 +218,10 @@ SPOOL_TEST_MAIN("test-supervisor")
             require(process.exitCode() == 3, "ordinary exit 3 remains its real failure code");
 #ifdef Q_OS_WIN
         else
-            require(static_cast<unsigned int>(process.exitCode())
-                    == (QString::fromLatin1(selector) == QStringLiteral("fixture-crash") ? 0xC0000025u : 0xC0000005u),
+            require(static_cast<unsigned int>(process.exitCode()) == (aborted || uncaught ? 0xC0000025u : 0xC0000005u),
                 "Windows retains actual failing NTSTATUS for abort and memory access violation");
 #elif defined(Q_OS_UNIX)
-        else if (QString::fromLatin1(selector) == QStringLiteral("fixture-crash")) {
+        else if (aborted || uncaught) {
             require(process.exitCode() == SIGABRT, "abort retains its actual terminating signal");
         } else if (QString::fromLatin1(selector) == QStringLiteral("fixture-access-violation")) {
             memoryFaultSignal = process.exitCode();
@@ -234,6 +250,15 @@ SPOOL_TEST_MAIN("test-supervisor")
     require(firstFailureOutput.trimmed() == QByteArray("fixture-fail: deliberate failure"),
         "original selector diagnostic identifies its deliberate failure");
     require(status(rows, QStringLiteral("fixture-crash")) == QStringLiteral("crashed"), "OS crash retained");
+#ifdef Q_OS_WIN
+    const QString abortSignal = QStringLiteral("EXCEPTION_NONCONTINUABLE_EXCEPTION");
+#else
+    const QString abortSignal = QStringLiteral("SIGABRT");
+#endif
+    require(
+        rows.value(QStringLiteral("fixture-crash")).toObject().value(QStringLiteral("signal")).toString() == abortSignal
+            && !rows.value(QStringLiteral("fixture-fail")).toObject().contains(QStringLiteral("signal")),
+        "a crashed selector's journal row names its terminating signal");
     require(status(rows, QStringLiteral("fixture-access-violation")) == QStringLiteral("crashed"),
         "real memory fault retained");
     require(status(rows, QStringLiteral("fixture-forward-crash")) == QStringLiteral("crashed"),

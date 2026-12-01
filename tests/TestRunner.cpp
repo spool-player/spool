@@ -1,3 +1,4 @@
+#include "CrashReport.h"
 #include "TestMain.h"
 
 #include <QCoreApplication>
@@ -21,6 +22,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,6 +69,11 @@ QString fixturePath(const char *relativePath)
     const QDir root(QStringLiteral(TEST_SOURCE_DIR));
 #endif
     return root.filePath(QString::fromUtf8(relativePath));
+}
+// External and never inlined so a crash report can name its frame.
+[[noreturn]] Q_NEVER_INLINE void throwUncaughtFixture()
+{
+    throw std::runtime_error("fixture_uncaught");
 }
 [[noreturn]] void propagateCrash(int exitCode)
 {
@@ -208,11 +215,13 @@ int fixture(const QString& name, int argc, char **argv)
     // which otherwise files each one as a desktop crash report. The supervisor
     // still sees the signal, which is all it asserts.
     if (name == QStringLiteral("fixture-crash") || name == QStringLiteral("fixture-access-violation")
-        || name == QStringLiteral("fixture-forward-crash"))
+        || name == QStringLiteral("fixture-forward-crash") || name == QStringLiteral("fixture-uncaught-exception"))
         ::prctl(PR_SET_DUMPABLE, 0);
 #endif
     if (name == QStringLiteral("fixture-crash"))
         std::abort();
+    if (name == QStringLiteral("fixture-uncaught-exception"))
+        SpoolTests::throwUncaughtFixture();
     if (name == QStringLiteral("fixture-access-violation")) {
 #ifdef Q_OS_WIN
         void *page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
@@ -606,6 +615,13 @@ int supervise(QCoreApplication& app)
                                                               : QStringLiteral("failed");
             QJsonObject row = results.value(it->name).toObject();
             row.insert(QStringLiteral("status"), status);
+            // QProcess reports the terminating signal (Unix) or NTSTATUS (Windows).
+            const char *crash
+                = status == QStringLiteral("crashed") ? SpoolTests::crashName(process.exitCode()) : nullptr;
+            if (crash)
+                row.insert(QStringLiteral("signal"), QString::fromLatin1(crash));
+            else
+                row.remove(QStringLiteral("signal"));
             if (cleanupFailed)
                 row.insert(QStringLiteral("reason"), QStringLiteral("cannot terminate selector process tree"));
             else if (fixtureStartupFailed)
@@ -613,21 +629,25 @@ int supervise(QCoreApplication& app)
             row.insert(QStringLiteral("exitCode"), process.exitCode());
             row.insert(QStringLiteral("finishedMs"), QDateTime::currentMSecsSinceEpoch());
             QJsonArray attempts = row.value(QStringLiteral("attempts")).toArray();
-            attempts.append(
-                QJsonObject { { QStringLiteral("status"), status }, { QStringLiteral("startedMs"), it->started },
-                    { QStringLiteral("finishedMs"), row.value(QStringLiteral("finishedMs")) },
-                    { QStringLiteral("exitCode"), process.exitCode() },
-                    { QStringLiteral("log"), row.value(QStringLiteral("log")) } });
+            QJsonObject attempt { { QStringLiteral("status"), status }, { QStringLiteral("startedMs"), it->started },
+                { QStringLiteral("finishedMs"), row.value(QStringLiteral("finishedMs")) },
+                { QStringLiteral("exitCode"), process.exitCode() },
+                { QStringLiteral("log"), row.value(QStringLiteral("log")) } };
+            if (crash)
+                attempt.insert(QStringLiteral("signal"), QString::fromLatin1(crash));
+            attempts.append(attempt);
             row.insert(QStringLiteral("attempts"), attempts);
             results.insert(it->name, row);
             std::cout << it->name.toStdString() << ": " << status.toStdString() << '\n';
-            if (status == QStringLiteral("failed")) {
+            if (status == QStringLiteral("failed") || status == QStringLiteral("crashed")) {
                 QFile diagFile(row.value(QStringLiteral("log")).toString());
                 if (diagFile.open(QIODevice::ReadOnly)) {
                     int emitted = 0;
                     while (!diagFile.atEnd() && emitted < 10) {
                         const QByteArray raw = diagFile.readLine().trimmed();
-                        if ((raw.startsWith("spool-test-require: ") || raw.startsWith("app-journey: "))
+                        // A crash's cause lines; its backtrace stays in the log.
+                        if ((raw.startsWith("spool-test-require: ") || raw.startsWith("app-journey: ")
+                                || (raw.startsWith("spool-test-crash: ") && raw != "spool-test-crash: backtrace"))
                             && !raw.contains("private failure artifacts") && !raw.contains("://")) {
                             std::cerr << raw.constData() << '\n';
                             ++emitted;
@@ -747,6 +767,9 @@ int main(int argc, char **argv)
     }
     if (selectorIndex >= argc)
         return 2;
+    // A selector that dies names its signal or exception and its stack in
+    // its own log; the supervisor otherwise sees only the exit status.
+    SpoolTests::installCrashReport();
     if (fixtures) {
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         std::cerr << "host subprocess fixtures are unavailable in a mobile phase bundle\n";
