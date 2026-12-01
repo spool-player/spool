@@ -77,6 +77,7 @@ void CollectionEditingController::close()
     m_problem.clear();
     m_busy = false;
     clearEntries();
+    emit entriesUpdated(true);
     emit changed();
 }
 
@@ -142,6 +143,7 @@ void CollectionEditingController::fail(quint64 generation)
     clearEntries();
     m_busy = false;
     m_problem = tr("Could not refresh the collection. Retry before making another change.");
+    emit entriesUpdated(true);
     emit changed();
 }
 
@@ -221,6 +223,7 @@ QCoro::Task<void> CollectionEditingController::load(quint64 generation, bool res
             QVariantMap { { QStringLiteral("entryId"), item.playlistItemId }, { QStringLiteral("itemId"), item.id },
                 { QStringLiteral("title"), item.title }, { QStringLiteral("itemType"), item.itemType } });
     }
+    emit entriesUpdated(reset);
     emit changed();
 }
 

@@ -98,13 +98,15 @@ SPOOL_TEST_MAIN("collection-editing")
         "media identities are scoped without changing opaque occurrence IDs");
     editor.selectEntry(QStringLiteral("second"));
     editor.removeEntry(QStringLiteral("second"));
+    require(editor.busy(), "a slow removal stays busy while awaiting the provider");
     editor.removeEntry(QStringLiteral("first"));
+    editor.moveEntry(QStringLiteral("first"), 1);
     settled();
     require(entryIds(editor) == QStringList({ "first", "third" }) && editor.selectedEntryId() == QStringLiteral("third")
             && editor.selectedIndex() == 1,
         "removing the second duplicate retains the first and focuses its nearest surviving neighbor");
-    require(
-        stats().value("mutations").toList().size() == 1, "a second mutation while one is pending is not dispatched");
+    require(stats().value("mutations").toList().size() == 1,
+        "removal and movement are ignored while a mutation is pending");
 
     setup();
     open();
