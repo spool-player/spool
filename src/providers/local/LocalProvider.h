@@ -127,8 +127,11 @@ private:
     static ScanResult scanFolders(const QStringList& folders, const QVariantList& downloads, const QString& stateRoot);
     static bool saveStates(const QString& stateRoot, const QJsonObject& states);
     static void restoreState(MovieItem& item, const QJsonObject& state);
+    // Watch and poll scans announce only real changes; explicit rescans always do.
+    void startScan(bool announce);
     void finishScan();
-    void setRecords(ScanResult result);
+    // True when the visible library differs from the previous scan.
+    bool setRecords(ScanResult result);
     void persistState(const Record& record);
     void savePendingStates();
     const Record *record(const QString& itemId) const;
@@ -160,6 +163,7 @@ private:
     QFutureWatcher<ScanResult> *m_scanWatcher = nullptr;
     QFutureWatcher<bool> m_saveWatcher;
     bool m_rescanPending = false;
+    bool m_announceScan = false;
     bool m_scanStarted = false;
     bool m_saveInFlight = false;
     bool m_stateDirty = false;

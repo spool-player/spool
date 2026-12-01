@@ -193,7 +193,7 @@ LocalProvider::LocalProvider(
                               : QStringLiteral("Local files");
     m_rescanTimer.setSingleShot(true);
     m_rescanTimer.setInterval(200);
-    connect(&m_rescanTimer, &QTimer::timeout, this, &LocalProvider::rescan);
+    connect(&m_rescanTimer, &QTimer::timeout, this, [this] { startScan(false); });
 #ifdef Q_OS_WIN
     // The Windows dispatcher posts precise timer events directly to Qt. Keep a
     // short window to combine a file creation and its subsequent write events.
@@ -203,7 +203,7 @@ LocalProvider::LocalProvider(
     connect(&m_filesystem, &QFileSystemWatcher::fileChanged, this, [this] { m_rescanTimer.start(); });
 #endif
     m_pollTimer.setInterval(30000);
-    connect(&m_pollTimer, &QTimer::timeout, this, &LocalProvider::rescan);
+    connect(&m_pollTimer, &QTimer::timeout, this, [this] { startScan(false); });
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(500);
     connect(&m_saveTimer, &QTimer::timeout, this, &LocalProvider::savePendingStates);
@@ -223,7 +223,7 @@ LocalProvider::LocalProvider(
     // Wait one event turn so its shutdown flush precedes our first disk read.
     QTimer::singleShot(0, this, [this] {
         if (!m_scanStarted)
-            rescan();
+            startScan(false);
     });
 }
 
@@ -295,8 +295,14 @@ void LocalProvider::scan()
 
 void LocalProvider::rescan()
 {
+    startScan(true);
+}
+
+void LocalProvider::startScan(bool announce)
+{
     if (m_shutdown)
         return;
+    m_announceScan |= announce;
     m_scanStarted = true;
     m_rescanTimer.stop();
     if (m_scanWatcher) {
@@ -325,14 +331,24 @@ void LocalProvider::finishScan()
     watcher->deleteLater();
     if (m_shutdown)
         return;
-    setRecords(watcher->result());
+    const bool announce = std::exchange(m_announceScan, false);
+    const bool changed = setRecords(watcher->result()) || announce;
     if (std::exchange(m_rescanPending, false))
-        rescan();
-    emit contentChanged({});
+        startScan(false);
+    // An unchanged rescan (polling, unrelated sibling churn) must not make the
+    // app reload every account's libraries and home rows.
+    if (changed)
+        emit contentChanged({});
 }
 
-void LocalProvider::setRecords(ScanResult result)
+bool LocalProvider::setRecords(ScanResult result)
 {
+    const bool changed = !m_initialScanApplied
+        || !std::equal(m_records.cbegin(), m_records.cend(), result.records.cbegin(), result.records.cend(),
+            [](const Record& left, const Record& right) {
+                return left.path == right.path && left.modified == right.modified && left.item.title == right.item.title
+                    && left.item.mediaSources.front().size == right.item.mediaSources.front().size;
+            });
     m_initialScanApplied = true;
     // Mutations made while the worker scanned win over its disk snapshot.
     for (auto it = result.states.constBegin(); it != result.states.constEnd(); ++it) {
@@ -372,6 +388,7 @@ void LocalProvider::setRecords(ScanResult result)
     else
         m_pollTimer.stop();
 #endif
+    return changed;
 }
 
 #ifdef Q_OS_WIN
@@ -862,7 +879,7 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchItemsByIds(QStringList i
     // Await the background scan before deciding that saved local IDs are gone.
     if (!m_initialScanApplied && !m_shutdown) {
         if (!m_scanWatcher)
-            rescan();
+            startScan(false);
         if (m_scanWatcher) {
             const QPointer<LocalProvider> guard(this);
             const QFuture<void> scan = m_scanWatcher->future();

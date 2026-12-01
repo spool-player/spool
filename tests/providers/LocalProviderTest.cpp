@@ -268,6 +268,17 @@ void backgroundBatchesAndWatcher()
         const int before = changes;
         local->rescan();
         waitUntil([&] { return changes > before; }, "explicit rescan completes asynchronously and announces content");
+        // Non-media churn wakes the watcher, but an unchanged library must not
+        // make the app reload every account's libraries and home rows.
+        const int quiet = changes;
+        writeMedia(media + "/notes.txt", "not media");
+        writeMedia(fixture.filePath("sibling.txt"), "unrelated");
+        bool quietElapsed = false;
+        QTimer::singleShot(1500, local.get(), [&] { quietElapsed = true; });
+        waitUntil([&] { return quietElapsed; }, "watch-driven rescans of non-media churn settle");
+        require(changes == quiet, "watch-driven rescans announce only real library changes");
+        writeMedia(media + "/Echo.mkv");
+        waitUntil([&] { return changes > quiet; }, "a real media addition is still announced");
         pool->waitForDone();
         pool->setMaxThreadCount(1);
         pool->start([&] {
