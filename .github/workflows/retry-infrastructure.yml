@@ -78,9 +78,10 @@ jobs:
           while read -r job; do
             gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' \
               >"$evidence/$job.annotations" || : >"$evidence/$job.annotations"
-            # Jobs that never started have no log.
-            gh api "repos/$GH_REPO/actions/jobs/$job/logs" >"$evidence/$job.log" 2>/dev/null \
-              || : >"$evidence/$job.log"
+            # Jobs that never started have no log. Logs carry colour codes,
+            # which gh api refuses to print without the flag.
+            gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/$job/logs" >"$evidence/$job.log" \
+              2>/dev/null || : >"$evidence/$job.log"
           done < <(jq -r '.[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id' \
             "$evidence/jobs.json")
           if python3 -I tools/ci/infra-failure.py --jobs "$evidence/jobs.json" --evidence "$evidence" \
