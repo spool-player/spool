@@ -3681,7 +3681,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             });
             break;
         }
-        if (event->reply_userdata != kTimePosRefreshReply)
+        // EOF can make time-pos unavailable while an unpause refresh is queued.
+        // An error reply can still carry a zero-filled DOUBLE payload.
+        if (event->reply_userdata != kTimePosRefreshReply || event->error < 0)
             break;
 
         auto *property = static_cast<mpv_event_property *>(event->data);
