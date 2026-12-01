@@ -405,14 +405,12 @@ void HomeModelController::loadCachedPayload()
 {
     Async::runScoped(
         this, loadCachedPayloadAsync(), []() {},
-        [](const std::exception_ptr& error) {
-            qWarning() << "home: warm payload cache failed" << exceptionMessage(error);
-        },
-        "home cache");
+        [](const std::exception_ptr&) { qWarning("home: warm payload cache failed"); }, "home cache");
 }
 
 QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
 {
+    const QPointer<HomeModelController> guard(this);
     if (!m_database)
         co_return;
     const QString key = payloadCacheKey();
@@ -424,7 +422,7 @@ QCoro::Task<void> HomeModelController::loadCachedPayloadAsync()
     const QJsonObject payload = co_await m_database->loadHomePayloadAsync(key, kHomePayloadSchemaVersion);
     // A warm payload must never replace published network results, and a
     // scope change retires reads started under the old account.
-    if (!m_generation.isCurrent(generation) || !m_playbackRowsGeneration.isCurrent(playbackGeneration)
+    if (!guard || !m_generation.isCurrent(generation) || !m_playbackRowsGeneration.isCurrent(playbackGeneration)
         || !m_cacheGeneration.isCurrent(cacheGeneration) || m_networkResultsPublished || key != payloadCacheKey()
         || m_loaded)
         co_return;
@@ -492,13 +490,13 @@ void HomeModelController::refresh(const std::vector<LibraryItem>& libraries)
     m_prefetch->stop();
     Async::runScoped(
         this, refreshAsync(std::move(selectedLibraries), generation), []() {},
-        [this, generation](const std::exception_ptr& error) {
+        [this, generation](const std::exception_ptr&) {
             if (!m_generation.isCurrent(generation))
                 return;
             m_refreshInFlight = false;
             emit loadingChanged();
             emit latestLibraryRowsChanged();
-            qWarning() << "home: refresh failed" << exceptionMessage(error);
+            qWarning("home: refresh failed");
         },
         "home refresh");
 }
@@ -826,19 +824,17 @@ void HomeModelController::refreshPlaybackRows()
     const auto generation = m_playbackRowsGeneration.next();
     Async::runScoped(
         this, refreshPlaybackRowsAsync(generation), []() {},
-        [](const std::exception_ptr& error) {
-            qWarning() << "home: playback rows refresh failed" << exceptionMessage(error);
-        },
-        "home playback rows");
+        [](const std::exception_ptr&) { qWarning("home: playback rows refresh failed"); }, "home playback rows");
 }
 
 QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation)
 {
+    const QPointer<HomeModelController> guard(this);
     auto resumeTask = fetchResumeItems();
     auto nextUpTask = fetchNextUpEpisodes();
     auto resume = co_await resumeTask;
     auto nextUp = co_await nextUpTask;
-    if (!m_playbackRowsGeneration.isCurrent(generation))
+    if (!guard || !m_playbackRowsGeneration.isCurrent(generation))
         co_return;
     m_networkResultsPublished = true;
     m_cacheGeneration.invalidate();

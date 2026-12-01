@@ -1,8 +1,10 @@
 #include "ArtworkScheduling.h"
+#include "../common/HttpRequest.h"
 #include "ArtworkConcurrency.h"
 
 #include <QCryptographicHash>
 #include <QHttp1Configuration>
+#include <QPointer>
 
 namespace Spool {
 
@@ -26,6 +28,7 @@ QString artworkCacheKey(const QUrl& identity, const QUrl& resolved, const QByteA
 QNetworkRequest artworkNetworkRequest(const QUrl& url, const QByteArray& headers)
 {
     QNetworkRequest request(url);
+    Http::configure(request, 15000, QNetworkRequest::UserVerifiedRedirectPolicy);
     // Qt otherwise caps HTTP/1.1 at six connections, hiding the adaptive limit.
     QHttp1Configuration http1;
     http1.setNumberOfConnectionsPerHost(ArtworkConcurrency::kMaximum);
@@ -38,9 +41,6 @@ QNetworkRequest artworkNetworkRequest(const QUrl& url, const QByteArray& headers
     // keys and must not send credentials to a redirected foreign origin.
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
     request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
-    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     for (const QByteArray& line : headers.split('\n')) {
         const auto colon = line.indexOf(':');
         if (colon > 0)
@@ -128,9 +128,11 @@ void ArtworkPrefetchQueue::retarget()
     m_pending.clear();
 }
 
-void ArtworkDeliveryQueue::drain()
+void ArtworkDeliveryQueue::drain(const QObject *owner)
 {
-    while (!m_pending.empty() && m_delivered < kMaxDeliveriesPerTick) {
+    const bool hasOwner = owner != nullptr;
+    const QPointer<const QObject> guard(owner);
+    while ((!hasOwner || guard) && !m_pending.empty() && m_delivered < kMaxDeliveriesPerTick) {
         auto deliver = std::move(m_pending.front());
         m_pending.pop_front();
         ++m_delivered;

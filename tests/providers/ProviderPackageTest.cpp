@@ -34,7 +34,7 @@ QByteArray manifest(const char *id = "spool.test", const char *version = "1.0.0"
 {
     return QStringLiteral(R"({"format": 3, "capabilities": [], "id": "%1", "name": "Test", "version": "%2",
         "entry": "logic/provider.mjs", "icon": "assets/icon.svg", "ui": {"login": "ui/Login.qml"},
-        "actions": [{"id": "rename", "label": "Rename"}, {"id": "", "label": "dropped"}]})")
+        "actions": [{"id": "rename", "label": "Rename"}]})")
         .arg(QLatin1String(id), QLatin1String(version))
         .toUtf8();
 }
@@ -73,7 +73,7 @@ SPOOL_TEST_MAIN("provider-package-unpack")
             && package->manifest.entry == QStringLiteral("logic/provider.mjs"),
         "manifest identity and entry are read");
     require(package->manifest.needsAccount(), "a login screen means the provider needs an account");
-    require(package->manifest.actions.size() == 1, "actions without an id are dropped");
+    require(package->manifest.actions.size() == 1, "valid item actions are retained");
     require(package->files.size() == 4 && !package->files.contains(QStringLiteral("logic/")),
         "files are read and directories are not files");
     const auto withCapabilities = [](const QVariant& capabilities) {
@@ -100,6 +100,39 @@ SPOOL_TEST_MAIN("provider-package-unpack")
     QJsonObject missing = QJsonDocument::fromJson(manifest()).object();
     missing.remove(QStringLiteral("capabilities"));
     require(!ProviderManifest::parse(QJsonDocument(missing).toJson()), "capability declarations are explicit");
+
+    const auto withField = [](const QString& key, const QJsonValue& value) {
+        QJsonObject object = QJsonDocument::fromJson(manifest()).object();
+        object.insert(key, value);
+        return ProviderManifest::parse(QJsonDocument(object).toJson());
+    };
+    const auto origins = withField(
+        "origins", QJsonArray { "https://example.invalid:443", "https://example.invalid", "http://[::1]:9000", "*" });
+    require(origins && origins->origins == QStringList { "https://example.invalid", "http://[::1]:9000", "*" },
+        "inspection displays the same canonical origins used by the runtime");
+    for (const QJsonValue& value :
+        { QJsonValue("*"), QJsonValue(QJsonArray { 42 }), QJsonValue(QJsonArray { "https://example.invalid/path" }),
+            QJsonValue(QJsonArray { "https://example.invalid?scope=demo" }),
+            QJsonValue(QJsonArray { "https://example.invalid#section" }),
+            QJsonValue(QJsonArray { "http://viewer@example.invalid" }), QJsonValue(QJsonArray { "file:///tmp" }),
+            QJsonValue(QJsonArray { "https://example.invalid:0" }) })
+        require(!withField("origins", value), "ill-typed and ambiguous origin declarations are rejected");
+    require(!withField("homepage", "file:///tmp") && !withField("summary", true) && !withField("publisher", 123)
+            && !withField("name", QStringLiteral("Test") + QChar(0x202e))
+            && !withField("version", QString(61, QLatin1Char('9')) + QStringLiteral(".0.0"))
+            && !withField("version", "1.0.0-.") && !withField("icon", "assets/icon.svg?extra"),
+        "manifest text, URLs, and version components are validated before review");
+    require(!withField("ui", "ui/Login.qml") && !withField("ui", QJsonObject { { "unknown", "ui/Login.qml" } })
+            && !withField("ui", QJsonObject { { "login", 42 } }),
+        "UI roles and their declared file types are checked");
+    const QJsonObject action { { "id", "rename" }, { "label", "Rename" } };
+    require(!withField("actions", QJsonArray { action, action })
+            && !withField("actions", QJsonArray { QJsonObject { { "id", "rename" } } })
+            && !withField("actions",
+                QJsonArray { QJsonObject { { "id", "rename" }, { "label", "Rename" }, { "types", "Movie" } } }),
+        "malformed and duplicate action declarations reject the manifest");
+    require(!ProviderManifest::parse(manifest() + QByteArray(ProviderManifest::maxBytes, ' ')),
+        "manifest parsing has a dedicated size limit");
 
     // Several raw blocks, as a zstd encoder emits for incompressible input.
     Entries large = validEntries();
@@ -167,13 +200,35 @@ SPOOL_TEST_MAIN("provider-package-unpack")
                 "Native binaries"),
         "native binaries are refused whatever their name");
     require(rejects(withEntry("LOGIC/provider.mjs", "x"), "Duplicate path"), "case-folded duplicates are refused");
+    require(rejects(withEntry("LOGIC/another.mjs", "x"), "Duplicate path"),
+        "different casing of an implicit parent directory is refused");
+    require(rejects(withEntry("assets/icon.svg/readme.txt", "text"), "Duplicate path"),
+        "a regular file cannot also be a directory");
+    require(rejects(withEntry("assets/part./readme.txt", "text"), "Forbidden path")
+            && rejects(withEntry("assets/CON.txt", "text"), "Forbidden path")
+            && rejects(withEntry("assets/caption?.txt", "text"), "Forbidden path"),
+        "nonportable filesystem names are refused before staging");
+    require(rejects(withEntry("assets/big.txt", QByteArray(8 * 1024 * 1024 + 1, 'x')), "too large"),
+        "regular entries have an independent byte limit");
+    require(rejects(QByteArray(ProviderPackage::maxArchiveBytes + 1, 'x'), "too large"),
+        "compressed input size is checked before decoding");
+    Entries directories = validEntries();
+    for (int i = 0; i < 1024; ++i)
+        directories.push_back({ "empty-" + QByteArray::number(i) + "/", {} });
+    require(rejects(makeZstd(makeTar(directories)), "too many archive entries"),
+        "directory headers count toward the archive-entry limit");
+    QByteArray singleTerminator = makeTar(validEntries());
+    singleTerminator.chop(512);
+    require(rejects(makeZstd(singleTerminator), "terminator"), "both tar end blocks are required");
+    const QByteArray validArchive = makeZstd(makeTar(validEntries()));
+    require(rejects(validArchive + validArchive), "extra zstd frames are rejected");
     require(rejects(makeZstd(makeTar({ { "manifest.json", manifest() }, { "logic/link.mjs", {} } }, '2')),
                 "Links and special files"),
         "symlinks are refused");
 
     Entries missingUi = validEntries();
     missingUi.erase(missingUi.begin() + 3);
-    require(rejects(makeZstd(makeTar(missingUi)), "missing file: ui/Login.qml"), "every named file must exist");
+    require(rejects(makeZstd(makeTar(missingUi)), "names a missing file"), "every named file must exist");
     require(rejects(makeZstd(makeTar({ { "logic/provider.mjs", "x" } })), "not a JSON object"),
         "a package without a manifest is refused");
     Entries oldFormat = validEntries();
@@ -200,6 +255,27 @@ SPOOL_TEST_MAIN("provider-package-unpack")
 
     QTemporaryDir root;
     require(root.isValid(), "temporary directory created");
+    auto mismatched = *package;
+    mismatched.manifest.version = QStringLiteral("2.0.0");
+    require(!ProviderPackage::stage(mismatched, root.path(), &error)
+            && QDir(root.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty(),
+        "direct staging rejects a mismatched manifest before touching its destination");
+    auto oversized = *package;
+    const QByteArray largeFile(8 * 1024 * 1024, 'x');
+    for (int i = 0; i < 4; ++i)
+        oversized.files.insert(QStringLiteral("assets/part%1.txt").arg(i), largeFile);
+    require(!ProviderPackage::stage(oversized, root.path(), &error) && error.contains("too large"),
+        "staging enforces the aggregate payload limit");
+
+#ifdef Q_OS_UNIX
+    QTemporaryDir linked;
+    const QString providerPath = root.filePath(QStringLiteral("spool.test"));
+    require(linked.isValid() && QFile::link(linked.path(), providerPath), "a directory link fixture is available");
+    require(!ProviderPackage::stage(*package, root.path()) && ProviderPackage::installedVersions(root.path()).isEmpty()
+            && QDir(linked.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty(),
+        "linked provider directories are neither written nor inventoried");
+    require(QFile::remove(providerPath), "directory link fixture is removed");
+#endif
     const auto installed = ProviderPackage::install(*package, root.path(), &error);
     require(installed && QFile::exists(QDir(*installed).filePath(QStringLiteral("logic/provider.mjs"))),
         "a package installs into its version directory");

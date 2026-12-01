@@ -319,6 +319,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/AsyncTask.h
     src/common/LogRotation.h
     src/common/MetaJson.h
+    src/common/HttpRequest.cpp
+    src/common/HttpRequest.h
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h

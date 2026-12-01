@@ -2,9 +2,11 @@
 #include "LanProbe.h"
 #include "ProviderLogging.h"
 #include "SpeedTest.h"
+#include "common/HttpRequest.h"
 #include "media/MediaTypes.h"
 
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QJSValueIterator>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -103,16 +106,6 @@ namespace {
         return {};
     }
 
-    bool credentialField(const QString& key)
-    {
-        const QString normalized = key.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
-        return normalized.contains(QLatin1String("token")) || normalized.contains(QLatin1String("secret"))
-            || normalized.contains(QLatin1String("password")) || normalized.contains(QLatin1String("apikey"))
-            || normalized.contains(QLatin1String("authorization")) || normalized.contains(QLatin1String("cookie"))
-            || normalized == QLatin1String("pw") || normalized == QLatin1String("code")
-            || normalized == QLatin1String("pin");
-    }
-
     bool privateField(const QString& key)
     {
         const QString normalized = key.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
@@ -128,12 +121,16 @@ namespace {
         if (value.metaType().id() == QMetaType::QVariantMap) {
             const auto map = value.toMap();
             for (auto it = map.cbegin(); it != map.cend(); ++it)
-                collectLogSecrets(it.value(), secrets, sensitive || credentialField(it.key()));
+                collectLogSecrets(it.value(), secrets, sensitive || isDiagnosticCredentialKey(it.key()));
         } else if (value.metaType().id() == QMetaType::QVariantList) {
             for (const auto& child : value.toList())
                 collectLogSecrets(child, secrets, sensitive);
         } else if (sensitive && value.metaType().id() == QMetaType::QString && !value.toString().isEmpty()) {
-            secrets.append(value.toString());
+            const QString secret = value.toString();
+            secrets.append(secret);
+            const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(secret));
+            if (encoded != secret)
+                secrets.append(encoded);
         }
     }
 
@@ -356,6 +353,62 @@ ScriptRequests::~ScriptRequests()
     release();
 }
 
+struct ScriptRequests::HttpCall {
+    QNetworkRequest request;
+    QByteArray method;
+    QByteArray body;
+    QList<QByteArray> responseHeaders;
+    QJSValue resolve;
+    QJSValue reject;
+    QDeadlineTimer deadline { 10000 };
+    int attempts = 0;
+    bool replayable = false;
+};
+
+namespace {
+    // Qt can reconnect an HTTP/1 connection that closes before its response.
+    // Give mutations a non-rewindable upload device even for an empty body.
+    class OneShotUpload final : public QIODevice {
+    public:
+        explicit OneShotUpload(QByteArray body)
+            : m_body(std::move(body))
+        {
+            open(QIODevice::ReadOnly);
+        }
+
+        bool isSequential() const override
+        {
+            return true;
+        }
+        bool reset() override
+        {
+            return false;
+        }
+        qint64 bytesAvailable() const override
+        {
+            return m_body.size() - m_offset + QIODevice::bytesAvailable();
+        }
+
+    private:
+        qint64 readData(char *data, qint64 maxBytes) override
+        {
+            const auto count = std::min<qint64>(maxBytes, m_body.size() - m_offset);
+            if (count == 0)
+                return -1;
+            std::memcpy(data, m_body.constData() + m_offset, size_t(count));
+            m_offset += count;
+            return count;
+        }
+        qint64 writeData(const char *, qint64) override
+        {
+            return -1;
+        }
+
+        QByteArray m_body;
+        qint64 m_offset = 0;
+    };
+}
+
 void ScriptRequests::release()
 {
     m_speedTest = nullptr;
@@ -364,6 +417,7 @@ void ScriptRequests::release()
         reply->abort();
         reply->deleteLater();
     }
+    qDeleteAll(std::exchange(m_httpRetries, {}));
     qDeleteAll(std::exchange(m_pending, {}));
 }
 
@@ -371,8 +425,8 @@ void ScriptRequests::http(const QString& address, const QVariantMap& options, QJ
 {
     QJSEngine *engine = m_access->engine;
     const QUrl url(address);
-    if (url.scheme().startsWith(QStringLiteral("ws")) || !m_access->allows(url) || m_speedTest
-        || m_replies.size() >= kMaxConcurrentRequests)
+    if (!Http::validUrl(url) || !m_access->allows(url) || m_speedTest
+        || m_replies.size() + m_httpRetries.size() >= kMaxConcurrentRequests)
         return rejectWith(engine, reject, "request_denied");
     const QByteArray method = options.value(QStringLiteral("method"), QStringLiteral("GET")).toString().toLatin1();
     if (method != "GET" && method != "POST" && method != "DELETE" && method != "PUT" && method != "PATCH"
@@ -403,76 +457,121 @@ void ScriptRequests::http(const QString& address, const QVariantMap& options, QJ
         }
     }
     QNetworkRequest request(url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-    request.setTransferTimeout(10000);
+    Http::configure(request, 11000);
     const QVariantMap headers = options.value(QStringLiteral("headers")).toMap();
     for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
-        const QByteArray name = it.key().toLatin1();
+        const QByteArray name = it.key().toLatin1().toLower();
         const QByteArray value = it.value().toString().toUtf8();
-        if (name.contains('\r') || name.contains('\n') || value.contains('\r') || value.contains('\n')
-            || name.compare("host", Qt::CaseInsensitive) == 0
-            || name.compare("content-length", Qt::CaseInsensitive) == 0)
+        if (!Http::validHeader(name, value) || name == "host" || name == "content-length"
+            || name == "transfer-encoding")
             return rejectWith(engine, reject, "header_denied");
         request.setRawHeader(name, value);
     }
-    QNetworkReply *reply = m_access->network->sendCustomRequest(request, method, body);
+    const bool replayable = body.isEmpty() && (method == "GET" || method == "HEAD");
+    sendHttp(std::make_shared<HttpCall>(HttpCall { std::move(request), method, body, std::move(requestedHeaders),
+        std::move(resolve), std::move(reject), QDeadlineTimer(10000), 0, replayable }));
+}
+
+void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
+{
+    const int remaining = int(call->deadline.remainingTime());
+    if (remaining <= 0)
+        return rejectWith(m_access->engine, call->reject, "network_error");
+    if (!m_access->allows(call->request.url()))
+        return rejectWith(m_access->engine, call->reject, "request_denied");
+    QNetworkReply *reply;
+    if (call->replayable) {
+        reply = m_access->network->sendCustomRequest(call->request, call->method);
+    } else {
+        QNetworkRequest request = call->request;
+        request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
+        request.setHeader(QNetworkRequest::ContentLengthHeader, call->body.size());
+        auto *upload = new OneShotUpload(call->body);
+        reply = m_access->network->sendCustomRequest(request, call->method, upload);
+        upload->setParent(reply);
+    }
     reply->setReadBufferSize(256 * 1024);
+    Http::abortAfter(reply, remaining);
+    // Server think time before the headers is bounded by the call deadline
+    // alone; only a body that stalls after them is worth a quick replay.
+    if (call->replayable && remaining > 5000)
+        connect(
+            reply, &QNetworkReply::metaDataChanged, reply, [reply] { Http::watchDownloadStall(reply, 5000); },
+            Qt::SingleShotConnection);
     m_replies.insert(reply);
     auto buffer = std::make_shared<QByteArray>();
-    const auto take = [this, reply, buffer]() {
-        const QByteArray chunk = reply->readAll();
-        if (buffer->size() + chunk.size() > kMaxResponseBytes)
-            return false;
-        buffer->append(chunk);
-        return true;
+    const auto take = [reply, buffer]() {
+        if (reply->isOpen() && buffer->size() <= kMaxResponseBytes)
+            buffer->append(
+                reply->read(std::min<qint64>(kMaxResponseBytes - buffer->size() + 1, reply->bytesAvailable())));
+        return buffer->size() <= kMaxResponseBytes;
     };
-    connect(reply, &QIODevice::readyRead, this, [this, take] {
+    connect(reply, &QIODevice::readyRead, this, [reply, take] {
         if (!take())
-            emit overflowed();
+            reply->abort();
     });
-    connect(reply, &QNetworkReply::finished, this,
-        [this, reply, take, buffer, requestedHeaders = std::move(requestedHeaders), resolve, reject]() mutable {
-            m_replies.remove(reply);
-            reply->deleteLater();
-            if (!take()) {
-                emit overflowed();
-                return;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, take, buffer, call] {
+        m_replies.remove(reply);
+        reply->deleteLater();
+        QJSEngine *engine = m_access->engine;
+        if (!take()) {
+            emit overflowed();
+            return rejectWith(engine, call->reject, "response_limit");
+        }
+        const auto delay = call->replayable ? Http::retryDelay(reply, call->attempts) : std::nullopt;
+        if (delay && call->deadline.remainingTime() > *delay) {
+            ++call->attempts;
+            auto *timer = new QTimer(this);
+            m_httpRetries.insert(timer);
+            timer->setSingleShot(true);
+            connect(timer, &QTimer::timeout, this, [this, timer, call] {
+                m_httpRetries.remove(timer);
+                timer->deleteLater();
+                sendHttp(call);
+            });
+            timer->start(*delay);
+            return;
+        }
+        const int status = Http::status(reply);
+        if (status == 0 || (reply->error() != QNetworkReply::NoError && !Http::httpErrorResponse(reply)))
+            return rejectWith(engine, call->reject, "network_error");
+        QJSValue response = engine->newObject();
+        response.setProperty(QStringLiteral("status"), status);
+        response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));
+        QByteArray location = reply->rawHeader("Location");
+        if (!location.isEmpty() && status >= 300 && status < 400) {
+            const QUrl from = call->request.url();
+            const QUrl reference = QUrl::fromEncoded(location, QUrl::StrictMode);
+            if (!reference.isValid() || !Http::validRedirect(from, from.resolved(reference)))
+                location.clear();
+        }
+        if (!location.isEmpty())
+            response.setProperty(QStringLiteral("location"), QString::fromUtf8(location));
+        if (!call->responseHeaders.isEmpty()) {
+            QJSValue headers = engine->newObject();
+            qsizetype bytes = 0;
+            for (const QByteArray& name : call->responseHeaders) {
+                if (!reply->hasRawHeader(name))
+                    continue;
+                const QByteArray value = name == "location" ? location : reply->rawHeader(name);
+                if (name == "location" && value.isEmpty())
+                    continue;
+                bytes += name.size() + value.size();
+                if (bytes > 64 * 1024)
+                    return rejectWith(engine, call->reject, "response_limit");
+                headers.setProperty(QString::fromLatin1(name), QString::fromLatin1(value));
             }
-            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            QJSEngine *engine = m_access->engine;
-            if (status == 0 || (status < 400 && reply->error() != QNetworkReply::NoError))
-                return rejectWith(engine, reject, "network_error");
-            QJSValue response = engine->newObject();
-            response.setProperty(QStringLiteral("status"), status);
-            response.setProperty(QStringLiteral("body"), QString::fromUtf8(*buffer));
-            const QByteArray location = reply->rawHeader("Location");
-            if (!location.isEmpty())
-                response.setProperty(QStringLiteral("location"), QString::fromUtf8(location));
-            if (!requestedHeaders.isEmpty()) {
-                QJSValue headers = engine->newObject();
-                qsizetype bytes = 0;
-                for (const QByteArray& name : requestedHeaders) {
-                    if (!reply->hasRawHeader(name))
-                        continue;
-                    const QByteArray value = reply->rawHeader(name);
-                    bytes += name.size() + value.size();
-                    if (bytes > 64 * 1024)
-                        return rejectWith(engine, reject, "response_limit");
-                    headers.setProperty(QString::fromLatin1(name), QString::fromLatin1(value));
-                }
-                response.setProperty(QStringLiteral("headers"), headers);
-            }
-            resolve.call({ response });
-        });
+            response.setProperty(QStringLiteral("headers"), headers);
+        }
+        call->resolve.call({ response });
+    });
 }
 
 void ScriptRequests::speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject)
 {
     if (!m_access->capabilities.value(QStringLiteral("speedTest")).toBool())
         return rejectWith(m_access->engine, reject, "unsupported_capability");
-    if (m_speedTest || !m_replies.isEmpty() || m_pending.size() >= kMaxTimers)
+    if (m_speedTest || !m_replies.isEmpty() || !m_httpRetries.isEmpty() || m_pending.size() >= kMaxTimers)
         return rejectWith(m_access->engine, reject, "request_denied");
     auto *test = new SpeedTest(
         m_access,
@@ -658,7 +757,10 @@ void ScriptOperation::reject(const QJSValue& error)
     // one) crosses to native code; anything else becomes provider_error.
     const QString message = error.isError() ? error.property(QStringLiteral("message")).toString() : error.toString();
     static const QRegularExpression code(QStringLiteral("\\A[a-z][a-z0-9_]{0,47}\\z"));
-    const QByteArray stable = code.match(message).hasMatch() ? message.toLatin1() : QByteArrayLiteral("provider_error");
+    const bool hasSecret = std::any_of(m_access->logSecrets.cbegin(), m_access->logSecrets.cend(),
+        [&message](const QString& secret) { return message.contains(secret); });
+    const QByteArray stable
+        = code.match(message).hasMatch() && !hasSecret ? message.toLatin1() : QByteArrayLiteral("provider_error");
     if (m_settled)
         return;
     m_settled = true;
@@ -727,9 +829,9 @@ ScriptSourceHost::ScriptSourceHost(ScriptAccess access, EventSink events, QStrin
         providerId = QStringLiteral("unknown");
     const QByteArray account = QCryptographicHash::hash(sourceId.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
     m_logContext = QStringLiteral("provider=%1 account=%2").arg(providerId, QString::fromLatin1(account));
-    collectLogSecrets(configuration, m_logSecrets);
+    collectLogSecrets(configuration, m_access.logSecrets);
     // Replace longer credentials first when one token is another's prefix.
-    std::sort(m_logSecrets.begin(), m_logSecrets.end(),
+    std::sort(m_access.logSecrets.begin(), m_access.logSecrets.end(),
         [](const QString& left, const QString& right) { return left.size() > right.size(); });
 }
 
@@ -757,9 +859,10 @@ void ScriptSourceHost::log(const QString& level, const QJSValue& message, const 
     if (!parsed || !providerLogEnabled(*parsed) || !message.isString())
         return;
     const auto redact = [this](QString text) {
-        for (const auto& secret : m_logSecrets)
+        text = sanitizedLogMessage(std::move(text), false);
+        for (const auto& secret : m_access.logSecrets)
             text.replace(secret, QStringLiteral("<redacted:credential>"));
-        return sanitizedLogMessage(std::move(text), false);
+        return text;
     };
     const QString text = message.toString();
     QString safe = text.size() <= 2048 ? redact(text) : QStringLiteral("<dropped:message-limit>");
@@ -775,7 +878,7 @@ void ScriptSourceHost::log(const QString& level, const QJSValue& message, const 
             if (!keyPattern.match(key).hasMatch())
                 continue;
             QJsonValue value;
-            if (credentialField(key))
+            if (isDiagnosticCredentialKey(key))
                 value = QStringLiteral("<redacted:credential>");
             else if (privateField(key))
                 value = QStringLiteral("<redacted:personal>");
@@ -814,7 +917,7 @@ void ScriptSourceHost::emitEvent(const QString& type, const QJSValue& payload)
         // Capability availability must fail closed even when decoding the event fails.
         if (type == QStringLiteral("capabilitiesChanged"))
             m_events(type, {});
-        qWarning("provider: dropped an oversized or invalid %s event", qPrintable(type));
+        qWarning("provider: dropped an oversized or invalid event");
     }
 }
 
@@ -844,10 +947,11 @@ int ScriptSourceHost::socket(
         return 0;
     QNetworkRequest request(url);
     for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
+        const QByteArray name = it.key().toLatin1().toLower();
         const QByteArray value = it.value().toString().toUtf8();
-        if (value.contains('\r') || value.contains('\n'))
+        if (!Http::validHeader(name, value) || name == "host")
             return 0;
-        request.setRawHeader(it.key().toLatin1(), value);
+        request.setRawHeader(name, value);
     }
     auto *socket = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
     socket->setMaxAllowedIncomingMessageSize(4 * 1024 * 1024);
@@ -855,28 +959,61 @@ int ScriptSourceHost::socket(
         m_access.socketHook(socket, url);
     const int id = m_nextSocket++;
     m_sockets.insert(id, socket);
-    connect(socket, &QWebSocket::connected, this, [onOpen]() mutable { onOpen.call(); });
+    const auto finish = [this, id, socket, onClose = std::move(onClose)](QWebSocketProtocol::CloseCode code) {
+        if (!m_sockets.remove(id))
+            return;
+        disconnect(socket, nullptr, this, nullptr);
+        socket->abort();
+        socket->deleteLater();
+        onClose.call({ static_cast<int>(code) });
+    };
+    auto *watchdog = new QTimer(socket);
+    watchdog->setSingleShot(true);
+    connect(watchdog, &QTimer::timeout, this, [finish] { finish(QWebSocketProtocol::CloseCodeAbnormalDisconnection); });
+    auto *heartbeat = new QTimer(socket);
+    heartbeat->setInterval(15000);
+    connect(heartbeat, &QTimer::timeout, socket, [socket, watchdog] {
+        if (socket->state() == QAbstractSocket::ConnectedState && !watchdog->isActive()) {
+            watchdog->start(15000);
+            socket->ping(QByteArrayLiteral("Spool"));
+        }
+    });
+    connect(socket, &QWebSocket::pong, watchdog, [watchdog](quint64, const QByteArray& payload) {
+        if (payload == "Spool")
+            watchdog->stop();
+    });
+    connect(socket, &QWebSocket::connected, this, [heartbeat, watchdog, onOpen = std::move(onOpen)] {
+        watchdog->stop();
+        heartbeat->start();
+        onOpen.call();
+    });
     connect(socket, &QWebSocket::textMessageReceived, this,
         [this, onMessage](const QString& text) mutable { onMessage.call({ m_access.engine->toScriptValue(text) }); });
-    connect(socket, &QWebSocket::disconnected, this, [this, id, socket, onClose]() mutable {
-        m_sockets.remove(id);
-        socket->deleteLater();
-        onClose.call({ static_cast<int>(socket->closeCode()) });
+    connect(socket, &QWebSocket::disconnected, this, [socket, finish] { finish(socket->closeCode()); });
+    connect(socket, &QWebSocket::errorOccurred, this, [this, socket, finish](QAbstractSocket::SocketError) {
+        QTimer::singleShot(0, this, [socket = QPointer<QWebSocket>(socket), finish] {
+            if (socket && socket->state() == QAbstractSocket::UnconnectedState)
+                finish(QWebSocketProtocol::CloseCodeAbnormalDisconnection);
+        });
     });
+    watchdog->start(10000);
     socket->open(request);
     return id;
 }
 
 void ScriptSourceHost::socketSend(int id, const QString& text)
 {
-    if (QWebSocket *socket = m_sockets.value(id); socket && text.size() <= 1024 * 1024)
+    if (QWebSocket *socket = m_sockets.value(id); socket && socket->state() == QAbstractSocket::ConnectedState
+        && text.size() <= 1024 * 1024 && socket->bytesToWrite() <= 1024 * 1024)
         socket->sendTextMessage(text);
 }
 
 void ScriptSourceHost::socketClose(int id)
 {
-    if (QWebSocket *socket = m_sockets.value(id))
+    if (QWebSocket *socket = m_sockets.value(id)) {
         socket->close();
+        QTimer::singleShot(2000, socket, [socket] { socket->abort(); });
+    }
 }
 
 } // namespace Spool

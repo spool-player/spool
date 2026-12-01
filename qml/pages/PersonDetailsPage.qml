@@ -47,7 +47,12 @@ FocusScope {
     }
     onSectionsChanged: rows.reset()
     onPersonChanged: schedulePersonRefresh()
-    onRouteActiveChanged: schedulePersonRefresh()
+    onRouteActiveChanged: {
+        if (routeActive)
+            schedulePersonRefresh()
+        else
+            Content.cancelPersonRequests()
+    }
 
     function schedulePersonRefresh() {
         if (!routeActive || routeRefreshScheduled)

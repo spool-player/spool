@@ -87,6 +87,7 @@ struct ScriptAccess {
     QList<OriginGrant> stagedOrigins;
     // Prepared activation sources cannot launch background authenticated work.
     std::shared_ptr<std::atomic_bool> activationApproval;
+    QStringList logSecrets;
     bool allows(const QUrl& url) const;
 };
 
@@ -111,8 +112,11 @@ signals:
     void overflowed();
 
 private:
+    struct HttpCall;
+    void sendHttp(const std::shared_ptr<HttpCall>& call);
     ScriptAccess *m_access;
     QSet<QNetworkReply *> m_replies;
+    QSet<QTimer *> m_httpRetries;
     QSet<QObject *> m_pending;
     SpeedTest *m_speedTest = nullptr;
 };
@@ -175,7 +179,6 @@ public:
 private:
     ScriptAccess m_access;
     QString m_logContext;
-    QStringList m_logSecrets;
     EventSink m_events;
     ScriptRequests m_requests;
     QHash<int, QPointer<QWebSocket>> m_sockets;

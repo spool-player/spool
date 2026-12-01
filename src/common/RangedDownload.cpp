@@ -1,4 +1,5 @@
 #include "RangedDownload.h"
+#include "HttpRequest.h"
 
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -9,8 +10,12 @@ namespace Spool {
 
 namespace {
     constexpr qint64 kReadBufferBytes = 256 * 1024;
-    // A dropped connection resumes from where its lane got to.
-    constexpr int kLaneRetries = 2;
+    constexpr int kStallMs = 30000;
+
+    bool fileResponse(int status)
+    {
+        return status == 200 || status == 206;
+    }
 } // namespace
 
 RangedDownload::RangedDownload(QNetworkAccessManager *network, QNetworkRequest request, QString path, QObject *parent)
@@ -19,6 +24,9 @@ RangedDownload::RangedDownload(QNetworkAccessManager *network, QNetworkRequest r
     , m_request(std::move(request))
     , m_file(std::move(path))
 {
+    connect(
+        network, &QObject::destroyed, this, [this] { fail(QStringLiteral("The download connection closed.")); },
+        Qt::QueuedConnection);
 }
 
 RangedDownload::~RangedDownload()
@@ -41,9 +49,9 @@ void RangedDownload::setMinimumLaneBytes(qint64 bytes)
     m_minimumLaneBytes = std::max<qint64>(1, bytes);
 }
 
-void RangedDownload::setPrepareReply(PrepareReply prepare)
+void RangedDownload::setRedirectValidator(std::function<bool(const QUrl&)> allowed)
 {
-    m_prepare = std::move(prepare);
+    m_redirectAllowed = std::move(allowed);
 }
 
 qint64 RangedDownload::receivedBytes() const
@@ -61,9 +69,18 @@ void RangedDownload::start()
     if (m_running)
         return;
     m_running = true;
+    ++m_generation;
+    if (!m_network) {
+        fail(QStringLiteral("The download connection closed."));
+        return;
+    }
     m_ranged = true;
     m_received = 0;
     m_total = -1;
+    if (!Http::validUrl(m_request.url())) {
+        fail(QStringLiteral("Invalid download URL."));
+        return;
+    }
     if (!m_file.open(QIODevice::ReadWrite | QIODevice::Truncate)) {
         fail(QStringLiteral("The download could not be written."));
         return;
@@ -97,9 +114,13 @@ void RangedDownload::abort()
 void RangedDownload::request(Lane *lane)
 {
     QNetworkRequest request = m_request;
+    const int stallMs = request.transferTimeout() > 0 ? request.transferTimeout() : kStallMs;
+    // Give the watchdog time to distinguish inactivity from an explicit abort.
+    Http::configure(request, stallMs + 1000, QNetworkRequest::UserVerifiedRedirectPolicy);
     // Over HTTP/2 every lane would share one connection, which is the very
     // limit this is here to get past.
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, false);
     // Ranges count stored bytes; a compressed response would count others.
     request.setRawHeader("Accept-Encoding", "identity");
     if (m_ranged) {
@@ -112,9 +133,16 @@ void RangedDownload::request(Lane *lane)
     QNetworkReply *reply = m_network->get(request);
     lane->reply = reply;
     reply->setReadBufferSize(kReadBufferBytes);
-    if (m_prepare)
-        m_prepare(reply);
-    connect(reply, &QNetworkReply::readyRead, this, [this, lane] { drain(lane); });
+    Http::watchDownloadStall(reply, stallMs);
+    Http::verifyRedirects(
+        reply, m_redirectAllowed ? Http::Redirects::Public : Http::Redirects::SameOrigin, m_redirectAllowed);
+    connect(reply, &QNetworkReply::readyRead, this, [this, lane, reply, discarded = qint64(0)]() mutable {
+        const int status = Http::status(reply);
+        if (fileResponse(status))
+            drain(lane);
+        else if (status)
+            Http::discardErrorBody(reply, discarded);
+    });
     connect(reply, &QNetworkReply::finished, this, [this, lane] { laneFinished(lane); });
 }
 
@@ -124,9 +152,7 @@ bool RangedDownload::check(Lane *lane)
     if (lane->checked)
         return true;
     QNetworkReply *reply = lane->reply;
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (status == 0)
-        return true;
+    const int status = Http::status(reply);
     const QByteArray encoding = reply->rawHeader("Content-Encoding");
     if (!encoding.isEmpty() && encoding.compare("identity", Qt::CaseInsensitive) != 0) {
         fail(QStringLiteral("The server compressed the download."));
@@ -190,11 +216,13 @@ bool RangedDownload::check(Lane *lane)
 // False when the lane is gone, or the download stopped while it was read.
 bool RangedDownload::drain(Lane *lane)
 {
+    if (!lane->reply)
+        return false;
     if (!check(lane))
         return false;
     QNetworkReply *reply = lane->reply;
     bool advanced = false;
-    while (reply->bytesAvailable() > 0) {
+    while (reply->isOpen() && reply->bytesAvailable() > 0) {
         const QByteArray bytes = reply->read(kReadBufferBytes);
         if (bytes.isEmpty())
             break;
@@ -216,24 +244,31 @@ bool RangedDownload::drain(Lane *lane)
         m_received += length;
         advanced = true;
         if (lane->end >= 0 && lane->next >= lane->end) {
+            const QPointer<RangedDownload> guard(this);
+            const auto generation = m_generation;
             emit progress();
-            if (m_running)
+            if (guard && m_running && generation == m_generation)
                 completeLane(lane);
             return false;
         }
     }
-    if (advanced)
-        emit progress();
-    return m_running;
+    if (!advanced)
+        return true;
+    const QPointer<RangedDownload> guard(this);
+    const auto generation = m_generation;
+    emit progress();
+    return guard && m_running && generation == m_generation;
 }
 
 void RangedDownload::laneFinished(Lane *lane)
 {
-    if (!drain(lane))
-        return;
     QNetworkReply *reply = lane->reply;
-    const bool clean = reply->error() == QNetworkReply::NoError;
-    const QString message = reply->errorString();
+    const bool valid = fileResponse(Http::status(reply));
+    if (valid && !drain(lane))
+        return;
+    const bool clean = valid && reply->error() == QNetworkReply::NoError;
+    const auto delay = Http::retryDelay(reply, lane->retries);
+    const QString message = clean ? QStringLiteral("The download ended early.") : Http::failure(reply);
     disconnect(reply, nullptr, this, nullptr);
     reply->deleteLater();
     lane->reply = nullptr;
@@ -243,11 +278,25 @@ void RangedDownload::laneFinished(Lane *lane)
         completeLane(lane);
         return;
     }
-    if (m_ranged && lane->retries++ < kLaneRetries) {
-        request(lane);
+    if (delay) {
+        ++lane->retries;
+        if (!m_ranged) {
+            // Without ranges there is no safe offset at which to resume.
+            if (!m_file.resize(std::max<qint64>(0, m_total))) {
+                fail(QStringLiteral("The download could not be written."));
+                return;
+            }
+            lane->next = 0;
+            m_received = 0;
+        }
+        if (!lane->retry.isSingleShot()) {
+            lane->retry.setSingleShot(true);
+            connect(&lane->retry, &QTimer::timeout, this, [this, lane] { request(lane); });
+        }
+        lane->retry.start(*delay);
         return;
     }
-    fail(clean ? QStringLiteral("The download ended early.") : message);
+    fail(message);
 }
 
 void RangedDownload::completeLane(Lane *lane)
@@ -275,7 +324,7 @@ void RangedDownload::rebalance()
             if (!widest || lane->end - lane->next > widest->end - widest->next)
                 widest = lane.get();
         }
-        if (!widest || widest->end - widest->next < 2 * m_minimumLaneBytes)
+        if (!widest || (widest->end - widest->next) / 2 < m_minimumLaneBytes)
             return;
         auto lane = std::make_unique<Lane>();
         lane->next = widest->next + (widest->end - widest->next) / 2;
@@ -298,8 +347,10 @@ void RangedDownload::restartWhole()
     Lane *lane = whole.get();
     lane->end = m_total;
     m_lanes.push_back(std::move(whole));
+    const QPointer<RangedDownload> guard(this);
+    const auto generation = m_generation;
     emit progress();
-    if (m_running)
+    if (guard && m_running && generation == m_generation)
         request(lane);
 }
 

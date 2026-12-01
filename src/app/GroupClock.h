@@ -24,6 +24,7 @@ public:
     bool ready() const;
     double offsetMs() const;
     double pingMs() const;
+    std::int64_t serverTimeAt(std::int64_t localNowMs) const;
     std::int64_t localDelayUntil(std::int64_t serverTimeMs, std::int64_t localNowMs) const;
     std::int64_t estimatePositionTicks(
         std::int64_t positionTicks, std::int64_t serverTimeMs, std::int64_t localNowMs) const;
