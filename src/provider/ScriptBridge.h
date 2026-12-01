@@ -30,9 +30,12 @@ namespace Spool {
 
 struct LanProbeSession;
 
-// Interrupts JS after 500 ms without returning to the event loop. Windows
-// measures worker CPU time so loader IO and descheduling do not spend the
-// execution budget. Qt permits setInterrupted() from another thread.
+// Interrupts JS once the worker thread has spent 500 ms of its own CPU time
+// without returning to the event loop. Wall-clock time would also count
+// native IO and a starved or descheduled worker, interrupting an innocent
+// module on a loaded machine. Construct it on the worker thread it guards; if
+// that thread's CPU clock is unavailable it fails closed and arm() interrupts.
+// Qt permits setInterrupted() from another thread.
 class ScriptWatchdog {
 public:
     explicit ScriptWatchdog(QJSEngine *engine);
@@ -43,15 +46,15 @@ public:
 private:
     void run();
     QJSEngine *m_engine;
+    // Nanoseconds of the constructing thread's CPU time, readable from any
+    // thread; empty, or max() for one reading, when the OS cannot say.
+    std::function<quint64()> m_workerCpuTime;
     std::mutex m_mutex;
     std::condition_variable m_changed;
     bool m_stopping = false;
     bool m_armed = false;
     std::chrono::steady_clock::time_point m_deadline;
-#ifdef Q_OS_WIN
-    void *m_workerHandle = nullptr;
     quint64 m_cpuStarted = 0;
-#endif
     std::thread m_thread;
 };
 

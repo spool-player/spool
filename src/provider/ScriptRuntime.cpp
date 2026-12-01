@@ -318,8 +318,17 @@ public:
         const QVariantMap& capabilities, bool loginDraft, std::shared_ptr<std::atomic_bool> activationApproval,
         quint64 generation, const std::shared_ptr<QPromise<QVariantMap>>& promise)
     {
-        if (!m_engine)
-            initialize();
+        if (!m_engine) {
+            // Runs from a queued call: an exception here would escape the
+            // worker's event loop and terminate the app. Thread creation for
+            // the watchdog is the realistic failure; nothing half-built stays.
+            try {
+                initialize();
+            } catch (...) {
+                release();
+                return fail(promise, "module_unavailable");
+            }
+        }
         if (m_engine->isInterrupted() || m_module.isError()
             || !m_module.property(QStringLiteral("createSource")).isCallable())
             return fail(promise, "module_unavailable");
@@ -503,12 +512,7 @@ public:
             remove(id);
         // Bridges hold JS callbacks: destroy them before the engine.
         qDeleteAll(findChildren<ScriptOperation *>(QString(), Qt::FindDirectChildrenOnly));
-        m_glue = {};
-        m_module = {};
-        m_jsDevice = {};
-        m_watchdog.reset();
-        m_network.reset();
-        m_engine.reset();
+        release();
     }
 
 private:
@@ -520,6 +524,16 @@ private:
         QSet<ScriptOperation *> operations;
         quint64 generation = 0;
     };
+
+    void release()
+    {
+        m_glue = {};
+        m_module = {};
+        m_jsDevice = {};
+        m_watchdog.reset();
+        m_network.reset();
+        m_engine.reset();
+    }
 
     void initialize()
     {
