@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      cache_only:
+        type: boolean
+        default: false
       release:
         type: boolean
         default: false
@@ -33,7 +36,7 @@ jobs:
       APPLE_BUILD: build/apple/${{ matrix.sdk }}-arm64
       APPLE_MPV_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/mpv-prefix
       QT_TARGET_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/qt
-      SPOOL_CACHE_WRITE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
+      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
       CODE_SIGNING_ALLOWED: "NO"
       JOBS: "3"
       BUILD_JOBS: "3"
@@ -103,23 +106,33 @@ jobs:
             build/tvos/${{ matrix.sdk }}-arm64/app
           key: ${{ steps.app.outputs.cache-primary-key }}
       - name: Build native host controller for tvOS application journeys
-        if: matrix.sdk == 'appletvsimulator'
+        id: tvos-test-host
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         run: |
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
           cmake --build build/apple/device-journey-host
 
       - name: Run tvOS traditional and real GPU GUI e2e tests
-        if: matrix.sdk == 'appletvsimulator'
+        id: tvos-tests
+        if: ${{ !inputs.cache_only && steps.tvos-test-host.outcome == 'success' }}
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         env:
           SPOOL_DEVICE_HOST_BUILD_DIR: build/apple/device-journey-host
         run: bash tools/apple/smoke-tvos.sh build/tvos/appletvsimulator-arm64/install/Spool.app
 
+      - name: Report tvOS release simulator test failure
+        if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.tvos-test-host.outcome == 'failure' || steps.tvos-tests.outcome == 'failure') }}
+        run: |
+          echo '::warning::tvOS simulator test setup or execution failed. See the internal tvOS simulator test artifacts.'
+          echo '- ⚠️ tvOS simulator test setup or execution failed. See the internal tvOS simulator test artifacts.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Package artifact-audited unsigned device IPA (no device runtime claim)
-        if: ${{ matrix.sdk == 'appletvos' }}
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvos' }}
         run: bash tools/package-tvos.sh build/tvos/appletvos-arm64/install/Spool.app dist/tvos
       - name: Upload only the device release package
-        if: ${{ matrix.sdk == 'appletvos' }}
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvos' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: spool-tvos-device-arm64
@@ -127,12 +140,12 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
       - name: Archive simulator build without losing executable permissions
-        if: ${{ matrix.sdk == 'appletvsimulator' }}
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
         run: |
           tar -czf "$RUNNER_TEMP/tvos-simulator-arm64.tar.gz" \
             -C build/tvos/appletvsimulator-arm64 install
       - name: Keep simulator artifacts internal
-        if: ${{ always() && matrix.sdk == 'appletvsimulator' }}
+        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'appletvsimulator' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-tvos-simulator-arm64
@@ -140,4 +153,4 @@ jobs:
             ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
             build/tvos/smoke/safe-export
             build/tvos/smoke/launch-result.json
-          retention-days: ${{ inputs.release && 1 || 7 }}
+          retention-days: 7

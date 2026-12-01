@@ -5,7 +5,13 @@ on:
     branches:
       - "**"
       - "!feature/tvos"
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       build_linux:
@@ -54,6 +60,9 @@ on:
         type: string
   workflow_call:
     inputs:
+      cache_only:
+        type: boolean
+        default: false
       release:
         required: false
         default: false
@@ -90,11 +99,11 @@ permissions:
   contents: read
 env:
   # Same-repository PRs write within their own merge-ref cache scope.
-  SPOOL_CACHE_WRITE: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
-  SPOOL_TRUSTED_BUILD: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+  SPOOL_CACHE_WRITE: ${{ inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+  SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 concurrency:
   # Superseded PR builds release their runner slots for the new head.
-  group: build-artifacts-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}
+  group: build-artifacts-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}${{ inputs.cache_only && '-cache' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -231,7 +240,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_linux }}
+    if: ${{ !inputs.cache_only && (github.event_name != 'workflow_dispatch' || inputs.build_linux) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -293,7 +302,7 @@ jobs:
     name: Linux packages
     runs-on: ubuntu-24.04
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_linux }}
+    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_linux }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -359,11 +368,13 @@ jobs:
           key: ${{ steps.linux-build-cache.outputs.cache-primary-key }}
 
       - name: Run traditional and real GUI e2e tests
+        if: ${{ !inputs.cache_only }}
         run: |
           nix develop .#native -c python tools/run-tests.py \
             --build-dir build/linux-release/app --workers "$(nproc)"
 
       - name: Verify required real-server playback over HTTP and HTTPS
+        if: ${{ !inputs.cache_only }}
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths \
@@ -378,7 +389,7 @@ jobs:
             --output build/linux-release/app/required-jellyfin-playback.json
 
       - name: Retain real-server playback receipt
-        if: ${{ !cancelled() }}
+        if: ${{ !inputs.cache_only && !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-required-jellyfin-playback
@@ -387,7 +398,7 @@ jobs:
           retention-days: 7
 
       - name: Check the bundled provider against pinned Jellyfin 12.4
-        if: ${{ !cancelled() && steps.host-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths \
@@ -399,7 +410,7 @@ jobs:
             --report build/linux-release/app/jellyfin-compatibility.json
 
       - name: Check the bundled provider against Stremio add-ons
-        if: ${{ !cancelled() && steps.host-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         # Bundled 0.1.4 fails activation in Qt. Retain both fixture results
         # without blocking unrelated artifacts while its provider fix lands.
         continue-on-error: true
@@ -411,28 +422,28 @@ jobs:
             --report build/linux-release/app/stremio-compatibility.json
 
       - name: Check the bundled provider against pinned Emby 4.10.2.0
-        if: ${{ !cancelled() && steps.host-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
           nix develop .#native -c python tests/e2e/emby_provider_compatibility.py \
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/emby-compatibility.json
 
       - name: Check Open Movies against an isolated HTTPS directory listing
-        if: ${{ !cancelled() && steps.host-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
           nix develop .#native -c python tests/e2e/open_movies_provider_compatibility.py \
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/open-movies-compatibility.json
 
       - name: Check the bundled provider against a pinned unclaimed Plex server
-        if: ${{ !cancelled() && steps.host-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
           nix develop .#native -c python tests/e2e/plex_provider_compatibility.py \
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/plex-compatibility.json
 
       - name: Report provider compatibility
-        if: ${{ !cancelled() && steps.host-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
           for provider in jellyfin emby plex stremio open-movies; do
             report="build/linux-release/app/$provider-compatibility.json"
@@ -449,7 +460,7 @@ jobs:
           done
 
       - name: Retain provider compatibility receipts
-        if: ${{ !cancelled() && steps.host-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-provider-compatibility
@@ -460,7 +471,7 @@ jobs:
       # The GUI phase measures real cold/prepared controller setup on every
       # run. Keep its history longer than the large transient test artifacts.
       - name: Report player setup latency
-        if: ${{ always() }}
+        if: ${{ !inputs.cache_only && always() }}
         run: |
           mkdir -p dist/player-setup-benchmark
           if [[ -f build/linux-release/app/player-setup-benchmark.json ]]; then
@@ -473,7 +484,7 @@ jobs:
           exit "$status"
 
       - name: Retain player setup history
-        if: ${{ always() }}
+        if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-player-setup-benchmark
@@ -481,7 +492,7 @@ jobs:
           retention-days: 90
 
       - name: Retain internal native phase results after failures
-        if: always()
+        if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-linux-unified-tests
@@ -494,12 +505,14 @@ jobs:
 
 
       - name: Lint compiled QML
+        if: ${{ !inputs.cache_only }}
         run: nix develop .#native -c cmake --build build/linux-release/app --target spool_qmllint_strict
 
 
       # A page switch is meant to cost one frame. That is a number, so it is
       # measured every commit rather than noticed once it has got bad.
       - name: Restore render benchmark baseline
+        if: ${{ !inputs.cache_only }}
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
           path: .render-benchmark
@@ -508,6 +521,7 @@ jobs:
             render-benchmark-${{ runner.os }}-
 
       - name: Measure render latency
+        if: ${{ !inputs.cache_only }}
         run: |
           mkdir -p dist/render-benchmark
           nix develop .#native -c env \
@@ -525,6 +539,7 @@ jobs:
             bash tools/launch-native-app.sh build/linux-release/install/bin/spool
 
       - name: Report render latency
+        if: ${{ !inputs.cache_only }}
         run: |
           # Hosted runners vary too much for performance failures. Warn only on
           # large overall slowdowns; move gating to dedicated hardware first.
@@ -541,28 +556,30 @@ jobs:
           cat dist/render-benchmark/warm.md dist/render-benchmark/cold.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload render benchmark
-        if: ${{ always() }}
+        if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: spool-render-benchmark
           path: dist/render-benchmark
 
       - name: Promote this run to the baseline
-        if: ${{ success() && github.ref == 'refs/heads/master' }}
+        if: ${{ !inputs.cache_only && success() && github.ref == 'refs/heads/master' }}
         run: |
           mkdir -p .render-benchmark
           cp dist/render-benchmark/warm.json dist/render-benchmark/cold.json .render-benchmark/
 
       - name: Save render benchmark baseline
-        if: ${{ success() && github.ref == 'refs/heads/master' }}
+        if: ${{ !inputs.cache_only && success() && github.ref == 'refs/heads/master' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
           path: .render-benchmark
           key: render-benchmark-${{ runner.os }}-${{ github.sha }}
 
       - name: Package AppImage
+        if: ${{ !inputs.cache_only }}
         run: nix develop .#native -c bash tools/package-appimage.sh
       - name: Audit extracted AppImage
+        if: ${{ !inputs.cache_only }}
         shell: nix develop .#native -c bash -euo pipefail {0}
         run: |
           appimage="$(realpath dist/*.AppImage)"
@@ -601,11 +618,14 @@ jobs:
       # package unpacks it once instead of starting the AppImage runtime and
       # reading a compressed image on every launch.
       - name: Package portable bundle
+        if: ${{ !inputs.cache_only }}
         run: nix develop .#native -c bash tools/package-linux-bundle.sh
       - name: Package Arch binary package
+        if: ${{ !inputs.cache_only }}
         run: bash tools/package-arch.sh
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
         with:
           name: spool-linux
           path: |
@@ -619,7 +639,7 @@ jobs:
     name: macOS DMG (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
+    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_macos }}
     env:
       # MoltenVK's documented discrete-binding path avoids an unsupported
       # argument-encoder selector in Apple's hosted paravirtualized Metal GPU.
@@ -755,21 +775,32 @@ jobs:
           key: ${{ steps.macos-build-cache.outputs.cache-primary-key }}
 
       - name: Run macOS traditional and real GUI e2e tests
+        if: ${{ !inputs.cache_only }}
+        id: macos-tests
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         env:
           SPOOL_RENDER_API: opengl
         run: nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers 4
 
+      - name: Report macOS release runtime test failure
+        if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && steps.macos-tests.outcome == 'failure' }}
+        run: |
+          echo '::warning::macOS native runtime tests failed. See the internal macOS test artifacts.'
+          echo '- ⚠️ macOS native runtime tests failed. See the internal macOS test artifacts.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Lint compiled QML
+        if: ${{ !inputs.cache_only }}
         run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --target spool_qmllint_strict
 
       - name: Deploy and verify macOS bundle
-        if: ${{ !cancelled() && steps.macos-build.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && !cancelled() && steps.macos-build.outcome == 'success' }}
         env:
           SPOOL_MACOS_CREDENTIAL_SERVICE: ${{ inputs.enable_macos_signing && 'com.sachk.spool' || '' }}
           SPOOL_TEST_RENDER_BACKEND: opengl
         run: nix develop .#native --no-write-lock-file -c bash tools/build-macos.sh
 
       - name: Load bundled Vulkan runtime
+        if: ${{ !inputs.cache_only }}
         run: |
           python3 - <<'PY'
           import ctypes
@@ -803,7 +834,7 @@ jobs:
 
 
       - name: Sign macOS application
-        if: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.enable_macos_signing }}
+        if: ${{ !inputs.cache_only && env.SPOOL_TRUSTED_BUILD == 'true' && inputs.enable_macos_signing }}
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -811,15 +842,17 @@ jobs:
         run: tools/sign-macos.sh build/macos/install/Spool.app
 
       - name: Package DMG
+        if: ${{ !inputs.cache_only }}
         run: nix develop .#native --no-write-lock-file -c bash tools/package-macos-dmg.sh
       - name: Sign macOS disk image
-        if: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.enable_macos_signing }}
+        if: ${{ !inputs.cache_only && env.SPOOL_TRUSTED_BUILD == 'true' && inputs.enable_macos_signing }}
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: tools/sign-macos.sh dist/*.dmg
       - name: Audit mounted DMG
+        if: ${{ !inputs.cache_only }}
         run: |
           set -euo pipefail
           mountpoint="$RUNNER_TEMP/spool-dmg"
@@ -841,11 +874,12 @@ jobs:
           bash tools/detach-dmg.sh "$mountpoint"
           trap - EXIT
       - name: Package macOS analysis input
+        if: ${{ !inputs.cache_only }}
         run: |
           dmg="$(printf '%s\n' dist/*.dmg)"
           tar -czf "${dmg}.app.tar.gz" -C build/macos/install Spool.app
       - name: Notarize and staple DMG
-        if: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.enable_macos_signing }}
+        if: ${{ !inputs.cache_only && env.SPOOL_TRUSTED_BUILD == 'true' && inputs.enable_macos_signing }}
         timeout-minutes: 20
         continue-on-error: true
         env:
@@ -855,6 +889,7 @@ jobs:
         run: tools/notarize-macos.sh dist/*.dmg
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
         with:
           name: spool-macos-dmg-${{ matrix.arch }}
           path: |
@@ -864,7 +899,7 @@ jobs:
           retention-days: ${{ inputs.release && 1 || 7 }}
 
       - name: Retain native macOS test journals and selector logs
-        if: always()
+        if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-macos-${{ matrix.arch }}-unified-tests
@@ -881,23 +916,25 @@ jobs:
   ios:
     name: iOS
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_ios }}
+    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_ios }}
     uses: ./.github/workflows/ios-review.yml
     with:
       release: ${{ inputs.release || false }}
+      cache_only: ${{ inputs.cache_only || false }}
 
   tvos:
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_tvos }}
+    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_tvos }}
     uses: ./.github/workflows/tvos.yml
     with:
       release: ${{ inputs.release || false }}
+      cache_only: ${{ inputs.cache_only || false }}
 
   webos-ipk:
     name: webOS IPK
     runs-on: ubuntu-24.04
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_webos }}
+    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_webos }}
     env:
       WEBOS_TOOLCHAIN_OVERRIDE: ${{ inputs.webos_toolchain_archive_url || vars.WEBOS_TOOLCHAIN_ARCHIVE_URL }}
     steps:
@@ -987,6 +1024,7 @@ jobs:
           key: ${{ steps.webos-build.outputs.cache-primary-key }}
 
       - name: Validate IPK
+        if: ${{ !inputs.cache_only }}
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           set -euo pipefail
@@ -1073,6 +1111,7 @@ jobs:
           PY
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
         with:
           name: spool-webos-ipk
           path: build/*.ipk
@@ -1088,7 +1127,7 @@ jobs:
       matrix:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_android }}
+    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_android }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -1188,7 +1227,7 @@ jobs:
           key: ${{ steps.android-qt.outputs.cache-primary-key }}
 
       - name: Prepare Android release keystore
-        if: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release }}
+        if: ${{ !inputs.cache_only && env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release }}
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
         run: |
@@ -1198,6 +1237,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/spool-release.p12"
 
       - name: Build the Android APK
+        if: ${{ !inputs.cache_only }}
         env:
           SPOOL_ANDROID_KEYSTORE_PATH: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && format('{0}/spool-release.p12', runner.temp) || '' }}
           SPOOL_ANDROID_KEYSTORE_ALIAS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEY_ALIAS || '' }}
@@ -1208,6 +1248,7 @@ jobs:
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
 
       - name: Verify native libraries stay compressed
+        if: ${{ !inputs.cache_only }}
         env:
           ANDROID_ABI: ${{ matrix.abi }}
         run: |
@@ -1229,7 +1270,7 @@ jobs:
           PY
 
       - name: Verify Android release signing identity
-        if: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release }}
+        if: ${{ !inputs.cache_only && env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release }}
         env:
           SPOOL_ANDROID_BUILD_TOOLS: ${{ needs.toolchain.outputs.android_build_tools }}
           EXPECTED_CERT_SHA256: 0c9deff0513eed6d43521df31ad6d2d8e928c029b146d902f4bcc25a883c1fb8
@@ -1244,7 +1285,9 @@ jobs:
           "
 
       - name: Build native host controller for Android application journeys
-        if: matrix.abi == 'x86_64'
+        id: android-test-host
+        if: ${{ !inputs.cache_only && matrix.abi == 'x86_64' }}
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         run: |
           nix develop .#android-journey -c bash -euc '
             cmake -S tests/e2e/host -B build/android/device-journey-host -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -1254,32 +1297,44 @@ jobs:
 
       - name: Run Android phone traditional and real GPU GUI e2e tests
         id: android-phone-tests
-        if: matrix.abi == 'x86_64'
+        if: ${{ !inputs.cache_only && steps.android-test-host.outcome == 'success' }}
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         env:
           SPOOL_ANDROID_FORM_FACTOR: phone
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
 
       - name: Run Android TV traditional and real GPU GUI e2e tests
-        if: ${{ !cancelled() && matrix.abi == 'x86_64' && (steps.android-phone-tests.outcome == 'success' || steps.android-phone-tests.outcome == 'failure') }}
+        id: android-tv-tests
+        if: ${{ !inputs.cache_only && !cancelled() && matrix.abi == 'x86_64' && (steps.android-phone-tests.outcome == 'success' || steps.android-phone-tests.outcome == 'failure') }}
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         env:
           SPOOL_ANDROID_FORM_FACTOR: tv
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
 
-      - name: Upload Android native test diagnostics on failure
-        if: ${{ matrix.abi == 'x86_64' && failure() }}
+      - name: Retain Android phone and TV test receipts
+        if: ${{ !inputs.cache_only && !cancelled() && matrix.abi == 'x86_64' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-android-x86_64-unified-tests
           path: |
             build/android/app-x86_64/test-phases.json
-            build/android/app-x86_64/traditional-results.json
-            build/android/app-x86_64/e2e-results.json
             build/android/launch-test/*/safe-export/**
             build/android/launch-test/*/*.png
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Report Android release runtime test failures
+        if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.android-test-host.outcome == 'failure' || steps.android-phone-tests.outcome == 'failure' || steps.android-tv-tests.outcome == 'failure') }}
+        env:
+          HOST_OUTCOME: ${{ steps.android-test-host.outcome }}
+          PHONE_OUTCOME: ${{ steps.android-phone-tests.outcome }}
+          TV_OUTCOME: ${{ steps.android-tv-tests.outcome }}
+        run: |
+          echo "::warning::Android runtime checks had failures (host: $HOST_OUTCOME, phone: $PHONE_OUTCOME, TV: $TV_OUTCOME)."
+          echo "- ⚠️ Android runtime checks had failures (host: $HOST_OUTCOME, phone: $PHONE_OUTCOME, TV: $TV_OUTCOME)." >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
         with:
           name: spool-android-apks-${{ matrix.abi }}
           path: dist/android/spool-${{ matrix.abi }}.apk
@@ -1291,6 +1346,7 @@ jobs:
       # back into one of these and packages it; nothing else can produce a
       # resources.arsc that names both architectures.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
         with:
           # Named outside the spool-* family on purpose: the release job
           # collects every spool-* artifact, flattens them together and
@@ -1307,7 +1363,7 @@ jobs:
     # Every ABI leg reports under this one job name, so this waits for all of
     # them and then packages the two that a real device can run.
     needs: [android-apks, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_android }}
+    if: ${{ !inputs.cache_only && (github.event_name != 'workflow_dispatch' || inputs.build_android) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -1408,7 +1464,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 150
     needs: [lint, toolchain]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_windows }}
+    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_windows }}
     env:
       QT_VERSION: ${{ needs.toolchain.outputs.qt_version }}
       QT_ARCH: win64_${{ needs.toolchain.outputs.qt_windows_kit }}
@@ -1433,6 +1489,13 @@ jobs:
           path-type: inherit
           install: make diffutils pkgconf patch tar curl
           cache: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release }}
+
+      - name: Restore pinned Windows downloads
+        id: windows-downloads
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: build/windows-downloads
+          key: windows-downloads-${{ hashFiles('tools/manifests/toolchain.json', 'tools/manifests/windows-test-runtime.json') }}
 
       - name: Install build and packaging tools
         shell: pwsh
@@ -1530,23 +1593,47 @@ jobs:
           key: ${{ steps.sccache.outputs.cache-primary-key }}
 
       - name: Install pinned Windows GPU and OCR test runtime
+        id: windows-test-runtime
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         shell: pwsh
-        run: tools\windows\install-test-runtime.ps1
+        env:
+          CACHE_ONLY: ${{ inputs.cache_only && 'true' || 'false' }}
+        run: tools\windows\install-test-runtime.ps1 -DownloadOnly:($env:CACHE_ONLY -eq 'true')
+
+      - name: Save pinned Windows downloads
+        if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && steps.windows-downloads.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: build/windows-downloads
+          key: ${{ steps.windows-downloads.outputs.cache-primary-key }}
 
       - name: Run Windows traditional and real OpenGL GUI e2e tests
+        id: windows-tests
+        if: ${{ !inputs.cache_only && steps.windows-test-runtime.outcome == 'success' }}
+        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
         shell: pwsh
         run: tools\windows\test.ps1
 
+      - name: Report Windows release runtime test failure
+        if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.windows-test-runtime.outcome == 'failure' || steps.windows-tests.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          Write-Output '::warning::Windows runtime test setup or execution failed. See the internal Windows test artifacts.'
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY '- ⚠️ Windows runtime test setup or execution failed. See the internal Windows test artifacts.'
+
       - name: Stage and launch-test release payload
+        if: ${{ !inputs.cache_only }}
         shell: pwsh
         run: tools\windows\stage.ps1
 
 
       - name: Build portable and installer packages
+        if: ${{ !inputs.cache_only }}
         shell: pwsh
         run: tools\windows\package.ps1
 
       - name: Upload portable executable
+        if: ${{ !inputs.cache_only }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: spool-windows-x64-portable
@@ -1556,6 +1643,7 @@ jobs:
           retention-days: ${{ inputs.release && 1 || 7 }}
 
       - name: Upload installer executable
+        if: ${{ !inputs.cache_only }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: spool-windows-x64-installer
@@ -1565,7 +1653,7 @@ jobs:
           retention-days: ${{ inputs.release && 1 || 7 }}
 
       - name: Retain native Windows test journals and selector logs
-        if: always()
+        if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-windows-x64-unified-tests

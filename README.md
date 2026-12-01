@@ -997,12 +997,10 @@ submodule rather than accidentally querying the superproject's object store;
 this does not bypass the lineage check.
 
 Release CI requires the complete Linux traditional and real GUI suite and
-separate real ASan/UBSan consumer checks. Windows, Android phone/TV, macOS native
-and tvOS simulator runtime checks remain available manually with unchanged
-strict assertions, but are not automatic release-CI proof. Hosted Windows OCR
-has rejected a visibly rendered Resume control. All platform builds, package
-audits and signing checks remain required; successful artifacts do not imply
-those platforms' native tests passed.
+separate real ASan/UBSan consumer checks. Windows, Android phone/TV, macOS native,
+and iOS/tvOS simulator runtime suites gate pull requests. On release tags, the
+suites retain their test receipts and report failures as job warnings. All
+platform builds, package audits and signing checks remain required.
 
 Native incremental builds validate referenced immutable Nix store items rather
 than treating CMake's generated object-path suffixes as missing dependencies.
