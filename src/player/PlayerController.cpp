@@ -1647,7 +1647,10 @@ void PlayerController::playSession(
         qInfo() << "player: audio-only playback does not request a video surface";
     }
 
-    if (!restartingSession)
+    // A replacement for the active item (quality change, restart) continues
+    // its session, so a session mute override survives the new core.
+    const bool sameItem = m_sessionActive && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
+    if (!sameItem)
         restoreSessionMute();
     if (generation != m_playGeneration)
         return;
@@ -1658,7 +1661,6 @@ void PlayerController::playSession(
     if (generation != m_playGeneration)
         return;
 
-    const bool sameItem = m_sessionActive && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
     if (!sameItem)
         m_segmentTracker.reset();
     auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();

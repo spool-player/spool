@@ -15,6 +15,7 @@
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 
+#include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -131,6 +132,27 @@ public:
 private:
     LocalProvider m_local;
 };
+
+// A same-item restart resumes mid-file, which the 0.2 s FLAC fixture cannot seek.
+bool writeSilentWav(const QString& path, int seconds)
+{
+    constexpr quint32 rate = 8000;
+    const quint32 bytes = rate * 2 * quint32(seconds);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    QDataStream out(&file);
+    out.setByteOrder(QDataStream::LittleEndian);
+    out.writeRawData("RIFF", 4);
+    out << quint32(36 + bytes);
+    out.writeRawData("WAVEfmt ", 8);
+    out << quint32(16) << quint16(1) << quint16(1) << rate << quint32(rate * 2) << quint16(2) << quint16(16);
+    out.writeRawData("data", 4);
+    out << bytes;
+    const QByteArray silence(int(bytes), '\0');
+    out.writeRawData(silence.constData(), int(silence.size()));
+    return out.status() == QDataStream::Ok;
+}
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
@@ -470,6 +492,14 @@ void testSearchAndPlayback(const Client& client, ProviderRegistry& registry, Sou
     waitUntil([] { return mpvProbeMessages.load() == 1; }, "active core emits newly enabled informational logs");
     qInstallMessageHandler(handler);
 
+    bool replaced = false;
+    const auto stopped
+        = QObject::connect(&player, &PlayerController::playbackStopped, &player, [&] { replaced = true; });
+    app.selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return replaced && player.fileLoaded(); }, "a quality change replaces the muted session's core");
+    QObject::disconnect(stopped);
+    require(player.muted() && getMuted(), "a same-item quality change keeps the session mute on the new core");
+
     require(!client.result("stop")["playback"].toObject()["muted"].toBool() && !player.muted(),
         "ending a muted session restores the user's prior mute preference");
     require(
@@ -552,9 +582,7 @@ SPOOL_TEST_MAIN("local-command-server")
     require(database.initialize(temporary.filePath("cache.sqlite")), "command database opens");
     ProviderRegistry registry(&database);
     const QString media = temporary.filePath(QStringLiteral("media"));
-    require(QDir().mkpath(media)
-            && QFile::copy(
-                SpoolTests::fixturePath("tests/media/fixtures/audio.flac"), QDir(media).filePath("audio.flac")),
+    require(QDir().mkpath(media) && writeSilentWav(QDir(media).filePath("audio.wav"), 10),
         "private audio fixture is available to the fake provider");
     ProviderManifest fixture;
     fixture.id = QStringLiteral("fixture.automation");
