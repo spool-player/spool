@@ -205,6 +205,8 @@ set(SPOOL_PLATFORM_SOURCES
 
 # libmpv facade and playback state.
 set(SPOOL_PLAYER_SOURCES
+    src/player/AndroidZeroCopyPolicy.cpp
+    src/player/AndroidZeroCopyPolicy.h
     src/player/MpvLifecycle.cpp
     src/player/MpvLifecycle.h
     src/player/MpvOptionProfile.cpp
@@ -246,6 +248,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/ArtworkConcurrency.h
     src/app/ArtworkService.cpp
     src/app/ArtworkService.h
+    src/app/ArtworkScheduling.cpp
+    src/app/ArtworkScheduling.h
     src/app/TrickplayDecoder.cpp
     src/app/TrickplayDecoder.h
     src/app/TrickplayService.cpp
@@ -564,10 +568,13 @@ set_source_files_properties(
     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
-qt_add_translations(spool
+# Share the shipped catalogs with every core consumer, including native tests.
+qt_add_translations(spool-core
+    SOURCE_TARGETS spool spool-core
     TS_FILES
-        i18n/qtfin_en_US.ts
-        i18n/qtfin_en_GB.ts
+        i18n/spool_en_US.ts
+        i18n/spool_en_GB.ts
+        i18n/spool_en_AU.ts
     RESOURCE_PREFIX /i18n
 )
 
@@ -896,6 +903,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
+        artwork-service tests/app/ArtworkServiceTest.cpp
+        localization-manager tests/app/LocalizationManagerTest.cpp
         settings-schema tests/app/SettingsSchemaTest.cpp
         settings-controller tests/app/SettingsControllerTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
@@ -995,6 +1004,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
+        android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
         render-target-profile tests/player/RenderTargetProfileTest.cpp
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
@@ -1308,6 +1318,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         VERBATIM)
         set(SPOOL_QML_TESTS
             route-policy tests/qml/tst_RoutePolicy.qml
+            route-stack tests/qml/tst_RouteStack.qml
             row-stack-view tests/qml/tst_RowStackView.qml
             key-router tests/qml/tst_KeyRouter.qml
             shortcuts-help-dialog tests/qml/tst_ShortcutsHelpDialog.qml
@@ -1356,6 +1367,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_QML_TESTS
             extension-integration tests/qml/tst_ExtensionIntegration.qml
             provider-forms tests/qml/tst_ProviderForms.qml
+            server-login tests/qml/tst_ServerLogin.qml
             artwork-integration tests/qml/tst_ArtworkIntegration.qml
             library-scale-profile tests/qml/tst_LibraryScaleProfile.qml)
         if(QT6_IS_SHARED_LIBS_BUILD)
@@ -1373,6 +1385,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             PREFIX "/qt/qml/Spool"
             FILES
                 tests/qml/tst_MediaRow.qml
+                tests/qml/tst_RouteStack.qml
                 tests/qml/tst_HomeSearch.qml
                 tests/qml/SurfaceTestUtils.js
                 tests/qml/tst_PlayerQueuePanel.qml
@@ -1389,6 +1402,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ProviderShell.qml
                 tests/qml/tst_ExtensionIntegration.qml
                 tests/qml/tst_ProviderForms.qml
+                tests/qml/tst_ServerLogin.qml
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_LibraryFilters.qml
@@ -1408,13 +1422,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|home-search|row-stack-view|extension-integration|provider-forms|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
+            if(qml_test_name MATCHES "^(route-stack|player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
             endif()
             set(qml_environment "")
-            if(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page)$")
+            if(qml_test_name STREQUAL "route-stack")
+                set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
+            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
@@ -1422,6 +1438,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_WATCH_HISTORY_TEST\", \"1\");")
             elseif(qml_test_name MATCHES "^(artwork-integration|library-filters|library-scale-profile)$")
                 set(qml_environment "qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
+            elseif(qml_test_name STREQUAL "server-login")
+                set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")
             endif()

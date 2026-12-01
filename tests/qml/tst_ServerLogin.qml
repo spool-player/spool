@@ -1,0 +1,369 @@
+import QtQuick
+import QtTest
+import Spool
+
+TestCase {
+    id: testCase
+    name: "ServerLogin"
+    width: 1920
+    height: 1080
+    visible: true
+    when: windowShown
+    property var providerContext: provider
+    readonly property string rejection:
+        "Wrong username or password. Check your account name and enter your password again to sign in to this server."
+    property var savedMetrics
+    property bool savedTextEntry
+
+    QtObject {
+        id: provider
+        property bool closed: false
+        property var capabilities: ({})
+        property var pending: null
+        property var completions: []
+        property int attempts: 0
+
+        function request(operation, args) {
+            if (operation === "serverCandidates")
+                return Promise.resolve({
+                                           servers: ["https://fixture.invalid"]
+                                       })
+            if (operation === "probe")
+                return Promise.resolve({
+                                           name: "Test server",
+                                           server: "https://fixture.invalid",
+                                           users: []
+                                       })
+            if (operation === "authenticate") {
+                ++attempts
+                return new Promise((resolve, reject) => pending = {
+                    resolve: resolve,
+                    reject: reject
+                })
+            }
+            return Promise.reject("unexpected_operation")
+        }
+        function allowOrigin(address) {
+            return Promise.resolve({})
+        }
+        function complete(account) {
+            completions = completions.concat([account])
+        }
+    }
+
+    Component {
+        id: loginComponent
+        ServerLogin {
+            provider: testCase.providerContext
+            errorMessages: ({
+                                invalid_credentials: testCase.rejection
+                            })
+        }
+    }
+
+    SignalSpy {
+        id: announcements
+        target: accessibilityProbe
+        signalName: "announcement"
+    }
+
+    function initTestCase() {
+        savedMetrics = {}
+        for (const key of ["viewportWidth", "viewportHeight", "mobileLayout", "baselinePx", "zoomPercent",
+                           "keyboardFocusActive"])
+            savedMetrics[key] = Metrics[key]
+        savedTextEntry = Theme.textEntryFollowsFocus
+        verify(announcements.valid)
+    }
+
+    function init() {
+        provider.pending = null
+        provider.attempts = 0
+        provider.completions = []
+        announcements.clear()
+        Metrics.viewportWidth = 1920
+        Metrics.viewportHeight = 1080
+        Metrics.mobileLayout = false
+        Metrics.baselinePx = 1440
+        Metrics.zoomPercent = 100
+        Metrics.keyboardFocusActive = true
+        Theme.textEntryFollowsFocus = true
+    }
+
+    function cleanupTestCase() {
+        for (const key of Object.keys(savedMetrics))
+            Metrics[key] = savedMetrics[key]
+        Theme.textEntryFollowsFocus = savedTextEntry
+    }
+
+    function findItem(item, predicate) {
+        if (predicate(item))
+            return item
+        for (const child of item.children || []) {
+            const found = findItem(child, predicate)
+            if (found)
+                return found
+        }
+        return null
+    }
+
+    function accessibleItem(item, name) {
+        return findItem(item, child => !child.Accessible.ignored && child.Accessible.name === name)
+    }
+
+    function field(view, name) {
+        const row = findItem(view, child => child.accessibleName === name)
+        verify(row, "expected text field row: " + name)
+        // Qt may clear a password input's attached name when accessibility is
+        // active. Locate the editor through its labelled row instead.
+        const editor = findItem(row, child => child !== row && typeof child.echoMode === "number")
+        verify(editor, "expected text editor: " + name)
+        return editor
+    }
+
+    function form(width = 1000, height = 800) {
+        const view = createTemporaryObject(loginComponent, testCase, {
+                                               width: width,
+                                               height: height
+                                           })
+        verify(view)
+        view.connect("fixture.invalid")
+        tryCompare(view, "step", "account")
+        tryVerify(() => field(view, "Username").activeFocus || field(view, "Username").parent.activeFocus)
+        return view
+    }
+
+    function rejectPassword(view) {
+        const username = field(view, "Username")
+        const password = field(view, "Password")
+        username.text = "member"
+        password.text = "incorrect-password"
+        password.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        tryVerify(() => provider.pending !== null)
+        provider.pending.reject("invalid_credentials")
+        tryCompare(view, "error", rejection)
+        tryCompare(view, "busy", false)
+        verify(waitForRendering(view))
+        return {
+            username: username,
+            password: password,
+            error: accessibleItem(view, rejection)
+        }
+    }
+
+    function fullyVisible(item, view) {
+        const bounds = item.mapToItem(view, 0, 0, item.width, item.height)
+        return bounds.x >= -1 && bounds.y >= -1 && bounds.x + bounds.width <= view.width + 1 && bounds.y + bounds.height
+                <= view.height + 1
+    }
+
+    function test_placementAndWrapping_data() {
+        return [
+                    {
+                        tag: "desktop",
+                        width: 1000,
+                        height: 800,
+                        mobile: false,
+                        zoom: 100
+                    },
+                    {
+                        tag: "narrow-mobile",
+                        width: 320,
+                        height: 640,
+                        mobile: true,
+                        zoom: 100
+                    },
+                    {
+                        tag: "tv",
+                        width: 1920,
+                        height: 1080,
+                        mobile: false,
+                        zoom: 100
+                    },
+                    {
+                        tag: "mobile-large-text",
+                        width: 360,
+                        height: 720,
+                        mobile: true,
+                        zoom: 180
+                    }
+                ]
+    }
+
+    function test_placementAndWrapping(data) {
+        Metrics.viewportWidth = data.width
+        Metrics.viewportHeight = data.height
+        Metrics.mobileLayout = data.mobile
+        Metrics.baselinePx = data.mobile ? 720 : 1440
+        Metrics.zoomPercent = data.zoom
+        const view = form(data.width, data.height)
+        const items = rejectPassword(view)
+        const error = items.error
+        verify(error)
+        const submit = accessibleItem(view, "Sign in")
+        verify(submit)
+        const passwordRow = items.password.parent
+        compare(error.parent, passwordRow.parent)
+        compare(submit.parent, error.parent)
+        const rows = error.parent.children.filter(child => child.visible && child.height > 0)
+        compare(rows.indexOf(error), rows.indexOf(passwordRow) + 1, "error immediately follows Password")
+        compare(rows.indexOf(submit), rows.indexOf(error) + 1, "Sign in immediately follows the error")
+        verify(error.y >= passwordRow.y + passwordRow.height)
+        verify(submit.y >= error.y + error.height)
+
+        const icon = findItem(error, child => child.name === "error_outline")
+        const caption = findItem(error, child => child.text === rejection && typeof child.lineCount === "number")
+        verify(icon && icon.visible && icon.width > 0 && icon.height > 0)
+        verify(caption)
+        compare(icon.iconSize, Metrics.scaled(24))
+        compare(icon.iconColor, Theme.errorText)
+        compare(caption.color, Theme.errorText)
+        compare(caption.font.pixelSize, Metrics.bodySizePx)
+        compare(caption.wrapMode, Text.WordWrap)
+        tryVerify(() => caption.lineCount > 1)
+        compare(caption.truncated, false)
+        compare(caption.text, rejection)
+        verify(caption.x >= icon.x + icon.width)
+        verify(caption.x + caption.width <= error.width + 1)
+        tryVerify(() => fullyVisible(error, view) && fullyVisible(items.password, view))
+        compare(items.username.text, "member")
+        verify(items.password.activeFocus)
+    }
+
+    function test_accessibilityAndAnnouncement() {
+        const view = form()
+        const items = rejectPassword(view)
+        const error = items.error
+        compare(error.Accessible.role, Accessible.AlertMessage)
+        compare(error.Accessible.name, rejection)
+        verify(error.Accessible.description.length > 0)
+        compare(error.Accessible.focusable, false)
+        compare(error.activeFocusOnTab, false)
+        const output = accessibilityProbe.inspect(error)
+        compare(output.role, Accessible.AlertMessage)
+        compare(output.name, rejection)
+        compare(output.description, error.Accessible.description)
+        compare(output.focusable, false)
+        compare(output.childCount, 0, "icon and caption are exposed as one alert")
+        tryCompare(announcements, "count", 1)
+        compare(announcements.signalArguments[0][0], error)
+        compare(announcements.signalArguments[0][1], rejection)
+        compare(announcements.signalArguments[0][2], Accessible.Assertive)
+        verify(items.password.activeFocus, "announcing must not move focus")
+    }
+
+    function test_reducedViewportKeepsCorrectionAndErrorVisible() {
+        const view = form(360, 720)
+        const items = rejectPassword(view)
+        // Model the available viewport as a software keyboard opens/closes.
+        // The offscreen platform has no native keyboard to show.
+        for (const height of [280, 420, 720, 300]) {
+            view.height = height
+            tryVerify(() => fullyVisible(items.password, view) && fullyVisible(items.error, view))
+            verify(items.password.activeFocus)
+            compare(items.username.text, "member")
+        }
+        keyClick(Qt.Key_Tab)
+        keyClick(Qt.Key_Tab)
+        const submit = accessibleItem(view, "Sign in")
+        verify(submit.activeFocus)
+        tryVerify(() => fullyVisible(submit, view) && fullyVisible(items.error, view))
+        keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+        keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+        verify(items.password.activeFocus)
+        tryVerify(() => fullyVisible(items.password, view) && fullyVisible(items.error, view))
+    }
+
+    function test_retryClearsErrorAndSuccessKeepsItCleared() {
+        const view = form()
+        const items = rejectPassword(view)
+        tryCompare(announcements, "count", 1)
+        compare(items.password.text, "", "submitted password is cleared")
+        items.password.text = "corrected-password"
+        keyClick(Qt.Key_Return)
+        compare(provider.attempts, 2)
+        compare(view.error, "")
+        compare(items.error.visible, false)
+        compare(items.error.Accessible.ignored, true)
+        compare(items.username.text, "member")
+        verify(items.password.activeFocus)
+        provider.pending.resolve({
+                                     account: "signed-in"
+                                 })
+        tryCompare(provider, "completions", [
+                       {
+                           account: "signed-in"
+                       }
+                   ])
+        compare(view.error, "")
+        compare(items.error.visible, false)
+        compare(announcements.count, 1)
+    }
+
+    function test_repeatedRejectionIsAnnouncedAgain() {
+        const view = form()
+        const items = rejectPassword(view)
+        tryCompare(announcements, "count", 1)
+        items.password.text = "another-attempt"
+        keyClick(Qt.Key_Return)
+        compare(view.error, "")
+        provider.pending.reject("invalid_credentials")
+        tryCompare(view, "error", rejection)
+        tryCompare(announcements, "count", 2)
+        verify(items.password.activeFocus)
+        compare(items.username.text, "member")
+    }
+
+    function test_tvRetryNavigationSkipsAlert() {
+        Theme.textEntryFollowsFocus = false
+        const view = form()
+        const items = rejectPassword(view)
+        const passwordRow = items.password.parent
+        passwordRow.focusRow()
+        verify(passwordRow.activeFocus)
+        verify(!items.password.activeFocus)
+        keyClick(Qt.Key_Tab)
+        verify(accessibleItem(view, "Show Password").activeFocus)
+        keyClick(Qt.Key_Tab)
+        const submit = accessibleItem(view, "Sign in")
+        verify(submit.activeFocus, "the alert is not a keyboard/remote stop")
+        verify(fullyVisible(submit, view))
+        keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+        keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+        verify(passwordRow.activeFocus)
+        view.activate()
+        verify(items.password.activeFocus)
+        items.password.text = "corrected-password"
+        keyClick(Qt.Key_Return)
+        compare(provider.attempts, 2)
+        compare(view.error, "")
+    }
+
+    function test_rejectionPreservesUsernameCorrectionFocus() {
+        const view = form(360, 500)
+        const username = field(view, "Username")
+        username.text = "member"
+        view.signIn(username.text, "incorrect-password")
+        username.forceActiveFocus()
+        provider.pending.reject("invalid_credentials")
+        tryCompare(view, "error", rejection)
+        const error = accessibleItem(view, rejection)
+        tryVerify(() => fullyVisible(username, view) && fullyVisible(error, view))
+        verify(username.activeFocus)
+        compare(username.text, "member")
+    }
+
+    function test_clearedErrorIsNotAnnouncedLater() {
+        const view = form()
+        view.error = rejection
+        verify(view.back())
+        tryCompare(view, "step", "server")
+        wait(20)
+        compare(view.error, "")
+        compare(announcements.count, 0)
+        view.fail("invalid_server")
+        wait(20)
+        compare(announcements.count, 0, "server errors must not announce a hidden account alert")
+    }
+}

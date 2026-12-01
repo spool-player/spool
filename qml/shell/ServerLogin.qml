@@ -589,8 +589,9 @@ FocusScope {
                 Layout.fillWidth: true
                 visible: root.step === "account" && root.error.length > 0
                 spacing: Metrics.scaled(8)
-                Accessible.role: Accessible.StaticText
+                Accessible.role: Accessible.AlertMessage
                 Accessible.name: root.error
+                Accessible.description: "Sign-in failed. Review the message and try again."
                 Accessible.ignored: !visible
                 Accessible.focusable: false
                 onHeightChanged: Qt.callLater(root.revealAccountError)

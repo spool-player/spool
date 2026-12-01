@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE TS>
-<TS version="2.1" language="en_US">
+<TS version="2.1" language="en_GB">
 <context>
     <name>app</name>
     <message id="nav.home">
@@ -126,6 +126,13 @@
     <message id="settings.language.systemDefault">
         <source>System default</source>
         <translation>System default</translation>
+    </message>
+</context>
+<context>
+    <name>PlayerSeekBar</name>
+    <message>
+        <source>Ends at %1</source>
+        <translation>Ends at %1</translation>
     </message>
 </context>
 </TS>

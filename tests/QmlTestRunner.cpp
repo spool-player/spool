@@ -13,9 +13,11 @@
 #include "ExtensionIntegration.h"
 #include "HomeSearchFixture.h"
 
+#include <QAccessible>
 #include <QByteArray>
 #include <QCoroFuture>
 #include <QDir>
+#include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QPromise>
@@ -25,10 +27,110 @@
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtQuickTest/quicktest.h>
 #include <map>
 #include <stdexcept>
 #include <vector>
+
+// Real Loaders and temporary QML sources exercise synchronous failures,
+// asynchronous incubation and repairs without starting the application's shell.
+class RouteStackTestSupport final : public QObject {
+    Q_OBJECT
+public:
+    explicit RouteStackTestSupport(QQmlEngine *engine)
+        : QObject(engine)
+        , m_engine(engine)
+    {
+    }
+
+    Q_INVOKABLE QUrl source(const QString& name) const
+    {
+        return QUrl::fromLocalFile(m_sources.filePath(name + QStringLiteral(".qml")));
+    }
+
+    Q_INVOKABLE bool writePage(const QString& name, const QString& contents)
+    {
+        QFile file(source(name).toLocalFile());
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        const auto bytes = contents.toUtf8();
+        const bool written = file.write(bytes) == bytes.size();
+        file.close();
+        m_engine->clearComponentCache();
+        return written;
+    }
+
+    Q_INVOKABLE int beginUiTransition(const QString& name, const QString& from, const QString& to, const QString& cache)
+    {
+        m_transitions.append(QVariantMap { { "name", name }, { "from", from }, { "to", to }, { "cache", cache } });
+        return m_transitions.size();
+    }
+
+    Q_INVOKABLE void mark(int token, const QString& stage)
+    {
+        m_marks[token].append(stage);
+    }
+    Q_INVOKABLE QVariantList transitions() const
+    {
+        return m_transitions;
+    }
+    Q_INVOKABLE QStringList marks(int token) const
+    {
+        return m_marks.value(token);
+    }
+
+private:
+    QQmlEngine *m_engine;
+    QTemporaryDir m_sources;
+    QVariantList m_transitions;
+    QHash<int, QStringList> m_marks;
+};
+
+// Observe the actual Qt accessibility output, including announcements that
+// cannot be inspected through the QML attached properties alone.
+class QmlAccessibilityProbe final : public QObject {
+    Q_OBJECT
+
+public:
+    QmlAccessibilityProbe()
+    {
+        s_instance = this;
+        m_previousHandler = QAccessible::installUpdateHandler(&record);
+        QAccessible::setActive(true);
+    }
+
+    ~QmlAccessibilityProbe() override
+    {
+        QAccessible::installUpdateHandler(m_previousHandler);
+        s_instance = nullptr;
+    }
+
+    Q_INVOKABLE QVariantMap inspect(QObject *object) const
+    {
+        const auto *iface = QAccessible::queryAccessibleInterface(object);
+        if (!iface)
+            return {};
+        return { { "role", int(iface->role()) }, { "name", iface->text(QAccessible::Name) },
+            { "description", iface->text(QAccessible::Description) }, { "focusable", bool(iface->state().focusable) },
+            { "childCount", iface->childCount() } };
+    }
+
+signals:
+    void announcement(QObject *source, const QString& message, int politeness);
+
+private:
+    static void record(QAccessibleEvent *event)
+    {
+        if (s_instance && event->type() == QAccessible::Announcement) {
+            const auto *announcement = static_cast<QAccessibleAnnouncementEvent *>(event);
+            emit s_instance->announcement(event->object(), announcement->message(), int(announcement->politeness()));
+        }
+    }
+
+    inline static QmlAccessibilityProbe *s_instance = nullptr;
+    QAccessible::UpdateHandler m_previousHandler = nullptr;
+};
 
 class WatchHistoryFixture final : public QObject {
     Q_OBJECT
@@ -192,6 +294,23 @@ class QmlTestSetup final : public QObject {
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        if (qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST")) {
+            auto *support = new RouteStackTestSupport(engine);
+            engine->rootContext()->setContextProperty("RouteStackTest", support);
+            engine->rootContext()->setContextProperty("InputLatency", support);
+            auto *nativeWindow = QQmlPropertyMap::create(engine);
+            nativeWindow->insert("systemMemoryBytes", 0);
+            engine->rootContext()->setContextProperty("NativeWindow", nativeWindow);
+            auto *providers = QQmlPropertyMap::create(engine);
+            providers->insert("hasAccounts", false);
+            engine->rootContext()->setContextProperty("Providers", providers);
+        }
+        if (m_accessibility) {
+            engine->rootContext()->setContextProperty("accessibilityProbe", m_accessibility.get());
+            auto *providers = QQmlPropertyMap::create(engine);
+            providers->insert(QStringLiteral("modules"), QVariantList {});
+            engine->rootContext()->setContextProperty("Providers", providers);
+        }
         if (qEnvironmentVariableIsSet("SPOOL_SURFACE_TESTS"))
             new QmlSurfaceFixture(engine);
         if (qEnvironmentVariableIsSet("SPOOL_EXTENSION_INTEGRATION")) {
@@ -208,6 +327,11 @@ public slots:
 
     void applicationAvailable()
     {
+        if (qEnvironmentVariableIsSet("SPOOL_ACCESSIBILITY_TEST")) {
+            // Exercise the full tab order independently of the host keyboard setting.
+            QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
+            m_accessibility = std::make_unique<QmlAccessibilityProbe>();
+        }
         const QDir fonts(SpoolTests::fixturePath("qml/fonts"));
         for (const auto& file : fonts.entryList({ "*.ttf", "*.otf" }, QDir::Files))
             if (QFontDatabase::addApplicationFont(fonts.filePath(file)) < 0)
@@ -216,7 +340,10 @@ public slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, m_settings.path());
         m_latency = new Spool::InputLatencyMonitor(this);
-        qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
+        // RouteStack's fixture records every transition even without a real
+        // window attached to the input-latency monitor.
+        if (!qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST"))
+            qmlRegisterSingletonInstance("Spool", 1, 0, "InputLatency", m_latency);
         if (qEnvironmentVariableIsSet("SPOOL_WATCH_HISTORY_TEST")) {
             // Exercise the full native tab order even on hosts that only tab through text fields by default.
             QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
@@ -252,6 +379,7 @@ public slots:
     }
 
 private:
+    std::unique_ptr<QmlAccessibilityProbe> m_accessibility;
     ExtensionIntegration *m_integration = nullptr;
     std::unique_ptr<ArtworkIntegration> m_artwork;
     std::unique_ptr<HomeSearchFixture> m_homeSearch;
