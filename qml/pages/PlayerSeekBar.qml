@@ -4,12 +4,21 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "ChapterNavigation.js" as ChapterNavigation
 
 Item {
     id: root
     objectName: "playerSeekBar"
 
     required property var overlay
+    readonly property double labelSeconds: overlay.scrubbing || overlay.remoteScrubbing ? overlay.scrubSeconds :
+                                                                                          overlay.timelineHovering
+                                                                                          && overlay.controlsReason
+                                                                                          !== "remote"
+                                                                                          ? overlay.timelineHoverSeconds :
+                                                                                            overlay.positionSeconds()
+    readonly property string chapterTitle: ChapterNavigation.titleAt(overlay.hasPlayer ? overlay.player.chapters : [],
+                                                                     labelSeconds)
     readonly property double ratio: overlay.hasPlayer && overlay.player.durationSeconds > 0 ? Math.max(0, Math.min(1,
                                                                                                                    overlay.positionSeconds(
                                                                                                                        ) / overlay.player.durationSeconds)) :
@@ -35,17 +44,38 @@ Item {
     Layout.fillWidth: true
     Layout.preferredHeight: dp(76)
 
-    AppText {
+    RowLayout {
         anchors.left: parent.left
+        anchors.right: durationLabel.left
+        anchors.rightMargin: root.dp(20)
         anchors.top: parent.top
-        text: root.overlay.formatClock(root.overlay.positionSeconds())
-        color: root.focused ? Theme.textPrimary : Theme.textSecondary
-        font.pixelSize: root.dp(22)
-        font.weight: Font.Medium
+        spacing: root.dp(12)
+
+        AppText {
+            objectName: "seekPositionLabel"
+            text: root.overlay.formatClock(root.labelSeconds)
+            color: root.focused ? Theme.textPrimary : Theme.textSecondary
+            font.pixelSize: root.dp(22)
+            font.weight: Font.Medium
+        }
+        AppText {
+            objectName: "seekChapterTitle"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: root.chapterTitle
+            color: Theme.textSecondary
+            font.pixelSize: root.dp(22)
+            maximumLineCount: 1
+            elide: Text.ElideRight
+        }
     }
     AppText {
+        id: durationLabel
         anchors.right: parent.right
         anchors.top: parent.top
+        width: Math.min(implicitWidth, parent.width / 2)
+        maximumLineCount: 1
+        elide: Text.ElideRight
         text: {
             const duration = root.overlay.hasPlayer ? root.overlay.player.durationSeconds : 0
             const endsAt = root.endsAtText()

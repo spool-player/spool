@@ -106,6 +106,8 @@ TestCase {
         overlayDouble.timelineHoverSeconds = 0
         overlayDouble.committedSeconds = -1
         overlayDouble.scrubbing = false
+        playerDouble.chapters = []
+        playerDouble.trickplayAvailable = true
     }
 
     function test_hoverAboveAndBelowTrackPreviewsPosition() {
@@ -155,5 +157,83 @@ TestCase {
         mouseRelease(seekBar, 450, 50)
         compare(Math.round(overlayDouble.committedSeconds), 90)
         verify(!overlayDouble.scrubbing)
+    }
+
+    function test_chapterTitleFollowsHoverAndExactBoundary() {
+        playerDouble.chapters = [
+                    {
+                        title: "Opening",
+                        start: 0
+                    },
+                    {
+                        title: "Act II",
+                        start: 60
+                    }
+                ]
+        const title = findChild(seekBar, "seekChapterTitle")
+        const timestamp = findChild(seekBar, "seekPositionLabel")
+        const previewLabel = findChild(preview, "trickplayPositionLabel")
+        verify(title)
+        verify(timestamp)
+        verify(previewLabel)
+        compare(title.text, "Opening")
+
+        mouseMove(seekBar, 300, 5)
+        compare(timestamp.text, "60")
+        compare(title.text, "Act II")
+        verify(title.visible)
+        compare(previewLabel.text, "60  ·  Act II")
+        compare(overlayDouble.committedSeconds, -1)
+
+        mouseMove(seekBar, 299, 5)
+        compare(title.text, "Opening")
+        mouseMove(testCase, 0, 0)
+        compare(timestamp.text, "30")
+        compare(title.text, "Opening")
+    }
+
+    function test_scrubTitleWinsOverHoverAndRemoteIgnoresPointer() {
+        playerDouble.chapters = [
+                    {
+                        title: "Opening",
+                        start: 0
+                    },
+                    {
+                        title: "Act II",
+                        start: 60
+                    }
+                ]
+        mouseMove(seekBar, 150, 5)
+        overlayDouble.scrubbing = true
+        overlayDouble.scrubSeconds = 90
+        compare(findChild(seekBar, "seekChapterTitle").text, "Act II")
+        compare(preview.chapterTitle, "Act II")
+
+        overlayDouble.scrubbing = false
+        overlayDouble.controlsReason = "remote"
+        overlayDouble.remoteScrubbing = true
+        compare(findChild(seekBar, "seekChapterTitle").text, "Act II")
+        overlayDouble.remoteScrubbing = false
+        compare(findChild(seekBar, "seekChapterTitle").text, "Opening")
+    }
+
+    function test_titlesWithoutThumbnailsAndNoChapterBeforeFirstStart() {
+        playerDouble.trickplayAvailable = false
+        playerDouble.chapters = [
+                    {
+                        title: "Act II",
+                        start: 60
+                    }
+                ]
+        const title = findChild(seekBar, "seekChapterTitle")
+        verify(!title.visible)
+        mouseMove(seekBar, 450, 5)
+        compare(title.text, "Act II")
+        verify(title.visible)
+        verify(!preview.visible)
+
+        playerDouble.chapters = []
+        verify(!title.visible)
+        compare(findChild(preview, "trickplayPositionLabel").text, "90")
     }
 }

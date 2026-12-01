@@ -76,6 +76,14 @@ AppController::AppController(
     , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
     m_playQueue = new PlayQueueController(m_playback, this);
+    m_playQueue->setPersistenceDatabase(database);
+    connect(provider, &SourceHub::startupSourcesReady, this, [this] {
+        Async::runScoped(
+            this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
+                return m_catalog->fetchItemsByIds(std::move(ids));
+            }),
+            [] {}, [](const std::exception_ptr&) {}, "restore local queue");
+    });
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
             return;
@@ -113,10 +121,14 @@ AppController::AppController(
     };
     connect(m_playQueue, &PlayQueueController::queueChanged, this, updateReportingQueue);
     connect(m_player, &PlayerController::localPlaylistChanged, this, [this] {
+        if (m_shuttingDown)
+            return;
         if (!m_player->localPlaylist()) {
             m_playQueue->clear();
+            m_playQueue->setPersistenceEnabled(!inGroup());
             return;
         }
+        m_playQueue->setPersistenceEnabled(false);
         std::vector<MovieItem> items;
         int currentIndex = -1;
         const QVariantList entries = m_player->localPlaylistEntries();
@@ -224,6 +236,9 @@ AppController::AppController(
             m_playQueue->nowPlayingQueue(), inGroup() ? QString() : m_playQueue->repeatMode(), m_playQueue->shuffled());
     });
     connect(m_group, &GroupPlaybackController::groupChanged, this, [this]() {
+        if (m_shuttingDown)
+            return;
+        m_playQueue->setPersistenceEnabled(!inGroup() && !m_player->localPlaylist());
         m_player->setGroupPlaybackActive(inGroup());
         // The server owns group repetition; local modes must not leak out of it.
         if (inGroup()) {
@@ -529,6 +544,9 @@ QCoro::Task<void> AppController::initializeAsync()
 
 void AppController::resetApplicationState()
 {
+    if (m_shuttingDown)
+        return;
+    m_playQueue->discardPersistedQueue();
     cancelSleepTimer();
     m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     cancelPendingPlaybackRequests(true);
@@ -563,6 +581,10 @@ void AppController::resetVisibleModels()
 
 void AppController::revokeAccountIdentity(const QString& accountId)
 {
+    if (m_shuttingDown)
+        return;
+    m_playQueue->discardPersistedQueue();
+    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
@@ -871,9 +893,12 @@ void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
         m_player->stopWithReason(QStringLiteral("local-file-switch"));
     m_activePlaybackItem = {};
     m_playingAccountId.clear();
+    m_playQueue->setPersistenceEnabled(false);
     m_playQueue->clear();
     m_settings->preparePlayback({});
     m_player->playLocalFiles(urls);
+    if (!m_player->localPlaylist())
+        m_playQueue->setPersistenceEnabled(!inGroup());
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
         showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
 }
@@ -1729,6 +1754,8 @@ void AppController::shutdown()
         return;
     m_shuttingDown = true;
     qInfo() << "app: shutdown requested";
+    m_playQueue->flushPersistence();
+    m_playQueue->setPersistenceEnabled(false);
     cancelSleepTimer();
     m_player->prepareForShutdown();
     m_prefetch->stop();

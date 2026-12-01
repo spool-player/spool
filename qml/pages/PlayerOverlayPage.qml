@@ -35,6 +35,8 @@ FocusScope {
     property bool audioSyncVisible: false
     property bool subtitleSettingsVisible: false
     property bool queuePanelVisible: false
+    property bool chaptersPanelVisible: false
+    readonly property real chaptersPanelWidth: chaptersPanel.panelWidth
     readonly property real queuePanelWidth: browsePanelVisible ? browsePanel.panelWidth : queuePanel.panelWidth
     property bool browsePanelVisible: false
     readonly property var browsePanel: browsePanelLoader.item
@@ -58,7 +60,7 @@ FocusScope {
     readonly property bool upNextVisible: hasPlayer && App.upNextRemainingSeconds > 0 && !upNextScrubbing &&
                                           !player.paused && !player.seeking && !syncPlayActive && !isMenuOpen() &&
                                           !audioSyncVisible && !subtitleSettingsVisible && !queuePanelVisible &&
-                                          !browsePanelVisible
+                                          !browsePanelVisible && !chaptersPanelVisible
     // The same yardstick the pages behind size their cards with, so controls
     // stay in proportion to them however the window is shaped.
     readonly property real uiScale: Math.max(0.65, Math.min(1.25, Metrics.chromeScale * Metrics.uiScale))
@@ -150,6 +152,8 @@ FocusScope {
             values.push("audio")
         if (playQueue && playQueue.count > 0)
             values.push("queue")
+        if (hasPlayer && player.hasChapters)
+            values.push("chapters")
         if (syncPlay)
             values.push("syncplay")
         if (desktopControlsAvailable)
@@ -300,6 +304,8 @@ FocusScope {
             return "audiotrack"
         if (action === "queue")
             return "playlist_play"
+        if (action === "chapters")
+            return "list"
         if (action === "syncplay")
             return "groups"
         if (action === "fullscreen")
@@ -330,6 +336,8 @@ FocusScope {
             return "Audio track"
         if (action === "queue")
             return "Play queue"
+        if (action === "chapters")
+            return "Chapters"
         if (action === "syncplay")
             return syncPlayActive ? "SyncPlay group" : "Join or create a SyncPlay group"
         if (action === "fullscreen")
@@ -365,9 +373,8 @@ FocusScope {
     }
 
     function isPinned() {
-        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || (upNextVisible
-                                                                                                   && focusZone
-                                                                                                   === "upNext")
+        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || chaptersPanelVisible
+                || (upNextVisible && focusZone === "upNext")
     }
 
     function isControlsActive() {
@@ -557,6 +564,7 @@ FocusScope {
         if (kind === "quality")
             qualityOptions = App.streamingQualityOptions()
         menuKind = kind
+        chaptersPanelVisible = false
         audioSyncVisible = false
         subtitleSettingsVisible = false
         controlsVisible = true
@@ -577,6 +585,7 @@ FocusScope {
             return
         }
         menuKind = ""
+        chaptersPanelVisible = false
         audioSyncVisible = false
         subtitleSettingsVisible = false
         controlsVisible = true
@@ -660,6 +669,7 @@ FocusScope {
 
     function openAudioSync() {
         menuKind = ""
+        chaptersPanelVisible = false
         syncTarget = "audioFile"
         audioSyncVisible = true
         controlsVisible = true
@@ -682,6 +692,7 @@ FocusScope {
 
     function openSubtitleSync() {
         menuKind = ""
+        chaptersPanelVisible = false
         syncTarget = "subtitle"
         audioSyncVisible = true
         controlsVisible = true
@@ -691,6 +702,7 @@ FocusScope {
 
     function openSubtitleSettings() {
         menuKind = ""
+        chaptersPanelVisible = false
         audioSyncVisible = false
         subtitleSettingsVisible = true
         hideControls()
@@ -716,6 +728,7 @@ FocusScope {
 
     function openQueuePanel() {
         menuKind = ""
+        chaptersPanelVisible = false
         audioSyncVisible = false
         subtitleSettingsVisible = false
         chrome.closeSyncPlayMenu()
@@ -768,6 +781,35 @@ FocusScope {
         browsePanelVisible = false
         queuePanelVisible = false
         showControls("actions")
+    }
+
+    function openChaptersPanel() {
+        if (!hasPlayer || !player.hasChapters)
+            return
+        closeQueuePanel()
+        menuKind = ""
+        audioSyncVisible = false
+        subtitleSettingsVisible = false
+        chrome.closeSyncPlayMenu()
+        input.reset()
+        scrubbing = false
+        timelineHovering = false
+        chaptersPanelVisible = true
+        showControls("actions")
+        Qt.callLater(function () {
+            if (chaptersPanelVisible)
+                chaptersPanel.focusRow(player.currentChapter)
+        })
+    }
+
+    function closeChaptersPanel() {
+        if (!chaptersPanelVisible)
+            return
+        chaptersPanelVisible = false
+        chaptersPanel.focus = false
+        actionIndex = Math.max(0, actions.indexOf("chapters"))
+        showControls("actions")
+        InputKeys.focus(overlay)
     }
 
     function clampAudioDelayMs(value) {
@@ -971,6 +1013,8 @@ FocusScope {
             player.nextChapter()
         else if (action === "queue")
             openQueuePanel()
+        else if (action === "chapters")
+            openChaptersPanel()
         else if (action === "subtitles" || action === "audio" || action === "debug")
             openMenu(action)
         else if (action === "syncplay")
@@ -1022,6 +1066,8 @@ FocusScope {
         }
         if (subtitleSettingsVisible)
             return subtitleSettings.back()
+        if (chaptersPanelVisible)
+            return chaptersPanel.back()
         // The panel answers first: while a row is picked up, Back puts it back
         // rather than closing out from under the move.
         if (browsePanelVisible)
@@ -1059,12 +1105,14 @@ FocusScope {
 
     function unhandledKey(key, phase, repeat, modifiers, text) {
         if (!desktopControlsAvailable || !hasPlayer || subtitleSettingsVisible || browsePanelVisible
-                || queuePanelVisible || isMenuOpen() || audioSyncVisible)
+                || queuePanelVisible || chaptersPanelVisible || isMenuOpen() || audioSyncVisible)
             return false
         return player.forwardMpvKey(key, modifiers, text, phase === "press", repeat)
     }
 
     function routeKey(key, phase, repeat, modifiers) {
+        if (chaptersPanelVisible)
+            return chaptersPanel.routeKey(key, phase, repeat)
         if (subtitleSettingsVisible)
             return subtitleSettings.routeKey(key, phase, repeat)
         if (browsePanelVisible)
@@ -1098,6 +1146,10 @@ FocusScope {
     }
 
     function activate() {
+        if (chaptersPanelVisible) {
+            chaptersPanel.activate()
+            return
+        }
         if (subtitleSettingsVisible) {
             subtitleSettings.activate()
             return
@@ -1166,6 +1218,7 @@ FocusScope {
         subtitleSettingsVisible = false
         queuePanelVisible = false
         focusZone = "timeline"
+        chaptersPanelVisible = false
         actionIndex = pauseActionIndex
         controlsVisible = visible
         if (visible)
@@ -1198,6 +1251,11 @@ FocusScope {
 
     Connections {
         target: player
+
+        function onChaptersChanged() {
+            if (!player.hasChapters)
+                overlay.closeChaptersPanel()
+        }
 
         function onPlaybackStateChanged() {
             if (player.sessionActive && player.fileLoaded)
@@ -1261,6 +1319,16 @@ FocusScope {
         z: 60
         overVideo: true
         onDismissed: overlay.closeSubtitleSettings()
+    }
+
+    PlayerChaptersPanel {
+        id: chaptersPanel
+        anchors.fill: parent
+        visible: overlay.chaptersPanelVisible
+        enabled: visible
+        z: 59
+        overlay: overlay
+        onDismissed: overlay.closeChaptersPanel()
     }
 
     PlayerQueuePanel {

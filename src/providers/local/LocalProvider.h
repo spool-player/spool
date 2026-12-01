@@ -10,10 +10,21 @@
 #include <QCoroTask>
 
 #include <QDateTime>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QHash>
+#include <QJsonObject>
 #include <QString>
+#include <QTimer>
 
 #include <vector>
+
+#ifdef Q_OS_WIN
+#include <map>
+#include <memory>
+#else
+#include <QFileSystemWatcher>
+#endif
 
 // Native providers live here, one directory each. Every other provider is
 // JavaScript and QML loaded at run time.
@@ -37,6 +48,7 @@ public:
     QString id() const override;
     QString displayName() const override;
     Capabilities capabilities() const override;
+    void shutdown() override;
     PlaybackSource *playback() override;
     Catalog *catalog() override
     {
@@ -59,8 +71,9 @@ public:
         return true;
     }
 
-    // Re-reads the library synchronously; initial construction scans in the background.
+    // Blocking convenience for noninteractive callers; disk work still runs on a worker.
     void scan();
+    Q_INVOKABLE void rescan();
 
     // Catalog, SearchSource, UserItemStateSink
     bool signedIn() const override
@@ -103,13 +116,28 @@ private:
     };
     class Playback;
 
-    static std::vector<Record> scanFolders(const QStringList& folders);
-    void setRecords(std::vector<Record> records);
-    void restoreState(Record& record) const;
-    void persistState(const Record& record) const;
+    struct ScanResult {
+        std::vector<Record> records;
+        QJsonObject states;
+#ifndef Q_OS_WIN
+        QStringList watchPaths;
+        bool watchOverflow = false;
+#endif
+    };
+    static ScanResult scanFolders(const QStringList& folders, const QVariantList& downloads, const QString& stateRoot);
+    static bool saveStates(const QString& stateRoot, const QJsonObject& states);
+    static void restoreState(MovieItem& item, const QJsonObject& state);
+    // Watch and poll scans announce only real changes; explicit rescans always do.
+    void startScan(bool announce);
+    void finishScan();
+    // True when the visible library differs from the previous scan.
+    bool setRecords(ScanResult result);
+    void persistState(const Record& record);
+    void savePendingStates();
     const Record *record(const QString& itemId) const;
     Record *record(const QString& itemId);
     std::vector<MovieItem> items(int startIndex, int limit) const;
+    std::vector<const Record *> browseRecords(const QVariantMap& queryOptions) const;
 
     QString m_accountId;
     QStringList m_roots;
@@ -117,7 +145,29 @@ private:
     QString m_stateRoot;
     QString m_libraryName;
     std::vector<Record> m_records;
+    bool m_initialScanApplied = false;
     QHash<QString, size_t> m_index;
+    QJsonObject m_states;
+    QJsonObject m_pendingStates;
+#ifdef Q_OS_WIN
+    struct WindowsWatch;
+    void syncWindowsWatches();
+    std::map<QString, std::unique_ptr<WindowsWatch>> m_windowsWatches;
+    std::map<QString, std::unique_ptr<WindowsWatch>> m_windowsParentWatches;
+#else
+    QFileSystemWatcher m_filesystem;
+#endif
+    QTimer m_rescanTimer;
+    QTimer m_pollTimer;
+    QTimer m_saveTimer;
+    QFutureWatcher<ScanResult> *m_scanWatcher = nullptr;
+    QFutureWatcher<bool> m_saveWatcher;
+    bool m_rescanPending = false;
+    bool m_announceScan = false;
+    bool m_scanStarted = false;
+    bool m_saveInFlight = false;
+    bool m_stateDirty = false;
+    bool m_shutdown = false;
     Playback *m_playback = nullptr;
 };
 

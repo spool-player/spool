@@ -2,6 +2,7 @@ import QtQuick
 import Spool
 import "../theme"
 import "../primitives"
+import "ChapterNavigation.js" as ChapterNavigation
 
 Item {
     id: root
@@ -17,6 +18,8 @@ Item {
                                                                                             localHovering
                                                                                             ? overlay.timelineHoverSeconds :
                                                                                               overlay.positionSeconds()
+    readonly property string chapterTitle: ChapterNavigation.titleAt(previewPlayer ? previewPlayer.chapters : [],
+                                                                     previewSeconds)
     property var trickplayData: ({})
     property bool selectionPending: active
     readonly property bool ready: trickplayData && trickplayData.available === true
@@ -112,10 +115,17 @@ Item {
         }
 
         AppText {
+            objectName: "trickplayPositionLabel"
             anchors.horizontalCenter: frame.horizontalCenter
             anchors.top: frame.bottom
             anchors.topMargin: root.dp(4)
-            text: root.overlay.formatClock(root.previewSeconds)
+            width: frame.width
+            text: root.overlay.formatClock(root.previewSeconds) + (root.chapterTitle.length > 0 ? "  ·  "
+                                                                                                  + root.chapterTitle :
+                                                                                                  "")
+            horizontalAlignment: Text.AlignHCenter
+            maximumLineCount: 1
+            elide: Text.ElideRight
             color: Theme.textPrimary
             // The same size as the clock under the title: this is the same
             // reading, just closer to the frame it belongs to.

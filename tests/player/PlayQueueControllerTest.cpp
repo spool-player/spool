@@ -1,4 +1,5 @@
 #include "player/PlayQueueController.h"
+#include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 
 #include <QCoroFuture>
@@ -8,7 +9,11 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPromise>
+#include <QTemporaryDir>
 #include <QThread>
 
 #include <cstdlib>
@@ -35,6 +40,208 @@ MovieItem item(QString id, QString title, QString playlistItemId = {})
 QString idAt(const PlayQueueController& queue, int index)
 {
     return queue.get(index).value(QStringLiteral("movieId")).toString();
+}
+
+void testPersistence()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "queue persistence has isolated durable storage");
+    const QString databasePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString key = QStringLiteral("playback/localQueue");
+    const std::vector<MovieItem> entries {
+        item(QStringLiteral("0123abcd:a"), QStringLiteral("A"), QStringLiteral("entry-a")),
+        item(QStringLiteral("89abcdef:b"), QStringLiteral("B"), QStringLiteral("entry-b")),
+        item(QStringLiteral("0123abcd:a"), QStringLiteral("Duplicate A"), QStringLiteral("duplicate-a")),
+        item(QStringLiteral("0123abcd:c"), QStringLiteral("C")),
+    };
+    const auto resolve = [entries](QStringList ids) -> QCoro::Task<std::vector<MovieItem>> {
+        std::vector<MovieItem> found;
+        for (const MovieItem& entry : entries) {
+            if (ids.contains(entry.id))
+                found.push_back(entry);
+        }
+        co_return found;
+    };
+    QString saved;
+    int savedIndex = -1;
+    std::vector<PlaybackQueueItem> savedOrder;
+    {
+        DatabaseManager database;
+        require(database.initialize(databasePath), "queue state database initializes");
+        require(QCoro::waitFor(database.loadSettingAsync(key)).isEmpty(), "new queue state starts empty");
+        PlayQueueController queue;
+        queue.setPersistenceDatabase(&database);
+        require(queue.playNow(entries, 2, true), "persistent queue accepts duplicate occurrences");
+        queue.setShuffled(true);
+        require(queue.next(), "shuffled queue advances before saving");
+        queue.setRepeatMode(QStringLiteral("RepeatAll"));
+        require(QCoro::waitFor(database.loadSettingAsync(key)).isEmpty(), "queue mutations are debounced");
+        QElapsedTimer timeout;
+        timeout.start();
+        do {
+            saved = QCoro::waitFor(database.loadSettingAsync(key));
+            QCoreApplication::processEvents();
+        } while (saved.isEmpty() && timeout.elapsed() < 5000);
+        require(!saved.isEmpty(), "debounce saves without an explicit flush");
+        savedIndex = queue.currentIndex();
+        savedOrder = queue.nowPlayingQueue();
+        // A final mutation must reach durable storage even before the next debounce.
+        queue.setRepeatMode(QStringLiteral("RepeatOne"));
+        queue.flushPersistence();
+        saved = QCoro::waitFor(database.loadSettingAsync(key));
+    }
+    DatabaseManager database;
+    require(database.initialize(databasePath), "queue state survives database close and reopen");
+    const auto stored = [&] { return QCoro::waitFor(database.loadSettingAsync(key)); };
+    PlayQueueController restored;
+    restored.setPersistenceDatabase(&database);
+    int playbackRequests = 0;
+    QObject::connect(
+        &restored, &PlayQueueController::successorLookupFinished, &restored, [&](bool) { ++playbackRequests; });
+    QCoro::waitFor(restored.restorePersistedQueue(resolve));
+    require(restored.count() == 4 && restored.currentIndex() == savedIndex && restored.shuffled()
+            && restored.repeatMode() == QStringLiteral("RepeatOne"),
+        "restoration preserves natural current index, shuffle and repeat");
+    for (int row = 0; row < restored.count(); ++row) {
+        require(restored.itemAt(row).id == entries[static_cast<size_t>(row)].id
+                && restored.itemAt(row).playlistItemId == entries[static_cast<size_t>(row)].playlistItemId
+                && restored.isUserQueued(row),
+            "restoration preserves natural order, duplicate occurrence IDs and queue provenance");
+    }
+    const auto order = restored.nowPlayingQueue();
+    for (size_t i = 0; i < order.size(); ++i)
+        require(order[i].itemId == savedOrder[i].itemId && order[i].playlistItemId == savedOrder[i].playlistItemId,
+            "restoration preserves the exact shuffled playback order");
+    require(playbackRequests == 0 && stored() == saved, "restoration emits no playback request and round-trips JSON");
+
+    restored.setPersistenceEnabled(false); // A group takes ownership of the shared model.
+    restored.playNow(item(QStringLiteral("0123abcd:group"), QStringLiteral("Group")));
+    restored.setRepeatMode(QStringLiteral("RepeatNone"));
+    restored.clear();
+    restored.flushPersistence();
+    require(stored() == saved, "group queue replacement and clear never overwrite local state");
+    int resolutions = 0;
+    QCoro::waitFor(restored.restorePersistedQueue([&](QStringList ids) {
+        ++resolutions;
+        return resolve(std::move(ids));
+    }));
+    require(resolutions == 0, "a group cannot restore the local queue");
+    restored.playNow(item(QStringLiteral("0123abcd:group"), QStringLiteral("Group")));
+    restored.setPersistenceEnabled(true);
+    restored.addToQueue(item(QStringLiteral("0123abcd:still-group"), QStringLiteral("Former group")));
+    restored.setRepeatMode(QStringLiteral("RepeatNone"));
+    restored.flushPersistence();
+    require(stored() == saved, "leaving a group cannot accidentally save its old queue");
+    restored.clear();
+    require(stored().isEmpty(), "explicit local clear wipes saved state");
+    database.saveSetting(key, saved);
+    restored.clear();
+    require(stored().isEmpty(), "clearing an already empty model still wipes saved state");
+
+    // Native file playlists use the same exclusion; remote-target queues live
+    // outside this model and never call its persistence entry points.
+    database.saveSetting(key, saved);
+    restored.setPersistenceEnabled(false);
+    restored.playNow(item(QStringLiteral("local-playlist:1"), QStringLiteral("Native file")));
+    restored.flushPersistence();
+    require(stored() == saved, "native file playlists do not overwrite the saved provider queue");
+    restored.discardPersistedQueue(); // Logout also clears state during external playback.
+    require(stored().isEmpty(), "logout wipes saved state even while a group or native playlist owns the model");
+    restored.setPersistenceEnabled(true);
+    restored.playNow(entries, 0);
+    restored.flushPersistence();
+    require(!stored().isEmpty(), "a new local replacement becomes persistable after external playback");
+
+    QJsonObject pruneSnapshot = QJsonDocument::fromJson(saved.toUtf8()).object();
+    pruneSnapshot.insert(QStringLiteral("order"), QJsonArray { 2, 1, 3, 0 });
+    pruneSnapshot.insert(QStringLiteral("currentIndex"), 1);
+    database.saveSetting(key, QString::fromUtf8(QJsonDocument(pruneSnapshot).toJson()));
+    PlayQueueController pruned;
+    pruned.setPersistenceDatabase(&database);
+    QCoro::waitFor(pruned.restorePersistedQueue([&](QStringList) -> QCoro::Task<std::vector<MovieItem>> {
+        // One removed account and a deleted item from a remaining account.
+        co_return std::vector<MovieItem> { entries[0] };
+    }));
+    require(pruned.count() == 2 && pruned.itemAt(0).playlistItemId == QStringLiteral("entry-a")
+            && pruned.itemAt(1).playlistItemId == QStringLiteral("duplicate-a") && pruned.currentIndex() == 0
+            && pruned.shuffled() && pruned.repeatMode() == QStringLiteral("RepeatOne"),
+        "stale account and missing item rows are pruned while duplicate survivors retain their own identity");
+    const auto prunedOrder = pruned.nowPlayingQueue();
+    require(prunedOrder[0].playlistItemId == QStringLiteral("duplicate-a")
+            && prunedOrder[1].playlistItemId == QStringLiteral("entry-a"),
+        "pruning remaps shuffle order and selects the next surviving playback successor");
+    const QJsonArray prunedItems = QJsonDocument::fromJson(stored().toUtf8()).object().value("items").toArray();
+    require(prunedItems.size() == 2, "pruning also rewrites durable state");
+    database.saveSetting(key, saved);
+    PlayQueueController empty;
+    empty.setPersistenceDatabase(&database);
+    QCoro::waitFor(empty.restorePersistedQueue(
+        [](QStringList) -> QCoro::Task<std::vector<MovieItem>> { co_return std::vector<MovieItem> {}; }));
+    require(empty.count() == 0 && stored().isEmpty(), "all-unavailable queues are discarded");
+
+    QJsonObject malformedOrder = QJsonDocument::fromJson(saved.toUtf8()).object();
+    malformedOrder.insert(QStringLiteral("order"), QJsonArray { 0, 0, 2, 3 });
+    QJsonObject incompatible = QJsonDocument::fromJson(saved.toUtf8()).object();
+    incompatible.insert(QStringLiteral("version"), 999);
+    for (const QString& corrupt : { QStringLiteral("{broken"), QStringLiteral("[]"), QStringLiteral("{}"),
+             QString::fromUtf8(QJsonDocument(malformedOrder).toJson()),
+             QString::fromUtf8(QJsonDocument(incompatible).toJson()) }) {
+        database.saveSetting(key, corrupt);
+        PlayQueueController invalid;
+        invalid.setPersistenceDatabase(&database);
+        QCoro::waitFor(invalid.restorePersistedQueue([&](QStringList ids) {
+            ++resolutions;
+            return resolve(std::move(ids));
+        }));
+        require(invalid.count() == 0 && stored().isEmpty() && resolutions == 0,
+            "corrupt and incompatible snapshots are discarded before provider lookup");
+    }
+
+    for (const QString& repeat : { QStringLiteral("RepeatNone"), QStringLiteral("RepeatAll") }) {
+        restored.playNow(entries, 3);
+        restored.setShuffled(false);
+        restored.setRepeatMode(repeat);
+        restored.flushPersistence();
+        PlayQueueController natural;
+        natural.setPersistenceDatabase(&database);
+        QCoro::waitFor(natural.restorePersistedQueue(resolve));
+        require(!natural.shuffled() && natural.currentIndex() == 3 && natural.repeatMode() == repeat,
+            "natural playback order and other repeat modes also round-trip");
+    }
+
+    for (int cancellation = 0; cancellation < 4; ++cancellation) {
+        database.saveSetting(key, saved);
+        PlayQueueController pending;
+        pending.setPersistenceDatabase(&database);
+        QPromise<std::vector<MovieItem>> promise;
+        promise.start();
+        bool requested = false;
+        bool finished = false;
+        auto task = pending.restorePersistedQueue([&](QStringList) -> QCoro::Task<std::vector<MovieItem>> {
+            requested = true;
+            co_return co_await promise.future();
+        });
+        task.then([&] { finished = true; });
+        QElapsedTimer timeout;
+        timeout.start();
+        while (!requested && timeout.elapsed() < 5000)
+            QCoreApplication::processEvents();
+        require(requested, "restoration reaches deferred provider lookup");
+        if (cancellation == 0)
+            pending.clear();
+        else if (cancellation == 1)
+            pending.playNow(item(QStringLiteral("0123abcd:new"), QStringLiteral("User selection")));
+        else if (cancellation == 2)
+            pending.setPersistenceEnabled(false);
+        else
+            pending.discardPersistedQueue();
+        promise.addResult(entries);
+        promise.finish();
+        while (!finished && timeout.elapsed() < 5000)
+            QCoreApplication::processEvents();
+        require(finished && pending.count() == (cancellation == 1 ? 1 : 0),
+            "late restoration cannot undo clear, a new local queue, group takeover or logout");
+    }
 }
 
 } // namespace
@@ -107,6 +314,7 @@ public:
 SPOOL_TEST_MAIN("play-queue-controller")
 {
     QCoreApplication app(argc, argv);
+    testPersistence();
 
     PlayQueueController queue;
     std::vector<MovieItem> entries = {
