@@ -2,21 +2,21 @@
 #include "common/HttpRequest.h"
 
 #include "TestMain.h"
+#include "TestWait.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 
-#include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -34,20 +34,9 @@ void require(bool condition, const char *message)
         throw std::runtime_error(message);
 }
 
-void waitUntil(const std::function<bool()>& condition, const char *message)
+template <typename Predicate> void waitUntil(Predicate condition, const char *message)
 {
-    if (condition())
-        return;
-    QEventLoop loop;
-    QTimer poll;
-    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-        if (condition())
-            loop.quit();
-    });
-    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
-    poll.start(5);
-    loop.exec();
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition, 10000), message);
 }
 
 // HTTP/1.1, one response per connection. Honours "bytes=a-b" and "bytes=a-"
@@ -74,10 +63,12 @@ public:
 
     bool honourRanges = true;
     int stallAfter = -1;
+    bool stalledClosed = false;
     bool drip = false;
     int firstStatus = 0;
     int closed = 0;
     QByteArray redirect;
+    bool redirectChain = false;
     QList<QByteArray> requests;
     QList<QByteArray> ranges;
 
@@ -98,12 +89,19 @@ private:
             if (line.toLower().startsWith("range:"))
                 range = line.mid(6).trimmed();
         }
+        QByteArray location = redirect;
+        if (redirectChain) {
+            constexpr QByteArrayView prefix = "/redirect/";
+            const QByteArray path = request.split(' ').value(1);
+            const int hop = path.startsWith(prefix) ? path.sliced(prefix.size()).toInt() : 0;
+            location = prefix.toByteArray() + QByteArray::number(hop + 1);
+        }
         requests.append(request);
         m_pending.remove(socket);
         ranges.append(range);
-        if (!redirect.isEmpty()) {
+        if (!location.isEmpty()) {
             socket->write(
-                "HTTP/1.1 302 Found\r\nLocation: " + redirect + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                "HTTP/1.1 302 Found\r\nLocation: " + location + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             socket->disconnectFromHost();
             return;
         }
@@ -135,6 +133,7 @@ private:
             return;
         }
         if (requests.size() == 1 && stallAfter >= 0) {
+            connect(socket, &QTcpSocket::disconnected, this, [this] { stalledClosed = true; });
             socket->write(head + body.left(stallAfter));
             return;
         }
@@ -158,13 +157,17 @@ QByteArray noise(qsizetype size)
 struct Outcome {
     QString error;
     QByteArray file;
+    QNetworkReply::NetworkError networkError;
 };
 
 Outcome fetch(
     FileServer& server, const QString& path, int lanes, qint64 expected, int stallMs = 0, QByteArray credential = {})
 {
+    auto networkError = QNetworkReply::NoError;
     QNetworkAccessManager network;
     network.setProxy(QNetworkProxy::NoProxy);
+    QObject::connect(&network, &QNetworkAccessManager::finished, &network,
+        [&](QNetworkReply *reply) { networkError = reply->error(); });
     QNetworkRequest request(server.url());
     request.setTransferTimeout(stallMs);
     if (!credential.isEmpty())
@@ -179,10 +182,10 @@ Outcome fetch(
     download.start();
     waitUntil([&] { return result.has_value(); }, "download never finished");
     if (!result->isEmpty())
-        return { *result, {} };
+        return { *result, {}, networkError };
     QFile file(path);
     require(file.open(QIODevice::ReadOnly), "downloaded file could not be read");
-    return { *result, file.readAll() };
+    return { *result, file.readAll(), networkError };
 }
 
 // Drives the same UserVerifiedRedirectPolicy callback as a real HTTPS reply,
@@ -283,7 +286,8 @@ try {
             "a progress listener can restart the transfer before completion");
     }
     {
-        FileServer server(body);
+        FileServer server("abcdefgh");
+        server.stallAfter = 3;
         auto network = std::make_unique<QNetworkAccessManager>();
         network->setProxy(QNetworkProxy::NoProxy);
         RangedDownload download(network.get(), QNetworkRequest(server.url()), path);
@@ -291,9 +295,11 @@ try {
         QObject::connect(
             &download, &RangedDownload::finished, &download, [&](const QString& error) { result = error; });
         download.start();
+        waitUntil([&] { return download.receivedBytes() == 3; }, "the network manager has an active range reply");
         network.reset();
         waitUntil([&] { return result.has_value(); }, "destroying the network manager did not finish the request");
         require(!result->isEmpty(), "destroying the network manager fails the in-flight range request");
+        waitUntil([&] { return server.stalledClosed; }, "destroying the network manager closes the stalled socket");
     }
     {
         FileServer server("abcdefgh");
@@ -302,7 +308,8 @@ try {
         require(outcome.error.isEmpty() && outcome.file == "abcdefgh", "a stalled lane should finish after retry");
         require(server.ranges == QList<QByteArray> { "bytes=0-7", "bytes=3-7" },
             "a stalled lane resumes at the first missing byte");
-        waitUntil([&] { return server.closed == 2; }, "both the stalled connection and its retry closed");
+        waitUntil([&] { return server.stalledClosed && server.closed == 2; },
+            "the stall watchdog closed the original socket and the retry also closed");
     }
     {
         FileServer server("abcdefgh");
@@ -371,10 +378,18 @@ try {
     }
     {
         FileServer origin("abcd");
-        origin.redirect = "/file";
+        origin.redirectChain = true;
         const Outcome outcome = fetch(origin, path, 1, 4);
-        require(!outcome.error.isEmpty() && origin.requests.size() > 1 && origin.requests.size() <= 6,
-            "a same-origin redirect loop ends at the redirect limit");
+        require(!outcome.error.isEmpty() && outcome.networkError == QNetworkReply::TooManyRedirectsError,
+            "the same-origin redirect chain fails specifically at the redirect limit");
+        // Qt can resend a GET on another connection without following a new redirect.
+        QSet<QByteArray> paths;
+        for (const QByteArray& request : origin.requests)
+            paths.insert(request.split(' ').value(1));
+        require(paths
+                == QSet<QByteArray> { "/file", "/redirect/1", "/redirect/2", "/redirect/3", "/redirect/4",
+                    "/redirect/5" },
+            "the original request follows exactly five same-origin redirect hops");
     }
     {
         RedirectReply reply(QUrl(QStringLiteral("https://example.test/original")));
