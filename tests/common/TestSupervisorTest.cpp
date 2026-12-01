@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <iostream>
 #include <vector>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -194,9 +195,12 @@ SPOOL_TEST_MAIN("test-supervisor")
             { QStringLiteral("--fixture-suite"), QStringLiteral("--child"), QString::fromLatin1(selector) });
         require(process.waitForStarted(10000) && process.waitForFinished(10000),
             "real OS fixture exits promptly without dialogs");
-        const QByteArray crashLog = process.readAllStandardError();
+        // Windows stderr is a text stream: lines end in CRLF there.
+        const QByteArray crashLog = process.readAllStandardError().replace("\r\n", "\n");
         const bool aborted = QString::fromLatin1(selector) == QStringLiteral("fixture-crash");
         const bool uncaught = QString::fromLatin1(selector) == QStringLiteral("fixture-uncaught-exception");
+        if ((aborted || uncaught) && !crashLog.contains("spool-test-crash: "))
+            std::cerr << selector << " stderr:\n" << crashLog.left(4096).constData() << '\n';
         if (aborted || uncaught) {
             require(crashLog.contains("spool-test-crash: fatal signal SIGABRT\n")
                     && crashLog.contains("spool-test-crash: backtrace\n"),
