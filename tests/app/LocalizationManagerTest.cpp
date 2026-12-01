@@ -1,0 +1,182 @@
+#include "app/LocalizationManager.h"
+
+#include "TestMain.h"
+#include "TestRequire.h"
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QLocale>
+#include <QPointer>
+#include <QQmlEngine>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QTranslator>
+
+#include <cstring>
+
+using Spool::LocalizationManager;
+using SpoolTests::require;
+
+namespace {
+
+// Makes installation and removal observable even though the English catalogs
+// intentionally translate most strings to their source spelling.
+class BaselineTranslator final : public QTranslator {
+public:
+    bool isEmpty() const override
+    {
+        return false;
+    }
+
+    QString translate(const char *context, const char *source, const char *, int) const override
+    {
+        if (context && source && std::strcmp(context, "app") == 0 && std::strcmp(source, "Home") == 0)
+            return QStringLiteral("catalog removed");
+        return {};
+    }
+};
+
+void shippedCatalogsLoad()
+{
+    LocalizationManager manager;
+    require(manager.availableLocales()
+            == QStringList { QStringLiteral("system"), QStringLiteral("en-AU"), QStringLiteral("en-GB"),
+                QStringLiteral("en-US") },
+        "supported choices must match the shipped catalogs");
+    for (const QString& tag : manager.availableLocales()) {
+        if (tag == QLatin1String("system"))
+            continue;
+        const QString qtName = QString(tag).replace(QLatin1Char('-'), QLatin1Char('_'));
+        const QString path = QStringLiteral(":/i18n/spool_%1.qm").arg(qtName);
+        require(QFile::exists(path), "supported catalog resource is missing");
+        QTranslator translator;
+        require(translator.load(path), "supported catalog resource is invalid or empty");
+        require(!translator.isEmpty(), "supported catalog contains no translations");
+        require(translator.language() == qtName, "catalog declares the wrong locale");
+        require(translator.translate("app", "Home") == QLatin1String("Home"), "navigation translation is missing");
+        require(translator.translate("app", "Spool") == QLatin1String("Spool"), "product translation is missing");
+        require(translator.translate("PlayerSeekBar", "Ends at %1") == QLatin1String("Ends at %1"),
+            "current QML translation or its placeholder is missing");
+    }
+}
+
+void localeTagsNormalize()
+{
+    LocalizationManager manager;
+    const struct {
+        const char *input;
+        const char *expected;
+    } cases[] = {
+        { "en-US", "en-US" },
+        { "en_US", "en-US" },
+        { "en-GB", "en-GB" },
+        { "en_GB", "en-GB" },
+        { "EN-gb", "en-GB" },
+        { "en-Latn-GB", "en-GB" },
+        { "en", "en-US" },
+        { "en-AU", "en-AU" },
+        { "en_AU", "en-AU" },
+        { "en-CA", "en-US" },
+        { "fr-FR", "en-US" },
+        { "invalid", "en-US" },
+        { "C", "en-US" },
+        { "", "en-US" },
+    };
+    for (const auto& row : cases) {
+        // Empty/invalid input must not inherit the last process-default locale.
+        manager.setLocale(QStringLiteral("en-GB"));
+        manager.setLocale(QString::fromLatin1(row.input));
+        const QString expected = QString::fromLatin1(row.expected);
+        require(manager.currentLocale() == expected, "locale tag did not resolve to a supported canonical tag");
+        require(manager.bcp47Locale() == expected, "protocol locale differs from the selected locale");
+        require(!manager.useSystemLocale(), "explicit locale selection retained system mode");
+        require(QLocale().name() == QLocale(expected).name(), "process locale differs from the selected locale");
+        require(QSettings().value(QStringLiteral("i18n/locale")).toString() == expected,
+            "persisted locale is not canonical");
+    }
+}
+
+void persistedAndSystemLocalesResolve()
+{
+    for (const QString& saved : { QStringLiteral("en_GB"), QStringLiteral("en_AU"), QStringLiteral("fr-FR"), QString(),
+             QStringLiteral("system") }) {
+        QSettings().setValue(QStringLiteral("i18n/locale"), saved);
+        LocalizationManager manager;
+        const bool system = saved.isEmpty() || saved == QLatin1String("system");
+        const QString selected = system ? QLocale::system().name() : saved;
+        const QString expected = selected == QLatin1String("en_GB") ? QStringLiteral("en-GB")
+            : selected == QLatin1String("en_AU")                    ? QStringLiteral("en-AU")
+                                                                    : QStringLiteral("en-US");
+        require(manager.currentLocale() == expected, "startup did not resolve the stored/system locale");
+        require(manager.useSystemLocale() == system, "startup selected the wrong system mode");
+    }
+}
+
+void switchingSignalsAndLifetime()
+{
+    BaselineTranslator baseline;
+    require(QCoreApplication::installTranslator(&baseline), "baseline translator was not installed");
+    const auto home = [] { return QCoreApplication::translate("app", "Home"); };
+    require(home() == QLatin1String("catalog removed"), "a previous manager left its translator installed");
+    for (int iteration = 0; iteration < 32; ++iteration) {
+        QObject owner;
+        auto *manager = new LocalizationManager(&owner);
+        QPointer<LocalizationManager> lifetime(manager);
+        int signalCount = 0;
+        QObject::connect(manager, &LocalizationManager::localeChanged, &owner, [&] {
+            ++signalCount;
+            require(home() == QLatin1String("Home"), "signal preceded translator installation");
+            const QString saved = QSettings().value(QStringLiteral("i18n/locale")).toString();
+            require(saved == (manager->useSystemLocale() ? QStringLiteral("system") : manager->currentLocale()),
+                "signal preceded settings persistence");
+        });
+        {
+            QQmlEngine engine;
+            manager->attachToEngine(&engine);
+            require(engine.uiLanguage() == manager->currentLocale(), "engine did not receive the initial locale");
+            for (const QString& tag : { QStringLiteral("en-GB"), QStringLiteral("en_US"), QStringLiteral("en-AU"),
+                     QStringLiteral("en-US") }) {
+                const int before = signalCount;
+                manager->setLocale(tag);
+                require(signalCount == before + 1, "locale request must emit exactly one notification");
+                require(engine.uiLanguage() == manager->currentLocale(), "engine locale was not updated");
+                require(home() == QLatin1String("Home"), "switch removed the active translator");
+            }
+        }
+        // The QML engine can be destroyed before its localization manager.
+        manager->setLocale(QStringLiteral("en-GB"));
+        const int before = signalCount;
+        manager->setLocale(QStringLiteral("system"));
+        require(signalCount == before + 1 && manager->useSystemLocale(), "system mode did not notify exactly once");
+        const QString expected = QLocale::system().name() == QLatin1String("en_GB") ? QStringLiteral("en-GB")
+            : QLocale::system().name() == QLatin1String("en_AU")                    ? QStringLiteral("en-AU")
+                                                                                    : QStringLiteral("en-US");
+        require(manager->currentLocale() == expected, "system selection did not use the supported fallback");
+        manager->useSystemDefault();
+        require(signalCount == before + 2, "direct system selection did not notify exactly once");
+        delete manager;
+        require(lifetime.isNull(), "manager was not released");
+        require(owner.children().isEmpty(), "manager retained owned objects after destruction");
+        require(home() == QLatin1String("catalog removed"), "manager left a translator installed after destruction");
+    }
+    require(QCoreApplication::removeTranslator(&baseline), "baseline translator could not be removed");
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("localization-manager")
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir directory;
+    require(directory.isValid(), "temporary settings directory was not created");
+    QCoreApplication::setOrganizationName(QStringLiteral("SpoolTests"));
+    QCoreApplication::setApplicationName(QStringLiteral("LocalizationManager"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, directory.path());
+    shippedCatalogsLoad();
+    localeTagsNormalize();
+    persistedAndSystemLocalesResolve();
+    switchingSignalsAndLifetime();
+    return EXIT_SUCCESS;
+}

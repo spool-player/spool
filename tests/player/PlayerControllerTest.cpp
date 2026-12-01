@@ -17,6 +17,7 @@
 #include <QJsonObject>
 #include <QPromise>
 #include <QQuickWindow>
+#include <QSemaphore>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QThread>
@@ -37,6 +38,53 @@ extern "C" {
 
 namespace Spool {
 struct PlayerControllerTestAccess {
+    static void runResumeEofContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        QSemaphore positionReply;
+        bool completedWithoutAdvance = false;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = true;
+        player.m_fileLoaded = true;
+        player.m_seekDispatchReady = true;
+        player.m_session.runtimeTicks = 200'000'000;
+        player.m_positionTracker.setDuration(20.0);
+        player.m_positionTracker.update(19.75);
+        player.setScrubbing(true);
+
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64 ticks, bool watched, bool reachedEnd, quint64, bool autoAdvanceAllowed) {
+                completedWithoutAdvance
+                    = watched && reachedEnd && !autoAdvanceAllowed && ticks == player.m_session.runtimeTicks;
+            });
+
+        // An unpause refresh can reach libmpv after it has discarded the
+        // playback clock. An idle core produces the same unavailable reply.
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
+            "EOF replay fixture initializes an idle core");
+        const quint64 generation = player.m_mpvEventGeneration;
+        require(player.m_mpvLifecycle.adopt(handle,
+                    [&player, &positionReply, generation, handle](mpv_event *event) {
+                        player.handleMpvEvent(event, generation, handle);
+                        if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY) {
+                            require(event->error == MPV_ERROR_PROPERTY_UNAVAILABLE,
+                                "the idle core has no playback position");
+                            positionReply.release();
+                        }
+                    }),
+            "EOF replay fixture adopts the idle core");
+        player.requestMpvPositionRefresh("EOF replay");
+        require(positionReply.tryAcquire(1, 10000), "the unavailable time-pos reply arrives before EOF is handled");
+        QCoreApplication::sendPostedEvents(&player);
+
+        mpv_event_end_file endFile {};
+        endFile.reason = MPV_END_FILE_REASON_EOF;
+        mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &endFile };
+        player.handleMpvEvent(&eof, generation, handle);
+        require(completedWithoutAdvance, "an unavailable time-pos reply preserves a clean EOF during a scrub");
+    }
+
     static int64_t forwardCacheBytes(const PlayerController& player)
     {
         int64_t bytes = 0;
@@ -495,6 +543,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     player.setPaused(false);
     waitUntil([&] { return stops > scrubStops && !player.sessionActive(); },
         "the underlying stream can finish during a scrub preview");
+    if (!watched || !reachedEnd || autoAdvanceAllowed) {
+        std::cerr << "spool-test-require: scrub EOF receipt: watched=" << watched << " reachedEnd=" << reachedEnd
+                  << " autoAdvanceAllowed=" << autoAdvanceAllowed << " stoppedTicks=" << stoppedTicks
+                  << " mpvEndReason=" << player.mpvEndReason() << " mpvEndError=" << player.mpvEndError() << '\n';
+    }
     require(watched && reachedEnd && !autoAdvanceAllowed,
         "natural EOF still reports completion without advancing during a scrub");
     waitUntil([&] { return details().played; }, "scrubbed EOF still reaches the normal watched sink");
@@ -694,6 +747,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     window.resize(320, 180);

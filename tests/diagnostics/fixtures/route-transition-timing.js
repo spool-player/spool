@@ -1,7 +1,7 @@
 // Runs the actual RouteStack.showRoute/handleLoaded JS with deterministic loader
 // and clock doubles. This tests ordering/reentrancy, not Qt rendering timings.
 var Loader = { Ready: 1, Loading: 2, Error: 3 };
-var pages, route, activeRoute, pendingLoader, uiTransitionToken;
+var pages, route, activeRoute, failedRoute, pendingLoader, uiTransitionToken;
 var elapsed, startedAt, sampleName, sampleCacheHit, instanceMs, activations, forcedLoads;
 var loadMode;
 var console = { info: function() {} };
@@ -20,19 +20,23 @@ var InputLatency = {
 function pageKey(value) { return value; }
 function activatePending() { ++activations; pendingLoader = null; }
 function require(condition, message) { if (!condition) throw new Error(message); }
-function loaderFor(key, synchronous) {
-    if (pages[key]) return pages[key];
+function loaderFor(key, synchronous, pending) {
+    if (pages[key]) {
+        if (pending) pendingLoader = pages[key];
+        return pages[key];
+    }
     require(synchronous, 'foreground construction remains synchronous');
     elapsed += 17;
     var loader = { status: loadMode === 'ready' ? Loader.Ready : Loader.Loading,
                    item: loadMode === 'ready' ? {children: []} : null, pageCacheKey: key };
     pages[key] = loader;
+    if (pending) pendingLoader = loader;
     // Actual Loader.onLoaded may run inside setSource before loaderFor returns.
     if (loader.status === Loader.Ready) handleLoaded(loader);
     return loader;
 }
 function reset() {
-    pages = {}; route = 'search'; activeRoute = 'home'; pendingLoader = null;
+    pages = {}; route = 'search'; activeRoute = 'home'; failedRoute = ''; pendingLoader = null;
     elapsed = 0; startedAt = -1; sampleName = ''; sampleCacheHit = '';
     instanceMs = -1; activations = 0; forcedLoads = 0; loadMode = 'ready';
 }

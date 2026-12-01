@@ -1,0 +1,141 @@
+#include "ArtworkScheduling.h"
+#include "ArtworkConcurrency.h"
+
+#include <QCryptographicHash>
+#include <QHttp1Configuration>
+
+namespace Spool {
+
+QString artworkOrigin(const QUrl& url)
+{
+    return url.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment | QUrl::RemoveUserInfo);
+}
+
+QString artworkCacheKey(const QUrl& identity, const QUrl& resolved, const QByteArray& headers)
+{
+    QString key = identity.toString(QUrl::FullyEncoded);
+    if (identity.scheme() == QLatin1String("spool-artwork")) {
+        key += QLatin1Char(':') + resolved.toString(QUrl::FullyEncoded);
+        if (!headers.isEmpty())
+            key += QLatin1Char(':')
+                + QString::fromLatin1(QCryptographicHash::hash(headers, QCryptographicHash::Sha256).toHex());
+    }
+    return key;
+}
+
+QNetworkRequest artworkNetworkRequest(const QUrl& url, const QByteArray& headers)
+{
+    QNetworkRequest request(url);
+    // Qt otherwise caps HTTP/1.1 at six connections, hiding the adaptive limit.
+    QHttp1Configuration http1;
+    http1.setNumberOfConnectionsPerHost(ArtworkConcurrency::kMaximum);
+    request.setHttp1Configuration(http1);
+    if (headers.isEmpty()) {
+        request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
+        return request;
+    }
+    // Qt's disk cache is URL-only. Protected images use partitioned memory
+    // keys and must not send credentials to a redirected foreign origin.
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    for (const QByteArray& line : headers.split('\n')) {
+        const auto colon = line.indexOf(':');
+        if (colon > 0)
+            request.setRawHeader(line.left(colon), line.mid(colon + 1).trimmed());
+    }
+    return request;
+}
+
+void ArtworkRenderQueue::enqueue(ArtworkRenderRequest request)
+{
+    const QString origin = artworkOrigin(request.url);
+    auto& queue = m_origins[origin];
+    if (!queue)
+        queue = std::make_shared<Queue>();
+    const int id = request.requestId;
+    queue->push_back({ std::move(request), m_sequence++ });
+    m_index.insert(id, { origin, std::prev(queue->end()) });
+}
+
+bool ArtworkRenderQueue::cancel(int requestId)
+{
+    const auto handle = m_index.find(requestId);
+    if (handle == m_index.end())
+        return false;
+    const auto origin = m_origins.find(handle->origin);
+    (*origin)->erase(handle->position);
+    if ((*origin)->empty())
+        m_origins.erase(origin);
+    m_index.erase(handle);
+    return true;
+}
+
+std::optional<ArtworkRenderRequest> ArtworkRenderQueue::takeNext(const std::function<bool(const QString&)>& eligible)
+{
+    auto selected = m_origins.end();
+    for (auto it = m_origins.begin(); it != m_origins.end(); ++it) {
+        if (eligible(it.key())
+            && (selected == m_origins.end() || (*it)->front().sequence < (*selected)->front().sequence))
+            selected = it;
+    }
+    if (selected == m_origins.end())
+        return std::nullopt;
+    ArtworkRenderRequest request = std::move((*selected)->front().request);
+    cancel(request.requestId);
+    return request;
+}
+
+void ArtworkRenderQueue::clear()
+{
+    m_index.clear();
+    m_origins.clear();
+}
+
+void ArtworkPrefetchQueue::enqueue(const QUrl& url)
+{
+    const QString key = url.toString(QUrl::FullyEncoded);
+    if (key.isEmpty() || m_seen.contains(key))
+        return;
+    if (m_seen.size() >= kCapacity) {
+        if (m_pending.empty())
+            return;
+        m_seen.remove(m_pending.front().toString(QUrl::FullyEncoded));
+        m_pending.pop_front();
+    }
+    m_seen.insert(key);
+    m_pending.push_back(url);
+}
+
+QUrl ArtworkPrefetchQueue::takeNext()
+{
+    QUrl url = std::move(m_pending.front());
+    m_pending.pop_front();
+    return url;
+}
+
+void ArtworkPrefetchQueue::complete(const QUrl& url)
+{
+    m_seen.remove(url.toString(QUrl::FullyEncoded));
+}
+
+void ArtworkPrefetchQueue::retarget()
+{
+    for (const QUrl& url : m_pending)
+        complete(url);
+    m_pending.clear();
+}
+
+void ArtworkDeliveryQueue::drain()
+{
+    while (!m_pending.empty() && m_delivered < kMaxDeliveriesPerTick) {
+        auto deliver = std::move(m_pending.front());
+        m_pending.pop_front();
+        ++m_delivered;
+        deliver();
+    }
+}
+
+} // namespace Spool
