@@ -1,5 +1,4 @@
 #include "TestMain.h"
-#include <QByteArray>
 #include <QtGlobal>
 
 namespace {
@@ -8,17 +7,11 @@ int mediaInterpreter(int argc, char **argv)
     qputenv("QV4_FORCE_INTERPRETER", "1");
     return SpoolTests::invoke("provider-media-page", argc, argv);
 }
-int bundledContract(int argc, char **argv)
-{
-    Q_UNUSED(argc);
-    QByteArray fixture = SpoolTests::fixturePath("tests/providers/fixtures/bundled-jellyfin.mjs").toUtf8();
-    char *arguments[] = { argv[0], fixture.data(), nullptr };
-    return SpoolTests::invoke("bundled-jellyfin", 2, arguments);
-}
 int bundledInterpreter(int argc, char **argv)
 {
     qputenv("QV4_FORCE_INTERPRETER", "1");
-    return bundledContract(argc, argv);
+    // Compare the exact same runner and arguments; only QV4 mode differs.
+    return SpoolTests::invoke("bundled-jellyfin", argc, argv);
 }
 [[maybe_unused]] const bool mediaRegistered
     = SpoolTests::registerTest("provider-media-page-interpreter", mediaInterpreter);
