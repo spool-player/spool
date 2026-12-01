@@ -68,6 +68,7 @@ signals:
     void recoveryNotice(QString message);
 
 private:
+    friend struct DatabaseManagerTestAccess;
     QCoro::Task<bool> awaitInitialization();
     template <typename Callback> void invokeOnWorkerAsync(Callback&& callback)
     {

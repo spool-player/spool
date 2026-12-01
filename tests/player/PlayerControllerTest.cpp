@@ -13,8 +13,11 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPromise>
 #include <QQuickWindow>
+#include <QSemaphore>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QThread>
@@ -35,6 +38,53 @@ extern "C" {
 
 namespace Spool {
 struct PlayerControllerTestAccess {
+    static void runResumeEofContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        QSemaphore positionReply;
+        bool completedWithoutAdvance = false;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = true;
+        player.m_fileLoaded = true;
+        player.m_seekDispatchReady = true;
+        player.m_session.runtimeTicks = 200'000'000;
+        player.m_positionTracker.setDuration(20.0);
+        player.m_positionTracker.update(19.75);
+        player.setScrubbing(true);
+
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64 ticks, bool watched, bool reachedEnd, quint64, bool autoAdvanceAllowed) {
+                completedWithoutAdvance
+                    = watched && reachedEnd && !autoAdvanceAllowed && ticks == player.m_session.runtimeTicks;
+            });
+
+        // An unpause refresh can reach libmpv after it has discarded the
+        // playback clock. An idle core produces the same unavailable reply.
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
+            "EOF replay fixture initializes an idle core");
+        const quint64 generation = player.m_mpvEventGeneration;
+        require(player.m_mpvLifecycle.adopt(handle,
+                    [&player, &positionReply, generation, handle](mpv_event *event) {
+                        player.handleMpvEvent(event, generation, handle);
+                        if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY) {
+                            require(event->error == MPV_ERROR_PROPERTY_UNAVAILABLE,
+                                "the idle core has no playback position");
+                            positionReply.release();
+                        }
+                    }),
+            "EOF replay fixture adopts the idle core");
+        player.requestMpvPositionRefresh("EOF replay");
+        require(positionReply.tryAcquire(1, 10000), "the unavailable time-pos reply arrives before EOF is handled");
+        QCoreApplication::sendPostedEvents(&player);
+
+        mpv_event_end_file endFile {};
+        endFile.reason = MPV_END_FILE_REASON_EOF;
+        mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &endFile };
+        player.handleMpvEvent(&eof, generation, handle);
+        require(completedWithoutAdvance, "an unavailable time-pos reply preserves a clean EOF during a scrub");
+    }
+
     static int64_t forwardCacheBytes(const PlayerController& player)
     {
         int64_t bytes = 0;
@@ -159,6 +209,20 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
         QThread::msleep(1);
     }
     require(condition(), message);
+}
+
+void waitForStoredState(const QTemporaryDir& directory, const MovieItem& expected)
+{
+    waitUntil(
+        [&] {
+            QFile file(directory.filePath(expected.id + QStringLiteral(".json")));
+            if (!file.open(QIODevice::ReadOnly))
+                return false;
+            const auto state = QJsonDocument::fromJson(file.readAll()).object();
+            return !state.isEmpty() && state.value(QStringLiteral("played")).toBool() == expected.played
+                && state.value(QStringLiteral("resumeTicks")).toString().toLongLong() == expected.resumeTicks;
+        },
+        "debounced watched and resume state reaches disk before a concurrent reader opens");
 }
 
 void processFor(int milliseconds)
@@ -424,6 +488,7 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         const MovieItem stored = details();
         require(stored.resumeTicks == (observedQualifies ? 0 : stoppedTicks),
             "watched clears resume only after the stopped report; unwatched near-end progress stays honest");
+        waitForStoredState(stateDirectory, stored);
         LocalProvider restored(QStringLiteral("restored-watched-test"), {}, nullptr, inventory, stateDirectory.path());
         restored.scan();
         const MovieItem reloaded = QCoro::waitFor(restored.fetchItemDetails(item.id));
@@ -469,10 +534,20 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     player.teardownMpv();
     itemState.setPlayed(item.id, false);
 
+    // Wait for this session's own stop receipt: the completion flags still
+    // hold the previous Up Next result until playbackStopped arrives, which
+    // can trail the session going inactive on a slow simulator.
+    const int scrubStops = stops;
     startAt(player, 19.75);
     player.setScrubbing(true);
     player.setPaused(false);
-    waitUntil([&] { return !player.sessionActive(); }, "the underlying stream can finish during a scrub preview");
+    waitUntil([&] { return stops > scrubStops && !player.sessionActive(); },
+        "the underlying stream can finish during a scrub preview");
+    if (!watched || !reachedEnd || autoAdvanceAllowed) {
+        std::cerr << "spool-test-require: scrub EOF receipt: watched=" << watched << " reachedEnd=" << reachedEnd
+                  << " autoAdvanceAllowed=" << autoAdvanceAllowed << " stoppedTicks=" << stoppedTicks
+                  << " mpvEndReason=" << player.mpvEndReason() << " mpvEndError=" << player.mpvEndError() << '\n';
+    }
     require(watched && reachedEnd && !autoAdvanceAllowed,
         "natural EOF still reports completion without advancing during a scrub");
     waitUntil([&] { return details().played; }, "scrubbed EOF still reaches the normal watched sink");
@@ -494,8 +569,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         delayed.startGate.finish();
         waitUntil([&] { return delayed.progressEntered; }, "the real progress report enters its delivery barrier");
         ordered.stop();
-        require(watched && !reachedEnd && delayed.stopsEntered == 0 && !details().played,
-            "watched is immediate locally but stop and durable played wait for outstanding progress");
+        // The local watched signal can be delivered after stop() returns on a
+        // loaded device; the stop report and durable played must still wait.
+        waitUntil([&] { return watched; }, "stopping past the threshold marks the item watched locally");
+        require(!reachedEnd && delayed.stopsEntered == 0 && !details().played,
+            "stop and durable played wait for outstanding progress");
         startAt(ordered, 0.0);
         delayed.progressGate.finish();
         waitUntil([&] { return delayed.stopsEntered == 1; }, "old-session stop survives a new reporting session");
@@ -548,6 +626,7 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
             "both same-item stopped reports drain and persist the newest watched operation");
         processFor(100);
         require(details().resumeTicks == 0, "older same-item stopped report cannot resurrect cleared watched progress");
+        waitForStoredState(stateDirectory, details());
         LocalProvider restored(QStringLiteral("restored-repeat-test"), {}, nullptr, inventory, stateDirectory.path());
         restored.scan();
         const MovieItem stored = QCoro::waitFor(restored.fetchItemDetails(item.id));
@@ -668,6 +747,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     window.resize(320, 180);

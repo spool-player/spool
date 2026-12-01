@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Offline release checks against local Git trees and synthetic source archives."""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class ReleaseHelpersTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="spool release ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        # Ignore machine-wide Git hooks/signing/config and inherited repository selectors.
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                     "GIT_AUTHOR_NAME": "Tool Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                     "GIT_COMMITTER_NAME": "Tool Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+
+    def write(self, relative, text):
+        target = self.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
+
+    def copy(self, relative):
+        target = self.write(relative, (ROOT / relative).read_text(encoding="utf-8"))
+        return target
+
+    def run_command(self, command, *, cwd=None):
+        return subprocess.run(list(map(str, command)), cwd=cwd or self.root, env=self.env,
+                              text=True, capture_output=True, timeout=20)
+
+    def assert_ok(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def git(self, *args, cwd=None):
+        result = self.run_command(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=cwd)
+        self.assert_ok(result)
+        return result.stdout.strip()
+
+    def version_tree(self):
+        self.copy("tools/check-version-sync.sh")
+        self.write("VERSION", "0.1.2\n")
+        self.write("packaging/aur/PKGBUILD", "pkgver=0.1.2\n")
+        self.write("packaging/aur/.SRCINFO", "\tpkgver = 0.1.2\n\tprovides = spool=0.1.2\n"
+                   "\tsource = https://example.invalid/download/v0.1.2/Spool-0.1.2-linux-x86_64.tar.zst\n")
+        self.write("app/com.sachk.spool.metainfo.xml", '<releases><release version="0.1.2"/>\n'
+                   '<release version="0.1.1"/></releases>\n')
+
+    def version_check(self, *args):
+        return self.run_command(["bash", self.root / "tools/check-version-sync.sh", *args])
+
+    def test_version_sync_accepts_history_and_checks_only_release_tags(self):
+        self.version_tree()
+        for args in ((), ("--tag", "refs/tags/v0.1.2"), ("--tag", "preview")):
+            self.assert_ok(self.version_check(*args))
+        result = self.version_check("--tag", "refs/tags/v0.1.3")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tag v0.1.3 does not match VERSION", result.stderr)
+
+    def test_version_sync_rejects_each_independently_stale_copy(self):
+        for relative, original, stale in (
+            ("VERSION", "0.1.2", "not-a-version"),
+            ("packaging/aur/PKGBUILD", "pkgver=0.1.2", "pkgver=0.1.1"),
+            ("packaging/aur/.SRCINFO", "pkgver = 0.1.2", "pkgver = 0.1.1"),
+            ("packaging/aur/.SRCINFO", "provides = spool=0.1.2", "provides = spool=0.1.1"),
+            ("packaging/aur/.SRCINFO", "/v0.1.2/", "/v0.1.1/"),
+            ("packaging/aur/.SRCINFO", "Spool-0.1.2-", "Spool-0.1.1-"),
+            ("app/com.sachk.spool.metainfo.xml", 'version="0.1.2"', 'version="0.1.1"'),
+        ):
+            with self.subTest(relative=relative, original=original):
+                self.version_tree()
+                path = self.root / relative
+                path.write_text(path.read_text().replace(original, stale), encoding="utf-8")
+                result = self.version_check()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(relative, result.stderr)
+
+    def test_version_sync_reads_index_and_requested_revision(self):
+        self.version_tree()
+        self.git("init", "--quiet")
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", "fixture")
+        revision = self.git("rev-parse", "HEAD")
+        self.write("packaging/aur/PKGBUILD", "pkgver=0.0.0\n")
+        self.assertEqual(self.version_check().returncode, 1)
+        self.assert_ok(self.version_check("--staged"))
+        self.git("add", "packaging/aur/PKGBUILD")
+        self.assertEqual(self.version_check("--staged").returncode, 1)
+        self.assert_ok(self.version_check("--rev", revision, "--tag", "v0.1.2"))
+
+    def test_appinfo_preserves_metadata_and_rejects_invalid_version_before_writing(self):
+        self.copy("tools/render-appinfo.py")
+        template = self.write("appinfo.in", json.dumps({"id": "com.example.fixture", "version": "@VERSION@",
+                                                       "title": "Fixture", "nested": {"value": True}}))
+        version = self.write("VERSION", " 0.1.2\n")
+        output = self.root / "nested/appinfo.json"
+        command = [sys.executable, self.root / "tools/render-appinfo.py", template, version, output]
+        self.assert_ok(self.run_command(command))
+        self.assertEqual(json.loads(output.read_text()), {
+            "id": "com.example.fixture", "version": "0.1.2", "title": "Fixture", "nested": {"value": True},
+        })
+        previous = output.read_bytes()
+        for invalid in ("", "v0.1.2", "0.1", "0.1.2-beta", "0.1.2\n0.1.3"):
+            with self.subTest(version=invalid):
+                version.write_text(invalid, encoding="utf-8")
+                result = self.run_command(command)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid project version", result.stderr)
+                self.assertEqual(output.read_bytes(), previous)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "source packager requires GNU tar")
+    def test_source_package_contains_both_commits_and_is_reproducible(self):
+        self.copy("tools/package-release-source.sh")
+        self.copy("tools/lib/build-common.sh")
+        self.write("VERSION", "0.1.2\n")
+        self.write(".gitignore", "mpv/\noutput/\n")
+        self.write("tracked.txt", "application source\n")
+        self.write("mpv/player.c", "media source\n")
+        self.git("init", "--quiet", cwd=self.root / "mpv")
+        self.git("add", ".", cwd=self.root / "mpv")
+        self.git("commit", "--quiet", "-m", "media fixture", cwd=self.root / "mpv")
+        mpv_revision = self.git("rev-parse", "HEAD", cwd=self.root / "mpv")
+        self.git("init", "--quiet")
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", "app fixture")
+        app_revision = self.git("rev-parse", "HEAD")
+        self.write("untracked.txt", "do not publish\n")
+        self.write("mpv/untracked.txt", "do not publish either\n")
+        output = self.root / "output"
+        command = ["bash", self.root / "tools/package-release-source.sh", output]
+        self.assert_ok(self.run_command(command))
+        package = output / "Spool-0.1.2-corresponding-source.tar.gz"
+        first = package.read_bytes()
+        self.assert_ok(self.run_command(command))
+        self.assertEqual(package.read_bytes(), first)
+        self.assertEqual(package.with_suffix(".gz.sha256").read_text().split()[0], hashlib.sha256(first).hexdigest())
+        prefix = "Spool-0.1.2-source/"
+        with tarfile.open(package) as archive:
+            self.assertEqual(archive.extractfile(prefix + "tracked.txt").read(), b"application source\n")
+            self.assertEqual(archive.extractfile(prefix + "mpv/player.c").read(), b"media source\n")
+            self.assertEqual(archive.extractfile(prefix + "SOURCE-REVISIONS.txt").read().decode(),
+                             f"spool {app_revision}\nmpv {mpv_revision}\nversion 0.1.2\n")
+            self.assertFalse(any("untracked.txt" in name or "/.git/" in name for name in archive.getnames()))
+            self.assertTrue(all(member.mtime == 0 and member.uid == 0 and member.gid == 0 for member in archive))
+
+    def source_archive(self, entries):
+        path = self.root / "source.tar"
+        with tarfile.open(path, "w") as archive:
+            for name, kind, target in entries:
+                info = tarfile.TarInfo(name)
+                info.type = kind
+                info.linkname = target
+                payload = b"source bytes" if kind == tarfile.REGTYPE else b""
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+        return path
+
+    def extract(self, entries, strip=1):
+        return self.run_command([sys.executable, ROOT / "tools/windows/extract-archive.py",
+                                 self.source_archive(entries), self.root / "extracted",
+                                 "--strip-components", strip])
+
+    def test_windows_extractor_strips_root_and_adjusts_hardlink_targets(self):
+        result = self.extract([
+            ("source", tarfile.DIRTYPE, ""), ("source/file.txt", tarfile.REGTYPE, ""),
+            ("source/hard.txt", tarfile.LNKTYPE, "source/file.txt"),
+            ("source/link.txt", tarfile.SYMTYPE, "file.txt"),
+        ])
+        self.assert_ok(result)
+        for name in ("file.txt", "hard.txt", "link.txt"):
+            self.assertEqual((self.root / "extracted" / name).read_bytes(), b"source bytes")
+        self.assertFalse((self.root / "extracted/source").exists())
+
+    def test_windows_extractor_rejects_traversal_and_escaping_links(self):
+        for entry in (("source/../escaped", tarfile.REGTYPE, ""),
+                      ("source/link", tarfile.SYMTYPE, "../../escaped"),
+                      ("source/hard", tarfile.LNKTYPE, "source/../../escaped")):
+            with self.subTest(entry=entry):
+                result = self.extract([entry])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("outside", result.stderr)
+                self.assertFalse((self.root / "escaped").exists())
+
+    def test_windows_extractor_rejects_negative_strip_count(self):
+        result = self.extract([], strip=-1)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("must be nonnegative", result.stderr)
+        self.assertFalse((self.root / "extracted").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

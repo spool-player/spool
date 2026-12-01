@@ -214,6 +214,13 @@ TestCase {
         }
         return null
     }
+    function settleLoginCallbacks() {
+        // A resolved login promise queues its consumer before this marker;
+        // also drain the resulting Qt.callLater focus/discovery callbacks.
+        let settled = false
+        Promise.resolve().then(() => Qt.callLater(() => settled = true))
+        tryVerify(() => settled)
+    }
     function test_tvUsernameAcceptStaysOnPasswordRow() {
         const previousFollowsFocus = Theme.textEntryFollowsFocus
         const previousKeyboardFocus = Metrics.keyboardFocusActive
@@ -280,7 +287,7 @@ TestCase {
                                                                                          || focused) : "null"))
         const error = accessibleItem(view, view.error)
         verify(error)
-        compare(error.Accessible.role, Accessible.StaticText)
+        compare(error.Accessible.role, Accessible.AlertMessage)
         compare(error.Accessible.focusable, false)
         const caption = error.children.find(child => typeof child.lineCount === "number" && child.text === view.error)
         verify(caption)
@@ -303,7 +310,9 @@ TestCase {
             title: "An item"
         }
         const view = form(actionPicker)
-        wait(20)
+        const cancel = accessibleItem(view, "Cancel")
+        verify(cancel)
+        tryCompare(cancel, "activeFocus", true)
         view.activate()
         compare(provider.closes, 1)
         compare(provider.completions.length, 0)
@@ -318,7 +327,7 @@ TestCase {
         provider.pendingAuthentication({
                                            account: "stale"
                                        })
-        wait(10)
+        settleLoginCallbacks()
         compare(provider.completions.length, 0)
         compare(view.step, "server")
     }
@@ -335,7 +344,7 @@ TestCase {
         // Back is a way out of that guess, not into it again.
         verify(view.back())
         compare(view.step, "server")
-        wait(50)
+        settleLoginCallbacks()
         compare(view.step, "server")
         provider.discovered = []
     }
@@ -354,7 +363,7 @@ TestCase {
                                      account: "stale"
                                  }
                              })
-        wait(10)
+        settleLoginCallbacks()
         compare(provider.completions.length, 0)
         compare(view.secret, "")
     }

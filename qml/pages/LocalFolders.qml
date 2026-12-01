@@ -52,7 +52,7 @@ FocusScope {
         }
         SecondaryText {
             Layout.fillWidth: true
-            text: "Choose the folders to combine into one library. Subfolders are included; overlapping folders do not duplicate files."
+            text: "Choose the folders to combine into one library. Subfolders are included; overlapping folders do not duplicate files. Changes are detected automatically."
             wrapMode: Text.WordWrap
         }
         ListView {
@@ -102,7 +102,7 @@ FocusScope {
         }
         ActionButton {
             Layout.fillWidth: true
-            text: root.provider && root.provider.role === "settings" ? "Save folders" : "Add library"
+            text: root.provider && root.provider.role === "settings" ? "Save folders and rescan" : "Add library"
             kind: "primary"
             onClicked: root.save()
         }

@@ -434,6 +434,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
         updateHomeAccounts();

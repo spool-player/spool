@@ -191,6 +191,8 @@ signals:
     void modulesChanged();
     void accountsChanged();
     void restoredChanged();
+    // All startup source attempts have settled, including unavailable accounts.
+    void startupSourcesReady();
     void capabilitiesChanged(const QString& accountId);
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);

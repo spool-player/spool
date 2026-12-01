@@ -1,6 +1,7 @@
 #include "provider/ProviderRegistry.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
@@ -9,14 +10,13 @@
 
 #include <QCoreApplication>
 #include <QDirIterator>
-#include <QElapsedTimer>
 #include <QLocale>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QtCore/qtestsupport_core.h>
 
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
 #include "platform/common/CredentialStoreFileBackend.h"
@@ -45,13 +45,7 @@ void require(bool condition, const char *message)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition), message);
 }
 
 const ProviderAccount *find(const ProviderRegistry& registry, const QString& label)
@@ -262,12 +256,14 @@ void networkProfileCleanupDuringRestore()
     interrupted->loadModules();
     auto restore = interrupted->restore();
     int writer = -1;
-    waitUntil(
-        [&] {
-            if (writer == -1)
-                writer = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
-            return writer != -1;
-        },
+    // A credential worker opens the FIFO without waking this event loop: poll.
+    require(QTest::qWaitFor(
+                [&] {
+                    if (writer == -1)
+                        writer = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
+                    return writer != -1;
+                },
+                5000),
         "restore reaches the pending credential read");
     require(!interrupted->restored() && interrupted->accountList().empty(), "credential restore is suspended");
     ::close(writer);
@@ -348,12 +344,16 @@ void profileStartupChoices()
         require(registry.setStartupChoice(carol, QStringLiteral("ask")), "another server can ask at startup");
         const QString frank = signIn(registry, QStringLiteral("frank"), QStringLiteral("server-4"), {},
             QVariantMap { { QStringLiteral("signOutDelay"), 60000 } });
+        bool removedIdentityRevoked = false;
+        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, &registry,
+            [&](const QString& id) { removedIdentityRevoked |= id == frank; });
         registry.removeAccount(frank);
         require(row(registry, frank).value(QStringLiteral("removing")).toBool(),
             "an active profile immediately shows removal while sign-out is pending");
         require(!registry.setStartupChoice(frank, QStringLiteral("always")),
             "a removing profile cannot become the startup default");
         waitUntil([&] { return row(registry, frank).isEmpty(); }, "unresponsive sign-out settles local removal");
+        require(removedIdentityRevoked, "removing a non-activation account revokes its saved queue identity too");
     }
     {
         ProviderRegistry registry(&database);
@@ -591,7 +591,14 @@ SPOOL_TEST_MAIN("provider-registry")
     ProviderRegistry registry(&database);
     registry.setInstallDirectory(installs);
     registry.loadModules();
+    bool startupReady = false;
+    QObject::connect(&registry, &ProviderRegistry::startupSourcesReady, &registry, [&] {
+        require(registry.sourceRunning(alice) && registry.sourceRunning(carol),
+            "startup readiness waits for all enabled source attempts");
+        startupReady = true;
+    });
     QCoro::waitFor(registry.restore());
+    require(startupReady, "restore announces that sources are ready for local queue restoration");
     require(registry.accountList().size() == 3, "accounts are restored");
     const ProviderAccount *bob = find(registry, QStringLiteral("Bob"));
     require(

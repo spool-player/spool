@@ -218,6 +218,7 @@ public:
     }
 
 signals:
+    void startupSourcesReady();
     void browseSourcesChanged();
     void homeProvidersChanged();
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);

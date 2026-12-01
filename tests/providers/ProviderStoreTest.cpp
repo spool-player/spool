@@ -1,12 +1,12 @@
 #include "provider/ProviderStore.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QNetworkAccessManager>
@@ -14,7 +14,6 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 
 #ifdef Q_OS_UNIX
@@ -39,13 +38,7 @@ void require(bool condition, const char *message)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition), message);
 }
 
 // The store only follows https links; this sends every one of them to the

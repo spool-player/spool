@@ -1,5 +1,6 @@
 import QtQuick
 import "../primitives"
+import "../theme"
 import "PageReadiness.js" as PageReadiness
 
 FocusScope {
@@ -23,7 +24,10 @@ FocusScope {
     // waits on this, so what follows the launch screen is a page that has
     // already painted rather than an empty frame of one.
     property bool startupSettled: false
-    readonly property Item activeItem: activeLoader ? activeLoader.item : null
+    property string failedRoute: ""
+    readonly property bool loadFailed: failedRoute.length > 0
+    signal loadError(string failedRoute)
+    readonly property Item activeItem: loadFailed ? loadErrorPage : activeLoader ? activeLoader.item : null
     readonly property bool directionRelease: Boolean(activeItem && activeItem.directionRelease)
 
     function pageKey(nextRoute) {
@@ -93,9 +97,11 @@ FocusScope {
         }
     }
 
-    function loaderFor(key, synchronous) {
+    function loaderFor(key, synchronous, pending) {
         if (pages[key]) {
             console.info("route host: hit", key)
+            if (pending)
+                pendingLoader = pages[key]
             return pages[key]
         }
         const loader = pageLoaderComponent.createObject(root)
@@ -105,10 +111,14 @@ FocusScope {
         // already under way.
         if (synchronous)
             loader.asynchronous = false
+        // Both callbacks can run inside setSource(), including Loader.Error
+        // for a missing or invalid component. Publish ownership first.
+        pages[key] = loader
+        if (pending)
+            pendingLoader = loader
         loader.setSource(pageSource(key), {
                              "shell": root.shell
                          })
-        pages[key] = loader
         console.info("route host: construct", key)
         return loader
     }
@@ -130,13 +140,13 @@ FocusScope {
         const promoted = Boolean(existing && existing.status === Loader.Loading)
         const warm = Boolean(existing && existing.status === Loader.Ready && existing.item)
         const cacheHit = warm ? "hit" : promoted ? "promoted" : "miss"
+        failedRoute = ""
         pendingLoader = null
         uiTransitionToken = InputLatency.beginUiTransition("route:" + route + (warm ? ":warm" : ":cold"), activeRoute, route,
                                                            cacheHit)
         settleWatchdog.restart()
 
-        const loader = loaderFor(key, true)
-        pendingLoader = loader
+        const loader = loaderFor(key, true, true)
         // Finishing a promoted loader can emit onLoaded synchronously and
         // activate it here. Do not activate the same page a second time below.
         if (promoted || activeRoute === "")
@@ -156,6 +166,52 @@ FocusScope {
             activatePending()
     }
 
+    function handleLoadError(loader) {
+        const key = loader.pageCacheKey
+        if (pages[key] !== loader)
+            return
+        const wasPending = pendingLoader === loader
+        if (wasPending)
+            pendingLoader = null
+        delete pages[key]
+        useOrder = useOrder.filter(entry => entry !== key)
+        loader.destroy()
+        console.warn("route host: failed to load", key)
+        // The timer may have stopped at the budget while this speculative
+        // loader was still incubating. Its failed slot is available again.
+        if (prewarmQueue.length > 0 && Object.keys(pages).length < residentPageBudget)
+            prewarmTimer.start()
+        // A speculative load must not replace the current page or close its
+        // transition. Only the route the user is waiting for needs recovery UI.
+        if (!wasPending)
+            return
+        if (activeLoader)
+            activeLoader.visible = false
+        failedRoute = route
+        activeRoute = route
+        InputKeys.focus(retryButton)
+        InputLatency.mark(uiTransitionToken, "instance")
+        InputLatency.mark(uiTransitionToken, "shell")
+        noteStartupSettled()
+        finishUiTransition()
+        loadError(failedRoute)
+    }
+
+    function retryLoad() {
+        if (loadFailed)
+            showRoute()
+    }
+
+    function recoverHome() {
+        if (!loadFailed || pageKey(failedRoute) === "home")
+            return false
+        if (shell)
+            shell.goHome()
+        else
+            route = "home"
+        return true
+    }
+
     function activatePending() {
         const loader = pendingLoader
         if (!loader || loader.status !== Loader.Ready || !loader.item)
@@ -169,10 +225,10 @@ FocusScope {
         if (activeLoader !== loader) {
             const previous = activeLoader
             activeLoader = loader
-            loader.visible = true
             if (previous)
                 previous.visible = false
         }
+        loader.visible = true
         InputKeys.focus(item)
         if (route === "settings" && root.shell)
             item.configureServer(String((root.shell.routeArgs || {}).sourceId || ""))
@@ -342,6 +398,7 @@ FocusScope {
     // records a bad sample rather than vanishing from the report.
     Timer {
         id: settleWatchdog
+        objectName: "routeSettleWatchdog"
         interval: 5000
         onTriggered: {
             if (root.uiTransitionToken === 0)
@@ -402,7 +459,67 @@ FocusScope {
     }
 
     function back() {
-        return Boolean(activeItem && activeItem.back && activeItem.back())
+        return loadFailed ? recoverHome() : Boolean(activeItem && activeItem.back && activeItem.back())
+    }
+
+    FocusScope {
+        id: loadErrorPage
+        objectName: "routeLoadError"
+        z: 1
+        anchors.fill: parent
+        visible: root.loadFailed
+        readonly property bool contentReady: true
+
+        function routeKey(key, phase, repeat) {
+            if (!InputKeys.isDirection(key))
+                return false
+            if (phase === "press" && homeButton.visible)
+                InputKeys.focus(retryButton.activeFocus ? homeButton : retryButton)
+            return true
+        }
+
+        function activate() {
+            if (homeButton.activeFocus)
+                root.recoverHome()
+            else
+                root.retryLoad()
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.bg
+        }
+
+        Column {
+            anchors.centerIn: parent
+            spacing: Metrics.gapPx
+
+            AppText {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("This page could not be loaded")
+            }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Metrics.gapPx
+
+                ActionButton {
+                    id: retryButton
+                    objectName: "routeRetryButton"
+                    text: qsTr("Retry")
+                    kind: "primary"
+                    onClicked: root.retryLoad()
+                }
+
+                ActionButton {
+                    id: homeButton
+                    objectName: "routeHomeButton"
+                    visible: root.pageKey(root.failedRoute) !== "home"
+                    text: qsTr("Home")
+                    onClicked: root.recoverHome()
+                }
+            }
+        }
     }
 
     // Cold page construction costs 300-700 ms on TV hardware while warm hits
@@ -413,6 +530,7 @@ FocusScope {
 
     Timer {
         id: prewarmTimer
+        objectName: "routePrewarmTimer"
         interval: 1500
         repeat: true
         onTriggered: {
@@ -454,7 +572,7 @@ FocusScope {
             visible: false
             onLoaded: root.handleLoaded(pageLoader)
             onStatusChanged: if (status === Loader.Error)
-                                 console.warn("route host: failed to load", source)
+                                 root.handleLoadError(pageLoader)
         }
     }
 }

@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -127,6 +128,15 @@ SPOOL_TEST_MAIN("download-manager")
     int authenticated = 0;
     bool transcodeRequested = false;
     int createdSessions = 0;
+    QHash<QByteArray, QList<QVariantMap>> requests;
+    QHash<QByteArray, QByteArray> etags;
+    QSet<QByteArray> rejectRanges;
+    QSet<QByteArray> ignoreRanges;
+    QSet<QByteArray> badRanges;
+    QSet<QByteArray> dropTransfers;
+    QSet<QByteArray> omitResponseValidators;
+    QHash<QByteArray, QPointer<QTcpSocket>> queuedSockets;
+    QStringList queueRequests;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (auto *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -170,6 +180,75 @@ SPOOL_TEST_MAIN("download-manager")
                     return;
                 }
                 transcodeRequested |= request.startsWith("GET /converted");
+                const QByteArray path = request.split(' ').value(1);
+                if (path.startsWith("/resume-") || path.startsWith("/queue-")) {
+                    QByteArray range, validator;
+                    for (const auto& line : request.split('\n')) {
+                        if (line.toLower().startsWith("range:"))
+                            range = line.mid(6).trimmed();
+                        if (line.toLower().startsWith("if-range:"))
+                            validator = line.mid(9).trimmed();
+                    }
+                    requests[path].push_back({ { "range", range }, { "validator", validator } });
+                    const QByteArray etag = etags.value(path, "\"version-1\"");
+                    QByteArray body = media;
+                    if (etag == "\"version-2\"")
+                        body[body.size() - 1] = static_cast<char>(body.back() ^ 0x7f);
+                    qint64 offset = range.isEmpty() ? 0 : range.mid(6).split('-').front().toLongLong();
+                    if (!range.isEmpty() && rejectRanges.contains(path)) {
+                        socket->write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */"
+                            + QByteArray::number(body.size()) + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    const QByteArray lastModified = "Thu, 26 Nov 2026 10:00:00 GMT";
+                    const QByteArray expectedValidator = etag.isEmpty() || etag.startsWith("W/") ? lastModified : etag;
+                    const bool partial = offset > 0 && validator == expectedValidator && !ignoreRanges.contains(path);
+                    QByteArray header = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n";
+                    if (partial) {
+                        header += "Content-Range: bytes "
+                            + QByteArray::number(offset + (badRanges.contains(path) ? 1 : 0)) + '-'
+                            + QByteArray::number(body.size() - 1) + '/' + QByteArray::number(body.size()) + "\r\n";
+                    } else {
+                        offset = 0;
+                    }
+                    if (!partial || !omitResponseValidators.contains(path))
+                        header += "ETag: " + etag + "\r\nLast-Modified: " + lastModified + "\r\n";
+                    header += "Content-Type: video/mp4\r\nContent-Length: " + QByteArray::number(body.size() - offset)
+                        + "\r\nConnection: close\r\n\r\n";
+                    socket->write(header);
+                    socket->setProperty("offset", offset);
+                    if (path.startsWith("/queue-")) {
+                        queuedSockets[path] = socket;
+                        queueRequests.push_back(QString::fromLatin1(path));
+                        socket->write(body.left(64));
+                        return;
+                    }
+                    if (dropTransfers.remove(path)) {
+                        socket->write(body.mid(offset, 512));
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    auto *timer = new QTimer(socket);
+                    timer->setInterval(10);
+                    QObject::connect(timer, &QTimer::timeout, socket, [socket, timer, body] {
+                        if (socket->state() != QAbstractSocket::ConnectedState) {
+                            timer->stop();
+                            return;
+                        }
+                        const qint64 offset = socket->property("offset").toLongLong();
+                        const auto bytes = body.mid(offset, 512);
+                        if (bytes.isEmpty()) {
+                            timer->stop();
+                            socket->disconnectFromHost();
+                        } else {
+                            socket->write(bytes);
+                            socket->setProperty("offset", offset + bytes.size());
+                        }
+                    });
+                    timer->start();
+                    return;
+                }
                 // Unknown-length progressive output: real finite file bytes are paced
                 // so progress and cancellation are observable before EOF.
                 socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n");
@@ -209,6 +288,8 @@ export function createSource(config, sourceHost) {
         describe: function() { return {capabilities: {downloads:true, downloadTranscode:true}}; },
         details: function(args) { return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:'Movie',runtimeTicks:'10000000'}}; },
         download: function(args, host) {
+            if (args.itemId === 'resume-no-space')
+                return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
             if (args.itemId.indexOf('picker-') === 0) {
                 if (!args.variantId)
                     return {pick:{kind:'download',variants:[{id:'edition',label:'Edition'}]}};
@@ -246,11 +327,226 @@ export function createSource(config, sourceHost) {
     QString completedId;
     QString completedPath;
     {
+        const QString ledger = root.filePath("resume-ledger");
+        auto downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        auto start = [&](const QByteArray& name) {
+            const QString item = hub.scoped(account, QString::fromLatin1(name));
+            downloads->start(item, hub.downloadOptions(item).front().toMap());
+            waitUntil([&] { return downloads->statusFor(item).value("received").toLongLong() >= 256; },
+                "resumable transfer writes a prefix");
+            return item;
+        };
+        auto idFor = [&](const QString& item) { return downloads->statusFor(item).value("id").toString(); };
+        auto manifestRow = [&](const QString& id) {
+            const auto rows = QJsonDocument::fromJson(readFile(QDir(ledger).filePath("downloads.json")))
+                                  .object()
+                                  .value("jobs")
+                                  .toArray();
+            for (const auto& row : rows)
+                if (row.toObject().value("id").toString() == id)
+                    return row.toObject();
+            return QJsonObject {};
+        };
+        auto completedBytes = [&](const QString& item) {
+            waitUntil([&] { return downloads->statusFor(item).value("state").toString() == "complete"; },
+                "resumed transfer completes");
+            const QByteArray body = readFile(manifestRow(idFor(item)).value("path").toString());
+            downloads->remove(idFor(item));
+            return body;
+        };
+        const QByteArray path = "/resume-pause.mp4";
+        QString item = start("resume-pause");
+        const QString pausedId = idFor(item);
+        downloads->pause(pausedId);
+        const qint64 offset = downloads->statusFor(item).value("received").toLongLong();
+        auto saved = manifestRow(pausedId);
+        require(saved.value("state") == "paused" && saved.value("received").toString().toLongLong() == offset
+                && saved.value("etag") == "\"version-1\"" && !saved.value("lastModified").toString().isEmpty()
+                && QFileInfo(saved.value("temporary").toString()).size() == offset,
+            "pause persists partial file, offset and validators");
+        require(!readFile(QDir(ledger).filePath("downloads.json")).contains("account-secret"),
+            "manifest never retains negotiated credentials");
+        downloads->resume(pausedId);
+        require(completedBytes(item) == media, "206 pause/resume appends exact bytes");
+        require(requests[path].size() == 2
+                && requests[path].back().value("range").toByteArray() == "bytes=" + QByteArray::number(offset) + '-'
+                && requests[path].back().value("validator").toByteArray() == "\"version-1\"",
+            "resume sends Range and If-Range with the persisted ETag");
+
+        omitResponseValidators.insert("/resume-omitted.mp4");
+        item = start("resume-omitted");
+        downloads->pause(idFor(item));
+        const qint64 firstOffset = downloads->statusFor(item).value("received").toLongLong();
+        downloads->resume(idFor(item));
+        waitUntil([&] { return downloads->statusFor(item).value("received").toLongLong() > firstOffset; },
+            "206 without redundant validators advances the download");
+        downloads->pause(idFor(item));
+        const qint64 secondOffset = downloads->statusFor(item).value("received").toLongLong();
+        downloads->resume(idFor(item));
+        require(completedBytes(item) == media && requests["/resume-omitted.mp4"].size() == 3
+                && requests["/resume-omitted.mp4"].back().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(secondOffset) + '-',
+            "multiple pauses retain the validator when 206 omits it");
+
+        item = start("resume-restart");
+        const QString restartId = idFor(item);
+        const qint64 restartOffset = downloads->statusFor(item).value("received").toLongLong();
+        downloads.reset();
+        // Simulate a crash between progress checkpoints: the part reached disk
+        // after the last offset/state was committed to the ledger.
+        const QString manifestPath = QDir(ledger).filePath("downloads.json");
+        auto interruptedManifest = QJsonDocument::fromJson(readFile(manifestPath)).object();
+        auto interruptedRows = interruptedManifest.value("jobs").toArray();
+        for (qsizetype index = 0; index < interruptedRows.size(); ++index) {
+            auto row = interruptedRows[index].toObject();
+            if (row.value("id").toString() == restartId) {
+                require(row.value("state") == "paused", "clean shutdown persists paused state");
+                row.insert("received", "1");
+                row.insert("state", "downloading");
+                interruptedRows[index] = row;
+            }
+        }
+        interruptedManifest.insert("jobs", interruptedRows);
+        QFile interruptedFile(manifestPath);
+        require(interruptedFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                && interruptedFile.write(QJsonDocument(interruptedManifest).toJson()) > 0,
+            "interrupted ledger fixture writes");
+        interruptedFile.close();
+        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        require(downloads->statusFor(item).value("state") == "paused"
+                && downloads->statusFor(item).value("received").toLongLong() == restartOffset,
+            "restart restores an interrupted transfer as paused using the actual file length");
+        downloads->resume(restartId);
+        require(completedBytes(item) == media
+                && requests["/resume-restart.mp4"].back().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(restartOffset) + '-',
+            "206 after restart resumes at the durable file length");
+
+        item = start("resume-detached");
+        const QString detachedId = idFor(item);
+        downloads->pause(detachedId);
+        const qint64 detachedOffset = downloads->statusFor(item).value("received").toLongLong();
+        downloads.reset();
+        // A removable download folder may mount after Spool starts.
+        const QString detached = root.filePath("detached-downloads");
+        require(QDir().rename(destination, detached), "download folder detaches before restart");
+        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        require(downloads->statusFor(item).value("state") == "paused", "a part unreadable at startup stays paused");
+        require(QDir().rename(detached, destination), "download folder returns");
+        downloads->resume(detachedId);
+        require(completedBytes(item) == media
+                && requests["/resume-detached.mp4"].back().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(detachedOffset) + '-',
+            "a part unreadable at startup resumes from its length once its folder returns");
+
+        item = start("resume-changed");
+        downloads->pause(idFor(item));
+        etags["/resume-changed.mp4"] = "\"version-2\"";
+        downloads->resume(idFor(item));
+        QByteArray changedMedia = media;
+        changedMedia[changedMedia.size() - 1] = static_cast<char>(changedMedia.back() ^ 0x7f);
+        require(completedBytes(item) == changedMedia, "200 after ETag change truncates the old prefix safely");
+        require(!requests["/resume-changed.mp4"].back().value("range").toByteArray().isEmpty(),
+            "ETag mismatch exercises a real ranged request");
+
+        item = start("resume-ignored");
+        downloads->pause(idFor(item));
+        ignoreRanges.insert("/resume-ignored.mp4");
+        downloads->resume(idFor(item));
+        require(completedBytes(item) == media, "200 when Range is ignored restarts without duplicating the prefix");
+
+        etags["/resume-modified.mp4"] = "W/\"weak-validator\"";
+        item = start("resume-modified");
+        downloads->pause(idFor(item));
+        downloads->resume(idFor(item));
+        require(completedBytes(item) == media
+                && requests["/resume-modified.mp4"].back().value("validator").toByteArray()
+                    == "Thu, 26 Nov 2026 10:00:00 GMT",
+            "Last-Modified provides If-Range when the ETag is weak");
+
+        const QString noSpaceItem = hub.scoped(account, "resume-no-space");
+        downloads->start(noSpaceItem, hub.downloadOptions(noSpaceItem).front().toMap());
+        waitUntil([&] { return downloads->statusFor(noSpaceItem).value("state") == "failed"; },
+            "known oversized download fails its storage preflight");
+        require(downloads->statusFor(noSpaceItem).value("error").toString().contains("free space")
+                && requests["/resume-no-space.mp4"].isEmpty(),
+            "storage preflight explains the problem before making a media request");
+        downloads->remove(idFor(noSpaceItem));
+
+        item = start("resume-unsatisfied");
+        downloads->pause(idFor(item));
+        rejectRanges.insert("/resume-unsatisfied.mp4");
+        downloads->resume(idFor(item));
+        require(completedBytes(item) == media && requests["/resume-unsatisfied.mp4"].size() == 3
+                && requests["/resume-unsatisfied.mp4"].back().value("range").toByteArray().isEmpty(),
+            "416 restarts once at zero and completes exact bytes");
+
+        item = start("resume-invalid");
+        downloads->pause(idFor(item));
+        const qint64 validPrefix = downloads->statusFor(item).value("received").toLongLong();
+        badRanges.insert("/resume-invalid.mp4");
+        downloads->resume(idFor(item));
+        waitUntil([&] { return downloads->statusFor(item).value("state") == "failed"; },
+            "mismatched Content-Range fails visibly");
+        require(downloads->statusFor(item).value("received").toLongLong() == validPrefix
+                && readFile(manifestRow(idFor(item)).value("temporary").toString()) == media.left(validPrefix),
+            "invalid range never appends bytes to the valid prefix");
+        downloads->cancel(idFor(item));
+        downloads->remove(idFor(item));
+
+        dropTransfers.insert("/resume-disconnect.mp4");
+        item = start("resume-disconnect");
+        waitUntil([&] { return downloads->statusFor(item).value("state") == "failed"; },
+            "midstream disconnect exposes a resumable failure");
+        require(downloads->statusFor(item).value("received").toLongLong() == 512, "disconnect retains bytes on disk");
+        downloads.reset();
+        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        downloads->retry(idFor(item));
+        require(completedBytes(item) == media
+                && requests["/resume-disconnect.mp4"].back().value("range").toByteArray() == "bytes=512-",
+            "retry after disconnect and restart reuses the existing partial");
+
+        QStringList queueItems;
+        for (int index = 0; index < 4; ++index) {
+            const QString queuedItem = hub.scoped(account, QStringLiteral("queue-%1").arg(index));
+            downloads->start(queuedItem, hub.downloadOptions(queuedItem).front().toMap());
+            queueItems.push_back(queuedItem);
+        }
+        waitUntil([&] { return queueRequests.size() == 2; }, "two active transfers acquire HTTP connections");
+        require(downloads->statusFor(queueItems[2]).value("state") == "queued"
+                && downloads->statusFor(queueItems[3]).value("state") == "queued",
+            "additional downloads remain queued at the default concurrency cap");
+        auto completeQueued = [&](const QByteArray& queuePath) {
+            auto socket = queuedSockets.value(queuePath);
+            require(socket && socket->state() == QAbstractSocket::ConnectedState, "queued transfer has a live socket");
+            socket->write(media.mid(64));
+            socket->disconnectFromHost();
+        };
+        completeQueued("/queue-0.mp4");
+        waitUntil([&] { return queueRequests.size() == 3; }, "completion starts the oldest queued transfer");
+        require(
+            queueRequests.back() == "/queue-2.mp4" && downloads->statusFor(queueItems[3]).value("state") == "queued",
+            "queue drains FIFO without exceeding two active transfers");
+        downloads->pause(idFor(queueItems[1]));
+        waitUntil([&] { return queueRequests.size() == 4; }, "pause frees a slot for the next queued transfer");
+        require(queueRequests.back() == "/queue-3.mp4", "pause also preserves FIFO order");
+        const QString cancelledPart = manifestRow(idFor(queueItems[1])).value("temporary").toString();
+        downloads->cancel(idFor(queueItems[1]));
+        require(!QFileInfo::exists(cancelledPart) && downloads->statusFor(queueItems[1]).value("state") == "cancelled",
+            "explicit cancel deletes even a paused partial");
+        downloads->cancelAll();
+        for (const auto& queueItem : queueItems)
+            downloads->remove(idFor(queueItem));
+        require(QDir(destination).entryList(QDir::Files).isEmpty(), "cancel and remove clean every test partial");
+    }
+    const int resumableReleases = releases;
+    const int resumableRequests = authenticated;
+    {
         DownloadManager downloads(&hub, root.filePath("ledger"));
         downloads.setDestination(QUrl::fromLocalFile(destination));
         downloads.setEnabled(false);
         downloads.start(movie, hub.downloadOptions(movie).front().toMap());
-        require(downloads.jobs().isEmpty() && authenticated == 0,
+        require(downloads.jobs().isEmpty() && authenticated == resumableRequests,
             "disabled downloads cannot create a job or start a media request");
         downloads.setEnabled(true);
         const QString pickerCancelledItem = hub.scoped(account, "picker-cancelled");
@@ -335,12 +631,16 @@ export function createSource(config, sourceHost) {
                 "invalid download fails visibly");
             require(!downloads.statusFor(item).value("error").toString().isEmpty(),
                 "failed transfer exposes an actionable status");
-            require(QDir(destination).entryList(QDir::Files).size() == 1,
-                "failure never publishes a partial or manifest file");
+            require(downloads.libraryFiles().size() == 1, "failure never publishes a partial to the offline library");
+            if (failure == QStringLiteral("truncated")) {
+                require(QDir(destination).entryList({ "*.part" }, QDir::Files).size() == 1,
+                    "interrupted transfer retains its partial for retry");
+                downloads.remove(downloads.statusFor(item).value("id").toString());
+            }
         }
         require(foreignRequests == 0, "redirect never leaks download authentication to a foreign origin");
-        waitUntil(
-            [&] { return releases >= 6; }, "every negotiated session releases after success cancellation and failure");
+        waitUntil([&] { return releases >= resumableReleases + 6; },
+            "every negotiated session releases after success cancellation and failure");
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();
         downloads.start(removedItem, hub.downloadOptions(removedItem).front().toMap());
@@ -360,24 +660,27 @@ export function createSource(config, sourceHost) {
         require(downloads.statusFor(removedItem).value("state").toString() == "failed",
             "account removal exposes download failure rather than retaining preparation");
     }
-    require(authenticated >= 5, "actual authenticated streaming requests exercised");
+    require(authenticated >= resumableRequests + 5, "actual authenticated streaming requests exercised");
     server.close();
     {
         DownloadManager restarted(&hub, root.filePath("ledger"));
         require(restarted.statusFor(movie).value("state").toString() == "complete",
             "completed download persists across restart without the account");
-        LocalProvider local("spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
-        local.scan();
-        hub.addSource(&local);
         const QString offline = restarted.offlineItemId(completedId);
-        const MovieItem item = QCoro::waitFor(hub.fetchItemDetails(offline));
-        require(item.title == "Offline movie", "offline metadata preserves remote title without a remote request");
-        const auto session = QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
-        require(QUrl(session.url).isLocalFile() && hub.playback()->mediaRequestHeaders().isEmpty(),
-            "offline playback uses only the local file with no stale account headers");
-        decodeOffline(session.url);
-        QCoro::waitFor(hub.setItemPlaybackPosition(offline, 5000000));
-        hub.removeSource("spool-downloads");
+        {
+            LocalProvider local(
+                "spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
+            local.scan();
+            hub.addSource(&local);
+            const MovieItem item = QCoro::waitFor(hub.fetchItemDetails(offline));
+            require(item.title == "Offline movie", "offline metadata preserves remote title without a remote request");
+            const auto session = QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
+            require(QUrl(session.url).isLocalFile() && hub.playback()->mediaRequestHeaders().isEmpty(),
+                "offline playback uses only the local file with no stale account headers");
+            decodeOffline(session.url);
+            QCoro::waitFor(hub.setItemPlaybackPosition(offline, 5000000));
+            hub.removeSource("spool-downloads");
+        }
         LocalProvider second("spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
         second.scan();
         const auto details = QCoro::waitFor(second.fetchItemDetails(SourceHub::rawId(offline)));

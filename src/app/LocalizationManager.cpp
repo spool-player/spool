@@ -3,7 +3,6 @@
 
 #include <QCoreApplication>
 #include <QDebug>
-#include <QFileInfo>
 #include <QLocale>
 #include <QSettings>
 
@@ -11,6 +10,16 @@ namespace Spool {
 
 namespace {
     constexpr auto kSettingsKey = "i18n/locale";
+
+    QString supportedLocale(const QString& localeTag)
+    {
+        if (localeTag.isEmpty())
+            return QStringLiteral("en-US");
+        const QString name = QLocale(localeTag).name();
+        if (name == QLatin1String("en_AU"))
+            return QStringLiteral("en-AU");
+        return name == QLatin1String("en_GB") ? QStringLiteral("en-GB") : QStringLiteral("en-US");
+    }
 }
 
 LocalizationManager::LocalizationManager(QObject *parent)
@@ -34,7 +43,7 @@ QString LocalizationManager::currentLocale() const
 
 QString LocalizationManager::bcp47Locale() const
 {
-    return QLocale(m_currentLocale).bcp47Name();
+    return m_currentLocale;
 }
 
 QStringList LocalizationManager::availableLocales() const
@@ -60,8 +69,9 @@ void LocalizationManager::setLocale(const QString& localeTag)
         return;
     }
     m_useSystem = false;
-    QSettings().setValue(QLatin1String(kSettingsKey), localeTag);
-    applyLocale(localeTag);
+    const QString normalized = supportedLocale(localeTag);
+    QSettings().setValue(QLatin1String(kSettingsKey), normalized);
+    applyLocale(normalized);
 }
 
 void LocalizationManager::useSystemDefault()
@@ -82,22 +92,16 @@ QString LocalizationManager::displayNameFor(const QString& localeTag) const
 
 void LocalizationManager::applyLocale(const QString& localeTag)
 {
-    const QString normalized = localeTag.isEmpty() ? QStringLiteral("en-US") : localeTag;
+    const QString normalized = supportedLocale(localeTag);
     QLocale locale(normalized);
     QLocale::setDefault(locale);
 
     qApp->removeTranslator(&m_translator);
-    // The Qt Linguist filename convention used by qt_add_translations is
-    // qtfin_<locale>.qm with underscores in the locale, so normalize the
-    // BCP-47 dash form first.
-    const QString qtName = QString(normalized).replace(QLatin1Char('-'), QLatin1Char('_'));
-    const QString resourcePath = QStringLiteral(":/i18n/qtfin_%1.qm").arg(qtName);
-    if (QFileInfo::exists(resourcePath) && m_translator.load(resourcePath)) {
+    const QString resourcePath = QStringLiteral(":/i18n/spool_%1.qm").arg(locale.name());
+    if (m_translator.load(resourcePath)) {
         qApp->installTranslator(&m_translator);
     } else {
-        // Fall back silently: untranslated text falls through to the source
-        // string passed to qsTrId / tr().
-        qInfo() << "i18n: no .qm at" << resourcePath << "— using source strings";
+        qWarning() << "i18n: could not load shipped catalog" << resourcePath;
     }
 
     m_currentLocale = normalized;

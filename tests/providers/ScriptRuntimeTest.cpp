@@ -1,5 +1,6 @@
 #include "provider/ScriptRuntime.h"
 #include "TestMain.h"
+#include "provider/ScriptBridge.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -38,11 +39,54 @@ void rejects(QCoro::Task<QVariantMap> task, const char *message)
     }
     require(failed, message);
 }
+
+void checkRetiredOperation()
+{
+    struct Sink final : Spool::ScriptResultSink {
+        void prepare(const QJSValue&) override
+        {
+            require(false, "retired operation tried to prepare a result");
+        }
+        void complete() override
+        {
+            require(false, "retired operation tried to complete");
+        }
+        void reject(const char *code) override
+        {
+            rejections.append(QString::fromLatin1(code));
+        }
+        QStringList rejections;
+    };
+
+    QJSEngine engine;
+    auto sink = std::make_shared<Sink>();
+    Spool::ScriptAccess access { &engine, nullptr, {}, {} };
+    access.activationApproval = std::make_shared<std::atomic_bool>(true);
+    Spool::ScriptOperation operation(&access, sink, {}, nullptr);
+    QJSEngine::setObjectOwnership(&operation, QJSEngine::CppOwnership);
+    engine.globalObject().setProperty("operation", engine.newQObject(&operation));
+    operation.cancel("source_removed");
+    // Keep access allocated to catch ordering deterministically: consulting
+    // the retired source would reject both requests with account_locked.
+    access.activationApproval->store(false);
+    const auto callbacks = engine.evaluate(QStringLiteral(R"JS(
+        let callbacks = 0;
+        const called = () => ++callbacks;
+        operation.http('https://fixture.invalid', {}, called, called);
+        operation.speedTest({}, called, called);
+        operation.reject({toString: called});
+        callbacks;
+    )JS"));
+    require(callbacks.isNumber() && callbacks.toInt() == 0,
+        "retired operations ignore stale JS calls before deferred deletion");
+    require(sink->rejections == QStringList { "source_removed" }, "retired operation settles only once");
+}
 }
 
 SPOOL_TEST_MAIN("script-runtime")
 {
     QCoreApplication app(argc, argv);
+    checkRetiredOperation();
     using Spool::ScriptRuntime;
     {
         ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/capabilities.mjs"), QVariantMap {});

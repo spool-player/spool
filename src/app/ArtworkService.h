@@ -3,6 +3,7 @@
 #include "../media/MediaTypes.h"
 #include "../provider/ArtworkSource.h"
 #include "ArtworkPrefetcher.h"
+#include "ArtworkScheduling.h"
 
 #include <QByteArray>
 #include <QCache>
@@ -19,7 +20,6 @@
 #include <QUrl>
 #include <QVariant>
 
-#include <deque>
 #include <functional>
 #include <memory>
 
@@ -166,9 +166,8 @@ private:
     QTimer m_timingBatchTimer;
     // Decoded images ready for the scene graph; completed a few per frame so
     // texture uploads from large batches don't clump into one long frame.
-    std::deque<std::function<void()>> m_pendingDeliveries;
+    ArtworkDeliveryQueue m_pendingDeliveries;
     QTimer m_deliveryTimer;
-    int m_deliveredThisTick = 0;
     int m_nextRequestId = 1;
     QString m_downloadStatus;
     bool m_fetching = false;
