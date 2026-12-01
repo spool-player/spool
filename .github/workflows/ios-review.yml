@@ -109,7 +109,7 @@ jobs:
       - name: Build native host controller for iOS application journeys
         id: ios-test-host
         if: ${{ !inputs.cache_only && matrix.sdk == 'iphonesimulator' }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         run: |
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
@@ -117,7 +117,7 @@ jobs:
       - name: Run iOS traditional and real GPU GUI e2e tests
         id: ios-tests
         if: ${{ !inputs.cache_only && steps.ios-test-host.outcome == 'success' }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_TVOS_TEST_BUILD_DIR: ${{ env.APPLE_BUILD }}/app
           SPOOL_DEVICE_HOST_BUILD_DIR: build/apple/device-journey-host

@@ -774,7 +774,7 @@ jobs:
       - name: Run macOS traditional and real GUI e2e tests
         if: ${{ !inputs.cache_only }}
         id: macos-tests
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_RENDER_API: opengl
         run: nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers 4
@@ -1284,7 +1284,7 @@ jobs:
       - name: Build native host controller for Android application journeys
         id: android-test-host
         if: ${{ !inputs.cache_only && matrix.abi == 'x86_64' }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         run: |
           nix develop .#android-journey -c bash -euc '
             cmake -S tests/e2e/host -B build/android/device-journey-host -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -1295,7 +1295,7 @@ jobs:
       - name: Run Android phone traditional and real GPU GUI e2e tests
         id: android-phone-tests
         if: ${{ !inputs.cache_only && steps.android-test-host.outcome == 'success' }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_ANDROID_FORM_FACTOR: phone
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
@@ -1303,7 +1303,7 @@ jobs:
       - name: Run Android TV traditional and real GPU GUI e2e tests
         id: android-tv-tests
         if: ${{ !inputs.cache_only && !cancelled() && matrix.abi == 'x86_64' && (steps.android-phone-tests.outcome == 'success' || steps.android-phone-tests.outcome == 'failure') }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_ANDROID_FORM_FACTOR: tv
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
@@ -1591,7 +1591,7 @@ jobs:
 
       - name: Install pinned Windows GPU and OCR test runtime
         id: windows-test-runtime
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         shell: pwsh
         env:
           CACHE_ONLY: ${{ inputs.cache_only && 'true' || 'false' }}
@@ -1607,7 +1607,7 @@ jobs:
       - name: Run Windows traditional and real OpenGL GUI e2e tests
         id: windows-tests
         if: ${{ !inputs.cache_only && steps.windows-test-runtime.outcome == 'success' }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         shell: pwsh
         run: tools\windows\test.ps1
 

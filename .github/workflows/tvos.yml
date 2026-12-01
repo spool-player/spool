@@ -108,7 +108,7 @@ jobs:
       - name: Build native host controller for tvOS application journeys
         id: tvos-test-host
         if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         run: |
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
@@ -117,7 +117,7 @@ jobs:
       - name: Run tvOS traditional and real GPU GUI e2e tests
         id: tvos-tests
         if: ${{ !inputs.cache_only && steps.tvos-test-host.outcome == 'success' }}
-        continue-on-error: ${{ inputs.release && github.ref_type == 'tag' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_DEVICE_HOST_BUILD_DIR: build/apple/device-journey-host
         run: bash tools/apple/smoke-tvos.sh build/tvos/appletvsimulator-arm64/install/Spool.app
