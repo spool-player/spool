@@ -52,6 +52,7 @@
 #endif
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -906,14 +907,17 @@ int main(int argc, char **argv)
         folder.summary = QStringLiteral("Combine selected video and music folders into a library");
         folder.publisher = QStringLiteral("Spool");
         folder.version = QString::fromLatin1(kAppVersion);
-        folder.capabilities = { QStringLiteral("search"), QStringLiteral("userState") };
+        folder.capabilities = { QStringLiteral("search"), QStringLiteral("userState"), QStringLiteral("reporting") };
         folder.ui = { { QStringLiteral("login"), QStringLiteral("LocalFolders.qml") },
             { QStringLiteral("settings"), QStringLiteral("LocalFolders.qml") } };
         providers.addNativeModule(
             folder,
             [](const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
-                return new Spool::LocalProvider(
-                    accountId, configuration.value(QStringLiteral("folders")).toStringList(), parent);
+                const QString key = QString::fromLatin1(
+                    QCryptographicHash::hash(accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
+                return new Spool::LocalProvider(accountId,
+                    configuration.value(QStringLiteral("folders")).toStringList(), parent, {},
+                    QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("local-state/") + key));
             },
             QUrl(QStringLiteral("qrc:/qt/qml/Spool/qml/pages/")));
     }
@@ -924,6 +928,7 @@ int main(int argc, char **argv)
     const QString offlineAccountId = QStringLiteral("spool-downloads");
     const auto refreshOfflineLibrary = [&] {
         hub.removeSource(offlineAccountId);
+        offlineLibrary.reset(); // Flush its latest progress before the replacement reads state.
         offlineLibrary = std::make_unique<Spool::LocalProvider>(offlineAccountId, QStringList {}, nullptr,
             downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
         hub.addSource(offlineLibrary.get());

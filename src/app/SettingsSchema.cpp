@@ -17,6 +17,23 @@ namespace {
     // scaling, tone mapping and debanding live. Direct hands the decoder its
     // own surface and lets the display pipeline do that work instead: far
     // cheaper, and the only thing a weak television box can sustain at 4K.
+    constexpr SettingChoice kLocaleChoices[] = {
+        { "system", "System" },
+        { "en-AU", "English (Australia)" },
+        { "en-GB", "English (United Kingdom)" },
+        { "en-US", "English (United States)" },
+    };
+    constexpr SettingChoice kMpvLogLevels[] = {
+        { "default", "Platform default" },
+        { "no", "Off" },
+        { "fatal", "Fatal" },
+        { "error", "Error" },
+        { "warn", "Warning" },
+        { "info", "Info" },
+        { "v", "Verbose" },
+        { "debug", "Debug" },
+        { "trace", "Trace" },
+    };
     constexpr SettingChoice kVideoOutputChoices[] = {
         { "enhanced", "Enhanced" },
         { "direct", "Direct" },
@@ -342,7 +359,7 @@ const QVector<SettingSpec>& settingSpecs()
             sliderSpec("appearance/uiScalePercent", "Appearance", "Interface scale", "", "100", 50, 180, 5, "%",
                 SettingTarget::UiScale),
             selectSpec("i18n/locale", "Appearance", "Language", "Some text only changes after a restart", "system",
-                nullptr, 0, SettingTarget::Locale),
+                kLocaleChoices, SettingTarget::Locale),
             selectSpec("theme/accent", "Appearance", "Accent colour", "", "0", kAccentChoices, SettingTarget::External),
             toggleSpec("theme/reducedMotion", "Appearance", "Reduced motion", "", false, SettingTarget::External),
             toggleSpec("appearance/systemFileDialogs", "Appearance", "macOS file and folder dialogs",
@@ -750,6 +767,14 @@ const QVector<SettingSpec>& settingSpecs()
 
             pageSpec("action/exportDiagnostics", "Diagnostics", "Export diagnostics", "", SettingType::Action),
             pageSpec("action/clearLogs", "Diagnostics", "Clear logs", "", SettingType::Action),
+            selectSpec("diagnostics/mpvLogLevel", "Diagnostics", "mpv log level",
+                "Changes mpv logging immediately. Trace enables curl request tracing for newly opened transfers",
+                "default", kMpvLogLevels, SettingTarget::MpvLogLevel)
+                .expert(),
+            toggleSpec("diagnostics/logPlayerStats", "Diagnostics", "Log player and memory statistics",
+                "Logs position, buffering, frame and process memory statistics every five seconds during playback",
+                false, SettingTarget::LogPlayerStats)
+                .expert(),
             toggleSpec("shell/diagnostics", "Diagnostics", "Diagnostics overlay", "", false, SettingTarget::External)
                 .expert(),
             toggleSpec("settings/toneMappingVisualization", "Diagnostics", "Tone mapping overlay",

@@ -53,6 +53,8 @@ enum class SettingTarget {
     MaxStreamingThreads,
     ForceStreamingThreads,
     LogStreamingPerformance,
+    MpvLogLevel,
+    LogPlayerStats,
     StreamingExplore,
     StreamingMemoryLoan,
     MaxExtraStreamingMemory,
@@ -170,6 +172,7 @@ struct SettingSpec {
     const char *destination = "category";
 
     bool serverOverridable = false;
+    bool sensitive = false;
 
     // Declaration modifiers. Each returns a copy so specs read as one
     // expression: slider(...).advanced().onDesktop().

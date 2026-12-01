@@ -5,6 +5,7 @@
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
 #include "app/RouterController.h"
+#include "app/SearchController.h"
 #include "app/SettingsSchema.h"
 #include "automation/LocalControlProtocol.h"
 #include "cache/DatabaseManager.h"
@@ -12,8 +13,11 @@
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
 
+#include <QDataStream>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -22,18 +26,152 @@
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <QNetworkProxy>
+#include <QSet>
 #include <QSettings>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
+#include <algorithm>
+#include <atomic>
+#include <clocale>
+#include <functional>
 #include <memory>
 #include <utility>
+
+extern "C" {
+#include <mpv/client.h>
+}
+
+namespace Spool {
+struct LocalCommandServerTestAccess {
+    static mpv_handle *core(PlayerController& player)
+    {
+        return player.m_mpvLifecycle.handle();
+    }
+};
+}
 
 using namespace Spool;
 using SpoolTests::require;
 
 namespace {
+class CommandFixtureProvider final : public Provider, public SearchSource {
+public:
+    CommandFixtureProvider(const QString& id, const QString& fixturePath, QObject *parent)
+        : Provider(parent)
+        , m_local(id, { fixturePath })
+    {
+        m_local.scan();
+    }
+
+    QString id() const override
+    {
+        return m_local.id();
+    }
+    QString displayName() const override
+    {
+        return QStringLiteral("Command fixture");
+    }
+    Capabilities capabilities() const override
+    {
+        return Provider::Search;
+    }
+    PlaybackSource *playback() override
+    {
+        return m_local.playback();
+    }
+    Catalog *catalog() override
+    {
+        return m_local.catalog();
+    }
+    ArtworkSource *artwork() override
+    {
+        return m_local.artwork();
+    }
+    SearchSource *search() override
+    {
+        return this;
+    }
+    bool ready() const override
+    {
+        return true;
+    }
+    bool signedIn() const override
+    {
+        return true;
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int) override
+    {
+        co_return std::vector<MovieItem> {};
+    }
+
+    QCoro::Task<std::vector<MovieItem>> searchItems(QString query, int limit) override
+    {
+        if (query != QLatin1String("fixture"))
+            co_return co_await m_local.searchItems(query, limit);
+        MovieItem movie;
+        movie.id = QStringLiteral("feature");
+        movie.title = QStringLiteral("Fixture feature");
+        movie.itemType = QStringLiteral("Movie");
+        movie.year = 2024;
+        movie.runtimeTicks = 42 * 10'000'000;
+        MediaSourceInfo source;
+        source.bitRate = 8'000'000;
+        movie.mediaSources.append(source);
+        MovieItem series;
+        series.id = QStringLiteral("series");
+        series.title = QStringLiteral("Fixture series");
+        series.itemType = QStringLiteral("Series");
+        std::vector<MovieItem> items { series, movie };
+        items.resize(std::min(items.size(), size_t(limit)));
+        co_return items;
+    }
+
+private:
+    LocalProvider m_local;
+};
+
+// A same-item restart resumes mid-file, which the 0.2 s FLAC fixture cannot seek.
+bool writeSilentWav(const QString& path, int seconds)
+{
+    constexpr quint32 rate = 8000;
+    const quint32 bytes = rate * 2 * quint32(seconds);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    QDataStream out(&file);
+    out.setByteOrder(QDataStream::LittleEndian);
+    out.writeRawData("RIFF", 4);
+    out << quint32(36 + bytes);
+    out.writeRawData("WAVEfmt ", 8);
+    out << quint32(16) << quint16(1) << quint16(1) << rate << quint32(rate * 2) << quint16(2) << quint16(16);
+    out.writeRawData("data", 4);
+    out << bytes;
+    const QByteArray silence(int(bytes), '\0');
+    out.writeRawData(silence.constData(), int(silence.size()));
+    return out.status() == QDataStream::Ok;
+}
+
+void waitUntil(const std::function<bool()>& condition, const char *message)
+{
+    QElapsedTimer deadline;
+    deadline.start();
+    while (!condition() && deadline.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(1);
+    }
+    require(condition(), message);
+}
+
+std::atomic_int mpvProbeMessages = 0;
+void collectMpvProbe(QtMsgType, const QMessageLogContext&, const QString& message)
+{
+    if (message.startsWith(QStringLiteral("mpv/")) && message.endsWith(QStringLiteral("spoolet-runtime-log-probe")))
+        ++mpvProbeMessages;
+}
+
 QString errorCode(const QJsonObject& response)
 {
     return response["error"].toObject()["code"].toString();
@@ -154,7 +292,7 @@ void testSettings(const Client& client, DatabaseManager& database)
     const auto values = [&] { return client.result("settings-get")["values"].toObject(); };
     const QJsonObject before = values();
     require(before.contains("playback/seekPreviews") && !before.contains("action/downloads"),
-        "settings-get exposes playback allowlist without page actions");
+        "unkeyed settings-get returns persisted values");
     require(findSettingSpec("action/downloads") && !findSettingSpec("action/downloads")->persisted,
         "negative setting fixture is a real non-persisted schema row");
     require(findSettingSpec("playback/videoOutput")
@@ -169,18 +307,51 @@ void testSettings(const Client& client, DatabaseManager& database)
             QJsonObject { { "key", "playback/maxStreamingThreads" }, { "value", 1.5 } },
             QJsonObject { { "key", "playback/maxStreamingThreads" }, { "value", "8" } },
             QJsonObject { { "key", "playback/renderQuality" }, { "value", "invented-quality" } },
+            QJsonObject { { "key", "diagnostics/mpvLogLevel" }, { "value", "invalid" } },
+            QJsonObject { { "key", "i18n/locale" }, { "value", "not-a-locale" } },
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", "false" } },
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", 1 } },
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", QJsonArray {} } },
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", QJsonObject {} } },
             QJsonObject { { "key", "playback/seekPreviews" }, { "value", QJsonValue::Null } },
-            QJsonObject { { "key", "playback/seekPreviews" } } }) {
+            QJsonObject { { "key", "playback/seekPreviews" } },
+            QJsonObject { { "key", "playback/mpvConfigDirectory" }, { "value", "/tmp/remote-mpv" } },
+            QJsonObject { { "key", "playback/mpvConfigMode" }, { "value", "custom" } } }) {
         require(errorCode(client.command("settings-set", args)) == "invalid_argument",
             "settings-set rejects unknown, non-persisted, unsupported and invalid values");
         require(values() == before, "rejected settings writes have no observable mutation");
     }
-    require(errorCode(client.command("settings-get", { { "key", "action/downloads" } })) == "invalid_argument",
-        "settings-get cannot read outside its allowlist");
+    require(client.result("settings-get", { { "key", "action/downloads" } })["values"].toObject().contains(
+                "action/downloads"),
+        "settings-get can read a non-writable schema entry");
+    QHash<QString, QJsonObject> listed;
+    for (const auto& value : client.result("settings-list")["settings"].toArray()) {
+        const auto row = value.toObject();
+        const auto key = row["key"].toString();
+        require(!key.isEmpty() && !listed.contains(key) && row.contains("value") && row.contains("default")
+                && !row["type"].toString().isEmpty() && !row["description"].toString().isEmpty(),
+            "settings list exposes one complete row per schema entry");
+        listed.insert(key, row);
+    }
+    require(listed.size() == settingSpecs().size(), "settings list covers the full public schema");
+    for (const auto& spec : settingSpecs()) {
+        const auto row = listed.value(QLatin1String(spec.key));
+        require(!row.isEmpty() && row["default"] == QJsonValue::fromVariant(settingDefaultValue(spec)),
+            "settings list uses the declared default for every key");
+    }
+    for (const auto& key : { "diagnostics/mpvLogLevel", "diagnostics/logPlayerStats", "playback/threadedStreaming",
+             "playback/logStreamingPerformance" })
+        require(listed.value(QLatin1String(key))["category"] == "diagnostics", "diagnostics are discoverable together");
+    const QString secretKey = QStringLiteral("credentials/accessToken");
+    const QString secret = QStringLiteral("private-setting-fixture");
+    QCoro::waitFor(database.saveSettings({ { secretKey, secret } }));
+    require(errorCode(client.command("settings-get", { { "key", secretKey } })) == "invalid_argument"
+            && errorCode(client.command("settings-set", { { "key", secretKey }, { "value", "replacement" } }))
+                == "invalid_argument"
+            && !client.result("settings-get")["values"].toObject().contains(secretKey)
+            && !QJsonDocument(client.result("settings-list")).toJson().contains(secret.toUtf8())
+            && QCoro::waitFor(database.loadSettingAsync(secretKey)) == secret,
+        "credential storage stays out of list, get and set");
     const auto changed = client.result("settings-set", { { "key", "playback/seekPreviews" }, { "value", false } });
     require(changed["key"] == "playback/seekPreviews" && !changed["value"].toBool(true),
         "valid settings mutation reports its committed value");
@@ -245,6 +416,110 @@ void testRouting(const Client& client, AppController& application, RouterControl
     require(client.command("stop")["ok"].toBool(), "stop is accepted without active playback");
 }
 
+void testSearchAndPlayback(const Client& client, ProviderRegistry& registry, SourceHub& hub, AppController& app,
+    RouterController& router, PlayerController& player, const QTemporaryDir& temporary)
+{
+    const auto add = [&](const QString& account) {
+        const QString id = registry.finishSetup(
+            {}, { { "module", "fixture.automation" }, { "account", account }, { "label", account } });
+        waitUntil([&] { return hub.source(id) != nullptr; }, "fixture account is signed in");
+        return id.left(8);
+    };
+    require(errorCode(client.command("play", { { "id", "feature" } })) == "invalid_argument",
+        "bare IDs require a signed-in account");
+    const QString first = add(QStringLiteral("first"));
+    const QString route = router.route();
+    const QString uiQuery = app.search()->query();
+    const auto query
+        = QJsonObject { { "query", "fixture" }, { "kind", "movie" }, { "limit", 1 }, { "account", first } };
+    const QJsonArray rows = client.result("search", query)["items"].toArray();
+    require(rows
+            == QJsonArray { QJsonObject { { "id", first + QStringLiteral(":feature") }, { "name", "Fixture feature" },
+                { "year", 2024 }, { "kind", "movie" }, { "durationSeconds", 42 }, { "bitrate", 8'000'000 } } },
+        "scoped search filters by kind before limiting and returns only public item metadata");
+    require(router.route() == route && app.search()->query() == uiQuery,
+        "search leaves the active UI route and query alone");
+    require(client.result("search", { { "query", "fixture" } })["items"].toArray().size() == 2,
+        "unscoped search searches the selected provider");
+    require(
+        errorCode(client.command("search", { { "query", "fixture" }, { "account", "00000000" } })) == "invalid_argument"
+            && errorCode(client.command("search", { { "query", "fixture" }, { "limit", 1.5 } })) == "invalid_argument",
+        "search validates source availability and integer result limits");
+
+#ifndef Q_OS_ANDROID
+    QFile config(temporary.filePath(QStringLiteral("mpv.conf")));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\nloop-file=inf\n") > 0,
+        "silent playback fixture config writes");
+    config.close();
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, temporary.path() });
+    const auto getMuted = [&] {
+        auto *handle = LocalCommandServerTestAccess::core(player);
+        int value = 0;
+        require(handle && mpv_get_property(handle, "mute", MPV_FORMAT_FLAG, &value) >= 0,
+            "the live mpv core exposes its initial mute property");
+        return value != 0;
+    };
+    const auto audio
+        = client.result("search", { { "query", "audio" }, { "kind", "audio" }, { "account", first } })["items"]
+              .toArray();
+    require(!audio.isEmpty(), "local fixture has an audio-only item that needs no renderer");
+    const QString qualifiedId = audio[0].toObject()["id"].toString();
+    bool mutedAtStart = false;
+    const auto started = QObject::connect(&player, &PlayerController::sessionActiveChanged, &player, [&] {
+        if (player.sessionActive())
+            mutedAtStart = player.muted() && !player.fileLoaded();
+    });
+    player.setMuted(false);
+    client.result("settings-set", { { "key", "diagnostics/mpvLogLevel" }, { "value", "no" } });
+    const auto play
+        = client.result("play", { { "id", SourceHub::rawId(qualifiedId) }, { "fromStart", true }, { "muted", true } });
+    require(play["accepted"].toBool() && play["id"] == qualifiedId, "one signed-in account qualifies a bare item ID");
+    waitUntil([&] { return player.fileLoaded(); }, "muted fixture reaches real audio playback");
+    require(mutedAtStart && getMuted(), "session publishes muted before loading and the adopted mpv core starts muted");
+    QObject::disconnect(started);
+    require(!client.result("mute", { { "muted", false } })["playback"].toObject()["muted"].toBool(),
+        "mute off changes the active session immediately");
+    waitUntil([&] { return !getMuted(); }, "mute off reaches the active core");
+    require(client.result("mute", { { "muted", true } })["playback"].toObject()["muted"].toBool(),
+        "mute on changes the active session immediately");
+
+    auto *core = LocalCommandServerTestAccess::core(player);
+    const char *printCommand[] { "print-text", "spoolet-runtime-log-probe", nullptr };
+    const auto handler = qInstallMessageHandler(collectMpvProbe);
+    require(mpv_command(core, printCommand) >= 0, "mpv accepts a log probe with logging disabled");
+    client.result("settings-set", { { "key", "diagnostics/mpvLogLevel" }, { "value", "info" } });
+    require(mpvProbeMessages.load() == 0 && LocalCommandServerTestAccess::core(player) == core,
+        "setting a live log level leaves the current core running");
+    require(mpv_command(core, printCommand) >= 0, "mpv accepts a log probe after the live settings update");
+    waitUntil([] { return mpvProbeMessages.load() == 1; }, "active core emits newly enabled informational logs");
+    qInstallMessageHandler(handler);
+
+    bool replaced = false;
+    const auto stopped
+        = QObject::connect(&player, &PlayerController::playbackStopped, &player, [&] { replaced = true; });
+    app.selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return replaced && player.fileLoaded(); }, "a quality change replaces the muted session's core");
+    QObject::disconnect(stopped);
+    require(player.muted() && getMuted(), "a same-item quality change keeps the session mute on the new core");
+
+    require(!client.result("stop")["playback"].toObject()["muted"].toBool() && !player.muted(),
+        "ending a muted session restores the user's prior mute preference");
+    require(
+        errorCode(client.command("mute", { { "muted", true } })) == "no_playback", "mute requires an active session");
+    const QString second = add(QStringLiteral("second"));
+    const auto ambiguous = client.command("play", { { "id", "feature" } });
+    const QString message = ambiguous["error"].toObject()["message"].toString();
+    require(errorCode(ambiguous) == "invalid_argument" && message.contains(first) && message.contains(second),
+        "ambiguous bare IDs list available source IDs");
+#else
+    Q_UNUSED(player);
+    Q_UNUSED(temporary);
+#endif
+    require(errorCode(client.command("play-url", { { "url", "ftp://invalid.example/test" } })) == "invalid_argument"
+            && errorCode(client.command("play-file", { { "path", "relative.mkv" } })) == "invalid_argument",
+        "direct playback admits only explicit HTTP(S) URLs and absolute file paths");
+}
+
 void stopWithPartialClient(LocalCommandServer& server, const Client& client, const QString& descriptorPath)
 {
     auto peer = client.socket();
@@ -291,6 +566,7 @@ SPOOL_TEST_MAIN("local-command-server")
     // Real dispatch needs an unshown QQuickView, never the developer's display.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
+    std::setlocale(LC_NUMERIC, "C");
     QTemporaryDir temporary;
     require(temporary.isValid(), "private command-server fixture root");
     qputenv("SPOOL_DATA_HOME", temporary.path().toUtf8());
@@ -307,6 +583,16 @@ SPOOL_TEST_MAIN("local-command-server")
     DatabaseManager database;
     require(database.initialize(temporary.filePath("cache.sqlite")), "command database opens");
     ProviderRegistry registry(&database);
+    const QString media = temporary.filePath(QStringLiteral("media"));
+    require(QDir().mkpath(media) && writeSilentWav(QDir(media).filePath("audio.wav"), 10),
+        "private audio fixture is available to the fake provider");
+    ProviderManifest fixture;
+    fixture.id = QStringLiteral("fixture.automation");
+    fixture.name = QStringLiteral("Automation fixture");
+    fixture.version = QStringLiteral("1.0.0");
+    registry.addNativeModule(fixture, [media](const QString& id, const QVariantMap&, QObject *parent) {
+        return new CommandFixtureProvider(id, media, parent);
+    });
     SourceHub sources(&registry);
     ArtworkService artwork(QString(), 0, 1024, 1, nullptr);
     artwork.setSource(&sources);
@@ -355,6 +641,8 @@ SPOOL_TEST_MAIN("local-command-server")
     retired["token"] = oldToken;
     require(errorCode(tcp.request(retired)) == "unauthorized", "retired capability cannot dispatch after restart");
     testFraming(tcp);
+    QCoro::waitFor(registry.restore());
+    testSearchAndPlayback(tcp, registry, sources, application, router, player, temporary);
     stopWithPartialClient(server, tcp, descriptorPath);
     {
         LocalCommandServer temporaryServer(&application, &router, &window, nullptr, &sources);

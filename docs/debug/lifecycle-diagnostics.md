@@ -64,10 +64,11 @@ Run the desktop CLI; nothing needs to be installed separately on the TV:
 ```sh
 spoolet --host root@192.168.0.200 instances
 spoolet --host root@192.168.0.200 --instance streaming-measure status
-spoolet --host root@192.168.0.200 --instance streaming-measure items libraries
-spoolet --host root@192.168.0.200 --instance streaming-measure library QUALIFIED_ID
-spoolet --host root@192.168.0.200 --instance streaming-measure items browse
-spoolet --host root@192.168.0.200 --instance streaming-measure play QUALIFIED_ITEM_ID
+spoolet --host root@192.168.0.200 --instance streaming-measure search 'Film title' --kind movie --limit 5
+spoolet --host root@192.168.0.200 --instance streaming-measure settings list
+spoolet --host root@192.168.0.200 --instance streaming-measure play QUALIFIED_ITEM_ID --from-start --muted
+spoolet --host root@192.168.0.200 --instance streaming-measure settings set diagnostics/mpvLogLevel '"info"'
+spoolet --host root@192.168.0.200 --instance streaming-measure settings set diagnostics/logPlayerStats true
 spoolet --host root@192.168.0.200 --instance streaming-measure settings set playback/threadedStreaming true
 spoolet --host root@192.168.0.200 --instance streaming-measure settings set playback/maxStreamingThreads 4
 spoolet --host root@192.168.0.200 --instance streaming-measure settings set playback/forceStreamingThreads false
@@ -76,6 +77,16 @@ spoolet --host root@192.168.0.200 --instance streaming-measure stop
 spoolet --host root@192.168.0.200 --instance streaming-measure speed-test
 spoolet --host root@192.168.0.200 --instance streaming-measure speed-test status
 ```
+
+Use `.result.settings[]` with `settings list` to inspect the `diagnostics`
+category. These switches apply at different points during playback.
+
+| Setting | Takes effect |
+| --- | --- |
+| `diagnostics/mpvLogLevel` | Immediately for mpv app logging. Set `"trace"` before opening playback to enable curl request tracing on new handles. `"default"` uses `SPOOL_MPV_LOG_LEVEL` if set, otherwise `info` on webOS or `warn` elsewhere. |
+| `diagnostics/logPlayerStats` | Immediately. Emits playback and process memory statistics every five seconds while a session is active. |
+| `playback/logStreamingPerformance` | Immediately. Emits numeric streaming throughput, buffers and CPU measurements about once per second. |
+| `playback/threadedStreaming` | Next playback. Toggles **Optimized streaming** and applies the selected account's streaming override if it has one. Stop and replay to change the transport during a measurement. |
 
 Speed tests are asynchronous and defer while playback is active. Poll
 `speed-test status` until each account has neither `pending` nor `running`.

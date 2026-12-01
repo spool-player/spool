@@ -69,6 +69,12 @@ platform, using its durable inventory (including Android content documents)
 and credential-free media metadata. That inventory remains usable offline and
 after removing the originating account; local playback progress persists in
 the application data directory.
+Folder accounts also persist resume position, watched status, favorites and play
+counts in separate account stores. Scanning and state reads run on workers;
+progress writes are batched in the background and flushed on shutdown. File
+watches debounce rescans, with periodic scanning when native watch limits are
+reached. **Save folders and rescan** in account settings explicitly refreshes
+the library. Local listings support A–Z jumps, Video/Audio and status filters.
 Native modules may register a compiled QML root for setup/settings; their drafts do
 not create a JavaScript runtime. Canonical-path item IDs distinguish same-named files
 and deduplicate overlapping roots; the local cache scope is versioned for this cutover.

@@ -749,7 +749,12 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::searchItems(QString search
 {
     // One search per account in flight: SourceHub cancels this scope when
     // the query moves on, so stale searches stop holding operation slots.
-    return list(QStringLiteral("search"), { { QStringLiteral("query"), searchTerm } }, limit, QStringLiteral("search"));
+    return searchItemsInScope(std::move(searchTerm), limit, QStringLiteral("search"));
+}
+
+QCoro::Task<std::vector<MovieItem>> PortableProvider::searchItemsInScope(QString searchTerm, int limit, QString scope)
+{
+    return list(QStringLiteral("search"), { { QStringLiteral("query"), searchTerm } }, limit, std::move(scope));
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSearchSuggestions(int limit)

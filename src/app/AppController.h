@@ -149,8 +149,9 @@ public:
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId);
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
     // Explicit local launch path: inbound/CLI playback must never be relayed.
-    void playLocalItemId(const QString& itemId, bool fromStart = false);
+    void playLocalItemId(const QString& itemId, bool fromStart = false, bool muted = false);
     Q_INVOKABLE void playLocalFiles(const QList<QUrl>& urls, bool append = false);
+    bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted);
     // Validated same-user automation; shares group/local semantics with inbound controls.
     bool handleLocalControl(const QVariantMap& command);
     Q_INVOKABLE void transferPlaybackToRemote();
@@ -275,7 +276,8 @@ private:
         int startIndex, int sourceOffset, std::optional<QString> cursor, RequestGeneration::Token generation);
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
-        int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false);
+        int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
+        std::optional<bool> initialMute = {});
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -284,8 +286,8 @@ private:
     bool dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items, int startIndex,
         bool fromStart, const QString& mode = QStringLiteral("now"),
         std::optional<qint64> positionTicks = std::nullopt);
-    void fetchPlayItem(
-        const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount = {});
+    void fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination,
+        const QString& historyAccount = {}, bool muted = false);
     // One play request spans item details, album/episode expansion and
     // negotiation. A newer request or an explicit Stop retires every earlier
     // stage and its callbacks.
@@ -298,7 +300,7 @@ private:
     void updateUpNext();
     void chooseUpNext(UpNextPolicy::Choice choice);
     void playQueuedItems(const std::vector<MovieItem>& items, int startIndex, bool fromStart,
-        PlayDestination destination, std::optional<qint64> explicitPositionTicks = {});
+        PlayDestination destination, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     bool modelIsOrderedList(MovieGridModel *model) const;
     void playAlbumFrom(const MovieItem& track, bool fromStart, PlayDestination destination);
     bool inGroup() const;
@@ -307,13 +309,14 @@ private:
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     void playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
-        std::optional<qint64> explicitPositionTicks = {});
+        std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     void playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart, PlayDestination destination,
-        std::optional<qint64> explicitPositionTicks = {});
+        std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     void playLocalQueueNext(PlayDestination destination);
     void playLocalQueuePrevious(PlayDestination destination);
-    void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {});
-    void startQueuedPlayback(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {});
+    void playQueueCurrent(bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
+    void startQueuedPlayback(
+        bool fromStart = false, std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);

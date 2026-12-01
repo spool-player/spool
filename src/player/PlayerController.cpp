@@ -54,7 +54,7 @@ namespace Spool {
 namespace {
 
     // The webOS playback trace uses informational Starfish milestones.
-    const char *mpvLogLevel()
+    QByteArray defaultMpvLogLevel()
     {
 #ifdef SPOOL_WEBOS
         constexpr auto defaultLevel = "info";
@@ -64,7 +64,7 @@ namespace {
         static const QByteArray level = qEnvironmentVariableIsSet("SPOOL_MPV_LOG_LEVEL")
             ? qgetenv("SPOOL_MPV_LOG_LEVEL")
             : QByteArray(defaultLevel);
-        return level.constData();
+        return level;
     }
 
     constexpr uint64_t kTimePosRefreshReply = 0x6a666e7074730001ULL;
@@ -388,6 +388,7 @@ struct PlayerController::MpvPreparation {
     std::vector<MpvOption> options;
     std::vector<MpvOption> runtimeOptions;
     MpvOptionProfile::Platform platform;
+    QByteArray logLevel;
     bool needsVideoSurface = true;
     bool embeddedVideo = false;
     bool hardwareDecoding = true;
@@ -407,6 +408,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     , m_window(window)
     , m_api(api)
     , m_reporter(api, this)
+    , m_mpvLogLevel(defaultMpvLogLevel())
     , m_tlsTrust(tlsTrust)
     , m_subtitleFontsPath(QFile::encodeName(subtitleFontsPath))
 {
@@ -441,6 +443,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     }
     m_idleMpvPreparationEnabled = platformIdleMpvPreparationEnabled();
     m_progressTimer.setInterval(5000);
+    m_playerStatsTimer.setInterval(5000);
     m_uiPositionTimer.setInterval(250);
     m_backGuardTimer.setSingleShot(true);
     m_backGuardTimer.setInterval(1500);
@@ -540,10 +543,15 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         if (!m_sessionActive)
             return;
 
-        logMemoryStats();
-
         m_reporter.reportProgress(secondsToTicks(m_positionTracker.position()), m_paused, effectivePlaybackSpeed(),
             m_volume.load(), m_muted.load());
+    });
+    connect(&m_playerStatsTimer, &QTimer::timeout, this, [this] {
+        qInfo() << "player: stats" << "positionSeconds=" << m_positionTracker.position() << "paused=" << m_paused
+                << "buffering=" << m_buffering << "outputFps=" << m_outputFps
+                << "decoderDroppedFrames=" << m_decoderDroppedFrames << "outputDroppedFrames=" << m_outputDroppedFrames
+                << "delayedFrames=" << m_delayedFrames;
+        logMemoryStats();
     });
     connect(&m_reporter, &PlaybackReporter::reportFailed, this, [](const QString& operation, const QString& message) {
         Diagnostics::logEvent(QStringLiteral("player"), QStringLiteral("report_failed"),
@@ -674,6 +682,7 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     destroyIdleMpv("output profile change");
     auto preparation = std::make_shared<MpvPreparation>();
     preparation->platform = platformMpvOptionProfile();
+    preparation->logLevel = m_mpvLogLevel;
     preparation->needsVideoSurface = needsVideoSurface;
     preparation->embeddedVideo = embeddedVideo;
     preparation->hardwareDecoding = m_hardwareDecoding;
@@ -802,7 +811,7 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, const MpvPr
 {
     if (!handle)
         return false;
-    mpv_request_log_messages(handle, mpvLogLevel());
+    mpv_request_log_messages(handle, preparation.logLevel.constData());
     if (!applyOptions(handle, preparation.options)
         || (preparation.userConfig && !applyOptions(handle, preparation.runtimeOptions)))
         return false;
@@ -870,11 +879,6 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, const MpvPr
         qWarning() << "player: mpv initialization failed:" << mpv_error_string(initializeResult);
         return false;
     }
-    // mpv's own log file lives in application-private storage, which is
-    // unreadable on Android. Mirror its messages into the app log so player
-    // problems are diagnosable wherever the app runs.
-    mpv_request_log_messages(handle, mpvLogLevel());
-
     if (preparation.platform == MpvOptionProfile::Platform::Desktop) {
         for (const char *name : { "mpv-version", "ffmpeg-version", "hwdec", "gpu-api", "gpu-context" }) {
             char *value = mpv_get_property_string(handle, name);
@@ -1478,6 +1482,8 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         return false;
     }
 
+    // A runtime change can arrive while the idle core is being prepared.
+    mpv_request_log_messages(handle, m_mpvLogLevel.constData());
     observeMpvProperties(handle);
 
     qInfo() << "player: mpv initialized in" << startupTimer.elapsed() << "ms"
@@ -1528,7 +1534,7 @@ void PlayerController::play(const PlaybackSession& session, bool startPaused, bo
     playSession(session, startPaused, {}, restartActive);
 }
 
-void PlayerController::playLocalFiles(const QList<QUrl>& urls)
+void PlayerController::playLocalFiles(const QList<QUrl>& urls, qint64 startTicks, bool muted)
 {
     if (urls.isEmpty())
         return;
@@ -1536,6 +1542,9 @@ void PlayerController::playLocalFiles(const QList<QUrl>& urls)
     session.url = urls.first().toString(QUrl::FullyEncoded);
     session.title = urls.first().fileName();
     session.playMethod = QStringLiteral("DirectPlay");
+    session.startTimeTicks = startTicks;
+    if (muted)
+        session.initialMute = true;
     playSession(session, false, urls, false);
 }
 
@@ -1586,7 +1595,8 @@ void PlayerController::playSession(
             return;
         }
     }
-    if (restartActive && m_sessionActive && m_session.itemId == session.itemId) {
+    const bool restartingSession = restartActive && m_sessionActive && m_session.itemId == session.itemId;
+    if (restartingSession) {
         // A pause can arrive while the old render context is being released.
         // Carry the latest intent into the replacement's initial property.
         startPaused = mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused;
@@ -1637,7 +1647,20 @@ void PlayerController::playSession(
         qInfo() << "player: audio-only playback does not request a video surface";
     }
 
+    // A replacement for the active item (quality change, restart) continues
+    // its session, so a session mute override survives the new core.
     const bool sameItem = m_sessionActive && !session.itemId.isEmpty() && m_session.itemId == session.itemId;
+    if (!sameItem)
+        restoreSessionMute();
+    if (generation != m_playGeneration)
+        return;
+    if (session.initialMute && !m_restoreMute) {
+        m_restoreMute = MuteState { m_muted.load(), m_muteKnown };
+        setMuted(*session.initialMute);
+    }
+    if (generation != m_playGeneration)
+        return;
+
     if (!sameItem)
         m_segmentTracker.reset();
     auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();
@@ -1713,6 +1736,8 @@ void PlayerController::playSession(
     // transport chrome over a now playing stage instead of playing unseen.
     m_visible = true;
     m_sessionActive = true;
+    if (m_logPlayerStats)
+        m_playerStatsTimer.start();
     updateUiPositionTimer();
     if (wasVisible != m_visible)
         emit visibleChanged();
@@ -1743,8 +1768,13 @@ void PlayerController::finishPlaySession(
         prepareMpvAsync(needsVideoSurface, embeddedVideo);
         return;
     }
-    if (!ensureMpv(needsVideoSurface, embeddedVideo) || generation != m_playGeneration)
+    const bool coreReady = ensureMpv(needsVideoSurface, embeddedVideo);
+    if (generation != m_playGeneration)
         return;
+    if (!coreReady) {
+        stopProgressReporting(true);
+        return;
+    }
 
     QString surfaceReadyError;
     const bool surfaceReady = waitForPlatformMpvSurfaceReady(needsVideoSurface, embeddedVideo, surfaceReadyError);
@@ -1754,7 +1784,8 @@ void PlayerController::finishPlaySession(
         m_errorText = surfaceReadyError;
         m_statusText = QStringLiteral("Playback unavailable");
         teardownMpv();
-        emit playbackStateChanged();
+        if (generation == m_playGeneration)
+            stopProgressReporting(true);
         return;
     }
     auto *handle = m_mpvLifecycle.handle();
@@ -2812,6 +2843,17 @@ void PlayerController::setMuted(bool muted)
             m_volume.load(), m_muted.load());
 }
 
+void PlayerController::restoreSessionMute()
+{
+    if (const auto previous = std::exchange(m_restoreMute, std::nullopt)) {
+        m_muteKnown = previous->known;
+        // The ending core may still be draining. Restore the preference for
+        // the next core without unmuting the stream that is being stopped.
+        if (m_muted.exchange(previous->muted) != previous->muted)
+            emit volumeChanged();
+    }
+}
+
 void PlayerController::toggleMuted()
 {
     setMuted(!m_muted.load());
@@ -3016,6 +3058,25 @@ void PlayerController::setStreamingHttpVersion(const QString& mode)
                                                                  : 0;
 }
 
+void PlayerController::setMpvLogLevel(const QString& level)
+{
+    const QByteArray requested = level == QLatin1String("default") ? defaultMpvLogLevel() : level.toLatin1();
+    if (requested == m_mpvLogLevel)
+        return;
+    m_mpvLogLevel = requested;
+    if (auto *handle = m_mpvLifecycle.handle())
+        mpv_request_log_messages(handle, m_mpvLogLevel.constData());
+}
+
+void PlayerController::setLogPlayerStats(bool enabled)
+{
+    m_logPlayerStats = enabled;
+    if (enabled && m_sessionActive)
+        m_playerStatsTimer.start();
+    else
+        m_playerStatsTimer.stop();
+}
+
 void PlayerController::setLogStreamingPerformance(bool enabled)
 {
     if (m_logStreamingPerformance == enabled)
@@ -3156,6 +3217,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     qInfo() << "player: stopProgressReporting sessionActive=" << m_sessionActive << "visible=" << m_visible
             << "failed=" << failed << "reachedEnd=" << reachedEnd;
     m_progressTimer.stop();
+    m_playerStatsTimer.stop();
     m_uiPositionTimer.stop();
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
@@ -3179,6 +3241,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
         emit localEntryEnded(QString::number(m_localEntryId), positionTicks, reachedEnd);
 
     resetPlaybackUiState();
+    restoreSessionMute();
     m_window->clearOverlay();
     emit positionChanged();
     emit playbackStateChanged();
@@ -3845,6 +3908,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         } else if (strcmp(property->name, "mute") == 0 && property->format == MPV_FORMAT_FLAG) {
             const bool muted = *static_cast<int *>(property->data);
             postMpvEvent(generation, [this, muted]() {
+                if (!m_sessionActive)
+                    return;
                 m_muteKnown = true;
                 if (m_muted.exchange(muted) != muted)
                     emit volumeChanged();
@@ -3992,17 +4057,18 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const double startSeconds = static_cast<double>(m_session.startTimeTicks) / 10000000.0;
             // playbackStopped may synchronously start the successor. Schedule
             // against the ending core before emitting it, never its replacement.
+            const auto retryMute = m_restoreMute ? std::optional(m_muted.load()) : std::nullopt;
             scheduleMpvTeardown();
             stopProgressReporting(failed, completed);
             if (generation != m_mpvEventGeneration)
                 return;
             if (interrupted) {
                 emit playbackInterrupted(failedItemId, failedPositionTicks,
-                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds));
+                    PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute);
             }
             if (failedBeforeLoad) {
                 emit playbackLoadFailed(failedItemId, failedPositionTicks, failureMessage, retryableCodecFailure,
-                    audioStreamIndex, subtitleStreamIndex);
+                    audioStreamIndex, subtitleStreamIndex, retryMute);
             }
         });
         break;
