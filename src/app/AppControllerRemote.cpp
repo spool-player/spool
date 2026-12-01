@@ -40,7 +40,7 @@ bool AppController::dispatchRemotePlay(const PlayDestination& destination, std::
     if (startIndex < 0 || startIndex >= static_cast<int>(items.size()) || items[size_t(startIndex)].id.isEmpty()
         || !isPlayableItem(items[size_t(startIndex)])) {
         setBusy(false);
-        showToast(QStringLiteral("This item cannot be queued."));
+        showErrorToast(QStringLiteral("This item cannot be queued."));
         return true;
     }
     QStringList ids;
@@ -289,7 +289,7 @@ void AppController::playRemoteItems(const QString& accountId, const QVariantMap&
             if (ordered.empty() || (replacesPlayback && resolvedIndex < 0)) {
                 if (replacesPlayback)
                     setBusy(false);
-                showToast(QStringLiteral("That item isn't available here."));
+                showErrorToast(QStringLiteral("That item isn't available here."));
                 return;
             }
             if (!replacesPlayback) {

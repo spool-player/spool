@@ -198,13 +198,18 @@ SPOOL_TEST_MAIN("source-hub")
 
     QString changed;
     QString toast;
+    bool toastIsError = true;
     QObject::connect(&hub, &Provider::contentChanged, [&changed](const QString& id) { changed = id; });
-    QObject::connect(&hub, &Provider::toastRequested, [&toast](const QString& message) { toast = message; });
+    QObject::connect(&hub, &Provider::toastRequested, [&](const QString& message, bool isError) {
+        toast = message;
+        toastIsError = isError;
+    });
     QObject::connect(&registry, &ProviderRegistry::componentRequested, [](QObject *context) {
         qobject_cast<ProviderUiContext *>(context)->complete({ { QStringLiteral("name"), QStringLiteral("Weekend") } });
     });
     hub.runItemAction(QStringLiteral("tag"), remoteItem, QStringLiteral("Movie"));
     waitUntil([&] { return toast == QStringLiteral("tag:Weekend"); }, "an action can ask the viewer before it runs");
+    require(!toastIsError, "a successful action reports an informational toast");
     require(changed == remoteItem, "the change it reports is scoped back");
     changed.clear();
     QCoro::waitFor(

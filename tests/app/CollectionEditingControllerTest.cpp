@@ -201,9 +201,9 @@ SPOOL_TEST_MAIN("collection-editing")
             && !actions[1].toMap().value("enabled").toBool(),
         "negotiated account policy replaces the manifest action list and retains disabled reasons");
     bool denied = false;
-    QObject::connect(&hub, &Provider::toastRequested, [&](const QString&) { denied = true; });
+    QObject::connect(&hub, &Provider::toastRequested, [&](const QString&, bool isError) { denied = isError; });
     hub.runItemAction(QStringLiteral("denied"), item, QStringLiteral("Movie"), container, QStringLiteral("second"));
-    waitUntil([&] { return denied; }, "disabled action is rejected");
+    waitUntil([&] { return denied; }, "disabled action is rejected with an error toast");
     require(stats().value("actionRuns").toInt() == 0, "disabled actions never invoke provider execution");
     hub.runItemAction(QStringLiteral("allowed"), item, QStringLiteral("Movie"), container, QStringLiteral("second"));
     waitUntil([&] { return stats().value("actionRuns").toInt() == 1; }, "allowed action executes");

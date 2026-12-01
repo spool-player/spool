@@ -79,7 +79,7 @@ signals:
     void enabledChanged();
     void openedChanged();
     void libraryChanged();
-    void toastRequested(const QString& message);
+    void toastRequested(const QString& message, bool isError);
 
 private:
     struct Job;
