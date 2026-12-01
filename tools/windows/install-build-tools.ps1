@@ -48,13 +48,13 @@ if (-not $VerifyOnly) {
         if ((& $mesonExe --version) -ne $pins.meson.version) { throw "Expected Meson $($pins.meson.version)." }
     }
     if (-not (Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
-        Install-PinnedWindowsNsisPackage -Pin $pins.nasm -Destination $nasmDirectory
+        Install-PinnedWindowsNsisPackage -Uri $pins.nasm.url -Sha256 $pins.nasm.sha256 -Destination $nasmDirectory
     }
     if (-not (Get-NativeWindowsPerl)) {
         Install-PinnedWindowsMsi -Pin $pins.strawberryPerl
     }
     if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
-        Install-PinnedWindowsNsisPackage -Pin $pins.nsis -Destination $nsisDirectory
+        Install-PinnedWindowsNsisPackage -Uri $pins.nsis.urls -Sha256 $pins.nsis.sha256 -Destination $nsisDirectory
     }
     if (-not (Get-Command magick.exe -ErrorAction SilentlyContinue)) {
         $archive = Get-PinnedWindowsDownload -Uri $pins.imageMagick.url -Sha256 $pins.imageMagick.sha256

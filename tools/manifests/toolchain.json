@@ -87,7 +87,11 @@
       "sha256": "b0adbd4f1b3fc0a91b96cdff647cabcb6d3dd4bf05d9ee6f4f4fb76913ac57cd"
     },
     "nsis": {
-      "url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe",
+      "urls": [
+        "https://master.dl.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe",
+        "https://phoenixnap.dl.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe",
+        "https://netix.dl.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe"
+      ],
       "sha256": "38d49f8fe09b1c332b01d0940e57b7258f4447733643273a01c59959ad9d3b0a"
     },
     "imageMagick": {

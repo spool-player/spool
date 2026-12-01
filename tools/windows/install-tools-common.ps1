@@ -2,12 +2,12 @@
 
 function Get-PinnedWindowsDownload {
     param(
-        [Parameter(Mandatory)] [uri] $Uri,
+        [Parameter(Mandatory)] [uri[]] $Uri,
         [Parameter(Mandatory)] [string] $Sha256
     )
     $directory = Join-Path (Get-RepositoryRoot) 'build\windows-downloads'
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
-    $name = [IO.Path]::GetFileName($Uri.AbsolutePath)
+    $name = [IO.Path]::GetFileName($Uri[0].AbsolutePath)
     $path = Join-Path $directory $name
     if ((Test-Path -LiteralPath $path -PathType Leaf) -and
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $Sha256) {
@@ -19,18 +19,19 @@ function Get-PinnedWindowsDownload {
     $delays = @(10, 30)
     try {
         for ($attempt = 0; ; $attempt++) {
+            $source = $Uri[$attempt % $Uri.Count]
             try {
-                Invoke-WebRequest -Uri $Uri -OutFile $partial -UseBasicParsing -TimeoutSec 120
+                Invoke-WebRequest -Uri $source -OutFile $partial -UseBasicParsing -TimeoutSec 120
+                if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Sha256) {
+                    throw "The pinned download $name failed SHA-256 verification."
+                }
                 break
             } catch {
                 if ($attempt -eq $delays.Count) { throw }
                 $delay = $delays[$attempt]
-                Write-Warning "Download of $name failed. Retrying in $delay seconds."
+                Write-Warning "Download of $name from $($source.Host) failed: $($_.Exception.Message) Retrying in $delay seconds."
                 Start-Sleep -Seconds $delay
             }
-        }
-        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Sha256) {
-            throw "The pinned download $name failed SHA-256 verification."
         }
         Move-Item -LiteralPath $partial -Destination $path -Force
     } finally {
@@ -65,10 +66,11 @@ function Install-PinnedWindowsMsi {
 
 function Install-PinnedWindowsNsisPackage {
     param(
-        [Parameter(Mandatory)] $Pin,
+        [Parameter(Mandatory)] [uri[]] $Uri,
+        [Parameter(Mandatory)] [string] $Sha256,
         [Parameter(Mandatory)] [string] $Destination
     )
-    $installer = Get-PinnedWindowsDownload -Uri $Pin.url -Sha256 $Pin.sha256
+    $installer = Get-PinnedWindowsDownload -Uri $Uri -Sha256 $Sha256
     # NSIS reads /D as the unquoted remainder, including any spaces.
     $process = Start-Process -FilePath $installer -ArgumentList "/S /D=$Destination" -PassThru -Wait
     if ($process.ExitCode -ne 0) {
