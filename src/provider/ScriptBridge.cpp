@@ -651,11 +651,13 @@ void ScriptOperation::resolve(const QJSValue& result)
 
 void ScriptOperation::reject(const QJSValue& error)
 {
+    if (m_settled)
+        return;
     // Provider exceptions can carry tokens and response bodies. Only a short
     // code the provider chose on purpose (an Error whose message looks like
     // one) crosses to native code; anything else becomes provider_error.
     const QString message = error.isError() ? error.property(QStringLiteral("message")).toString() : error.toString();
-    static const QRegularExpression code(QStringLiteral("^[a-z][a-z0-9_]{0,47}$"));
+    static const QRegularExpression code(QStringLiteral("\\A[a-z][a-z0-9_]{0,47}\\z"));
     const QByteArray stable = code.match(message).hasMatch() ? message.toLatin1() : QByteArrayLiteral("provider_error");
     if (m_settled)
         return;
@@ -666,22 +668,26 @@ void ScriptOperation::reject(const QJSValue& error)
 
 void ScriptOperation::http(const QString& url, const QVariantMap& options, QJSValue resolve, QJSValue reject)
 {
+    // A retained JS host can call us before DeferredDelete, after source
+    // removal has already destroyed the ScriptAccess we borrow.
+    if (m_settled)
+        return;
     if (m_access->activationApproval && !m_access->activationApproval->load() && !m_activationOperation) {
         reject.call({ QStringLiteral("account_locked") });
         return;
     }
-    if (!m_settled)
-        m_requests.http(url, options, std::move(resolve), std::move(reject));
+    m_requests.http(url, options, std::move(resolve), std::move(reject));
 }
 
 void ScriptOperation::speedTest(const QVariantMap& options, QJSValue resolve, QJSValue reject)
 {
+    if (m_settled)
+        return;
     if (m_access->activationApproval && !m_access->activationApproval->load() && !m_activationOperation) {
         reject.call({ QStringLiteral("account_locked") });
         return;
     }
-    if (!m_settled)
-        m_requests.speedTest(options, std::move(resolve), std::move(reject));
+    m_requests.speedTest(options, std::move(resolve), std::move(reject));
 }
 
 void ScriptOperation::delay(int milliseconds, QJSValue resolve, QJSValue reject)

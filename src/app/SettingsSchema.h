@@ -6,6 +6,8 @@
 
 namespace Spool {
 
+inline constexpr auto kAutoAdvanceEpisodesKey = "playback/autoAdvanceEpisodes";
+
 enum class SettingType {
     Action,
     ReadOnly,
@@ -68,16 +70,24 @@ enum class SettingTarget {
     ArtworkDownloads,
     AudioTrackMode,
     RememberSeriesAudioTrack,
+    AutoSkipIntro,
+    AutoSkipCredits,
     SubtitleLanguage,
     SubtitleMode,
     SubtitleStyling,
     SubtitleTextWeight,
+    SubtitleTextItalic,
     SubtitleFont,
     SubtitleTextColor,
     SubtitleTextColorOverride,
     SubtitleDropShadow,
+    SubtitleOutlineColor,
+    SubtitleOutlineSize,
     SubtitleTextBackground,
+    SubtitleBackgroundColor,
+    SubtitleBackgroundOpacity,
     SubtitleVerticalPosition,
+    SubtitleTextMargin,
     SubtitleScale,
     SubtitlePositionAndSizeOverride,
     SubtitleBitmapSharpness,
@@ -188,5 +198,7 @@ bool settingAcceptsValue(const SettingSpec& spec, const QVariant& value);
 bool settingAcceptsRemoteValue(const SettingSpec& spec, const QVariant& value);
 QString serializedSettingValue(const SettingSpec& spec, const QVariant& value);
 QVariantList settingSchemaModel();
+QVariantMap subtitleAppearancePresetValues(const QString& preset);
+QString subtitleAppearancePreset(const QVariantMap& values);
 
 } // namespace Spool

@@ -54,6 +54,72 @@ std::vector<MpvOption> profileOptions(const MpvConfigPolicy& policy, MpvOptionPr
 
 using SpoolTests::require;
 
+void subtitleTextStyleOptions()
+{
+    SubtitlePreferences prefs;
+    prefs.font = QStringLiteral("system:Example Font");
+    prefs.textWeight = QStringLiteral("bold");
+    prefs.textItalic = true;
+    prefs.outlineColor = QStringLiteral("#172439");
+    prefs.outlineSizePercent = 150;
+    prefs.textBackground = QStringLiteral("custom");
+    prefs.backgroundColor = QStringLiteral("#3a2354");
+    prefs.backgroundOpacityPercent = 40;
+    prefs.textMargin = 24;
+    prefs.styling = QStringLiteral("Scale");
+    const auto options = MpvOptionProfile::subtitleOptions(prefs, true);
+    require(valueFor(options, "sub-ass-override") == "scale" && valueFor(options, "sub-scale-signs") == "no",
+        "explicit scale mode should respect authored signs");
+    require(valueFor(options, "sub-font") == "Example Font" && valueFor(options, "sub-bold") == "yes"
+            && valueFor(options, "sub-italic") == "yes",
+        "configured font attributes must reach mpv");
+    require(valueFor(options, "sub-outline-color") == "#FF172439" && valueFor(options, "sub-outline-size") == "5.25",
+        "outline color and thickness must reach mpv");
+    require(valueFor(options, "sub-border-style") == "background-box"
+            && valueFor(options, "sub-back-color") == "#663A2354" && valueFor(options, "sub-shadow-offset") == "4",
+        "custom background must enable a padded box with the selected color and opacity");
+    require(valueFor(options, "sub-margin-y") == "24", "custom text margin must reach mpv");
+    require(indexOf(options, "sub-shadow-color") < 0, "shadow alias must not overwrite the background");
+
+    prefs.styling = QStringLiteral("Strip");
+    prefs.alwaysOverridePositionAndSize = true;
+    prefs.outlineColor = QStringLiteral("#１２３４５６");
+    prefs.outlineSizePercent = 1000;
+    prefs.backgroundColor = QStringLiteral("invalid");
+    prefs.backgroundOpacityPercent = 1000;
+    prefs.textMargin = -1;
+    prefs.verticalPosition = 200;
+    prefs.scalePercent = 25;
+    const auto clamped = MpvOptionProfile::subtitleOptions(prefs, true);
+    require(valueFor(clamped, "sub-ass-override") == "strip", "strip must take precedence over geometry override");
+    require(valueFor(clamped, "sub-outline-size") == "7" && valueFor(clamped, "sub-outline-color") == "#FF000000"
+            && valueFor(clamped, "sub-back-color") == "#FF000000" && valueFor(clamped, "sub-margin-y") == "0"
+            && valueFor(clamped, "sub-pos") == "100" && valueFor(clamped, "sub-scale") == "0.50",
+        "direct preference input must be clamped or sanitized");
+    prefs.backgroundOpacityPercent = 0;
+    prefs.dropShadow = QStringLiteral("depressed");
+    const auto shadow = MpvOptionProfile::subtitleOptions(prefs, true);
+    require(valueFor(shadow, "sub-border-style") == "outline-and-shadow"
+            && valueFor(shadow, "sub-back-color") == "#A0000000" && valueFor(shadow, "sub-shadow-offset") == "-1",
+        "zero opacity should remove the box and restore the selected shadow");
+
+    mpv_handle *handle = mpv_create();
+    require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+            && mpv_set_option_string(handle, "terminal", "no") >= 0 && mpv_set_option_string(handle, "vo", "null") >= 0
+            && mpv_set_option_string(handle, "ao", "null") >= 0,
+        "subtitle options need an isolated headless mpv handle");
+    const char *styledOptions[] { "sub-font", "sub-bold", "sub-italic", "sub-outline-size", "sub-outline-color",
+        "sub-border-style", "sub-back-color", "sub-ass-override", "sub-shadow-offset", "sub-margin-y", "sub-pos",
+        "sub-scale" };
+    for (const char *name : styledOptions)
+        require(mpv_set_option_string(handle, name, valueFor(options, name).constData()) >= 0, name);
+    require(mpv_initialize(handle) >= 0, "mpv initializes with a custom text style");
+    for (const char *name : styledOptions) {
+        require(mpv_set_property_string(handle, name, valueFor(shadow, name).constData()) >= 0, name);
+    }
+    mpv_terminate_destroy(handle);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("mpv-option-profile")
@@ -121,6 +187,14 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         mpv_free_node_contents(&headers);
         mpv_terminate_destroy(handle);
     }
+    const QByteArray nightMode = MpvOptionProfile::nightModeFilter(true, false);
+    require(nightMode.startsWith(QByteArray(MpvOptionProfile::nightModeFilterLabel) + ":lavfi=["),
+        "night mode needs a label so it can be removed without clearing user filters");
+    require(nightMode.contains("acompressor="), "night mode should compress decoded audio");
+    require(MpvOptionProfile::nightModeFilter(true, true).isEmpty(), "passthrough should suspend night mode");
+    require(MpvOptionProfile::nightModeFilter(false, false).isEmpty(), "night mode should be opt-in");
+    require(
+        MpvOptionProfile::nightModeFilter(false, true).isEmpty(), "disabled night mode should stay off in passthrough");
 #ifdef Q_OS_MACOS
     constexpr auto controlModifier = Qt::MetaModifier;
     constexpr auto metaModifier = Qt::ControlModifier;
@@ -564,7 +638,7 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     require(valueFor(subtitleOptions, "sub-margin-y") == "0",
         "text subtitles should sit where image subtitles do, without a bottom margin of their own");
     require(valueFor(subtitleOptions, "sub-color") == "#FF00FFCC", "subtitle color was not converted to ARGB");
-    require(valueFor(subtitleOptions, "sub-border-size") == "4.5", "uniform shadow should increase border size");
+    require(valueFor(subtitleOptions, "sub-outline-size") == "4.5", "uniform shadow should increase outline size");
     require(valueFor(subtitleOptions, "sub-shadow-offset") == "0", "uniform shadow should disable shadow offset");
     require(valueFor(subtitleOptions, "sub-scale") == "1.25", "overall subtitle scale was not propagated");
     require(
@@ -672,5 +746,6 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     require(valueFor(hiddenSubtitleOptions, "sub-visibility") == "no", "None mode should hide subtitles");
     require(valueFor(hiddenSubtitleOptions, "sub-color") == "#FFFFFFFF",
         "invalid subtitle color should use the white fallback");
+    subtitleTextStyleOptions();
     return 0;
 }

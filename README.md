@@ -143,6 +143,17 @@ which operation to perform before installing or playing anything. Drops wait
 while another editor or approval dialog owns input. **Ctrl+O** also respects
 those dialogs instead of opening a second picker.
 
+### Local watch history
+
+Open **Settings → Playback → Watch history** to see recent source-backed
+playback on this device. Filter to **In progress** or **Completed**, select a
+row to play from its local resume point, or open its **⋮** menu to mark it
+completed or unwatched, remove it, or clear that account’s history. The clear
+button at the top clears all accounts after confirmation. History for inactive
+profiles is hidden until they are opened again; removing an account removes
+its history. Editing this list does not change provider-side progress or
+Continue Watching.
+
 ### Offline downloads
 
 Open an item's menu and choose **Download…**. Original media is offered where

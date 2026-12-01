@@ -411,9 +411,6 @@ jobs:
 
       - name: Check the bundled provider against Stremio add-ons
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
-        # Bundled 0.1.4 fails activation in Qt. Retain both fixture results
-        # without blocking unrelated artifacts while its provider fix lands.
-        continue-on-error: true
         run: |
           set -euo pipefail
           npm --prefix tests/e2e/fixtures/stremio-addon ci --ignore-scripts --no-audit --no-fund

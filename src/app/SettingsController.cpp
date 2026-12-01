@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../diagnostics/InputLatencyMonitor.h"
 #include "../platform/PlatformSettingsPolicy.h"
+#include "../player/MpvOptionProfile.h"
 #include "../player/PlayerController.h"
 #include "../player/RenderTargetProfile.h"
 #include "../provider/ProviderRegistry.h"
@@ -195,6 +196,31 @@ QStringList SettingsController::systemSubtitleFonts() const
     // uncached build turns a JS iteration into a full rebuild per element.
     static const QStringList families = platformSystemSubtitleFonts();
     return families;
+}
+
+QString SettingsController::subtitleAppearancePreset() const
+{
+    return Spool::subtitleAppearancePreset(m_values);
+}
+
+QVariantMap SettingsController::subtitlePreview() const
+{
+    const auto& prefs = m_subtitlePreview ? *m_subtitlePreview : m_subtitlePreferences;
+    const auto style = MpvOptionProfile::subtitleTextStyle(prefs);
+    const auto hdrStyle = MpvOptionProfile::subtitleTextStyle(prefs, true);
+    return { { QStringLiteral("fontFamily"), QString::fromUtf8(style.fontFamily) },
+        { QStringLiteral("fontSize"), SubtitleTextStyle::fontSize },
+        { QStringLiteral("bold"), prefs.textWeight == QLatin1String("bold") },
+        { QStringLiteral("italic"), prefs.textItalic },
+        { QStringLiteral("textColor"), QString::fromLatin1(style.textColor) },
+        { QStringLiteral("hdrTextColor"), QString::fromLatin1(hdrStyle.textColor) },
+        { QStringLiteral("outlineColor"), QString::fromLatin1(style.outlineColor) },
+        { QStringLiteral("outlineSize"), style.outlineSize },
+        { QStringLiteral("backColor"), QString::fromLatin1(style.backColor) },
+        { QStringLiteral("backgroundBox"), style.backgroundBox },
+        { QStringLiteral("shadowOffset"), style.shadowOffset }, { QStringLiteral("scalePercent"), style.scalePercent },
+        { QStringLiteral("verticalPosition"), style.verticalPosition },
+        { QStringLiteral("textMargin"), style.textMargin } };
 }
 
 QVariantList SettingsController::settingsSchema() const
@@ -495,6 +521,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     }
     applyArtworkEncoding();
     applyPlaybackPreferences();
+    applySegmentPreferences();
     if (m_player)
         m_player->setSubtitlePreferences(m_subtitlePreferences);
 
@@ -502,6 +529,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     emit nightModeChanged();
     emit audioDelayChanged();
     emit subtitleSettingsChanged();
+    emit subtitlePreviewChanged();
     emit buttonRemapChanged();
     emit appearanceChanged();
     emit remoteControlSettingsChanged();
@@ -640,6 +668,7 @@ QCoro::Task<void> SettingsController::applyValues(
     bool subtitleEffects = false;
     bool artworkEffects = false;
     bool streamingEffects = false;
+    bool segmentEffects = false;
     for (auto it = immediate.cbegin(); it != immediate.cend(); ++it) {
         const auto& spec = *findSettingSpec(it.key());
         subtitleEffects |= it.key().startsWith(QStringLiteral("subtitles/")) || trackDefault(spec);
@@ -647,6 +676,7 @@ QCoro::Task<void> SettingsController::applyValues(
         streamingEffects |= spec.target == SettingTarget::MaxStreamingHeight
             || spec.target == SettingTarget::ManualStreamingBitrate || spec.target == SettingTarget::MaxStreamingBitrate
             || spec.target == SettingTarget::UnlimitedLocalBitrate || spec.target == SettingTarget::PreferRemux;
+        segmentEffects |= spec.target == SettingTarget::AutoSkipIntro || spec.target == SettingTarget::AutoSkipCredits;
     }
     if (subtitleEffects)
         applySubtitlePreferencesToPlayer();
@@ -654,6 +684,8 @@ QCoro::Task<void> SettingsController::applyValues(
         applyArtworkEncoding();
     if (streamingEffects)
         applyPlaybackPreferences();
+    if (segmentEffects)
+        applySegmentPreferences();
 
     const bool userCommit = origin == ChangeOrigin::User && !changed.isEmpty();
     if (userCommit && m_sync) {
@@ -840,7 +872,7 @@ QCoro::Task<void> SettingsController::applyDeferredTrackDefaults()
 void SettingsController::previewValue(const QString& key, const QVariant& value)
 {
     const SettingSpec *spec = findSettingSpec(key);
-    if (!spec || !m_player)
+    if (!spec)
         return;
 
     SubtitlePreferences preview = m_subtitlePreferences;
@@ -851,6 +883,15 @@ void SettingsController::previewValue(const QString& key, const QVariant& value)
         break;
     case SettingTarget::SubtitleScale:
         preview.scalePercent = normalized.toInt();
+        break;
+    case SettingTarget::SubtitleOutlineSize:
+        preview.outlineSizePercent = normalized.toInt();
+        break;
+    case SettingTarget::SubtitleBackgroundOpacity:
+        preview.backgroundOpacityPercent = normalized.toInt();
+        break;
+    case SettingTarget::SubtitleTextMargin:
+        preview.textMargin = normalized.toInt();
         break;
     case SettingTarget::SubtitleBitmapSharpness:
         preview.bitmapSharpnessPercent = normalized.toInt();
@@ -885,7 +926,22 @@ void SettingsController::previewValue(const QString& key, const QVariant& value)
     default:
         return;
     }
-    m_player->previewSubtitlePreferences(preview);
+    if (m_subtitlePreview == preview)
+        return;
+    m_subtitlePreview = preview;
+    if (m_player)
+        m_player->previewSubtitlePreferences(preview);
+    emit subtitlePreviewChanged();
+}
+
+void SettingsController::clearSubtitlePreview()
+{
+    if (!m_subtitlePreview)
+        return;
+    m_subtitlePreview.reset();
+    if (m_player)
+        m_player->previewSubtitlePreferences(m_subtitlePreferences);
+    emit subtitlePreviewChanged();
 }
 
 void SettingsController::setNightModeEnabled(bool enabled)
@@ -915,6 +971,25 @@ void SettingsController::resetSubtitleAppearance()
             defaults.insert(keyString(spec), settingDefaultValue(spec));
     }
     submitValues(std::move(defaults), ChangeOrigin::User);
+}
+
+void SettingsController::applySubtitleAppearancePreset(const QString& preset)
+{
+    auto values = subtitleAppearancePresetValues(preset);
+    if (!values.isEmpty())
+        submitValues(std::move(values), ChangeOrigin::User);
+}
+
+void SettingsController::restoreSubtitleAppearance(QVariantMap values)
+{
+    for (auto it = values.begin(); it != values.end();) {
+        const auto *spec = findSettingSpec(it.key());
+        if (!spec || !spec->persisted || QLatin1String(spec->group) != QLatin1String("Subtitle Appearance"))
+            it = values.erase(it);
+        else
+            ++it;
+    }
+    submitValues(std::move(values), ChangeOrigin::User);
 }
 
 void SettingsController::applySchemaValue(const SettingSpec& spec, const QVariant& value, bool apply)
@@ -1110,6 +1185,8 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         }
         break;
     case SettingTarget::RememberSeriesAudioTrack:
+    case SettingTarget::AutoSkipIntro:
+    case SettingTarget::AutoSkipCredits:
         break;
     case SettingTarget::SubtitleLanguage:
         m_subtitlePreferences.language = value.toString();
@@ -1133,6 +1210,11 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         if (apply)
             applySubtitlePreferencesToPlayer();
         break;
+    case SettingTarget::SubtitleTextItalic:
+        m_subtitlePreferences.textItalic = value.toBool();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
     case SettingTarget::SubtitleFont:
         m_subtitlePreferences.font = value.toString();
         if (apply)
@@ -1153,11 +1235,38 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         if (apply)
             applySubtitlePreferencesToPlayer();
         break;
+    case SettingTarget::SubtitleOutlineColor:
+        m_subtitlePreferences.outlineColor = value.toString();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
+    case SettingTarget::SubtitleOutlineSize:
+        m_subtitlePreferences.outlineSizePercent = value.toInt();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
     case SettingTarget::SubtitleTextBackground:
         m_subtitlePreferences.textBackground = value.toString();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
+    case SettingTarget::SubtitleBackgroundColor:
+        m_subtitlePreferences.backgroundColor = value.toString();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
+    case SettingTarget::SubtitleBackgroundOpacity:
+        m_subtitlePreferences.backgroundOpacityPercent = value.toInt();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
         break;
     case SettingTarget::SubtitleVerticalPosition:
         m_subtitlePreferences.verticalPosition = value.toInt();
+        if (apply)
+            applySubtitlePreferencesToPlayer();
+        break;
+    case SettingTarget::SubtitleTextMargin:
+        m_subtitlePreferences.textMargin = value.toInt();
         if (apply)
             applySubtitlePreferencesToPlayer();
         break;
@@ -1296,8 +1405,10 @@ void SettingsController::emitBatchSignals(const QVariantMap& values)
         subtitle |= it.key().startsWith(QStringLiteral("subtitles/"));
         buttons |= QLatin1String(spec.group) == QLatin1String("Remote buttons");
     }
-    if (subtitle)
+    if (subtitle) {
         emit subtitleSettingsChanged();
+        emit subtitlePreviewChanged();
+    }
     if (buttons)
         emit buttonRemapChanged();
 }
@@ -1322,6 +1433,13 @@ void SettingsController::applyPlaybackPreferences()
     const qint64 manualBitrate
         = m_manualStreamingBitrate ? static_cast<qint64>(m_maxStreamingBitrateMbps) * 1'000'000 : 0;
     emit playbackPreferencesChanged(manualBitrate, m_unlimitedLocalBitrate, m_preferRemux, m_maxStreamingHeight);
+}
+
+void SettingsController::applySegmentPreferences()
+{
+    if (m_player)
+        m_player->setAutoSkipSegments(m_values.value(QStringLiteral("playback/autoSkipIntro")).toBool(),
+            m_values.value(QStringLiteral("playback/autoSkipCredits")).toBool());
 }
 
 void SettingsController::applyAudioDelayToPlayer()
@@ -1408,8 +1526,14 @@ void SettingsController::applyMpvConfigPolicy()
 
 void SettingsController::applySubtitlePreferencesToPlayer()
 {
-    if (m_player && !m_batchEffects)
+    if (m_batchEffects)
+        return;
+    const bool hadPreview = m_subtitlePreview.has_value();
+    m_subtitlePreview.reset();
+    if (m_player)
         m_player->setSubtitlePreferences(m_subtitlePreferences);
+    if (hadPreview)
+        emit subtitlePreviewChanged();
 }
 
 } // namespace Spool

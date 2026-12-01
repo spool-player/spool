@@ -1,6 +1,7 @@
 #include "provider/SourceHub.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestWait.h"
 #include "app/ArtworkService.h"
 #include "app/HomeModelController.h"
 #include "app/LibraryPrefetchController.h"
@@ -12,10 +13,8 @@
 #include "providers/local/LocalProvider.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QPersistentModelIndex>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <cstdlib>
 #include <functional>
@@ -35,13 +34,7 @@ void require(bool condition, const char *message)
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition), message);
 }
 
 } // namespace
@@ -129,6 +122,19 @@ SPOOL_TEST_MAIN("source-hub")
 
     const MovieItem details = QCoro::waitFor(hub.fetchItemDetails(latest[0].id));
     require(details.id == latest[0].id, "details round-trip the scoped id");
+    const auto localItem
+        = std::find_if(latest.cbegin(), latest.cend(), [&](const auto& item) { return hub.accountOf(item.id) == a; });
+    require(localItem != latest.cend(), "local item for playback scope test");
+    MovieItem episode = *localItem;
+    episode.itemType = QStringLiteral("Episode");
+    episode.seriesId = hub.scoped(a, QStringLiteral("series:opaque/part"));
+    const auto episodeSession = QCoro::waitFor(hub.playback()->resolvePlayback(episode, false));
+    require(episodeSession.seriesTrackScope == SeriesTrackScope { a, episode.seriesId },
+        "SourceHub snapshots the full account plus untouched scoped series ID");
+    episode.seriesId = hub.scoped(b, QStringLiteral("series:opaque/part"));
+    require(!QCoro::waitFor(hub.playback()->resolvePlayback(episode, false)).seriesTrackScope.isValid(),
+        "another account cannot supply the series ID for this episode");
+
     const QString remoteItem = hub.scoped(remote, QStringLiteral("m1"));
     const auto byIds = QCoro::waitFor(
         hub.fetchItemsByIds({ remoteItem, latest[1].id, hub.scoped(offline, QStringLiteral("gone")), latest[0].id }));
@@ -602,7 +608,8 @@ SPOOL_TEST_MAIN("source-hub")
         homeHub.setPlaybackActive(true);
         QCoro::waitFor(homeRegistry.restore());
         LibraryPrefetchController homePrefetch(&homeHub);
-        HomeModelController home(nullptr, &homeHub, &homePrefetch);
+        LibraryListModel libraries;
+        HomeModelController home(nullptr, &homeHub, &homePrefetch, libraries);
         const auto addHomeAccount = [&](const QString& key, const QString& module = QStringLiteral("fixture.test")) {
             const QString id = homeRegistry.finishSetup({},
                 { { QStringLiteral("module"), module }, { QStringLiteral("account"), key },
@@ -615,6 +622,8 @@ SPOOL_TEST_MAIN("source-hub")
         const QString retainedAccount = addHomeAccount(QStringLiteral("home-retained"));
         const QString otherAccount = addHomeAccount(QStringLiteral("home-other"), QStringLiteral("fixture.other"));
         waitUntil([&] { return homeHub.sources().size() == 3; }, "all homepage accounts start");
+        libraries.setLibraries(QCoro::waitFor(homeHub.fetchLibraries()));
+        require(home.libraries()->rowCount() == 3, "all active accounts contribute a Home library");
         const QString globalScope = homeHub.libraryScopeKey();
         const auto excludedFeeds = [&] {
             return QCoro::waitFor(homeHub.call(otherAccount, QStringLiteral("batchStats")))
@@ -632,6 +641,13 @@ SPOOL_TEST_MAIN("source-hub")
                 && homeHub.libraryScopeKey() == globalScope && homeRegistry.sourceRunning(otherAccount),
             "Home scope does not request excluded feeds or change global browsing/account state");
         require(home.setProviderShown(QStringLiteral("fixture.other"), false), "turning off one of two providers");
+        const auto homeLibraryModel = home.libraries();
+        require(homeLibraryModel->rowCount() == 2 && libraries.rowCount() == 3,
+            "the Home library projection filters independently of the global library model");
+        for (int row = 0; row < homeLibraryModel->rowCount(); ++row)
+            require(homeHub.accountOf(homeLibraryModel->get(row).value(QStringLiteral("libraryId")).toString())
+                    != otherAccount,
+                "the Home library projection excludes the deselected provider");
         require(!home.setProviderShown(QStringLiteral("fixture.test"), false)
                 && home.hiddenProviderIds() == QStringList { QStringLiteral("fixture.other") },
             "the last provider that can fill Home cannot be turned off");
@@ -669,8 +685,18 @@ SPOOL_TEST_MAIN("source-hub")
         require(excludedFeeds() == beforeFeeds && !hasAccount(home.resumeItems(), otherAccount)
                 && !hasAccount(home.nextUpItems(), otherAccount),
             "all selected Home rows avoid querying or displaying another provider");
+        const SeriesTrackScope removedScope { removedAccount,
+            homeHub.scoped(removedAccount, QStringLiteral("series")) };
+        const SeriesTrackScope retainedScope { retainedAccount,
+            homeHub.scoped(retainedAccount, QStringLiteral("series")) };
+        const SeriesTrackPreference off;
+        homeDatabase.saveSeriesTrackPreference(removedScope, TrackKind::Subtitle, off);
+        homeDatabase.saveSeriesTrackPreference(retainedScope, TrackKind::Subtitle, off);
         homeRegistry.removeAccount(removedAccount);
         waitUntil([&] { return !homeHub.source(removedAccount); }, "account removal completes");
+        require(!QCoro::waitFor(homeDatabase.loadSeriesTrackPreferences(removedScope)).subtitle
+                && QCoro::waitFor(homeDatabase.loadSeriesTrackPreferences(retainedScope)).subtitle == off,
+            "signing out and removing an account clears only its series selections");
         const auto onlyRetained = [&](MovieGridModel *model) {
             return model->rowCount() > 0
                 && std::all_of(model->movies().begin(), model->movies().end(),
@@ -697,6 +723,10 @@ SPOOL_TEST_MAIN("source-hub")
         require(signInRejected, "real provider sign-in rejection is delivered");
         waitUntil([&] { return !home.loading() && hasAccount(home.resumeItems(), otherAccount); },
             "auth withdrawal falls back even when the expired source remains running");
+        require(homeLibraryModel->rowCount() == 1
+                && homeHub.accountOf(homeLibraryModel->get(0).value(QStringLiteral("libraryId")).toString())
+                    == otherAccount,
+            "the Home library projection follows the authorized fallback scope");
         require(!homeHub.containsHomeItem(selected, homeHub.scoped(retainedAccount, QStringLiteral("0")))
                 && QCoro::waitFor(homeHub.fetchHomeResumeItems(selected, 1)).empty()
                 && !hasAccount(home.resumeItems(), retainedAccount) && !home.providerScopeMessage().isEmpty(),
@@ -709,7 +739,11 @@ SPOOL_TEST_MAIN("source-hub")
                 && !home.providerScopeMessage().isEmpty() && !hasAccount(home.resumeItems(), retainedAccount)
                 && home.latestLibraryRows().size() == 1,
             "fallback explains the unavailable selection and never restores withdrawn account content");
+        const SeriesTrackScope otherScope { otherAccount, homeHub.scoped(otherAccount, QStringLiteral("series")) };
+        homeDatabase.saveSeriesTrackPreference(otherScope, TrackKind::Subtitle, off);
         homeRegistry.setAccountEnabled(otherAccount, false);
+        require(QCoro::waitFor(homeDatabase.loadSeriesTrackPreferences(otherScope)).subtitle == off,
+            "hiding an account from Home is not a sign-out and retains its series selections");
         require(home.resumeItems()->rowCount() == 0 && home.nextUpItems()->rowCount() == 0
                 && home.latestLibraryRows().isEmpty(),
             "removing the final authorized Home source immediately empties the homepage");

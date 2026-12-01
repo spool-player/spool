@@ -2,6 +2,7 @@
 
 #include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
+#include "../models/LibraryListModel.h"
 #include "../models/MovieGridModel.h"
 #include "../provider/Catalog.h"
 #include "../provider/SourceHub.h"
@@ -9,6 +10,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QSet>
+#include <QSortFilterProxyModel>
 
 #include <QObject>
 #include <QStringList>
@@ -24,10 +26,36 @@ class DatabaseManager;
 class LibraryPrefetchController;
 
 class SettingsController;
+class HomeModelController;
+
+class HomeLibraryModel final : public QSortFilterProxyModel {
+    Q_OBJECT
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    Q_PROPERTY(bool hasHiddenLibraries READ hasHiddenLibraries NOTIFY hiddenLibrariesChanged)
+
+public:
+    HomeLibraryModel(LibraryListModel& libraries, const HomeModelController& home);
+    Q_INVOKABLE QVariantMap get(int row) const;
+    Q_INVOKABLE bool moveLibrary(int from, int to);
+    bool hasHiddenLibraries() const;
+    void refreshScope();
+
+signals:
+    void countChanged();
+    void hiddenLibrariesChanged();
+
+private:
+    bool filterAcceptsRow(int row, const QModelIndex& parent) const override;
+
+    LibraryListModel& m_libraries;
+    const HomeModelController& m_home;
+};
+
 class HomeModelController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(Spool::MovieGridModel *resumeItems READ resumeItems CONSTANT)
     Q_PROPERTY(Spool::MovieGridModel *nextUpItems READ nextUpItems CONSTANT)
+    Q_PROPERTY(Spool::HomeLibraryModel *libraries READ libraries CONSTANT)
     Q_PROPERTY(QVariantList latestLibraryRows READ latestLibraryRows NOTIFY latestLibraryRowsChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     // The providers someone turned off for Home, and whether Home is honouring
@@ -38,8 +66,8 @@ class HomeModelController final : public QObject {
     Q_PROPERTY(QVariantList providerChoices READ providerChoices NOTIFY providerScopeChanged)
 
 public:
-    HomeModelController(
-        DatabaseManager *database, Catalog *catalog, LibraryPrefetchController *prefetch, QObject *parent = nullptr);
+    HomeModelController(DatabaseManager *database, Catalog *catalog, LibraryPrefetchController *prefetch,
+        LibraryListModel& libraries, QObject *parent = nullptr);
 
     MovieGridModel *resumeItems()
     {
@@ -48,6 +76,10 @@ public:
     MovieGridModel *nextUpItems()
     {
         return &m_nextUpItems;
+    }
+    HomeLibraryModel *libraries()
+    {
+        return &m_libraries;
     }
     QVariantList latestLibraryRows() const;
     bool loading() const
@@ -128,6 +160,7 @@ private:
     QStringList m_hiddenProviderIds;
     QString m_providerScopeMessage;
     QString m_providerAccountScopeKey;
+    HomeLibraryModel m_libraries;
     std::vector<LibraryItem> m_allLibraries;
     MovieGridModel m_resumeItems;
     MovieGridModel m_nextUpItems;

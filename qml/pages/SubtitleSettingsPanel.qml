@@ -21,11 +21,12 @@ FocusScope {
     property bool editingChanged: false
     property bool pointerEditing: false
     readonly property int currentRowIndex: list.currentIndex
+    readonly property string presetKey: SettingsNavigation.subtitlePresetKey
+    readonly property bool sidePreview: !overVideo && width >= Metrics.scaled(900)
     readonly property var reachableSettingKeys: SettingsNavigation.subtitleReachableKeys(
                                                     settingsController.settingsSchema, platformInfo, hdrPlayback, name
                                                     => settingsController.values[name])
-    // Over playback the real subtitles are the preview, so the panel steps
-    // aside as a sheet instead of drawing an imitation of a film still.
+    // Over playback the sheet leaves room for the real subtitles.
     property bool overVideo: false
 
     signal dismissed
@@ -42,33 +43,37 @@ FocusScope {
     readonly property var sections: SettingsNavigation.subtitleSections
     readonly property var advancedSections: SettingsNavigation.subtitleAdvancedSections
 
-    readonly property var appearanceKeys: ["subtitles/styling", "subtitles/textWeight", "subtitles/font",
-        "subtitles/textColor", "subtitles/overrideTextColor", "subtitles/dropShadow", "subtitles/textBackground",
-        "subtitles/recolorImageSubtitles", "subtitles/bitmapSharpnessPercent", "subtitles/bitmapShadowEnabled",
-        "subtitles/bitmapShadowCoreSize", "subtitles/bitmapShadowCoreGrow", "subtitles/bitmapShadowCoreOpacityPercent",
-        "subtitles/bitmapShadowSpreadEnabled", "subtitles/bitmapShadowSpreadSize", "subtitles/bitmapShadowSpreadGrow",
-        "subtitles/bitmapShadowSpreadX", "subtitles/bitmapShadowSpreadY", "subtitles/bitmapShadowSpreadOpacityPercent",
-        "subtitles/bitmapShadowDither", "subtitles/verticalPositionPercent", "subtitles/scalePercent",
-        "subtitles/alwaysOverridePositionAndSize", "subtitles/allowInBlackBars", "subtitles/hdrBrightnessPercent"]
-
     function specValue(spec) {
         if (spec.key === "subtitles/language")
             return settingsController.subtitleLanguageIndex
+        if (spec.key === presetKey)
+            return settingsController.subtitleAppearancePreset
         const value = settingsController.values[spec.key]
         return value === undefined || value === null ? spec.defaultValue : value
     }
 
     // Desktop can offer whatever fonts are installed on top of the bundled ones.
     function expandedSpec(spec) {
-        if (!spec || spec.key !== "subtitles/font" || !platformInfo.hasSystemFonts)
+        const systemFonts = spec.key === "subtitles/font" && platformInfo.hasSystemFonts
+        const isColor = ["subtitles/textColor", "subtitles/outlineColor", "subtitles/backgroundColor"].includes(
+                  spec.key)
+        if (!systemFonts && !isColor)
             return spec
         const expanded = Object.assign({}, spec)
         expanded.choiceLabels = spec.choiceLabels.slice()
         expanded.choiceValues = spec.choiceValues.slice()
-        const families = settingsController.systemSubtitleFonts
-        for (let index = 0; index < families.length; ++index) {
-            expanded.choiceLabels.push("System — " + families[index])
-            expanded.choiceValues.push("system:" + families[index])
+        if (systemFonts) {
+            const families = settingsController.systemSubtitleFonts
+            for (let index = 0; index < families.length; ++index) {
+                expanded.choiceLabels.push("System — " + families[index])
+                expanded.choiceValues.push("system:" + families[index])
+            }
+        } else {
+            const value = specValue(spec)
+            if (!expanded.choiceValues.includes(value)) {
+                expanded.choiceLabels.push(qsTr("Custom (%1)").arg(value))
+                expanded.choiceValues.push(value)
+            }
         }
         return expanded
     }
@@ -161,13 +166,15 @@ FocusScope {
         for (let index = 0; index < values.length; ++index)
             if (String(values[index]) === value)
                 return index
-        return 0
+        return spec.key === presetKey ? -1 : 0
     }
 
     function setValue(spec, value, index) {
         const before = specValue(spec)
         if (spec.key === "subtitles/language")
             settingsController.setSubtitleLanguageIndex(index)
+        else if (spec.key === presetKey)
+            settingsController.applySubtitleAppearancePreset(value)
         else
             settingsController.setValue(spec.key, value)
         if (editingKey === spec.key && before !== (spec.key === "subtitles/language" ? index : value))
@@ -193,20 +200,20 @@ FocusScope {
         editingChanged = false
         pointerEditing = pointer === true
         navigationMode = "value-editing"
-        if (syncController)
+        if (syncController && spec.key !== presetKey)
             syncController.beginEdit(spec.key)
     }
 
     function finishEdit() {
         const key = editingKey
         const changed = editingChanged
-        if (key && pointerEditing && !changed)
-            settingsController.previewValue(key, settingsController.values[key])
+        if (pointerEditing)
+            settingsController.clearSubtitlePreview()
         editingKey = ""
         editingChanged = false
         pointerEditing = false
         navigationMode = "row"
-        if (key && syncController)
+        if (key && syncController && key !== presetKey)
             syncController.endEdit(key, changed)
     }
 
@@ -297,8 +304,12 @@ FocusScope {
 
     function beginReset() {
         const snapshot = {}
-        for (let index = 0; index < appearanceKeys.length; ++index)
-            snapshot[appearanceKeys[index]] = settingsController.values[appearanceKeys[index]]
+        const schema = settingsController.settingsSchema
+        for (let index = 0; index < schema.length; ++index) {
+            const spec = schema[index]
+            if (spec.group === "Subtitle Appearance" && spec.source === "settings")
+                snapshot[spec.key] = specValue(spec)
+        }
         appearanceSnapshot = snapshot
         resetVisible = true
     }
@@ -309,11 +320,9 @@ FocusScope {
         resetVisible = false
         InputKeys.focus(list)
         if (shell && shell.showToastAction) {
+            const controller = settingsController
             shell.showToastAction("Subtitle appearance reset", "Undo", function () {
-                for (let index = 0; index < root.appearanceKeys.length; ++index) {
-                    const key = root.appearanceKeys[index]
-                    root.settingsController.setValue(key, snapshot[key])
-                }
+                controller.restoreSubtitleAppearance(snapshot)
             })
         }
     }
@@ -483,7 +492,8 @@ FocusScope {
         id: heading
 
         anchors.top: parent.top
-        anchors.left: list.left
+        anchors.left: parent.left
+        anchors.leftMargin: root.overVideo ? root.width - list.width - list.inset : list.inset
         anchors.right: list.right
         anchors.topMargin: list.inset
         height: Math.max(closeButton.height, headingText.implicitHeight)
@@ -516,6 +526,24 @@ FocusScope {
         }
     }
 
+    Loader {
+        id: preview
+        readonly property real availableHeight: Math.max(0, root.height - y - list.inset)
+        active: !root.overVideo
+        anchors.left: parent.left
+        anchors.leftMargin: list.inset
+        anchors.top: heading.bottom
+        anchors.topMargin: Metrics.scaled(12)
+        width: root.sidePreview ? Math.round((root.width - list.inset * 2) * 0.43) : Math.max(0, root.width
+                                                                                              - list.inset * 2)
+        height: root.sidePreview ? Math.min(width * 0.64, availableHeight) : Math.min(Metrics.scaled(172),
+                                                                                      availableHeight * 0.34)
+        sourceComponent: SubtitleAppearancePreview {
+            textStyle: root.settingsController.subtitlePreview
+            hdrPlayback: root.hdrPlayback
+        }
+    }
+
     ListModel {
         id: rowsModel
         dynamicRoles: true
@@ -528,10 +556,12 @@ FocusScope {
 
         // As a sheet the panel hugs the right edge and stays narrow, so the
         // subtitles it is changing remain on screen.
-        width: root.overVideo ? Math.min(parent.width * 0.42, Metrics.scaled(620)) : Math.max(0, parent.width - inset
-                                                                                              * 2)
+        width: root.overVideo ? Math.min(parent.width * 0.42, Metrics.scaled(620)) : Math.max(0, parent.width - inset * 2 - (
+                                                                                                  root.sidePreview
+                                                                                                  ? preview.width
+                                                                                                    + inset : 0))
 
-        anchors.top: heading.bottom
+        anchors.top: !root.overVideo && !root.sidePreview ? preview.bottom : heading.bottom
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         anchors.topMargin: Metrics.scaled(12)
@@ -544,8 +574,6 @@ FocusScope {
         spacing: Metrics.scaled(10)
         dismissOnBack: false
         dismissOnHorizontal: false
-        header: root.overVideo ? null : previewComponent
-        headerPositioning: ListView.InlineHeader
         bottomMargin: root.choiceVisible && choiceLoader.item ? choiceLoader.item.panelHeight + Metrics.scaled(16) : 0
         onCountChanged: {
             if (root.pendingFocusIndex < 0 || count !== root.rows.length)
@@ -607,70 +635,6 @@ FocusScope {
                                                                                                          === "select"
                                                                                                          ? selectComponent :
                                                                                                            actionComponent
-            }
-        }
-    }
-
-    // Without video behind it there is nothing honest to preview against, so
-    // show one plain band that is light on one side and dark on the other.
-    Component {
-        id: previewComponent
-
-        Item {
-            width: list.width
-            height: band.height + Metrics.scaled(18)
-
-            Rectangle {
-                id: band
-                width: parent.width
-                height: Math.max(Metrics.scaled(96), sampleText.implicitHeight + Metrics.scaled(48))
-                radius: Theme.radiusLarge
-                color: "#c8c8c8"
-                clip: true
-
-                Rectangle {
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: parent.width / 2
-                    color: "#101010"
-                }
-
-                Rectangle {
-                    anchors.centerIn: sampleText
-                    width: sampleText.width + Metrics.scaled(24)
-                    height: sampleText.height + Metrics.scaled(12)
-                    radius: Theme.radiusSmall
-                    color: {
-                        const value = String(root.settingsController.values["subtitles/textBackground"]
-                                             || "transparent")
-                        return value === "opaque" ? "#ff000000" : value === "translucent" ? "#a0000000" : "transparent"
-                    }
-                }
-
-                AppText {
-                    id: sampleText
-                    anchors.centerIn: parent
-                    width: parent.width - Metrics.scaled(48)
-                    text: "We can read this on either side."
-                    horizontalAlignment: Text.AlignHCenter
-                    font.family: {
-                        const value = String(root.settingsController.values["subtitles/font"] || "")
-                        if (value.indexOf("system:") === 0)
-                            return value.slice(7)
-                        return value === "interface" ? Typography.sans : Typography.subtitle
-                    }
-                    font.pixelSize: Metrics.scaled(26) * Number(
-                                        root.settingsController.values["subtitles/scalePercent"] || 100) / 100
-                    font.weight: root.settingsController.values["subtitles/textWeight"] === "bold" ? Font.Bold :
-                                                                                                     Font.Normal
-
-                    style: root.settingsController.values["subtitles/dropShadow"] === "none" ? Text.Normal :
-                                                                                               Text.Outline
-
-                    styleColor: "#e6000000"
-                    color: root.settingsController.values["subtitles/textColor"] || "white"
-                }
             }
         }
     }
@@ -737,8 +701,14 @@ FocusScope {
             rowFocus: parent ? parent.rowCurrent : false
             title: spec ? spec.title : ""
             description: root.rowDescription(spec, rowFocus)
-            options: spec ? root.choiceLabels(spec) : []
-            currentIndex: spec ? root.currentChoice(spec) : 0
+            options: {
+                const labels = spec ? root.choiceLabels(spec) : []
+                return spec && spec.key === root.presetKey ? labels.concat(qsTr("Custom")) : labels
+            }
+            currentIndex: {
+                const index = spec ? root.currentChoice(spec) : 0
+                return index < 0 ? options.length - 1 : index
+            }
             expanded: root.choiceVisible && root.choiceRow === spec
             onOpened: {
                 root.focusRow(rowIndex)
@@ -783,8 +753,9 @@ FocusScope {
                         return
                     // Release commits synchronously; a cancelled grab has no
                     // commit and must release its sync edit lock as well.
+                    const key = sliderRow.spec?.key
                     Qt.callLater(function () {
-                        if (root.pointerEditing && root.editingKey === sliderRow.spec.key)
+                        if (root.pointerEditing && root.editingKey === key)
                             root.finishEdit()
                     })
                 }

@@ -1,0 +1,270 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Templates as T
+import Spool
+import "../theme"
+import "../primitives"
+
+FocusScope {
+    id: root
+
+    required property var player
+    required property var remote
+    property var localItem: ({})
+    property bool isTV: false
+    property bool browsing: true
+    property bool keyboardVisible: false
+    property bool playbackTransition: false
+    property bool remoteControlsOpen: false
+    property real bottomInset: 0
+    property bool localMinimized: false
+
+    signal expandLocalRequested
+    signal expandRemoteRequested
+    signal toggleLocalRequested
+    signal stopLocalRequested
+    signal moveFocusRequested(int key)
+    signal contentRequested
+
+    readonly property bool localAudio: player.visible && player.mediaKind === "audio"
+    readonly property bool canMinimize: !isTV && browsing && localAudio
+    readonly property bool playerExpanded: player.visible && !(localMinimized && localAudio && !isTV)
+    readonly property var snapshot: remote.state
+    readonly property bool targetSelected: remote.selectedTargetId.length > 0
+    readonly property bool remotePlaying: targetSelected && ["playing", "paused", "buffering"].includes(snapshot.state)
+    readonly property string problem: remote.problem || (targetSelected && snapshot.state === "error" ? qsTr(
+                                                                                                            "Remote playback unavailable") :
+                                                                                                        "")
+    readonly property bool remoteShown: !localMinimized && !remoteControlsOpen && (remotePlaying || problem.length > 0)
+    readonly property string targetName: remoteShown && targetSelected ? remote.selectedTarget.name || qsTr(
+                                                                             "Remote device") : ""
+    readonly property bool paused: localMinimized ? player.paused : snapshot.state === "paused"
+    readonly property string toggleAction: paused ? "unpause" : "pause"
+    readonly property var commands: snapshot.commands || []
+    readonly property bool canToggle: localMinimized ? player.fileLoaded : remotePlaying && !remote.busy
+                                                       && commands.indexOf(toggleAction) >= 0
+    readonly property bool canStop: localMinimized || (remotePlaying && !remote.busy && commands.indexOf("stop") >= 0)
+    readonly property bool dismissProblem: remoteShown && problem.length > 0 && !remotePlaying
+    readonly property string title: localMinimized ? (player.title || localItem.title || qsTr("Audio playback")) : (
+                                                         problem || snapshot.title || qsTr("Remote playback"))
+    readonly property string subtitle: {
+        if (!localMinimized)
+            return snapshot.state === "buffering" ? [targetName, qsTr("Buffering…")].filter(Boolean).join(" · ") :
+                                                    targetName
+        if (playbackTransition || !player.fileLoaded)
+            return qsTr("Starting…")
+        if (player.buffering)
+            return qsTr("Buffering…")
+        return [localItem.albumArtist, localItem.album].filter(Boolean).join(" · ")
+    }
+
+    anchors.bottom: parent.bottom
+    anchors.bottomMargin: bottomInset
+    visible: !isTV && browsing && !keyboardVisible && !playerExpanded && (localMinimized || remoteShown)
+    height: visible ? implicitHeight : 0
+    implicitHeight: Math.max(Metrics.scaled(62), Metrics.touchTargetPx + Metrics.scaled(8))
+
+    function minimizeLocal() {
+        if (!canMinimize)
+            return false
+        localMinimized = true
+        return true
+    }
+
+    function resetMinimizedIfEnded() {
+        if (isTV || (player.visible && !localAudio) || (!player.visible && !playbackTransition))
+            localMinimized = false
+    }
+
+    // The controller publishes the next-track transition after clearing the
+    // old session. Let that update settle before deciding the queue is done.
+    onLocalAudioChanged: Qt.callLater(resetMinimizedIfEnded)
+    onPlaybackTransitionChanged: Qt.callLater(resetMinimizedIfEnded)
+    onIsTVChanged: resetMinimizedIfEnded()
+
+    function expand() {
+        if (localMinimized) {
+            localMinimized = false
+            expandLocalRequested()
+        } else {
+            expandRemoteRequested()
+        }
+    }
+
+    function toggle() {
+        if (localMinimized)
+            toggleLocalRequested()
+        else
+            remote.send({
+                            action: toggleAction
+                        })
+    }
+
+    function stopOrClose() {
+        if (localMinimized)
+            stopLocalRequested()
+        else if (dismissProblem)
+            remote.disconnectTarget()
+        else
+            remote.send({
+                            action: "stop"
+                        })
+    }
+
+    function activate() {
+        if (toggleButton.activeFocus && toggleButton.enabled)
+            toggle()
+        else if (stopButton.activeFocus && stopButton.enabled)
+            stopOrClose()
+        else
+            expand()
+    }
+
+    function back() {
+        contentRequested()
+        return true
+    }
+
+    function routeKey(key, phase, repeat) {
+        if (!InputKeys.isDirection(key))
+            return false
+        if (phase === "press") {
+            if (InputKeys.isHorizontal(key)) {
+                const buttons = [expandButton, toggleButton, stopButton].filter(button => button.enabled)
+                const index = buttons.findIndex(button => button.activeFocus)
+                const step = key === Qt.Key_Right ? 1 : -1
+                InputKeys.focus(buttons[Math.max(0, Math.min(buttons.length - 1, index + step))])
+            } else {
+                moveFocusRequested(key)
+            }
+        }
+        return true
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.bgRaised
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 1
+        color: Theme.border
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: Metrics.scaled(8)
+        anchors.rightMargin: Metrics.scaled(8)
+        spacing: Metrics.scaled(4)
+
+        T.Button {
+            id: expandButton
+            objectName: "miniPlayerExpand"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            padding: Metrics.scaled(4)
+            focusPolicy: Metrics.keyboardFocusActive ? Qt.TabFocus : Qt.NoFocus
+            hoverEnabled: Metrics.pointerActive
+            Accessible.name: qsTr("Open player: %1").arg(root.title)
+            Accessible.description: root.subtitle
+            onClicked: root.expand()
+
+            background: Rectangle {
+                anchors.fill: parent
+                anchors.margins: Metrics.scaled(3)
+                radius: Theme.radiusSmall
+                color: expandButton.down || expandButton.hovered ? Theme.bgHover : "transparent"
+                border.width: Metrics.keyboardFocusActive && expandButton.activeFocus ? Theme.focusBorderWidth : 0
+                border.color: Theme.accent
+            }
+
+            contentItem: RowLayout {
+                clip: true
+                spacing: Metrics.scaled(8)
+
+                ImageCard {
+                    objectName: "miniPlayerArtwork"
+                    Layout.preferredWidth: Metrics.scaled(42)
+                    Layout.preferredHeight: Layout.preferredWidth
+                    Layout.alignment: Qt.AlignVCenter
+                    visible: expandButton.availableWidth >= Metrics.scaled(80)
+                    artworkEnabled: root.visible
+                    imageUrl: root.localMinimized ? Art.url(root.localItem, "poster") : root.snapshot.artwork || ""
+                    fallbackIcon: root.localMinimized ? "music_note" : "play_arrow"
+                    fallbackTint: Theme.accentPanel
+                    bordered: false
+                    Accessible.ignored: true
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: Metrics.scaled(2)
+
+                    AppText {
+                        objectName: "miniPlayerTitle"
+                        Layout.fillWidth: true
+                        text: root.title
+                        elide: Text.ElideRight
+                        font.pixelSize: Metrics.bodySizePx
+                        font.weight: Font.DemiBold
+                        Accessible.ignored: true
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: root.subtitle.length > 0
+                        spacing: Metrics.scaled(4)
+
+                        MaterialIcon {
+                            objectName: "miniPlayerTarget"
+                            visible: root.targetName.length > 0
+                            name: "cast"
+                            iconSize: Metrics.scaled(16)
+                            iconColor: Theme.accent
+                            Accessible.ignored: true
+                        }
+
+                        AppText {
+                            objectName: "miniPlayerSubtitle"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: root.subtitle
+                            elide: Text.ElideRight
+                            font.pixelSize: Metrics.metaSizePx
+                            color: Theme.textSecondary
+                            Accessible.ignored: true
+                        }
+                    }
+                }
+            }
+        }
+
+        IconButton {
+            id: toggleButton
+            objectName: "miniPlayerToggle"
+            Layout.preferredWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
+            Layout.preferredHeight: Layout.preferredWidth
+            enabled: root.canToggle
+            iconName: root.paused ? "play_arrow" : "pause"
+            accessibleName: root.paused ? qsTr("Resume playback") : qsTr("Pause playback")
+            onClicked: root.toggle()
+        }
+
+        IconButton {
+            id: stopButton
+            objectName: "miniPlayerStop"
+            Layout.preferredWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
+            Layout.preferredHeight: Layout.preferredWidth
+            enabled: root.canStop || root.dismissProblem
+            iconName: root.dismissProblem ? "close" : "stop"
+            accessibleName: root.dismissProblem ? qsTr("Dismiss playback error") : qsTr("Stop playback")
+            onClicked: root.stopOrClose()
+        }
+    }
+}

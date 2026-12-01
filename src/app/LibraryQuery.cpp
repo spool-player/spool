@@ -1,61 +1,94 @@
 #include "LibraryQuery.h"
 #include "../common/VariantUtils.h"
 
+#include <QCryptographicHash>
+#include <QJsonDocument>
 #include <QMetaType>
 #include <QSet>
-#include <QStringList>
-#include <QVariant>
+
+#include <algorithm>
+#include <cmath>
 
 namespace Spool {
 
 namespace {
+
+    const QStringList listKeys = {
+        QStringLiteral("filters"),
+        QStringLiteral("genres"),
+        QStringLiteral("officialRatings"),
+        QStringLiteral("tags"),
+        QStringLiteral("years"),
+        QStringLiteral("studioIds"),
+        QStringLiteral("seriesStatus"),
+        QStringLiteral("videoTypes"),
+        QStringLiteral("includeItemTypes"),
+    };
+    const QStringList boolKeys = {
+        QStringLiteral("isHd"),
+        QStringLiteral("is4K"),
+        QStringLiteral("is3D"),
+        QStringLiteral("isHdr"),
+        QStringLiteral("hasSubtitles"),
+        QStringLiteral("hasTrailer"),
+        QStringLiteral("hasSpecialFeature"),
+        QStringLiteral("hasThemeSong"),
+        QStringLiteral("hasThemeVideo"),
+        QStringLiteral("specialEpisode"),
+        QStringLiteral("isMissing"),
+        QStringLiteral("isUnaired"),
+    };
+    const QSet<QString> sortFields = {
+        QStringLiteral("SortName"),
+        QStringLiteral("Random"),
+        QStringLiteral("CommunityRating"),
+        QStringLiteral("CriticRating"),
+        QStringLiteral("DateCreated"),
+        QStringLiteral("DatePlayed"),
+        QStringLiteral("SeriesDatePlayed"),
+        QStringLiteral("DateLastContentAdded"),
+        QStringLiteral("OfficialRating"),
+        QStringLiteral("PremiereDate"),
+        QStringLiteral("PlayCount"),
+        QStringLiteral("Runtime"),
+    };
 
     bool isSeriesLibrary(const LibraryItem& library)
     {
         return library.collectionType == QStringLiteral("tvshows");
     }
 
-    bool libraryQueryHasValue(const QVariantMap& query, const QString& key)
+    QString keyDigest(const QByteArray& bytes)
     {
-        const QVariant value = query.value(key);
-        if (!value.isValid() || value.isNull())
-            return false;
-        if (value.typeId() == QMetaType::QString || value.typeId() == QMetaType::QByteArray)
-            return !value.toString().isEmpty();
-        if (value.typeId() == QMetaType::QStringList)
-            return !value.toStringList().isEmpty();
-        if (value.typeId() == QMetaType::QVariantList)
-            return !value.toList().isEmpty();
-        return value.toBool();
+        return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
     }
 
-    QString libraryQuerySignature(const QVariantMap& query, const LibraryItem& library)
+    int yearValue(const QVariant& value)
     {
-        const QVariantMap defaults = defaultLibraryQuery(library);
-        if (activeLibraryFilterCount(query) == 0
-            && query.value(QStringLiteral("sortBy"), defaults.value(QStringLiteral("sortBy"))).toString()
-                == defaults.value(QStringLiteral("sortBy")).toString()
-            && query.value(QStringLiteral("sortOrder"), defaults.value(QStringLiteral("sortOrder"))).toString()
-                == defaults.value(QStringLiteral("sortOrder")).toString()) {
-            return {};
-        }
+        bool ok = false;
+        const int year = value.toString().toInt(&ok);
+        return ok && year > 0 ? std::clamp(year, kFirstLibraryYear, kLastLibraryYear) : 0;
+    }
 
-        QStringList parts;
-        const QStringList keys = query.keys();
-        for (const QString& key : keys) {
-            const QVariant value = query.value(key);
-            if (!libraryQueryHasValue(query, key))
-                continue;
-            if (value.typeId() == QMetaType::QStringList || value.typeId() == QMetaType::QVariantList) {
-                QStringList values = libraryQueryStringList(query, key);
-                values.sort();
-                parts.push_back(QStringLiteral("%1=%2").arg(key, values.join(QLatin1Char(','))));
-            } else {
-                parts.push_back(QStringLiteral("%1=%2").arg(key, value.toString()));
+    QStringList normalizedList(const QVariantMap& query, const QString& key)
+    {
+        QStringList values;
+        const QVariant value = query.value(key);
+        if (value.typeId() == QMetaType::QStringList || value.typeId() == QMetaType::QVariantList) {
+            for (const QVariant& entry : value.toList()) {
+                if (values.size() == 256)
+                    break;
+                QString text = entry.toString().trimmed();
+                if (key == QLatin1String("years")) {
+                    const int year = yearValue(entry);
+                    text = year ? QString::number(year) : QString();
+                }
+                if (!text.isEmpty() && text.size() <= 256 && !values.contains(text))
+                    values.append(text);
             }
         }
-        parts.sort();
-        return parts.join(QLatin1Char('&'));
+        values.sort();
+        return values;
     }
 
 } // namespace
@@ -86,43 +119,154 @@ QStringList libraryQueryStringList(const QVariantMap& query, const QString& key)
     return stringListFromVariantMap(query, key);
 }
 
+QString libraryViewSettingsKey(const QString& accountId, const QString& libraryId)
+{
+    // Use both opaque IDs as-is, including SourceHub's full library ID.
+    // Hash a structured pair so delimiter and QSettings path aliases cannot
+    // collapse distinct identities and nothing parses a scoped ID here.
+    return QStringLiteral("browse/libraryViews/v1/")
+        + keyDigest(QJsonDocument::fromVariant(QVariantList { accountId, libraryId }).toJson(QJsonDocument::Compact));
+}
+
+QVariantMap normalizedLibraryQuery(const QVariantMap& query)
+{
+    QVariantMap result = defaultLibraryQuery({});
+    const QString sortBy = query.value(QStringLiteral("sortBy")).toString();
+    if (sortFields.contains(sortBy))
+        result.insert(QStringLiteral("sortBy"), sortBy);
+    if (query.value(QStringLiteral("sortOrder")).toString() == QLatin1String("Descending"))
+        result.insert(QStringLiteral("sortOrder"), QStringLiteral("Descending"));
+
+    for (const QString& key : listKeys) {
+        QStringList values = normalizedList(query, key);
+        if (key == QLatin1String("filters"))
+            values.removeIf([](const QString& value) { return value != QLatin1String("IsFavorite"); });
+        if (!values.isEmpty())
+            result.insert(key, values);
+    }
+    for (const QString& key : boolKeys) {
+        const QVariant value = query.value(key);
+        // A false value is an actual constraint for the tri-state filters.
+        if (value.typeId() == QMetaType::Bool)
+            result.insert(key, value);
+    }
+    const QString alphabet = query.value(QStringLiteral("alphabet")).toString();
+    if (!alphabet.isEmpty() && alphabet.size() <= 8)
+        result.insert(QStringLiteral("alphabet"), alphabet);
+
+    const QString watched = query.value(QStringLiteral("watched")).toString();
+    if (watched == QLatin1String("unwatched") || watched == QLatin1String("inProgress")
+        || watched == QLatin1String("watched"))
+        result.insert(QStringLiteral("watched"), watched);
+
+    int from = yearValue(query.value(QStringLiteral("yearFrom")));
+    int to = yearValue(query.value(QStringLiteral("yearTo")));
+    if (from > to && to > 0)
+        std::swap(from, to);
+    if (from)
+        result.insert(QStringLiteral("yearFrom"), from);
+    if (to)
+        result.insert(QStringLiteral("yearTo"), to);
+
+    bool ok = false;
+    const double rating = query.value(QStringLiteral("minRating")).toString().toDouble(&ok);
+    if (ok && std::isfinite(rating) && rating > 0)
+        result.insert(QStringLiteral("minRating"), std::min(rating, 10.0));
+    return result;
+}
+
 int activeLibraryFilterCount(const QVariantMap& query)
 {
-    static const QStringList listKeys = {
-        QStringLiteral("filters"),
-        QStringLiteral("genres"),
-        QStringLiteral("officialRatings"),
-        QStringLiteral("tags"),
-        QStringLiteral("years"),
-        QStringLiteral("studioIds"),
-        QStringLiteral("seriesStatus"),
-        QStringLiteral("videoTypes"),
-        QStringLiteral("includeItemTypes"),
-    };
-    static const QStringList valueKeys = {
-        QStringLiteral("isHd"),
-        QStringLiteral("is4K"),
-        QStringLiteral("is3D"),
-        QStringLiteral("isHdr"),
-        QStringLiteral("hasSubtitles"),
-        QStringLiteral("hasTrailer"),
-        QStringLiteral("hasSpecialFeature"),
-        QStringLiteral("hasThemeSong"),
-        QStringLiteral("hasThemeVideo"),
-        QStringLiteral("specialEpisode"),
-        QStringLiteral("isMissing"),
-        QStringLiteral("isUnaired"),
-        QStringLiteral("alphabet"),
-    };
-
     int count = 0;
     for (const QString& key : listKeys)
         count += libraryQueryStringList(query, key).size();
-    for (const QString& key : valueKeys) {
-        if (libraryQueryHasValue(query, key))
-            ++count;
-    }
+    for (const QString& key : boolKeys)
+        count += query.contains(key);
+    count += query.contains(QStringLiteral("alphabet"));
+    count += query.contains(QStringLiteral("watched"));
+    count += query.contains(QStringLiteral("yearFrom")) || query.contains(QStringLiteral("yearTo"));
+    count += query.contains(QStringLiteral("minRating"));
     return count;
+}
+
+LibraryQueryPlan planLibraryQuery(const QVariantMap& query, const QVariantMap& filterOptions)
+{
+    LibraryQueryPlan plan { query, {} };
+    const QStringList supported = libraryQueryStringList(filterOptions, QStringLiteral("supported"));
+    // Existing providers with a facet response but no explicit `supported`
+    // list use the SDK's implicit support for the original filter keys.
+    const bool legacySupport = !filterOptions.isEmpty() && !filterOptions.contains(QStringLiteral("supported"));
+    const auto fallback = [&](const QString& key, bool legacy = false) {
+        if (plan.providerQuery.contains(key) && !supported.contains(key) && !(legacy && legacySupport))
+            plan.localFilters.insert(key, plan.providerQuery.take(key));
+    };
+    const QString watched = plan.providerQuery.take(QStringLiteral("watched")).toString();
+    if (!watched.isEmpty()) {
+        const QString flag = watched == QLatin1String("watched") ? QStringLiteral("IsPlayed")
+            : watched == QLatin1String("inProgress")             ? QStringLiteral("IsResumable")
+                                                                 : QStringLiteral("IsUnplayed");
+        const QString key = QStringLiteral("filters");
+        const bool server
+            = legacySupport || supported.contains(key) || supported.contains(key + QLatin1Char(':') + flag);
+        if (server) {
+            QStringList flags = libraryQueryStringList(plan.providerQuery, key);
+            flags.append(flag);
+            plan.providerQuery.insert(key, flags);
+        }
+        // IsUnplayed also includes partially watched titles. Only the host
+        // can distinguish those when the provider uses the existing flags.
+        if (!server || watched == QLatin1String("unwatched"))
+            plan.localFilters.insert(QStringLiteral("watched"), watched);
+    }
+    const QString yearsKey = QStringLiteral("years");
+    const QString fromKey = QStringLiteral("yearFrom");
+    const QString toKey = QStringLiteral("yearTo");
+    const int from = plan.providerQuery.value(fromKey).toInt();
+    const int to = plan.providerQuery.value(toKey).toInt();
+    // The original SDK can express a bounded range as an OR of year values.
+    // Bound the expansion; broad or open ranges can be matched locally.
+    if (from && to >= from && to - from <= 99 && !plan.providerQuery.contains(yearsKey)
+        && (legacySupport || supported.contains(yearsKey))
+        && !(supported.contains(fromKey) && supported.contains(toKey))) {
+        QStringList years;
+        for (int year = from; year <= to; ++year)
+            years.append(QString::number(year));
+        plan.providerQuery.remove(fromKey);
+        plan.providerQuery.remove(toKey);
+        plan.providerQuery.insert(yearsKey, years);
+    }
+    fallback(QStringLiteral("genres"), true);
+    fallback(yearsKey, true);
+    fallback(fromKey);
+    fallback(toKey);
+    fallback(QStringLiteral("minRating"));
+    return plan;
+}
+
+bool matchesLibraryFilters(const MovieItem& item, const QVariantMap& filters)
+{
+    const QString watched = filters.value(QStringLiteral("watched")).toString();
+    if (!watched.isEmpty()) {
+        const bool progress = !item.played && item.resumeTicks > 0;
+        if ((watched == QLatin1String("watched") && !item.played)
+            || (watched == QLatin1String("inProgress") && !progress)
+            || (watched == QLatin1String("unwatched") && (item.played || progress)))
+            return false;
+    }
+    const QStringList genres = libraryQueryStringList(filters, QStringLiteral("genres"));
+    if (!genres.isEmpty() && std::none_of(genres.cbegin(), genres.cend(), [&](const QString& genre) {
+            return item.genres.contains(genre, Qt::CaseInsensitive);
+        }))
+        return false;
+    const QStringList years = libraryQueryStringList(filters, QStringLiteral("years"));
+    if (!years.isEmpty() && !years.contains(QString::number(item.year)))
+        return false;
+    const int from = filters.value(QStringLiteral("yearFrom")).toInt();
+    const int to = filters.value(QStringLiteral("yearTo")).toInt();
+    if ((from || to) && (item.year <= 0 || (from && item.year < from) || (to && item.year > to)))
+        return false;
+    const double minimum = filters.value(QStringLiteral("minRating")).toDouble();
+    return minimum <= 0 || (std::isfinite(item.communityRating) && item.communityRating >= minimum);
 }
 
 QString libraryCacheKey(const LibraryItem& library)
@@ -137,8 +281,11 @@ QString libraryCacheKey(const LibraryItem& library)
 QString libraryCacheKey(const LibraryItem& library, const QVariantMap& query)
 {
     const QString baseKey = libraryCacheKey(library);
-    const QString signature = libraryQuerySignature(query, library);
-    return signature.isEmpty() ? baseKey : QStringLiteral("%1?%2").arg(baseKey, signature);
+    const QVariantMap canonical = normalizedLibraryQuery(query);
+    if (canonical == defaultLibraryQuery(library))
+        return baseKey;
+    return QStringLiteral("browse/query/v2/")
+        + keyDigest(QJsonDocument::fromVariant(QVariantList { baseKey, canonical }).toJson(QJsonDocument::Compact));
 }
 
 } // namespace Spool

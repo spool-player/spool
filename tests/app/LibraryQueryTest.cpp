@@ -5,6 +5,7 @@
 #include <QDebug>
 
 #include <cstdlib>
+#include <limits>
 #include <utility>
 
 using Spool::activeLibraryFilterCount;
@@ -62,8 +63,7 @@ SPOOL_TEST_MAIN("library-query")
     filtered.insert(QStringLiteral("is4K"), true);
     filtered.insert(QStringLiteral("hasSubtitles"), false);
     filtered.insert(QStringLiteral("alphabet"), QStringLiteral("B"));
-    require(
-        activeLibraryFilterCount(filtered) == 4, "active filter count did not include list and truthy scalar filters");
+    require(activeLibraryFilterCount(filtered) == 5, "active count includes an explicitly false filter");
 
     require(libraryQueryStringList(filtered, QStringLiteral("genres")).join(QLatin1Char(','))
             == QStringLiteral("Drama,Comedy"),
@@ -73,22 +73,104 @@ SPOOL_TEST_MAIN("library-query")
     collectionFilter.insert(QStringLiteral("includeItemTypes"), QStringList { QStringLiteral("BoxSet") });
     require(activeLibraryFilterCount(collectionFilter) == 1,
         "collection item type filter did not count as an active filter");
-    require(libraryCacheKey(movies, collectionFilter)
-            == QStringLiteral("movies-id?includeItemTypes=BoxSet&"
-                              "sortBy=SortName&sortOrder=Ascending"),
+    require(libraryCacheKey(movies, collectionFilter) != libraryCacheKey(movies),
         "collection item type filter did not participate in the cache key");
 
     QVariantMap reordered = defaults;
     reordered.insert(QStringLiteral("is4K"), true);
+    reordered.insert(QStringLiteral("hasSubtitles"), false);
     reordered.insert(QStringLiteral("alphabet"), QStringLiteral("B"));
     reordered.insert(QStringLiteral("genres"), QStringList { QStringLiteral("Comedy"), QStringLiteral("Drama") });
     const QString firstKey = libraryCacheKey(movies, filtered);
     const QString secondKey = libraryCacheKey(movies, reordered);
     require(firstKey == secondKey, "query cache signature was not stable across map/list ordering");
-    require(firstKey
-            == QStringLiteral("movies-id?alphabet=B&genres=Comedy,Drama&"
-                              "is4K=true&sortBy=SortName&sortOrder=Ascending"),
-        "query cache signature changed unexpectedly");
+    const QVariantMap embeddedComma { { QStringLiteral("genres"), QStringList { QStringLiteral("Comedy,Drama") } } };
+    const QVariantMap separateGenres { { QStringLiteral("genres"),
+        QStringList { QStringLiteral("Comedy"), QStringLiteral("Drama") } } };
+    require(libraryCacheKey(movies, embeddedComma) != libraryCacheKey(movies, separateGenres),
+        "opaque filter values must not collide with separators");
+
+    const auto normalized = Spool::normalizedLibraryQuery({
+        { QStringLiteral("sortBy"), QStringLiteral("Bogus") },
+        { QStringLiteral("sortOrder"), true },
+        { QStringLiteral("genres"), QVariantList { QStringLiteral(" Drama "), QStringLiteral("Drama"), QString() } },
+        { QStringLiteral("watched"), QStringLiteral("both") },
+        { QStringLiteral("yearFrom"), 9000 },
+        { QStringLiteral("yearTo"), 1700 },
+        { QStringLiteral("minRating"), 123 },
+        { QStringLiteral("unknown"), QStringLiteral("arbitrary value") },
+        { QStringLiteral("isHd"), false },
+    });
+    require(normalized.value(QStringLiteral("sortBy")) == QStringLiteral("SortName")
+            && normalized.value(QStringLiteral("sortOrder")) == QStringLiteral("Ascending"),
+        "invalid sort reset");
+    require(!normalized.contains(QStringLiteral("watched")) && !normalized.contains(QStringLiteral("unknown")),
+        "unknown and invalid filters dropped");
+    require(normalized.value(QStringLiteral("yearFrom")).toInt() == 1800
+            && normalized.value(QStringLiteral("yearTo")).toInt() == 2200,
+        "year bounds are clamped and ordered");
+    require(normalized.value(QStringLiteral("minRating")).toDouble() == 10.0, "minimum rating clamped");
+    require(libraryQueryStringList(normalized, QStringLiteral("genres")) == QStringList { QStringLiteral("Drama") },
+        "facet values normalized");
+    require(activeLibraryFilterCount(normalized) == 4, "the year range counts once and false is selected");
+    require(Spool::normalizedLibraryQuery({ { QStringLiteral("minRating"), QStringLiteral("inf") },
+                { QStringLiteral("yearFrom"), QStringLiteral("20xx") } })
+            == defaults,
+        "invalid or non-finite scalar metadata does not produce a constraint");
+    require(Spool::normalizedLibraryQuery(normalized) == normalized, "normalizing is idempotent");
+
+    QVariantMap rich = defaults;
+    rich.insert(QStringLiteral("watched"), QStringLiteral("inProgress"));
+    rich.insert(QStringLiteral("genres"), QStringList { QStringLiteral("Drama"), QStringLiteral("Comedy") });
+    rich.insert(QStringLiteral("yearFrom"), 1990);
+    rich.insert(QStringLiteral("yearTo"), 1999);
+    rich.insert(QStringLiteral("minRating"), 7.5);
+    const auto local = Spool::planLibraryQuery(rich, {});
+    require(local.providerQuery == defaults && local.localFilters.size() == 5,
+        "a source without support receives sort but none of the rich predicates");
+    const QVariantMap legacyFacets { { QStringLiteral("genres"), QStringList { QStringLiteral("Drama") } } };
+    const auto legacy = Spool::planLibraryQuery(rich, legacyFacets);
+    require(libraryQueryStringList(legacy.providerQuery, QStringLiteral("filters")) == QStringList { "IsResumable" }
+            && libraryQueryStringList(legacy.providerQuery, QStringLiteral("genres")).size() == 2
+            && libraryQueryStringList(legacy.providerQuery, QStringLiteral("years")).size() == 10
+            && legacy.localFilters.size() == 1,
+        "status, genres and a closed decade use the original wire contract");
+    const QVariantMap advertised { { QStringLiteral("supported"),
+        QStringList { "filters:IsUnplayed", "yearFrom", "yearTo", "minRating" } } };
+    rich.insert(QStringLiteral("watched"), QStringLiteral("unwatched"));
+    const auto hybrid = Spool::planLibraryQuery(rich, advertised);
+    require(hybrid.localFilters.size() == 2 && hybrid.localFilters.contains(QStringLiteral("genres"))
+            && hybrid.localFilters.contains(QStringLiteral("watched"))
+            && hybrid.providerQuery.value(QStringLiteral("minRating")).toDouble() == 7.5
+            && hybrid.providerQuery.value(QStringLiteral("yearTo")).toInt() == 1999
+            && libraryQueryStringList(hybrid.providerQuery, QStringLiteral("filters")) == QStringList { "IsUnplayed" },
+        "the provider narrows IsUnplayed, then the host excludes items still in progress");
+
+    Spool::MovieItem item;
+    require(!Spool::matchesLibraryFilters(item, local.localFilters), "empty metadata does not match composed filters");
+    require(Spool::matchesLibraryFilters(item, {}), "missing metadata is not rejected without constraints");
+    item.resumeTicks = 50'000'000;
+    item.genres = { QStringLiteral("comedy") };
+    item.year = 1999;
+    require(!Spool::matchesLibraryFilters(item, local.localFilters), "an unrated item fails a minimum rating");
+    item.communityRating = 7.5;
+    require(Spool::matchesLibraryFilters(item, local.localFilters),
+        "one selected genre suffices and release year/rating thresholds are inclusive");
+    require(!Spool::matchesLibraryFilters(item, hybrid.localFilters), "resumed titles are not unwatched");
+    item.played = true;
+    require(!Spool::matchesLibraryFilters(item, local.localFilters), "a replay remains watched");
+    require(Spool::matchesLibraryFilters(item, { { QStringLiteral("watched"), QStringLiteral("watched") } }),
+        "played state wins over the resume position");
+    item.played = false;
+    item.year = 0;
+    require(!Spool::matchesLibraryFilters(item, local.localFilters), "missing year is not within a range");
+    item.year = 2000;
+    require(!Spool::matchesLibraryFilters(item, local.localFilters), "out-of-range year rejected");
+    item.year = 1990;
+    item.communityRating = std::numeric_limits<double>::quiet_NaN();
+    require(!Spool::matchesLibraryFilters(item, local.localFilters), "non-finite ratings do not match");
+    item.resumeTicks = 0;
+    require(Spool::matchesLibraryFilters(item, hybrid.localFilters), "unplayed content with no progress is unwatched");
 
     return EXIT_SUCCESS;
 }

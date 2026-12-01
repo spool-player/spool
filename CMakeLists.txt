@@ -177,11 +177,13 @@ spool_resolve_platform_dependencies()
 
 # Per-OS abstractions. No backend and no UI knowledge.
 set(SPOOL_PLATFORM_SOURCES
+    src/platform/LocalPlaybackMediaSession.h
     src/platform/MpvConfigPolicy.h
     src/platform/PlatformDisplayOutput.h
     src/platform/NativeAppWindow.h
     src/platform/PlatformApplicationServices.h
     src/platform/PlatformCapabilities.h
+    src/platform/PlatformLocalMediaSession.h
     src/platform/PlatformRemoteMediaSession.h
     src/platform/PlatformPaths.h
     src/platform/PlatformPerformanceSampler.h
@@ -193,14 +195,18 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/PlatformSystemProbes.h
     src/platform/PlatformStreamingMemory.cpp
     src/platform/ScreenSaverInhibitor.h
+    src/platform/common/LocalPlaybackMediaSession.cpp
     src/platform/common/NativeAppWindowCommon.cpp
     src/platform/common/PlatformDisplayOutput.cpp
+    src/platform/common/PlatformLocalMediaSession.cpp
     src/platform/common/ScreenSaverInhibitor.cpp
     src/platform/common/PlatformRemoteMediaSession.cpp
 )
 
 # libmpv facade and playback state.
 set(SPOOL_PLAYER_SOURCES
+    src/player/AndroidZeroCopyPolicy.cpp
+    src/player/AndroidZeroCopyPolicy.h
     src/player/MpvLifecycle.cpp
     src/player/MpvLifecycle.h
     src/player/MpvOptionProfile.cpp
@@ -217,6 +223,8 @@ set(SPOOL_PLAYER_SOURCES
     src/player/PlaybackPositionTracker.h
     src/player/PlaybackReporter.cpp
     src/player/PlaybackReporter.h
+    src/player/MediaSegmentTracker.cpp
+    src/player/MediaSegmentTracker.h
     src/player/PlaybackTimeline.cpp
     src/player/PlaybackTimeline.h
     src/player/PlaybackTrackParser.cpp
@@ -227,8 +235,8 @@ set(SPOOL_PLAYER_SOURCES
     src/player/PlayerController.h
     src/player/RenderTargetProfile.cpp
     src/player/RenderTargetProfile.h
-    src/common/SeriesAudioSelection.cpp
-    src/common/SeriesAudioSelection.h
+    src/player/UpNextPolicy.cpp
+    src/player/UpNextPolicy.h
 )
 
 # Application plumbing that does not name a media backend.
@@ -240,6 +248,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/ArtworkConcurrency.h
     src/app/ArtworkService.cpp
     src/app/ArtworkService.h
+    src/app/ArtworkScheduling.cpp
+    src/app/ArtworkScheduling.h
     src/app/TrickplayDecoder.cpp
     src/app/TrickplayDecoder.h
     src/app/TrickplayService.cpp
@@ -268,6 +278,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/LibraryPrefetchController.h
     src/app/SearchController.cpp
     src/app/SearchController.h
+    src/models/WatchHistoryModel.cpp
+    src/models/WatchHistoryModel.h
     src/app/UserItemStateController.cpp
     src/app/UserItemStateController.h
     src/app/CpuTopology.cpp
@@ -291,6 +303,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/SettingsSyncController.h
     src/app/SettingsSyncDocument.cpp
     src/app/SettingsSyncDocument.h
+    src/app/ShortcutRegistry.cpp
+    src/app/ShortcutRegistry.h
     src/app/UpdateManifest.cpp
     src/app/UpdateManifest.h
     src/app/AppController.cpp
@@ -308,12 +322,15 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/UserErrorFormatter.cpp
+    src/common/UserErrorFormatter.h
     src/common/TlsTrust.cpp
     src/common/TlsTrust.h
     src/common/VariantUtils.cpp
     src/common/VariantUtils.h
     src/media/MediaTypes.cpp
     src/media/MediaTypes.h
+    src/media/SeriesTrackPreferences.h
     src/models/LibraryListModel.cpp
     src/models/LibraryListModel.h
     src/models/MovieGridModel.cpp
@@ -551,10 +568,13 @@ set_source_files_properties(
     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
-qt_add_translations(spool
+# Share the shipped catalogs with every core consumer, including native tests.
+qt_add_translations(spool-core
+    SOURCE_TARGETS spool spool-core
     TS_FILES
-        i18n/qtfin_en_US.ts
-        i18n/qtfin_en_GB.ts
+        i18n/spool_en_US.ts
+        i18n/spool_en_GB.ts
+        i18n/spool_en_AU.ts
     RESOURCE_PREFIX /i18n
 )
 
@@ -580,6 +600,8 @@ qt_add_qml_module(spool
         qml/pages/CollectionEditorPage.qml
         qml/pages/LocalFolders.qml
         qml/pages/RemoteControlPage.qml
+        qml/pages/LibraryFilterChips.qml
+        qml/pages/LibraryFilters.js
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
         qml/shell/ItemActivation.js
@@ -600,9 +622,12 @@ qt_add_qml_module(spool
         qml/pages/PlayerStatsPanel.qml
         qml/pages/PlayerTransportBar.qml
         qml/pages/PlayerTrickplayPreview.qml
+        qml/pages/PlayerUpNextOverlay.qml
         qml/pages/SearchPage.qml
         qml/pages/SettingsPage.qml
+        qml/pages/WatchHistoryPage.qml
         qml/pages/SettingsNavigation.js
+        qml/pages/SubtitleAppearancePreview.qml
         qml/pages/SubtitleSettingsPanel.qml
         qml/pages/AccountsPage.qml
         qml/pages/AddProviderPage.qml
@@ -653,6 +678,7 @@ qt_add_qml_module(spool
         qml/primitives/TextFieldRow.qml
         qml/primitives/ToggleRow.qml
         qml/shell/AppShell.qml
+        qml/shell/MiniPlayerBar.qml
         qml/shell/HdrUiLayer.qml
         qml/shell/KeyRouter.qml
         qml/shell/BusyOverlay.qml
@@ -664,6 +690,7 @@ qt_add_qml_module(spool
         qml/shell/RememberedCertificatesDialog.qml
         qml/shell/MediaInfoOverlay.qml
         qml/shell/OverlayDialog.qml
+        qml/shell/ShortcutsHelpDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
         qml/shell/ServerIdentityRow.qml
@@ -869,27 +896,34 @@ target_link_libraries(spool PRIVATE
 if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     # Registry sources are shared by host binaries and real emulator bundles.
     # Each phase links once; selectors run in isolated instances of that binary.
-    set(SPOOL_TEST_GROUPS app cache common diagnostics platform player providers)
+    set(SPOOL_TEST_GROUPS app cache common diagnostics media platform player providers)
 
     set(SPOOL_TESTS_app
+        movie-grid-model tests/models/MovieGridModelTest.cpp
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
+        artwork-service tests/app/ArtworkServiceTest.cpp
+        localization-manager tests/app/LocalizationManagerTest.cpp
         settings-schema tests/app/SettingsSchemaTest.cpp
         settings-controller tests/app/SettingsControllerTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
         settings-sync-controller tests/app/SettingsSyncControllerTest.cpp
         settings-sync-document tests/app/SettingsSyncDocumentTest.cpp
         router-controller tests/app/RouterControllerTest.cpp
+        shortcut-registry tests/app/ShortcutRegistryTest.cpp
         library-query tests/app/LibraryQueryTest.cpp
         library-list-model tests/app/LibraryListModelTest.cpp
+        watch-history-model tests/app/WatchHistoryModelTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
+        home-model-controller tests/app/HomeModelControllerTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
         search-controller tests/app/SearchControllerTest.cpp
         group-clock tests/app/GroupClockTest.cpp
         group-playback-policy tests/app/GroupPlaybackPolicyTest.cpp
+        group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
@@ -900,6 +934,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TESTS_common
         request-generation tests/common/RequestGenerationTest.cpp
         diagnostic-redaction tests/common/DiagnosticRedactionTest.cpp
+        user-error-formatter tests/common/UserErrorFormatterTest.cpp
         tls-trust tests/common/TlsTrustTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
@@ -912,7 +947,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         route-transition-timing tests/diagnostics/RouteTransitionTimingTest.cpp
         system-performance-monitor tests/diagnostics/SystemPerformanceMonitorTest.cpp
     )
+    set(SPOOL_TESTS_media
+        media-types tests/media/MediaTypesTest.cpp
+    )
     set(SPOOL_TESTS_platform
+        local-media-session tests/platform/LocalMediaSessionTest.cpp
         screensaver-inhibitor tests/platform/ScreenSaverInhibitorTest.cpp
         native-window-input tests/platform/NativeAppWindowInputTest.cpp
         platform-paths tests/platform/PlatformPathsTest.cpp
@@ -934,6 +973,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         script-runtime tests/providers/ScriptRuntimeTest.cpp
         provider-logging tests/providers/ProviderLoggingTest.cpp
         script-runtime-network tests/providers/ScriptRuntimeNetworkTest.cpp
+        script-bridge tests/providers/ScriptBridgeTest.cpp
+        portable-provider tests/providers/PortableProviderTest.cpp
         provider-media-page tests/providers/ProviderMediaPageTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
@@ -956,26 +997,38 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             stremio-addon-provider tests/providers/StremioAddonTest.cpp)
     endif()
     set(SPOOL_TESTS_player
+        media-segment-tracker tests/player/MediaSegmentTrackerTest.cpp
         playback-timeline tests/player/PlaybackTimelineTest.cpp
+        playback-reporter tests/player/PlaybackReporterTest.cpp
         playback-track-parser tests/player/PlaybackTrackParserTest.cpp
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
+        android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
         render-target-profile tests/player/RenderTargetProfileTest.cpp
         playback-failure-policy tests/player/PlaybackFailurePolicyTest.cpp
         play-queue-controller tests/player/PlayQueueControllerTest.cpp
         play-queue-outline-model tests/player/PlayQueueOutlineModelTest.cpp
-        series-audio-selection tests/player/SeriesAudioSelectionTest.cpp
+        up-next-policy tests/player/UpNextPolicyTest.cpp
     )
     if(ANDROID OR SPOOL_APPLE_MOBILE)
         # Keep the existing mobile audio/stop owner in its traditional bundle.
         list(APPEND SPOOL_TESTS_player player-controller tests/player/PlayerControllerTest.cpp)
     endif()
+    if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+        # Exercise the updater with an injected network transport and without
+        # a device installer. Android/webOS own the real install integration.
+        list(APPEND SPOOL_TESTS_platform update-controller tests/platform/UpdateControllerTest.cpp)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_platform
             linux-memory-policy tests/platform/LinuxMemoryPolicyTest.cpp
         )
+        if(TARGET Qt6::DBus AND NOT ANDROID)
+            list(APPEND SPOOL_TESTS_platform
+                linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp)
+        endif()
     endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")
     set_property(CACHE SPOOL_TEST_RENDER_BACKEND PROPERTY STRINGS all opengl)
@@ -1080,6 +1133,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TEST_PLATFORM_SOURCES ${SPOOL_APP_SOURCES})
     list(FILTER SPOOL_TEST_PLATFORM_SOURCES INCLUDE REGEX "/[A-Za-z]+PlatformCapabilities\\.cpp$")
     add_executable(spool-tests tests/TestRunner.cpp tests/TestVariants.cpp ${SPOOL_TRADITIONAL_TEST_SOURCES})
+    if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+        target_sources(spool-tests PRIVATE src/platform/UpdateController.cpp src/platform/UpdateController.h)
+        target_compile_definitions(spool-tests PRIVATE SPOOL_VERSION="${PROJECT_VERSION}")
+    endif()
     target_include_directories(spool-tests PRIVATE tests src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(spool-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         SPOOL_TEST_RUNNER=1)
@@ -1087,13 +1144,18 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     target_sources(spool-tests PRIVATE sdk/provider-contract-runner.cpp ${SPOOL_TEST_PLATFORM_SOURCES})
     if(TARGET spoolet)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
-            tests/automation/LocalControlAdmissionTest.cpp src/automation/LocalControlProtocol.cpp
+            tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp
+            src/automation/LocalControlProtocol.cpp
             src/automation/LocalCommandServer.cpp)
         add_dependencies(spool-tests spoolet)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TEST_SPOOLET="$<TARGET_FILE:spoolet>")
     endif()
     add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
     set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}" TIMEOUT 0)
+    add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
+        COMMAND spool-tests --child bundled-jellyfin-interpreter "${CMAKE_CURRENT_BINARY_DIR}/missing-contract-fixture.mjs")
+    set_tests_properties(bundled-jellyfin-interpreter-explicit-fixture PROPERTIES
+        WILL_FAIL TRUE LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}" TIMEOUT 15)
     add_test(NAME provider-sdk-tool
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/provider_package_test.py")
     add_test(NAME local-provider-overrides
@@ -1211,12 +1273,21 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/report-player-setup.py")
     add_test(NAME test-driver-ordering
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/TestDriverTest.py")
+    # These fixture trees exercise Bash scripts and POSIX executable stubs.
+    if(UNIX)
+        add_test(NAME build-metadata-tools
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/BuildMetadataTest.py")
+        add_test(NAME module-seam-guard
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ModuleSeamTest.py")
+        add_test(NAME release-helpers
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ReleaseHelpersTest.py")
+    endif()
 
     # URL-only native playlists require real video-surface admission; the
     # desktop controller consumer therefore belongs to the serial GPU phase.
     set(SPOOL_E2E_SOURCES tests/TestRunner.cpp tests/QmlTestRunner.cpp tests/ExtensionIntegration.h
-        tests/ArtworkIntegration.h tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp
-        tests/player/PlayerControllerTest.cpp tests/player/PlayerSetupBenchmark.cpp
+        tests/ArtworkIntegration.h tests/HomeSearchFixture.h tests/player/MpvVideoItemTest.cpp
+        tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp tests/player/PlayerSetupBenchmark.cpp
         tests/e2e/AppJourneyTest.cpp tests/e2e/JellyfinFixture.cpp)
     if(APPLE AND NOT SPOOL_APPLE_MOBILE)
         set_source_files_properties(tests/player/MpvFullscreenTest.cpp PROPERTIES LANGUAGE OBJCXX)
@@ -1247,12 +1318,22 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         VERBATIM)
         set(SPOOL_QML_TESTS
             route-policy tests/qml/tst_RoutePolicy.qml
+            route-stack tests/qml/tst_RouteStack.qml
             row-stack-view tests/qml/tst_RowStackView.qml
             key-router tests/qml/tst_KeyRouter.qml
+            shortcuts-help-dialog tests/qml/tst_ShortcutsHelpDialog.qml
             player-overlay-input tests/qml/tst_PlayerOverlayInput.qml
+            player-skip-segment tests/qml/tst_PlayerSkipSegment.qml
+            player-up-next-overlay tests/qml/tst_PlayerUpNextOverlay.qml
+            player-queue-panel tests/qml/tst_PlayerQueuePanel.qml
+            item-context-menu tests/qml/tst_ItemContextMenu.qml
+            media-info-overlay tests/qml/tst_MediaInfoOverlay.qml
+            top-bar tests/qml/tst_TopBar.qml
+            search-page tests/qml/tst_SearchPage.qml
             popup-menu-input tests/qml/tst_PopupMenuInput.qml
             option-picker-input tests/qml/tst_OptionPickerInput.qml
             media-row tests/qml/tst_MediaRow.qml
+            home-search tests/qml/tst_HomeSearch.qml
             metrics tests/qml/tst_Metrics.qml
             item-activation tests/qml/tst_ItemActivation.qml
             model-access tests/qml/tst_ModelAccess.qml
@@ -1262,8 +1343,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml
             hold-navigation-controller tests/qml/tst_HoldNavigationController.qml
             library-navigation tests/qml/tst_LibraryNavigation.qml
+            library-filters tests/qml/tst_LibraryFilters.qml
             settings-navigation tests/qml/tst_SettingsNavigation.qml
+            watch-history-page tests/qml/tst_WatchHistoryPage.qml
             remote-control-page tests/qml/tst_RemoteControlPage.qml
+            mini-player-bar tests/qml/tst_MiniPlayerBar.qml
             provider-install-dialog tests/qml/tst_ProviderInstallDialog.qml
             provider-shell tests/qml/tst_ProviderShell.qml
             settings-disclosure tests/qml/tst_SettingsDisclosure.qml
@@ -1283,6 +1367,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_QML_TESTS
             extension-integration tests/qml/tst_ExtensionIntegration.qml
             provider-forms tests/qml/tst_ProviderForms.qml
+            server-login tests/qml/tst_ServerLogin.qml
             artwork-integration tests/qml/tst_ArtworkIntegration.qml
             library-scale-profile tests/qml/tst_LibraryScaleProfile.qml)
         if(QT6_IS_SHARED_LIBS_BUILD)
@@ -1300,18 +1385,33 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             PREFIX "/qt/qml/Spool"
             FILES
                 tests/qml/tst_MediaRow.qml
+                tests/qml/tst_RouteStack.qml
+                tests/qml/tst_HomeSearch.qml
+                tests/qml/SurfaceTestUtils.js
+                tests/qml/tst_PlayerQueuePanel.qml
+                tests/qml/tst_ItemContextMenu.qml
+                tests/qml/tst_MediaInfoOverlay.qml
+                tests/qml/tst_TopBar.qml
+                tests/qml/tst_SearchPage.qml
                 tests/qml/tst_RowStackView.qml
+                tests/qml/tst_WatchHistoryPage.qml
                 tests/qml/tst_SubtitleSettingsPanel.qml
                 tests/qml/tst_RemoteControlPage.qml
+                tests/qml/tst_MiniPlayerBar.qml
                 tests/qml/tst_ProviderInstallDialog.qml
                 tests/qml/tst_ProviderShell.qml
                 tests/qml/tst_ExtensionIntegration.qml
                 tests/qml/tst_ProviderForms.qml
+                tests/qml/tst_ServerLogin.qml
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
+                tests/qml/tst_LibraryFilters.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
+                tests/qml/tst_PlayerSkipSegment.qml
+                tests/qml/tst_PlayerUpNextOverlay.qml
                 tests/qml/tst_OptionPickerInput.qml
                 tests/qml/tst_LetterScrollBar.qml
+                app/icons/png/spool/64.png
         )
 
         set(qml_registry "${CMAKE_CURRENT_BINARY_DIR}/generated/QmlTestSelectors.cpp")
@@ -1322,16 +1422,26 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|row-stack-view|extension-integration|provider-forms|artwork-integration|library-scale-profile|option-picker-input)$")
+            if(qml_test_name MATCHES "^(route-stack|player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
             endif()
             set(qml_environment "")
-            if(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
+            if(qml_test_name STREQUAL "route-stack")
+                set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
+            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page)$")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
+            elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
-            elseif(qml_test_name MATCHES "^(artwork-integration|library-scale-profile)$")
+            elseif(qml_test_name STREQUAL "watch-history-page")
+                set(qml_environment "qputenv(\"SPOOL_WATCH_HISTORY_TEST\", \"1\");")
+            elseif(qml_test_name MATCHES "^(artwork-integration|library-filters|library-scale-profile)$")
                 set(qml_environment "qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
+            elseif(qml_test_name STREQUAL "server-login")
+                set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
+            elseif(qml_test_name STREQUAL "home-search")
+                set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")
             endif()
             file(APPEND "${qml_registry}" "int test${qml_index}(int argc, char **argv) { ${qml_environment} return spoolRunQml(argc, argv, \"${qml_input}\"); }\nconst bool registered${qml_index} = SpoolTests::registerTest(\"${qml_test_name}\", &test${qml_index});\n")
         endforeach()
@@ -1415,6 +1525,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
             set_tests_properties(transport-packet-performance PROPERTIES LABELS performance
                 RUN_SERIAL TRUE RESOURCE_LOCK transport-network TIMEOUT 2400 SKIP_RETURN_CODE 77)
+            add_test(NAME transport-lan-slow-origin COMMAND bash
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
+                --libmpv "${SPOOL_CURL_TEST_MPV}" --lan-slow-origin)
+            set_tests_properties(transport-lan-slow-origin PROPERTIES LABELS performance
+                RESOURCE_LOCK transport-network TIMEOUT 60 SKIP_RETURN_CODE 77)
+            add_test(NAME transport-auto-wan COMMAND bash
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/test-transport-netns.sh"
+                --libmpv "${SPOOL_CURL_TEST_MPV}" --auto-wan)
+            set_tests_properties(transport-auto-wan PROPERTIES LABELS performance
+                RESOURCE_LOCK transport-network TIMEOUT 90 SKIP_RETURN_CODE 77)
         endif()
     endif()
     if(SPOOL_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

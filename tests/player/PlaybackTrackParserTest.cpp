@@ -1,6 +1,7 @@
 #include "player/PlaybackTrackParser.h"
 
 #include "TestMain.h"
+#include "player/PlaybackTrackState.h"
 
 extern "C" {
 #include <mpv/client.h>
@@ -9,6 +10,7 @@ extern "C" {
 #include <QDebug>
 
 #include <cstdlib>
+#include <limits>
 
 using Spool::ParsedPlaybackTracks;
 using Spool::PlaybackTrackParser;
@@ -76,6 +78,7 @@ SPOOL_TEST_MAIN("playback-track-parser")
         const_cast<char *>("forced"),
         const_cast<char *>("external"),
         const_cast<char *>("selected"),
+        const_cast<char *>("default"),
     };
     mpv_node subtitleValues[] = {
         stringNode("sub"),
@@ -86,9 +89,10 @@ SPOOL_TEST_MAIN("playback-track-parser")
         flagNode(true),
         flagNode(false),
         flagNode(true),
+        flagNode(true),
     };
     mpv_node_list subtitleMap {
-        8,
+        9,
         subtitleValues,
         subtitleKeys,
     };
@@ -137,6 +141,56 @@ SPOOL_TEST_MAIN("playback-track-parser")
     require(tracks.audioLabels == QStringList({ QStringLiteral("Japanese (Main) - 6ch, AAC") }),
         "audio labels were not normalized");
     require(tracks.selectedAudioIndex == 0, "selected audio track was not preserved");
+
+    auto laterEpisodeTracks = [&] {
+        audioValues[2] = stringNode("JA_jp");
+        subtitleValues[2] = stringNode("en-US");
+        return PlaybackTrackParser::parseTracks(&tracksNode);
+    }();
+    require(tracks.audioPreferences == laterEpisodeTracks.audioPreferences
+            && tracks.audioPreferences.front().key == QStringLiteral("lang:ja"),
+        "mpv language aliases and region codes should share an identity");
+    require(tracks.subtitlePreferences == laterEpisodeTracks.subtitlePreferences
+            && tracks.subtitlePreferences.last().forced && tracks.subtitlePreferences.last().occurrence == 1,
+        "forced tracks should preserve their role across language spellings");
+    subtitleValues[5] = flagNode(false);
+    const auto fullSubtitle = PlaybackTrackParser::parseTracks(&tracksNode);
+    require(fullSubtitle.subtitlePreferences.last() != tracks.subtitlePreferences.last(),
+        "a forced and a full subtitle track are distinct identities");
+    audioValues[2] = stringNode("und");
+    const auto titleOnly = PlaybackTrackParser::parseTracks(&tracksNode);
+    require(titleOnly.audioPreferences.front().key == QStringLiteral("title:main"),
+        "a title identifies tracks without a tagged language");
+    audioValues[3] = stringNode("");
+    const auto untagged = PlaybackTrackParser::parseTracks(&tracksNode);
+    require(untagged.audioPreferences.front().occurrence < 0, "untagged tracks cannot be reliably remembered");
+    audioValues[2] = stringNode("jpn");
+    audioValues[3] = stringNode("Main");
+    subtitleValues[5] = flagNode(true);
+
+    Spool::PlaybackTrackState state;
+    state.applyParsedTracks(tracks);
+    require(state.selectedSubtitleIndex() == 1 && state.subtitlesEnabled(),
+        "state reflects the forced track that mpv actually selected");
+    subtitleValues[2] = stringNode("  en_US  ");
+    subtitleValues[3] = stringNode("English forced [PGS]");
+    subtitleValues[7] = flagNode(false);
+    state.applyParsedTracks(PlaybackTrackParser::parseTracks(&tracksNode));
+    require(state.subtitleTracks().value(1) == QStringLiteral("English (English forced) - PGS"),
+        "regional language is recognized and a forced title gets no duplicate marker");
+    require(state.selectedSubtitleIndex() == 0 && !state.subtitlesEnabled(),
+        "forced and default flags alone do not override mpv's subtitle selection");
+
+    for (const mpv_node& id : { stringNode("invalid"), stringNode("9223372036854775808"), intNode(-1),
+             intNode(int64_t { 1 } << 32), intNode(std::numeric_limits<int64_t>::max()) }) {
+        subtitleValues[1] = id;
+        const auto parsed = PlaybackTrackParser::parseTracks(&tracksNode);
+        require(parsed.subtitleIds == QList<int> { -1 } && parsed.audioIds == QList<int> { 7 },
+            "malformed or out-of-range subtitle ids never masquerade as real tracks");
+    }
+    subtitleValues[1] = stringNode("2147483647");
+    require(PlaybackTrackParser::parseTracks(&tracksNode).subtitleIds == QList<int> { -1, 2147483647 },
+        "largest supported decimal track id stays exact");
 
     char *chapterKeys[] = {
         const_cast<char *>("title"),

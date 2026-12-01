@@ -1,0 +1,501 @@
+#include "app/HomeModelController.h"
+#include "TestMain.h"
+#include "TestRequire.h"
+#include "app/LibraryPrefetchController.h"
+#include "cache/DatabaseManager.h"
+#include "common/MetaJson.h"
+#include "provider/ProviderRegistry.h"
+
+#include <QCoreApplication>
+#include <QCoroFuture>
+#include <QEventLoop>
+#include <QJsonArray>
+#include <QPromise>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <memory>
+#include <stdexcept>
+#include <utility>
+
+using namespace Spool;
+using SpoolTests::require;
+
+namespace {
+MovieItem movie(QString id, QString type = QStringLiteral("Movie"))
+{
+    MovieItem item;
+    item.id = std::move(id);
+    item.title = item.id;
+    item.itemType = std::move(type);
+    item.runtimeTicks = 600 * 10'000'000LL;
+    item.resumeTicks = 60 * 10'000'000LL;
+    return item;
+}
+
+LibraryItem library(QString id, QString name = QStringLiteral("Movies"))
+{
+    LibraryItem result;
+    result.id = std::move(id);
+    result.name = std::move(name);
+    result.collectionType = QStringLiteral("movies");
+    return result;
+}
+
+// Native accounts keep the hub's real scoping and merge policy, without script
+// workers, network requests or elapsed-time assumptions.
+class HomeCatalog final : public Provider, public Catalog {
+public:
+    explicit HomeCatalog(QString account = {}, QObject *parent = nullptr)
+        : Provider(parent)
+        , account(std::move(account))
+    {
+    }
+    QString account;
+    bool available = true;
+    bool failResume = false;
+    bool failNext = false;
+    bool failLatest = false;
+    int resumeRequests = 0;
+    int nextRequests = 0;
+    int latestRequests = 0;
+    std::vector<MovieItem> resume { movie(QStringLiteral("r0")), movie(QStringLiteral("r1")) };
+    std::vector<MovieItem> next { movie(QStringLiteral("n0")), movie(QStringLiteral("n1")) };
+    QHash<QString, std::vector<MovieItem>> latest;
+    std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingResume;
+    QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
+
+    QString id() const override
+    {
+        return account;
+    }
+    QString displayName() const override
+    {
+        return QStringLiteral("Home fixture");
+    }
+    Capabilities capabilities() const override
+    {
+        return {};
+    }
+    PlaybackSource *playback() override
+    {
+        return nullptr;
+    }
+    ArtworkSource *artwork() override
+    {
+        return nullptr;
+    }
+    Catalog *catalog() override
+    {
+        return this;
+    }
+    bool ready() const override
+    {
+        return available;
+    }
+    bool signedIn() const override
+    {
+        return available;
+    }
+    QString libraryScopeKey() const override
+    {
+        return QStringLiteral("home-fixture");
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchResumeItems(int) override
+    {
+        ++resumeRequests;
+        if (failResume)
+            throw std::runtime_error("fixture resume failure");
+        if (auto pending = pendingResume) {
+            auto future = pending->future();
+            auto rows = co_await qCoro(future).takeResult();
+            emit contentChanged({});
+            co_return rows;
+        }
+        // QCoro forwards mutable lvalues through a moving promise overload.
+        // Return a copy so repeated refreshes see the same provider snapshot.
+        co_return std::vector<MovieItem>(resume);
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(int) override
+    {
+        ++nextRequests;
+        if (failNext)
+            throw std::runtime_error("fixture next failure");
+        co_return std::vector<MovieItem>(next);
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchLatestItems(QString parent, int) override
+    {
+        ++latestRequests;
+        if (failLatest)
+            throw std::runtime_error("fixture latest failure");
+        if (auto pending = pendingLatest.value(parent)) {
+            auto future = pending->future();
+            auto rows = co_await qCoro(future).takeResult();
+            emit contentChanged({});
+            co_return rows;
+        }
+        co_return latest.value(parent);
+    }
+    QCoro::Task<PagedMovieItems> fetchBrowsePage(
+        BrowseDescriptor, int, int, QVariantMap, std::optional<QString>) override
+    {
+        co_return PagedMovieItems {};
+    }
+    QCoro::Task<MovieItem> fetchItemDetails(QString id) override
+    {
+        co_return movie(id);
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString) override
+    {
+        co_return std::vector<MovieItem> {};
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchEpisodes(QString, QString) override
+    {
+        co_return std::vector<MovieItem> {};
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchSimilarItems(QString, int) override
+    {
+        co_return std::vector<MovieItem> {};
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchRelatedMedia(QString, QString) override
+    {
+        co_return std::vector<MovieItem> {};
+    }
+    QCoro::Task<PersonCredits> fetchItemsByPerson(QString, int) override
+    {
+        co_return PersonCredits {};
+    }
+    QCoro::Task<std::vector<LibraryItem>> fetchLibraries() override
+    {
+        co_return std::vector<LibraryItem> { library(QStringLiteral("lib")) };
+    }
+    QCoro::Task<QVariantMap> fetchLibraryFilterOptions(QString, QString) override
+    {
+        co_return QVariantMap {};
+    }
+    QCoro::Task<std::vector<BrowseIndexEntry>> fetchBrowseIndex(BrowseDescriptor, QVariantMap) override
+    {
+        co_return std::vector<BrowseIndexEntry> {};
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList) override
+    {
+        co_return std::vector<MovieItem> {};
+    }
+};
+
+MovieGridModel *rowModel(const QVariant& row)
+{
+    auto *model = qobject_cast<MovieGridModel *>(row.toMap().value(QStringLiteral("model")).value<QObject *>());
+    require(model != nullptr, "latest row exposes a model");
+    return model;
+}
+
+QJsonObject payload(const LibraryItem& shelf, const MovieItem& item)
+{
+    return { { "resumeItems", QJsonArray { metaToJson(item) } }, { "nextUpItems", QJsonArray { metaToJson(item) } },
+        { "latestRows",
+            QJsonArray { QJsonObject {
+                { "order", 0 }, { "library", metaToJson(shelf) }, { "items", QJsonArray { metaToJson(item) } } } } } };
+}
+
+auto gate()
+{
+    auto promise = std::make_shared<QPromise<std::vector<MovieItem>>>();
+    promise->start();
+    return promise;
+}
+
+void release(
+    HomeCatalog& catalog, const std::shared_ptr<QPromise<std::vector<MovieItem>>>& pending, std::vector<MovieItem> rows)
+{
+    QEventLoop loop;
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    bool completed = false;
+    // Queued delivery runs after the awaiting controller has consumed (or
+    // discarded) the response, including cancellation paths with no model signal.
+    QObject::connect(
+        &catalog, &Provider::contentChanged, &loop,
+        [&] {
+            completed = true;
+            loop.quit();
+        },
+        Qt::QueuedConnection);
+    QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+    deadline.start(5000);
+    pending->addResult(std::move(rows));
+    pending->finish();
+    loop.exec();
+    require(completed, "controlled provider request completes before deadline");
+}
+
+void testMergeAndScope(const QString& path)
+{
+    DatabaseManager database;
+    require(database.initialize(path), "home account database opens");
+    ProviderRegistry registry(&database);
+    for (const QString& module : { QStringLiteral("home.alpha"), QStringLiteral("home.beta") }) {
+        ProviderManifest manifest;
+        manifest.id = module;
+        manifest.name = module;
+        manifest.version = QStringLiteral("1.0.0");
+        registry.addNativeModule(manifest, [](const QString& id, const QVariantMap&, QObject *parent) {
+            auto *source = new HomeCatalog(id, parent);
+            source->latest.insert(QStringLiteral("lib"), { movie(QStringLiteral("latest")) });
+            return source;
+        });
+    }
+    SourceHub hub(&registry);
+    hub.setPlaybackActive(true); // Prevent unrelated background speed probes.
+    QCoro::waitFor(registry.restore());
+    const auto add = [&](const QString& module, const QString& key) {
+        const QString id = registry.finishSetup({}, { { "module", module }, { "account", key }, { "label", key } });
+        registry.useAccount(id);
+        require(hub.source(id) != nullptr, "native home account starts synchronously");
+        return id;
+    };
+    const QString alpha = add(QStringLiteral("home.alpha"), QStringLiteral("a"));
+    const QString beta = add(QStringLiteral("home.beta"), QStringLiteral("b"));
+    const QString alpha2 = add(QStringLiteral("home.alpha"), QStringLiteral("a2"));
+    const auto libraries = QCoro::waitFor(hub.fetchLibraries());
+    LibraryPrefetchController prefetch(&hub);
+    LibraryListModel libraryModel;
+    libraryModel.setLibraries(libraries);
+    HomeModelController home(nullptr, &hub, &prefetch, libraryModel);
+    home.refresh(libraries);
+    require(!home.loading() && home.resumeItems()->count() == 6 && home.nextUpItems()->count() == 6,
+        "all providers fill both playback shelves");
+    const auto sources = hub.sources();
+    for (int row = 0; row < 6; ++row) {
+        require(
+            home.resumeItems()->get(row).id == hub.scoped(sources[row % 3]->id(), QStringLiteral("r%1").arg(row / 3))
+                && home.nextUpItems()->get(row).id
+                    == hub.scoped(sources[row % 3]->id(), QStringLiteral("n%1").arg(row / 3)),
+            "playback shelves round-robin accounts while preserving each account's order");
+    }
+    require(home.latestLibraryRows().size() == qsizetype(libraries.size()), "latest shelves include each account");
+    for (qsizetype row = 0; row < qsizetype(libraries.size()); ++row)
+        require(home.latestLibraryRows()[row].toMap()["libraryId"] == libraries[row].id,
+            "latest shelves preserve library inventory order");
+    auto *betaSource = static_cast<HomeCatalog *>(hub.source(beta));
+    const int betaFeeds = betaSource->resumeRequests + betaSource->nextRequests + betaSource->latestRequests;
+    require(home.setProviderShown(QStringLiteral("home.beta"), false), "one provider can be hidden");
+    require(home.providerFilterActive() && home.resumeItems()->count() == 4 && home.nextUpItems()->count() == 4
+            && home.latestLibraryRows().size() == 2 && !home.includesItem(hub.scoped(beta, "r0"))
+            && home.includesItem(hub.scoped(alpha, "r0")) && home.includesItem(hub.scoped(alpha2, "r0")),
+        "single-provider scope retains every account of that provider");
+    require(betaFeeds == betaSource->resumeRequests + betaSource->nextRequests + betaSource->latestRequests,
+        "hidden provider feeds are never requested");
+    require(!home.setProviderShown(QStringLiteral("home.alpha"), false), "last visible provider cannot be hidden");
+    const auto cached = payload(library(hub.scoped(beta, "lib")), movie(hub.scoped(beta, "r0")));
+    require(!home.applyCachedPayload(cached) && home.resumeItems()->count() == 0 && home.latestLibraryRows().isEmpty(),
+        "cache hydration cannot reintroduce a hidden provider");
+    home.showAllProviders();
+    require(!home.providerFilterActive() && home.hiddenProviderIds().isEmpty() && home.resumeItems()->count() == 6
+            && home.latestLibraryRows().size() == 3,
+        "All providers restores the complete merged home");
+}
+
+void testCacheAndFailures()
+{
+    HomeCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    const auto shelf = library(QStringLiteral("lib"));
+    const auto warm = movie(QStringLiteral("warm"));
+    require(!home.applyCachedPayload({}), "empty cache is ignored");
+    require(home.applyCachedPayload(payload(shelf, warm)), "cached playback and latest shelves hydrate");
+    auto *retained = rowModel(home.latestLibraryRows().front());
+    catalog.failResume = catalog.failLatest = true;
+    catalog.next = { movie(QStringLiteral("fresh-next")) };
+    home.refresh({ shelf });
+    require(!home.loading() && home.resumeItems()->get(0).id == warm.id
+            && home.nextUpItems()->get(0).id == QStringLiteral("fresh-next")
+            && rowModel(home.latestLibraryRows().front()) == retained && retained->get(0).id == warm.id,
+        "failed shelves retain warm content while successful shelves publish");
+    catalog.failResume = catalog.failLatest = false;
+    catalog.resume.clear();
+    catalog.next.clear();
+    home.refresh({ shelf });
+    require(!home.loading() && home.resumeItems()->count() == 0 && home.nextUpItems()->count() == 0
+            && home.latestLibraryRows().isEmpty() && catalog.resumeRequests == 2,
+        "partial failure stays retryable and successful empty results clear warm shelves");
+    home.refresh({ shelf });
+    require(catalog.resumeRequests == 2, "completed home inventory is not redundantly fetched");
+    home.setLibrariesLoading(true);
+    require(home.loading(), "library inventory contributes to loading state");
+    home.reset();
+    require(!home.loading() && home.latestLibraryRows().isEmpty(), "reset clears loading and hydrated content");
+    catalog.available = false;
+    home.refresh({ shelf });
+    require(!home.loading() && catalog.resumeRequests == 2, "signed-out catalog is never queried");
+
+    // Cache rows arrive out of order, with local playback state newer than disk.
+    catalog.recordLocalPlayed(warm.id, true);
+    home.updatePlayed(warm.id, true);
+    auto cached = payload(shelf, warm);
+    auto rows = cached["latestRows"].toArray();
+    auto later = rows[0].toObject();
+    later["order"] = 2;
+    later["library"] = metaToJson(library("later"));
+    auto earlier = rows[0].toObject();
+    earlier["order"] = 1;
+    earlier["library"] = metaToJson(library("earlier"));
+    cached["latestRows"] = QJsonArray { later, earlier };
+    require(home.applyCachedPayload(cached) && home.resumeItems()->count() == 0 && home.nextUpItems()->count() == 0,
+        "cache playback snapshots cannot resurrect a locally watched item");
+    require(home.latestLibraryRows()[0].toMap()["libraryId"] == "earlier"
+            && rowModel(home.latestLibraryRows()[0])->get(0).played,
+        "cache row ordering and local watched state survive latest hydration");
+    catalog.recordLocalPlayed(warm.id, false);
+    catalog.recordLocalResumeTicks(warm.id, 120 * 10'000'000LL);
+    home.updatePlayed(warm.id, false);
+    home.applyCachedPayload(payload(shelf, warm));
+    require(home.resumeItems()->get(0).resumeTicks == 120 * 10'000'000LL
+            && rowModel(home.latestLibraryRows()[0])->get(0).resumeTicks == 120 * 10'000'000LL,
+        "cached shelves use locally recorded resume ticks");
+}
+
+void testSupersededRequests()
+{
+    HomeCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    const auto oldShelf = library("old");
+    const auto newShelf = library("new");
+    const auto old = gate();
+    catalog.pendingResume = old;
+    home.refresh({ oldShelf });
+    require(home.loading(), "held refresh is observable as loading");
+    catalog.pendingResume.reset();
+    catalog.resume = { movie("new-resume") };
+    catalog.latest.insert(newShelf.id, { movie("new-latest") });
+    home.refresh({ newShelf });
+    require(
+        !home.loading() && home.resumeItems()->get(0).id == "new-resume", "new inventory supersedes pending refresh");
+    release(catalog, old, { movie("old-resume") });
+    require(home.resumeItems()->get(0).id == "new-resume" && home.latestLibraryRows()[0].toMap()["libraryId"] == "new",
+        "old refresh cannot overwrite the new inventory");
+
+    home.invalidate();
+    const auto latest = gate();
+    catalog.pendingLatest.insert(newShelf.id, latest);
+    home.refresh({ newShelf });
+    home.reset();
+    release(catalog, latest, { movie("retired-latest") });
+    require(!home.loading() && home.resumeItems()->count() == 0 && home.latestLibraryRows().isEmpty(),
+        "reset retires an outstanding latest response");
+}
+
+void testDiskCache(const QString& path)
+{
+    DatabaseManager database;
+    require(database.initialize(path), "home payload database opens");
+    HomeCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    LibraryListModel libraries;
+    const auto shelf = library("disk-library");
+    catalog.latest.insert(shelf.id, { movie("disk-latest") });
+    {
+        HomeModelController writer(&database, &catalog, &prefetch, libraries);
+        writer.refresh({ shelf });
+        require(!writer.loading(), "network home publishes before writing warm payload");
+    }
+    // A queued read fences the worker's preceding cache write.
+    QCoro::waitFor(database.loadSettingAsync("cache-write-barrier"));
+    HomeModelController restored(&database, &catalog, &prefetch, libraries);
+    QEventLoop loop;
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    QObject::connect(&restored, &HomeModelController::latestLibraryRowsChanged, &loop, &QEventLoop::quit);
+    QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+    deadline.start(5000);
+    const int requests = catalog.resumeRequests;
+    restored.loadCachedPayload();
+    if (restored.latestLibraryRows().isEmpty())
+        loop.exec();
+    require(restored.resumeItems()->count() == 2 && restored.nextUpItems()->count() == 2
+            && restored.latestLibraryRows().size() == 1
+            && rowModel(restored.latestLibraryRows()[0])->get(0).id == "disk-latest"
+            && catalog.resumeRequests == requests && !restored.loading(),
+        "disk payload restores all home shelves without provider requests");
+    HomeModelController racing(&database, &catalog, &prefetch, libraries);
+    racing.loadCachedPayload();
+    catalog.resume = { movie("fresh-network") };
+    racing.refresh({ shelf });
+    QCoro::waitFor(database.loadSettingAsync("cache-read-barrier"));
+    require(racing.resumeItems()->count() == 1 && racing.resumeItems()->get(0).id == "fresh-network",
+        "late disk hydration cannot overwrite published network results");
+    catalog.resume = { movie("r0"), movie("r1") };
+    catalog.failResume = catalog.failNext = catalog.failLatest = true;
+    restored.refresh({ shelf });
+    require(!restored.loading() && restored.resumeItems()->count() == 2 && restored.nextUpItems()->count() == 2
+            && restored.latestLibraryRows().size() == 1,
+        "complete provider failure retains disk-hydrated shelves");
+    restored.reset();
+    restored.refresh({ shelf });
+    require(!restored.loading() && restored.resumeItems()->count() == 0 && restored.nextUpItems()->count() == 0
+            && restored.latestLibraryRows().isEmpty(),
+        "complete failure without cache settles to empty and removes placeholders");
+    catalog.failResume = catalog.failNext = catalog.failLatest = false;
+    restored.refresh({ shelf });
+    require(!restored.loading() && restored.resumeItems()->count() == 2 && restored.latestLibraryRows().size() == 1,
+        "complete failure remains retryable for the same inventory");
+}
+
+void testPlaybackReconciliation()
+{
+    HomeCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    auto completed = movie("episode-1", "Episode");
+    completed.seriesId = QStringLiteral("series");
+    auto successor = completed;
+    successor.id = QStringLiteral("episode-2");
+    successor.resumeTicks = 0;
+    catalog.resume = catalog.next = { completed };
+    home.refresh({});
+    const auto beforeWatched = gate();
+    catalog.pendingResume = beforeWatched;
+    home.refreshPlaybackRows();
+    catalog.recordLocalPlayed(completed.id, true);
+    home.advanceNextUp(completed, successor);
+    home.updatePlayed(completed.id, true);
+    release(catalog, beforeWatched, { completed });
+    require(home.resumeItems()->count() == 0 && home.nextUpItems()->count() == 1
+            && home.nextUpItems()->get(0).id == successor.id,
+        "pre-completion response cannot resurrect watched progress or replace its successor");
+    const auto stale = gate();
+    catalog.pendingResume = stale;
+    home.refreshPlaybackRows();
+    release(catalog, stale, { completed });
+    require(home.resumeItems()->count() == 0 && home.nextUpItems()->get(0).id == successor.id,
+        "eventually consistent server snapshot also preserves optimistic Next Up");
+    const auto beforeResume = gate();
+    catalog.pendingResume = beforeResume;
+    home.refreshPlaybackRows();
+    catalog.recordLocalResumeTicks(successor.id, 90 * 10'000'000LL);
+    home.upsertResumeItem(successor, 90 * 10'000'000LL);
+    release(catalog, beforeResume, {});
+    require(home.resumeItems()->count() == 1 && home.resumeItems()->get(0).id == successor.id
+            && home.resumeItems()->get(0).resumeTicks == 90 * 10'000'000LL,
+        "superseded empty response cannot erase newly recorded local resume progress");
+}
+}
+
+SPOOL_TEST_MAIN("home-model-controller")
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "private home fixture directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", temporary.filePath("credentials").toUtf8());
+    testMergeAndScope(temporary.filePath("home.sqlite"));
+    testCacheAndFailures();
+    testSupersededRequests();
+    testDiskCache(temporary.filePath("payload.sqlite"));
+    testPlaybackReconciliation();
+    return 0;
+}

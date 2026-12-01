@@ -1,0 +1,364 @@
+import QtQuick
+import QtTest
+import "../../qml/shell" as Shell
+import "../../qml/theme" as ThemeModule
+import "SurfaceTestUtils.js" as Utils
+
+TestCase {
+    id: testCase
+    name: "ItemContextMenu"
+    width: 1280
+    height: 900
+    visible: true
+    when: windowShown
+    property var menu
+    Item {
+        id: returnFocus
+    }
+    QtObject {
+        id: sources
+        property bool canDownload: false
+        property bool canEdit: false
+        property int requestId: 0
+        property int cancellations: 0
+        signal itemActionsReady(int requestId, var actions, string problem)
+        signal capabilitySupportChanged(string accountId)
+        signal ran(string action, string item, string type, string container, string entry)
+        function requestItemActions(item, type, container, entry) {
+            return ++requestId
+        }
+        function cancelItemActions() {
+            ++cancellations
+        }
+        function downloadOptions(item) {
+            return canDownload ? [
+                                     {
+                                         id: "original"
+                                     }
+                                 ] : []
+        }
+        function collectionEditingAvailable(container) {
+            return canEdit
+        }
+        function runItemAction(action, item, type, container, entry) {
+            ran(action, item, type, container, entry)
+        }
+    }
+    QtObject {
+        id: downloads
+        property bool supported: false
+        property bool enabled: false
+        property bool existing: false
+        function statusFor(item) {
+            return existing ? {
+                                  id: item
+                              } : ({})
+        }
+    }
+    QtObject {
+        id: state
+        signal favoriteChanged(string changedItemId, bool favorite)
+        signal playedChanged(string changedItemId, bool played)
+        signal favoriteSet(string item, bool value)
+        signal playedSet(string item, bool value)
+        function setFavorite(item, value) {
+            favoriteSet(item, value)
+        }
+        function setPlayed(item, value) {
+            playedSet(item, value)
+        }
+    }
+    QtObject {
+        id: browse
+        property string viewKind: ""
+        property string title: "Fixture collection"
+    }
+    QtObject {
+        id: libraries
+        signal hiddenLibrariesChanged
+        signal modelReset
+    }
+    Component {
+        id: menuComponent
+        Shell.ItemContextMenu {
+            width: testCase.width
+            height: testCase.height
+            onClosed: returnFocus.forceActiveFocus()
+        }
+    }
+    SignalSpy {
+        id: closedSpy
+        signalName: "closed"
+    }
+    SignalSpy {
+        id: providerSpy
+        target: sources
+        signalName: "ran"
+    }
+    SignalSpy {
+        id: favoriteSpy
+        target: state
+        signalName: "favoriteSet"
+    }
+    SignalSpy {
+        id: playedSpy
+        target: state
+        signalName: "playedSet"
+    }
+
+    function initTestCase() {
+        SurfaceFixture.install("Sources", sources)
+        SurfaceFixture.install("Downloads", downloads)
+        SurfaceFixture.install("ItemState", state)
+        SurfaceFixture.install("Browse", browse)
+        SurfaceFixture.install("Libraries", libraries)
+    }
+    function init() {
+        ThemeModule.Metrics.keyboardFocusActive = true
+        ThemeModule.Theme.reducedMotion = true
+        sources.canDownload = false
+        sources.canEdit = false
+        sources.cancellations = 0
+        downloads.supported = false
+        downloads.enabled = false
+        downloads.existing = false
+        browse.viewKind = ""
+        closedSpy.clear()
+        providerSpy.clear()
+        favoriteSpy.clear()
+        playedSpy.clear()
+        menu = createTemporaryObject(menuComponent, testCase)
+        verify(menu)
+        closedSpy.target = menu
+    }
+    function open(item, context) {
+        verify(menu.openForItem(item || {
+                                    movieId: "fixture-film",
+                                    itemType: "Movie",
+                                    title: "Fixture film"
+                                }, returnFocus, context || {}))
+        const list = findChild(menu, "contextMenuList")
+        tryVerify(() => list.activeFocus && list.count > 0)
+        return list
+    }
+    function option(action) {
+        return menu.menuOptions.find(entry => entry.action === action)
+    }
+    function settle(actions) {
+        sources.itemActionsReady(menu.actionsRequest, actions || [], "")
+    }
+
+    function test_downloadCapabilityMatrix_data() {
+        return [
+                    {
+                        tag: "unsupported",
+                        supported: false,
+                        enabled: true,
+                        offered: true,
+                        existing: false,
+                        shown: false
+                    },
+                    {
+                        tag: "disabled",
+                        supported: true,
+                        enabled: false,
+                        offered: true,
+                        existing: false,
+                        shown: false
+                    },
+                    {
+                        tag: "no-source",
+                        supported: true,
+                        enabled: true,
+                        offered: false,
+                        existing: false,
+                        shown: false
+                    },
+                    {
+                        tag: "available",
+                        supported: true,
+                        enabled: true,
+                        offered: true,
+                        existing: false,
+                        shown: true
+                    },
+                    {
+                        tag: "manage-existing",
+                        supported: true,
+                        enabled: false,
+                        offered: false,
+                        existing: true,
+                        shown: true
+                    }
+                ]
+    }
+    function test_downloadCapabilityMatrix(data) {
+        downloads.supported = data.supported
+        downloads.enabled = data.enabled
+        downloads.existing = data.existing
+        sources.canDownload = data.offered
+        open()
+        settle()
+        compare(Boolean(option("download")), data.shown)
+    }
+
+    function test_collectionEditingNeedsContainerSupport() {
+        open(undefined, {
+                 containerId: "fixture-collection"
+             })
+        settle()
+        verify(!option("collectionEditor"))
+        sources.canEdit = true
+        menu.rebuildMenu()
+        verify(option("collectionEditor"))
+        menu.context = {}
+        menu.rebuildMenu()
+        verify(!option("collectionEditor"))
+    }
+
+    function test_nonActionableAndUnplayableItems() {
+        open({
+                 title: "Metadata only",
+                 itemType: "Movie"
+             })
+        settle()
+        verify(!option("favorite"))
+        verify(!option("played"))
+        verify(!option("addQueue"))
+        verify(option("info"))
+        menu.closeMenu()
+        open({
+                 movieId: "fixture-folder",
+                 title: "Folder",
+                 itemType: "Folder",
+                 playable: false
+             })
+        settle()
+        verify(!option("playNext"))
+        verify(!option("addQueue"))
+        verify(option("favorite"))
+        verify(option("played"))
+    }
+
+    function test_favoriteAndWatchedLabelsAndDispatch_data() {
+        return [
+                    {
+                        tag: "favorite-on",
+                        action: "favorite",
+                        initial: false,
+                        label: "Add favourite"
+                    },
+                    {
+                        tag: "favorite-off",
+                        action: "favorite",
+                        initial: true,
+                        label: "Remove favourite"
+                    },
+                    {
+                        tag: "watched-on",
+                        action: "played",
+                        initial: false,
+                        label: "Mark watched"
+                    },
+                    {
+                        tag: "watched-off",
+                        action: "played",
+                        initial: true,
+                        label: "Mark unwatched"
+                    }
+                ]
+    }
+    function test_favoriteAndWatchedLabelsAndDispatch(data) {
+        const list = open({
+                              movieId: "fixture-film",
+                              itemType: "Movie",
+                              title: "Film",
+                              favorite: data.initial,
+                              played: data.initial
+                          })
+        settle()
+        compare(option(data.action).label, data.label)
+        compare(option(data.action).checked, data.initial)
+        verify(Utils.text(menu, data.label))
+        list.currentIndex = menu.menuOptions.findIndex(entry => entry.action === data.action)
+        compare(menu.menuIndex, list.currentIndex)
+        menu.activate()
+        const spy = data.action === "favorite" ? favoriteSpy : playedSpy
+        compare(Array.from(spy.signalArguments[0]), ["fixture-film", !data.initial])
+        compare(closedSpy.count, 1)
+        verify(returnFocus.activeFocus)
+    }
+
+    function test_providerActionsIgnoreStaleRepliesAndPreserveSelection() {
+        const list = open()
+        verify(option("providerStatus"))
+        list.currentIndex = menu.menuOptions.findIndex(entry => entry.action === "favorite")
+        const before = menu.menuOptions
+        sources.itemActionsReady(menu.actionsRequest + 1, [
+                                     {
+                                         id: "stale",
+                                         label: "Stale"
+                                     }
+                                 ], "")
+        compare(menu.menuOptions, before)
+        settle([
+                   {
+                       id: "custom",
+                       label: "Custom action"
+                   },
+                   {
+                       id: "blocked",
+                       label: "Unavailable action",
+                       enabled: false,
+                       reason: "No permission"
+                   }
+               ])
+        compare(menu.menuOptions[menu.menuIndex].action, "favorite")
+        verify(list.activeFocus)
+        verify(!option("providerStatus"))
+        verify(Utils.text(menu, "Custom action"))
+        verify(Utils.text(menu, "No permission"))
+        const blocked = menu.menuOptions.findIndex(entry => entry.action === "provider:blocked")
+        menu.activateMenuIndex(blocked)
+        compare(providerSpy.count, 0)
+        verify(menu.opened)
+        menu.activateMenuIndex(menu.menuOptions.findIndex(entry => entry.action === "provider:custom"))
+        compare(Array.from(providerSpy.signalArguments[0]), ["custom", "fixture-film", "Movie", "", ""])
+        compare(sources.cancellations, 1)
+        verify(!menu.opened)
+    }
+
+    function test_remoteNavigationAndBackFocus_data() {
+        return [
+                    {
+                        tag: "escape",
+                        key: Qt.Key_Escape
+                    },
+                    {
+                        tag: "remote",
+                        key: Qt.Key_Back
+                    }
+                ]
+    }
+    function test_remoteNavigationAndBackFocus(data) {
+        const list = open()
+        settle()
+        compare(menu.menuIndex, 0)
+        verify(menu.routeKey(Qt.Key_Down, "press", false))
+        compare(menu.menuIndex, 1)
+        verify(menu.routeKey(Qt.Key_Up, "press", false))
+        compare(menu.menuIndex, 0)
+        verify(list.activeFocus)
+        verify(menu.routeKey(data.key, "press", false))
+        compare(closedSpy.count, 1)
+        verify(returnFocus.activeFocus)
+        verify(!menu.back())
+        sources.itemActionsReady(sources.requestId, [
+                                     {
+                                         id: "late",
+                                         label: "Late"
+                                     }
+                                 ], "")
+        compare(menu.menuOptions.length, 0)
+    }
+}

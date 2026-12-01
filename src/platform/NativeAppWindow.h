@@ -126,9 +126,10 @@ public:
             const bool detailPrimaryCaption = name == QStringLiteral("detailPrimaryCaption");
             const bool libraryRow = name == QStringLiteral("libraryMediaRow");
             const bool libraryMenu = name == QStringLiteral("libraryContextMenuPanel");
+            const bool libraryFilter = name == QStringLiteral("libraryFilterButton");
             const bool showHidden = name == QStringLiteral("showHiddenLibrariesButton");
             if ((preview || texture || seekBar || playerSettings || playerOptions || playerDetail || relatedRow
-                    || detailPrimaryCaption || libraryRow || libraryMenu || showHidden)
+                    || detailPrimaryCaption || libraryRow || libraryMenu || libraryFilter || showHidden)
                 && item->isVisible()) {
                 QRectF geometry = item->mapRectToScene(item->boundingRect());
                 if (relatedRow) {
@@ -157,16 +158,16 @@ public:
                     state.insert(QStringLiteral("currentIndex"), item->property("currentIndex").toInt());
                     state.insert(QStringLiteral("contentX"), item->property("contentX").toDouble());
                 }
-                const QString key = preview                ? QStringLiteral("preview")
-                    : texture                              ? QStringLiteral("previewTexture")
-                    : libraryRow                           ? QStringLiteral("libraryRow")
-                    : libraryMenu                          ? QStringLiteral("libraryMenu")
-                    : showHidden                           ? QStringLiteral("showHiddenLibraries")
-                    : playerSettings                       ? QStringLiteral("playerSettings")
-                    : playerOptions                        ? QStringLiteral("playerOptions")
-                    : playerDetail || detailPrimaryCaption ? name
-                    : relatedRow                           ? QStringLiteral("relatedCard")
-                                                           : QStringLiteral("seekBar");
+                const QString key = preview                                 ? QStringLiteral("preview")
+                    : texture                                               ? QStringLiteral("previewTexture")
+                    : libraryRow                                            ? QStringLiteral("libraryRow")
+                    : libraryMenu                                           ? QStringLiteral("libraryMenu")
+                    : showHidden                                            ? QStringLiteral("showHiddenLibraries")
+                    : playerSettings                                        ? QStringLiteral("playerSettings")
+                    : playerOptions                                         ? QStringLiteral("playerOptions")
+                    : playerDetail || detailPrimaryCaption || libraryFilter ? name
+                    : relatedRow                                            ? QStringLiteral("relatedCard")
+                                                                            : QStringLiteral("seekBar");
                 result.insert(key, state);
             }
             const auto children = item->childItems();

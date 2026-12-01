@@ -1,5 +1,6 @@
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
@@ -8,11 +9,9 @@
 #include "provider/SourceHub.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QPointer>
 #include <QTcpServer>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <atomic>
 #include <cstdlib>
@@ -31,13 +30,7 @@ void require(bool condition, const char *message)
 }
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition), message);
 }
 template <typename T> QString failure(QCoro::Task<T> task)
 {

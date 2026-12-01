@@ -11,6 +11,7 @@
 #include "app/RemoteTargetsController.h"
 #include "app/RouterController.h"
 #include "app/SettingsSyncController.h"
+#include "app/ShortcutRegistry.h"
 #include "app/TrickplayPreviewItem.h"
 #include "app/TrickplayService.h"
 #include "app/UserItemStateController.h"
@@ -64,6 +65,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QLoggingCategory>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 
@@ -919,11 +921,11 @@ int main(int argc, char **argv)
     Spool::SourceHub hub(&providers);
     Spool::DownloadManager downloads(&hub, Spool::persistentDataRoot(), &tlsTrust);
     std::unique_ptr<Spool::LocalProvider> offlineLibrary;
+    const QString offlineAccountId = QStringLiteral("spool-downloads");
     const auto refreshOfflineLibrary = [&] {
-        hub.removeSource(QStringLiteral("spool-downloads"));
-        offlineLibrary
-            = std::make_unique<Spool::LocalProvider>(QStringLiteral("spool-downloads"), QStringList {}, nullptr,
-                downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
+        hub.removeSource(offlineAccountId);
+        offlineLibrary = std::make_unique<Spool::LocalProvider>(offlineAccountId, QStringList {}, nullptr,
+            downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
         hub.addSource(offlineLibrary.get());
     };
     QObject::connect(&downloads, &Spool::DownloadManager::libraryChanged, &app, refreshOfflineLibrary);
@@ -983,6 +985,20 @@ int main(int argc, char **argv)
     updateApplicationIcon();
 #endif
     auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller.get(),
+        [&providers, offlineAccountId, history = controller->watchHistory()] {
+            if (!providers.restored())
+                return;
+            // Downloads are a built-in account outside the registry.
+            QSet<QString> retained { offlineAccountId };
+            QSet<QString> visible { offlineAccountId };
+            for (const auto& account : providers.accountList()) {
+                retained.insert(account.id);
+                if (account.enabled && providers.sourceRunning(account.id))
+                    visible.insert(account.id);
+            }
+            history->setAccounts(retained, visible);
+        });
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1037,8 +1053,8 @@ int main(int argc, char **argv)
             settings->retainServerOverrides(ids);
         });
     QObject::connect(
-        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::toastMessage);
-    QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::toastMessage);
+        &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
+    QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // Settings own the update preference; platform installers own installation.
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
@@ -1212,8 +1228,8 @@ int main(int argc, char **argv)
     applicationHooks.playbackTransition
         = [controller = controller.get()] { return controller->property("playbackTransition").toBool(); };
     applicationHooks.stopPlayback = [controller = controller.get()] { controller->stopPlayback(); };
-    applicationHooks.playNext = [controller = controller.get()] { controller->playQueueNext(); };
-    applicationHooks.playPrevious = [controller = controller.get()] { controller->playQueuePrevious(); };
+    applicationHooks.playNext = [controller = controller.get()] { controller->stepLocalPlaybackQueue(1); };
+    applicationHooks.playPrevious = [controller = controller.get()] { controller->stepLocalPlaybackQueue(-1); };
     QObject::connect(controller.get(), &Spool::AppController::playbackTransitionChanged, &applicationHooks,
         &Spool::ApplicationHooks::playbackTransitionChanged);
     QObject::connect(controller.get(), &Spool::AppController::aggressiveMemoryPressure, &applicationHooks,
@@ -1221,9 +1237,9 @@ int main(int argc, char **argv)
     QObject::connect(controller.get(), &Spool::AppController::diagnosticsReportSaved, &applicationHooks,
         &Spool::ApplicationHooks::diagnosticsReportSaved);
     QObject::connect(&applicationHooks, &Spool::ApplicationHooks::toastRequested, controller.get(),
-        &Spool::AppController::toastMessage);
+        &Spool::AppController::showToast);
     QObject::connect(
-        &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::toastMessage);
+        &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::showToast);
     Spool::PlatformApplicationServices platformServices(app, window, applicationHooks, *router);
     platformServices.start();
     QQmlPropertyMap *platformInfo = QQmlPropertyMap::create(&app);
@@ -1286,6 +1302,8 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "SystemPerformance", &systemPerformanceMonitor);
     qmlRegisterSingletonInstance("Spool", 1, 0, "I18n", localization.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", platformInfo);
+    qmlRegisterSingletonType<Spool::ShortcutRegistry>(
+        "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
     // Give completed identity/credential reads a chance to start provider HTTP

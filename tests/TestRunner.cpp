@@ -48,6 +48,8 @@ namespace {
 } // namespace
 bool registerTest(const char *name, Entry entry)
 {
+    // CMake adds each selector's source; SPOOL_TEST_MAIN registers it here for
+    // --list, --child and --run-all without a second hand-maintained name list.
     if (!registry().emplace(name, entry).second)
         std::abort();
     return true;
@@ -365,6 +367,11 @@ bool initializeReceipt(int argc, char **argv)
         return false;
     receipt = { { QStringLiteral("format"), 1 }, { QStringLiteral("nonce"), nonce },
         { QStringLiteral("status"), QStringLiteral("failed") }, { QStringLiteral("exitCode"), 1 } };
+#ifdef Q_OS_ANDROID
+    // The nonce-correlated running receipt identifies the crashing process
+    // even if it exits before the supervisor's first pidof observation.
+    receipt.insert(QStringLiteral("pid"), QCoreApplication::applicationPid());
+#endif
     std::atexit(finishReceipt);
     return true;
 }
@@ -654,6 +661,10 @@ int supervise(QCoreApplication& app)
 
 int main(int argc, char **argv)
 {
+#if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
+    // Retain the shipped catalogs when the core is linked into a static test bundle.
+    Q_INIT_RESOURCE(spool_core_translations);
+#endif
 #ifdef Q_OS_WIN
     // A crash must become an OS exit result, not an interactive WER dialog
     // that blocks the selector indefinitely on an unattended runner.
@@ -670,11 +681,15 @@ int main(int argc, char **argv)
     qputenv("QML_DISABLE_DISK_CACHE", "1");
     if (!initializeDiagnosticLog(argc, argv))
         return 2;
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+    nativeStage("runner-entry");
+#endif
     if (!initializeReceipt(argc, argv))
         return 2;
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
     if (!SpoolTests::prepareMobileFixtures())
         return 2;
+    nativeStage("fixtures-ready");
 #endif
     // Construct QCoreApplication ONLY in supervisor/list mode. The isolated
     // selector owns its one Q(Core/Gui)Application and its complete environment.

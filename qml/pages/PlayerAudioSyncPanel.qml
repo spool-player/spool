@@ -128,4 +128,17 @@ OverlayDialog {
             }
         }
     }
+
+    ActionButton {
+        Layout.fillWidth: true
+        visible: root.overlay.syncTarget !== "subtitle"
+        enabled: root.overlay.nightModeAvailable
+        kind: root.overlay.audioSyncRow === "nightMode" ? "primary" : "secondary"
+        text: enabled ? (root.overlay.nightModeEnabled ? qsTr("Night mode · On") : qsTr("Night mode · Off")) : qsTr(
+                            "Night mode paused during audio passthrough")
+        onClicked: {
+            root.overlay.audioSyncRow = "nightMode"
+            root.overlay.toggleNightMode()
+        }
+    }
 }

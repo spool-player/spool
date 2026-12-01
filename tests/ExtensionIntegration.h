@@ -121,7 +121,7 @@ public:
         QCoro::waitFor(settings->loadLocalAsync());
         QCoro::waitFor(sync->loadLocalAsync());
         prefetch = std::make_unique<Spool::LibraryPrefetchController>(hub->catalog());
-        home = std::make_unique<Spool::HomeModelController>(&database, hub->catalog(), prefetch.get());
+        home = std::make_unique<Spool::HomeModelController>(&database, hub->catalog(), prefetch.get(), libraries);
         home->attachSettings(settings.get());
     }
     void expose(QQmlEngine *engine)
@@ -136,6 +136,7 @@ public:
         context->setContextProperty("Sources", hub.get());
         context->setContextProperty("I18n", &localization);
         context->setContextProperty("Home", home.get());
+        context->setContextProperty("Libraries", &libraries);
         auto *placeholders = QQmlPropertyMap::create(this);
         placeholders->insert("enabled", false);
         placeholders->insert("hdrPlayback", false);
@@ -257,6 +258,7 @@ private:
     std::unique_ptr<Spool::SourceHub> hub;
     std::unique_ptr<Spool::SettingsController> settings;
     std::unique_ptr<Spool::LibraryPrefetchController> prefetch;
+    Spool::LibraryListModel libraries;
     std::unique_ptr<Spool::HomeModelController> home;
     std::unique_ptr<Spool::SettingsSyncController> sync;
     std::unique_ptr<Spool::RemoteTargetsController> remote;

@@ -22,11 +22,10 @@
     "mpv-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1795681643,
-        "narHash": "sha256-71xK8qR/l3jf0+cLOkfV8KNpVwNno0Et801CEuKnYpc=",
-        "ref": "refs/heads/fix/paused-render-timeout-0.10.2",
-        "rev": "d3cc1b1caa397c82fdd5e3570f9bd701e6f9335e",
-        "revCount": 56251,
+        "lastModified": 1796072767,
+        "narHash": "sha256-utvdrcC3nWVoqJYMsTrInuiVo4JIEfWjmErf93MtfUk=",
+        "rev": "e16bf052175ad33f3f60c9a02025b3ddc598066b",
+        "revCount": 56253,
         "type": "git",
         "url": "file:./mpv"
       },
