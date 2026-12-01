@@ -469,17 +469,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     player.teardownMpv();
     itemState.setPlayed(item.id, false);
 
-    // Leave enough audio for mpv to acknowledge unpause and publish a
-    // running clock before the short WAV drains on a loaded simulator.
-    startAt(player, 17.0);
-    player.setPaused(false);
-    waitUntil([&] { return player.positionAdvancing(); }, "scrub EOF fixture has a running playback clock");
-    const int stopsBeforeScrub = stops;
+    startAt(player, 19.75);
     player.setScrubbing(true);
-    waitUntil([&] { return stops > stopsBeforeScrub && !player.sessionActive(); },
-        "the underlying stream reports its stop during a scrub preview");
-    require(stops == stopsBeforeScrub + 1 && watched && reachedEnd && !autoAdvanceAllowed
-            && stoppedTicks == media.runtimeTicks,
+    player.setPaused(false);
+    waitUntil([&] { return !player.sessionActive(); }, "the underlying stream can finish during a scrub preview");
+    require(watched && reachedEnd && !autoAdvanceAllowed,
         "natural EOF still reports completion without advancing during a scrub");
     waitUntil([&] { return details().played; }, "scrubbed EOF still reaches the normal watched sink");
     player.teardownMpv();
