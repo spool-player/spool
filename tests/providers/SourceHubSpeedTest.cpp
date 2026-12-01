@@ -1,6 +1,7 @@
 #include "ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
@@ -8,9 +9,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QElapsedTimer>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <algorithm>
 #include <cstdlib>
@@ -24,13 +23,7 @@ namespace {
 using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < 5000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(condition(), message);
+    require(SpoolTests::waitForEvent(condition), message);
 }
 QVariantMap transportSample(
     double rate, int requests = 1, int http = 11, qint64 receive = 0, qint64 range = 512 * 1024, quint64 samples = 1)

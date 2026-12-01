@@ -1,16 +1,16 @@
 #include "provider/ProviderQmlCache.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QTimer>
 
 #include <functional>
 #include <memory>
@@ -20,13 +20,8 @@ using SpoolTests::require;
 
 void waitUntil(const std::function<bool()>& condition)
 {
-    QElapsedTimer deadline;
-    deadline.start();
-    while (!condition() && deadline.elapsed() < 15000) {
-        QCoreApplication::processEvents();
-        QThread::msleep(1);
-    }
-    require(condition(), "asynchronous QML compilation must finish");
+    // Mobile simulators compile QML slowly; keep the bound set for them.
+    require(SpoolTests::waitForEvent(condition, 15000), "asynchronous QML compilation must finish");
 }
 }
 
@@ -36,6 +31,11 @@ SPOOL_TEST_MAIN("provider-qml-cache")
     qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
     QGuiApplication app(argc, argv);
+    require(SpoolTests::waitForEvent([] { return true; }, 0), "an already-satisfied wait needs no events");
+    bool queued = false;
+    QTimer::singleShot(0, &app, [&] { queued = true; });
+    require(SpoolTests::waitForEvent([&] { return queued; }), "a queued event wakes the waiter");
+    require(!SpoolTests::waitForEvent([] { return false; }, 0), "an unmet predicate terminates at its deadline");
     QTemporaryDir directory;
     QTemporaryDir installedDirectory;
     require(directory.isValid() && installedDirectory.isValid(), "fixture directories created");

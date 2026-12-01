@@ -5,12 +5,11 @@
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLocalServer>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QtCore/qtestsupport_core.h>
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -170,13 +169,9 @@ SPOOL_TEST_MAIN("spoolet-admission")
     auto denied = std::async(std::launch::async, [descriptor] {
         return Spool::LocalControl::request(descriptor, QStringLiteral("text"), { { "text", "never-dispatch" } }, 1000);
     });
-    QElapsedTimer deadline;
-    deadline.start();
-    while (denied.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready && deadline.elapsed() < 2000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    require(denied.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready, "TCP denial is bounded");
+    require(QTest::qWaitFor(
+                [&] { return denied.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; }, 2000),
+        "TCP denial is bounded");
     require(
         denied.get()["error"].toObject()["code"] == "unauthorized", "actual TCP authenticates before text dispatch");
     tcp.stop();

@@ -77,6 +77,7 @@ class Android:
             raise RuntimeError("ANDROID_SERIAL must identify the isolated emulator")
         self.call("shell", "run-as", self.bundle, "mkdir", "-p", "files")
         self.receipt = f"/data/user/0/{self.bundle}/files/spool-test-receipt.json"
+        self.crash_launch = None
 
     def call(self, *arguments, **options):
         return command([self.adb, "-s", os.environ["ANDROID_SERIAL"], *arguments], **options)
@@ -93,21 +94,15 @@ class Android:
     def stop(self):
         self.call("shell", "am", "force-stop", self.bundle, check=False)
 
-    def selector_exit(self, pid, started):
-        error = SelectorCrash("native Android selector exited without a final receipt")
-        if pid is None:
-            return error
+    def device_time(self):
         try:
-            report = self.call("logcat", "-d", "-b", "crash", "-b", "main", "--pid", str(pid),
-                               "-t", "100", "-v", "epoch", check=False, timeout=5)
+            result = self.call("shell", "-T", "date", "+%s.%N", check=False, timeout=2)
         except (OSError, subprocess.SubprocessError):
-            return error
-        for line in report.stdout.splitlines():
-            match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s+([0-9]+)\s+.*?\bFatal signal ([1-9][0-9]?)\b", line)
-            if match and float(match[1]) >= started and int(match[2]) == pid and int(match[3]) <= 64:
-                error.signal = int(match[3])
-                break
-        return error
+            return None
+        value = result.stdout.strip()
+        if result.returncode == 0 and re.fullmatch(r"[0-9]{1,12}\.[0-9]{9}", value):
+            return float(value)
+        return None
 
     def execute(self, arguments, timeout):
         self.call("shell", "am", "force-stop", self.bundle)
@@ -118,7 +113,7 @@ class Android:
         # alone. No generic host environment forwarding or production flag.
         debug_extra = (["--es", "extraenvvars_SPOOL_TEST_MPV_LOG", "1"]
                        if mpv_log_requested(arguments) else [])
-        started = int(self.call("shell", "date", "+%s").stdout.strip())
+        started = self.device_time()
         result = self.call("shell", "am", "start", "-W", "-n",
                            f"{self.bundle}/org.qtproject.qt.android.bindings.QtActivity",
                            "--es", "applicationArguments", extra, *debug_extra, check=False)
@@ -130,33 +125,79 @@ class Android:
         # not a reason to wait for the entire selector deadline.
         missing_process = False
         pid = None
+
+        def final_receipt():
+            nonlocal pid
+            try:
+                report = json.loads(self.read(self.receipt))
+            except FileNotFoundError:
+                return False
+            if (not isinstance(report, dict) or report.get("format") != 1 or
+                    report.get("nonce") != arguments[-1]):
+                raise RuntimeError("Android native receipt has invalid nonce/schema")
+            if type(report.get("pid")) is int and report["pid"] > 0:
+                pid = report["pid"]
+            return report.get("status") != "running"
+
         try:
             while time.monotonic() < deadline:
-                try:
-                    report = json.loads(self.read(self.receipt))
-                    if (not isinstance(report, dict) or report.get("format") != 1 or
-                            report.get("nonce") != arguments[-1]):
-                        raise RuntimeError("Android native receipt has invalid nonce/schema")
-                    if report.get("status") != "running":
-                        return None, ""
-                    if type(report.get("pid")) is int and report["pid"] > 0:
-                        pid = report["pid"]
-                except FileNotFoundError:
-                    pass
+                if final_receipt():
+                    return None, ""
                 process = self.call("shell", "-T", "pidof", "-s", self.bundle, check=False)
                 observation = process.stdout.strip()
-                if process.returncode == 0 and re.fullmatch(r"[1-9][0-9]*", observation):
+                if pid is None and process.returncode == 0 and re.fullmatch(r"[1-9][0-9]{0,9}", observation):
                     pid = int(observation)
                 # An ADB transport error also returns nonzero, but reports a
                 # message rather than a successful shell invocation of pidof.
                 absent = process.returncode == 1 and not observation
                 if missing_process and absent:
-                    raise self.selector_exit(pid, started)
+                    if final_receipt():
+                        return None, ""
+                    self.crash_launch = (pid, started, self.device_time())
+                    raise SelectorCrash("native Android selector exited without a final receipt")
                 missing_process = absent
                 time.sleep(0.2)
             raise TimeoutError("native Android selector exceeded its deadline")
         finally:
-            self.call("shell", "am", "force-stop", self.bundle, check=False)
+            if self.crash_launch is None:
+                self.stop()
+
+    def collect_native_diagnostic(self, output, _selector):
+        if self.crash_launch is None:
+            return None
+        pid, started, finished = self.crash_launch
+        value = {"pid": pid, "launchStarted": started, "launchFinished": finished,
+                 "collection": "launch-unidentified"}
+        if started is not None and finished is not None and started <= finished:
+            value["collection"] = "unavailable"
+            deadline = time.monotonic() + ANDROID_CRASH_GRACE
+            while (remaining := deadline - time.monotonic()) > 0:
+                # crash_dump writes DEBUG using its own PID. The victim PID
+                # and package are in the report header, not the log prefix.
+                try:
+                    report = self.call("logcat", "-d", "-b", "crash", "-b", "main", "-t", "512",
+                                       "-v", "long", "-v", "epoch", "-v", "usec", "-v", "printable",
+                                       "DEBUG:F", "libc:F", "*:S", check=False, timeout=remaining)
+                except (OSError, subprocess.SubprocessError, UnicodeError):
+                    break
+                if report.returncode != 0:
+                    break
+                matched = android_crash_fields(report.stdout, self.bundle, pid, started, finished)
+                if matched is not None:
+                    value.update(matched, collection="matched")
+                    if matched.get("frames"):
+                        break
+                time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+        try:
+            log = self.call("shell", "-T", "run-as", self.bundle, "tail", "-c", str(NATIVE_REPORT_LIMIT),
+                            self.receipt + ".log", check=False, timeout=2)
+            if log.returncode == 0:
+                value["stages"] = parse_native_stages(log.stdout)
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            pass
+        safe = safe_native_diagnostic(value)
+        write_journal(output / NATIVE_DIAGNOSTIC_NAME, safe)
+        return safe.get("exception", {}).get("signal")
 
     def capture(self, output, selector):
         # Retain the actual native render buffer, not only the OS home screen
@@ -188,6 +229,92 @@ class Android:
 NATIVE_DIAGNOSTIC_NAME = "native-crash-diagnostic.json"
 NATIVE_REPORT_LIMIT = 1024 * 1024
 NATIVE_FRAME_LIMIT = 64
+ANDROID_CRASH_GRACE = 3
+ANDROID_BUILD_ID = re.compile(r"(?:[0-9a-fA-F]{2}){8,32}")
+ANDROID_IMAGE = re.compile(r"lib(?:spool-(?:e2e-)?tests_x86_64|Qt6\w{1,30}_x86_64|c|art|android_runtime|mpv)\.so")
+
+
+def android_crash_fields(text, bundle, pid, started, finished):
+    # Printable mode keeps an individual log message on one physical line.
+    record = re.compile(r"^\[\s*(\d{1,12}\.\d{3,9})\s+(\d+):\s*\d+ F/(DEBUG|libc)\s*\]"
+                        r"\n([^\n]*)\n\n", re.MULTILINE)
+    header = re.compile(r"pid: (\d+), tid: (\d+), .* >>> (\S+) <<<$")
+    signal_code = r"([1-9][0-9]?) \(SIG[A-Z0-9]+\), code (-?[0-9]{1,10})\b"
+    frame_line = re.compile(r"\s*#([0-9]{2,3})\s+pc\s+([0-9a-fA-F]{8,16})\s+(\S+)(?: .*)?$")
+    fatals = {}
+    reports = []
+    active = {}
+    for stamp, writer, tag, message in record.findall(text[-NATIVE_REPORT_LIMIT:]):
+        stamp, writer = float(stamp), int(writer)
+        if not started <= stamp <= finished + ANDROID_CRASH_GRACE:
+            continue
+        message = message.removesuffix(r"\n")
+        if tag == "libc":
+            fatal = re.fullmatch(r"Fatal signal " + signal_code +
+                                 r".* in tid (\d+) \(.*\), pid (\d+) \(.*\)", message)
+            if fatal and stamp <= finished and writer == int(fatal[4]) and int(fatal[1]) <= 64:
+                fatals[writer] = (int(fatal[3]), {"signal": int(fatal[1]), "codes": [int(fatal[2])]})
+            continue
+        if message.startswith(("*** ***", "pid:", "--- ---", "Guest thread information")):
+            active.pop(writer, None)
+        if identity := header.fullmatch(message):
+            victim, thread = int(identity[1]), int(identity[2])
+            if identity[3] == bundle and pid in (None, victim):
+                body = []
+                reports.append((stamp, victim, thread, body))
+                active[writer] = body
+        elif writer in active:
+            active[writer].append(message)
+
+    candidates = []
+    for stamp, victim, thread, body in reports:
+        fatal_thread, fatal = fatals.get(victim, (None, None))
+        if stamp > finished and thread != fatal_thread:
+            continue
+        result = {"pid": victim, "faultingThread": thread, "frames": [], "images": []}
+        images = {}
+        backtrace = False
+        frame_number = 0
+        for message in body:
+            if not backtrace:
+                if message == "backtrace:":
+                    backtrace = True
+                elif match := re.match(r"signal " + signal_code, message):
+                    if int(match[1]) <= 64:
+                        result["exception"] = {"signal": int(match[1]), "codes": [int(match[2])]}
+                elif message.startswith("Abort message: 'FORTIFY: pthread_mutex_lock called on a destroyed mutex"):
+                    result["abortKind"] = "destroyed-mutex"
+                continue
+            if message.startswith(" NOTE:"):
+                continue
+            frame = frame_line.fullmatch(message)
+            if not frame or int(frame[1]) != frame_number or frame_number == NATIVE_FRAME_LIMIT:
+                break
+            frame_number += 1
+            if not frame[3].startswith("/"):
+                continue
+            module = frame[3].rsplit("/", 1)[-1]
+            build = re.search(r" \(BuildId: (" + ANDROID_BUILD_ID.pattern + r")\)$", message)
+            key = (frame[3], build[1].lower() if build else None)
+            if key not in images:
+                images[key] = len(images)
+                image = {"imageIndex": images[key]}
+                if ANDROID_IMAGE.fullmatch(module):
+                    image["module"] = module
+                if build:
+                    image["buildId"] = key[1]
+                result["images"].append(image)
+            result["frames"].append({"imageIndex": images[key], "imageOffset": int(frame[2], 16)})
+        if stamp > finished and result.get("exception", fatal)["signal"] != fatal["signal"]:
+            continue
+        if thread == fatal_thread:
+            result.setdefault("exception", fatal)
+        if "exception" in result or result["frames"]:
+            candidates.append(result)
+    if pid in fatals:
+        thread, fatal = fatals[pid]
+        candidates.append({"pid": pid, "faultingThread": thread, "exception": fatal})
+    return max(candidates, key=lambda item: (len(item.get("frames", [])), "exception" in item), default=None)
 
 
 def simulator_launch_pid(text, bundle):
@@ -283,13 +410,17 @@ def safe_native_diagnostic(value):
             result[key] = value[key]
     if value.get("collection") in ("matched", "unavailable", "launch-unidentified"):
         result["collection"] = value["collection"]
+    if value.get("abortKind") == "destroyed-mutex":
+        result["abortKind"] = "destroyed-mutex"
+    if type(value.get("launcherExitCode")) is int and -64 <= value["launcherExitCode"] <= 255:
+        result["launcherExitCode"] = value["launcherExitCode"]
     stages = []
     source_stages = value.get("stages")
     for stage in (source_stages if isinstance(source_stages, list) else [])[:16]:
         if not isinstance(stage, dict):
             continue
-        if stage.get("stage") not in ("selector-entry", "selector-return", "status-assigned",
-                                      "receipt-handler-entry", "receipt-handler-return"):
+        if stage.get("stage") not in ("runner-entry", "fixtures-ready", "selector-entry", "selector-return",
+                                      "status-assigned", "receipt-handler-entry", "receipt-handler-return"):
             continue
         clean = {"stage": stage["stage"]}
         if stage["stage"] == "selector-return" and type(stage.get("exitCode")) is int:
@@ -330,6 +461,12 @@ def safe_native_diagnostic(value):
             clean["uuid"] = str(uuid.UUID(identifier))
         if image.get("arch") in ("arm64", "arm64e", "arm64_32", "x86_64", "x86_64h", "arm", "i386"):
             clean["arch"] = image["arch"]
+        module = image.get("module")
+        if isinstance(module, str) and ANDROID_IMAGE.fullmatch(module):
+            clean["module"] = module
+        build_id = image.get("buildId")
+        if isinstance(build_id, str) and ANDROID_BUILD_ID.fullmatch(build_id):
+            clean["buildId"] = build_id.lower()
         images.append(clean)
     result["images"] = images
     return result
@@ -375,27 +512,28 @@ def native_report_fields(payload):
 
 
 def native_stages(path):
-    stages = []
     if not path.is_file() or path.is_symlink():
-        return stages
-    pattern = re.compile(r"^native stage: (selector-entry|selector-return|status-assigned|"
-                         r"receipt-handler-entry|receipt-handler-return)"
-                         r"(?: (exitCode=-?[0-9]+|saved=[01]))?\s*$")
+        return []
     # Only the final bounded private log window is needed for return/atexit
     # breadcrumbs; renderer debug output must not make collection unbounded.
     with path.open("rb") as stream:
         stream.seek(max(0, path.stat().st_size - NATIVE_REPORT_LIMIT))
-        text = stream.read(NATIVE_REPORT_LIMIT).decode("utf-8", errors="replace")
-        for line in text.splitlines():
-            match = pattern.fullmatch(line)
-            if match:
-                stage = {"stage": match[1]}
-                if match[2]:
-                    key, number = match[2].split("=")
-                    stage[key] = int(number)
-                stages.append(stage)
-                stages = stages[-16:]
-    return stages
+        return parse_native_stages(stream.read(NATIVE_REPORT_LIMIT).decode("utf-8", errors="replace"))
+
+
+def parse_native_stages(text):
+    pattern = re.compile(r"^native stage: (runner-entry|fixtures-ready|selector-entry|selector-return|status-assigned|"
+                         r"receipt-handler-entry|receipt-handler-return)"
+                         r"(?: (exitCode=-?[0-9]{1,10}|saved=[01]))?\s*$")
+    stages = []
+    for line in text.splitlines():
+        if match := pattern.fullmatch(line):
+            stage = {"stage": match[1]}
+            if match[2]:
+                key, number = match[2].split("=")
+                stage[key] = int(number)
+            stages.append(stage)
+    return stages[-16:]
 
 
 class TvOS:
@@ -448,6 +586,7 @@ class TvOS:
                                             observed=lambda: Path(self.receipt).exists() or native_log.exists(),
                                             env=launch_env)
             self.console = process.stdout
+            self.launch["launcherExitCode"] = process.returncode
         except subprocess.TimeoutExpired as error:
             captured = error.stdout or ""
             self.console = captured.decode("utf-8", errors="replace") if isinstance(captured, bytes) else captured
@@ -478,6 +617,7 @@ class TvOS:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             stream.write(self.console)
         value = {"launchStarted": self.launch["started"], "launchFinished": self.launch["finished"],
+                 "launcherExitCode": self.launch.get("launcherExitCode"),
                  "stages": native_stages(Path(self.receipt + ".log")),
                  "collection": "unavailable"}
         if self.launch["pid"] is None:
@@ -517,6 +657,8 @@ class TvOS:
 
 def receipt(device, arguments, timeout, selector=None, output=None):
     nonce = uuid.uuid4().hex
+    if isinstance(device, Android):
+        device.crash_launch = None
     if isinstance(device, TvOS):
         # Failures before execute must never reuse the previous selector/list PID.
         device.launch = None
@@ -1453,7 +1595,8 @@ def main():
             result = failure_result(error)
             # JourneyOwner cleaned the production bundle. Do not confuse it
             # with the separate native selector bundle (especially on tvOS).
-            if not name.startswith("app-journey"):
+            already_gone = isinstance(device, Android) and device.crash_launch is not None
+            if not name.startswith("app-journey") and not already_gone:
                 try:
                     device.stop()
                 except (OSError, subprocess.SubprocessError):
@@ -1471,9 +1614,13 @@ def main():
         persist()
         print(f"{args.phase}/{name}: {result['status']}", flush=True)
         if result["status"] not in ("passed", "skipped"):
-            if isinstance(device, TvOS) and not name.startswith("app-journey"):
+            if (not name.startswith("app-journey") and
+                    (isinstance(device, TvOS) or (isinstance(device, Android) and result["status"] == "crashed"))):
                 try:
-                    device.collect_native_diagnostic(attempt_directory, name)
+                    number = device.collect_native_diagnostic(attempt_directory, name)
+                    if number is not None:
+                        result["signal"] = result["attempts"][-1]["signal"] = number
+                        persist()
                 except (OSError, ValueError, RuntimeError):
                     print(f"{name}: native crash diagnostic unavailable", flush=True)
             try:
