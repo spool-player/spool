@@ -505,6 +505,8 @@ SPOOL_TEST_MAIN("provider-store")
         const QString cancelled
             = inspect(ProviderFixture::archive(ProviderFixture::package(cancelledId))).value("token").toString();
         store.installInspected(cancelled);
+        require(!registry.module(cancelledId) && store.busy().contains(cancelledId),
+            "approval returns while staging is still busy and before the provider is active");
         store.cancelInspection();
         waitUntil([&] { return !store.busy().contains(cancelledId); }, "cancelled staging settles");
         require(!registry.module(cancelledId)
