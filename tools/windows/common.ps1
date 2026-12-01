@@ -49,42 +49,8 @@ function Get-RepositoryRoot {
     return (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 }
 
-function Install-ChocolateyPackage {
-    param(
-        [Parameter(Mandatory)] [string] $Name,
-        [string] $Version,
-        [switch] $AllowDowngrade
-    )
-    $arguments = @('install', $Name, '-y', '--no-progress')
-    $package = $Name
-    if ($Version) {
-        $arguments += "--version=$Version"
-        $package = "$Name $Version"
-    }
-    if ($AllowDowngrade) { $arguments += '--allow-downgrade' }
-
-    $PSNativeCommandUseErrorActionPreference = $false
-    $retryDelays = @(10, 30, 60)
-    Write-Host "Installing $package"
-    for ($attempt = 0; ; $attempt++) {
-        $installLog = @(& choco.exe @arguments 2>&1)
-        $exitCode = $LASTEXITCODE
-        $installLog | Out-Host
-
-        # Chocolatey can report an unavailable feed even when it exits zero.
-        if ($installLog -match 'Response status code does not indicate success:\s*(?:429|5\d\d)\b') {
-            if ($attempt -eq $retryDelays.Count) {
-                throw "Chocolatey could not install $package after $($attempt + 1) attempts because a package source was unavailable."
-            }
-            $delay = $retryDelays[$attempt]
-            Write-Warning "Chocolatey package source unavailable while installing $package. Retrying in $delay seconds."
-            Start-Sleep -Seconds $delay
-        } elseif ($exitCode -eq 0) {
-            return
-        } else {
-            throw "Chocolatey failed to install $package (exit $exitCode). See the installation output above."
-        }
-    }
+function Get-WindowsImageMagickDirectory {
+    return Join-Path (Get-RepositoryRoot) 'build\windows-tools\imagemagick'
 }
 
 function Get-Msys2Root {
@@ -264,9 +230,10 @@ function Test-MpvBuildCurrent {
 function Initialize-WindowsBuildEnvironment {
     Import-MsvcEnvironment
 
-    $cmakeBin = Join-Path $env:ProgramFiles 'CMake\bin'
-    if (Test-Path -LiteralPath $cmakeBin) {
-        $env:PATH = "$cmakeBin;$env:PATH"
+    foreach ($directory in @((Join-Path $env:ProgramFiles 'CMake\bin'), (Get-WindowsImageMagickDirectory))) {
+        if (Test-Path -LiteralPath $directory) {
+            $env:PATH = "$directory;$env:PATH"
+        }
     }
 
     $qtRoot = if ($env:SPOOL_QT_ROOT) { $env:SPOOL_QT_ROOT } else { Get-DefaultQtRoot }

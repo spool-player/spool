@@ -72,6 +72,29 @@
     "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
     "sri": "sha256-Gk05SuY9GQpSbNBS60QVwVa1xeLfN++rQafeC4/eJDM="
   },
+  "windowsTools": {
+    "meson": {
+      "version": "1.9.1",
+      "url": "https://github.com/mesonbuild/meson/releases/download/1.9.1/meson-1.9.1-64.msi",
+      "sha256": "7cc4580ea62f0ca32d59642bd7b90528ba9b6020ee9c86be8047c33c0449f589"
+    },
+    "nasm": {
+      "url": "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-installer-x64.exe",
+      "sha256": "657e1252676cfb26a008835c20a760f731c8e0414469a4ed0f83f0fb059cdd35"
+    },
+    "strawberryPerl": {
+      "url": "https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54231_64bit/strawberry-perl-5.42.3.1-64bit.msi",
+      "sha256": "b0adbd4f1b3fc0a91b96cdff647cabcb6d3dd4bf05d9ee6f4f4fb76913ac57cd"
+    },
+    "nsis": {
+      "url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-setup.exe",
+      "sha256": "38d49f8fe09b1c332b01d0940e57b7258f4447733643273a01c59959ad9d3b0a"
+    },
+    "imageMagick": {
+      "url": "https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-31/ImageMagick-7.1.2-31-portable-Q16-x64.7z",
+      "sha256": "33d8b47bb404a6b30c672195795e64a8ce0c807f9bba084e359ff086d6c5d50d"
+    }
+  },
   "shaderTools": {
     "comment": [
       "libplacebo needs a GLSL compiler for both its Vulkan and D3D11 backends,",

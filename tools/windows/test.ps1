@@ -7,17 +7,22 @@ param(
 Initialize-WindowsBuildEnvironment
 $root = Get-RepositoryRoot
 $pin = Get-Content -LiteralPath (Join-Path $root 'tools\manifests\windows-test-runtime.json') -Raw | ConvertFrom-Json
-$mesa = Join-Path $root "build\windows-test-runtime\mesa-$($pin.mesa.version)\x64"
-foreach ($file in @('opengl32.dll', 'libgallium_wgl.dll')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $mesa $file))) {
-        throw 'Pinned Mesa test drivers are missing. Run tools\windows\install-test-runtime.ps1.'
+$runtime = Join-Path $root 'build\windows-test-runtime'
+$mesa = Join-Path $runtime "mesa-$($pin.mesa.version)\x64"
+$tesseract = Join-Path $runtime 'tesseract'
+$ffmpegVersion = (Get-ToolchainManifest).ffmpeg.version
+$ffmpeg = Join-Path $runtime "ffmpeg-$ffmpegVersion-essentials_build\bin"
+foreach ($file in @("$mesa\opengl32.dll", "$mesa\libgallium_wgl.dll", "$ffmpeg\ffmpeg.exe",
+                   "$tesseract\tesseract.exe", "$tesseract\tessdata\eng.traineddata")) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+        throw "Pinned test runtime file is missing: $file. Run tools\windows\install-test-runtime.ps1."
     }
 }
-$tesseract = Join-Path $env:ProgramFiles 'Tesseract-OCR'
-$env:PATH = "$mesa;$tesseract;$(Join-Path $env:SPOOL_MPV_ROOT 'bin');$(Join-Path $env:SPOOL_QT_ROOT 'bin');$env:PATH"
-foreach ($tool in @('ffmpeg.exe', 'tesseract.exe', 'python.exe')) {
-    Get-Command $tool -ErrorAction Stop | Out-Null
-}
+$env:PATH = "$mesa;$(Join-Path $env:SPOOL_MPV_ROOT 'bin');$(Join-Path $env:SPOOL_QT_ROOT 'bin');$env:PATH"
+$env:SPOOL_E2E_FFMPEG = Join-Path $ffmpeg 'ffmpeg.exe'
+$env:SPOOL_E2E_TESSERACT = Join-Path $tesseract 'tesseract.exe'
+$env:TESSDATA_PREFIX = Join-Path $tesseract 'tessdata'
+Get-Command python.exe -ErrorAction Stop | Out-Null
 # Qt's dynamic OpenGL loader must load the pinned WGL driver, not the system's
 # OpenGL 1.1 implementation. This is real OpenGL shared with libmpv, not Qt's
 # software scenegraph backend, D3D WARP, or a graphics-availability skip.

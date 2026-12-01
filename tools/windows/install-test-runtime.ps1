@@ -1,34 +1,28 @@
-. (Join-Path $PSScriptRoot 'common.ps1')
+param([switch] $DownloadOnly)
+
+. (Join-Path $PSScriptRoot 'install-tools-common.ps1')
 $root = Get-RepositoryRoot
 $pin = Get-Content -LiteralPath (Join-Path $root 'tools\manifests\windows-test-runtime.json') -Raw | ConvertFrom-Json
+$mesaArchive = Get-PinnedWindowsDownload -Uri $pin.mesa.url -Sha256 $pin.mesa.sha256
+$ffmpegVersion = (Get-ToolchainManifest).ffmpeg.version
+$ffmpegUrl = "https://github.com/GyanD/codexffmpeg/releases/download/$ffmpegVersion/ffmpeg-$ffmpegVersion-essentials_build.7z"
+$ffmpegArchive = Get-PinnedWindowsDownload -Uri $ffmpegUrl -Sha256 $pin.ffmpegCli.sha256
+$tesseractArchive = Get-PinnedWindowsDownload -Uri $pin.tesseract.url -Sha256 $pin.tesseract.sha256
+$englishData = Get-PinnedWindowsDownload -Uri $pin.tesseractEnglish.url -Sha256 $pin.tesseractEnglish.sha256
+if ($DownloadOnly) { return }
+
 $runtime = Join-Path $root 'build\windows-test-runtime'
-New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-$archive = Join-Path $runtime "mesa-$($pin.mesa.version).7z"
-if (-not (Test-Path -LiteralPath $archive)) {
-    Invoke-WebRequest -Uri $pin.mesa.url -OutFile $archive
-}
-if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.mesa.sha256) {
-    throw 'The pinned Mesa test driver archive failed SHA-256 verification.'
-}
 $mesa = Join-Path $runtime "mesa-$($pin.mesa.version)"
-$sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
-if (-not (Test-Path -LiteralPath $sevenZip)) {
-    $sevenZip = (Get-Command 7z.exe -ErrorAction Stop).Source
-}
-& $sevenZip x -y "-o$mesa" $archive | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Extracting the pinned Mesa test driver failed.' }
+$tesseract = Join-Path $runtime 'tesseract'
+Expand-PinnedWindowsArchive -Archive $mesaArchive -Destination $mesa
+Expand-PinnedWindowsArchive -Archive $ffmpegArchive -Destination $runtime
+# The installer normally fetches language data at install time. Extract its
+# binaries and use the separately verified English data for the OCR tests.
+Expand-PinnedWindowsArchive -Archive $tesseractArchive -Destination $tesseract
+Copy-Item -LiteralPath $englishData -Destination (Join-Path $tesseract 'tessdata\eng.traineddata') -Force
 foreach ($file in @('opengl32.dll', 'libgallium_wgl.dll')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $mesa "x64\$file"))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $mesa "x64\$file") -PathType Leaf)) {
         throw "The pinned Mesa x64 test runtime is missing $file."
     }
 }
-# Chocolatey packages contain the upstream installer/archive digest. Pin the
-# package version as well; never use the runner's changing latest versions.
-# FFmpeg's version comes from the common toolchain pin, not another copy here.
-foreach ($package in @(
-    @{ Name = $pin.tesseract.package; Version = $pin.tesseract.version },
-    @{ Name = 'ffmpeg'; Version = (Get-ToolchainManifest).ffmpeg.version }
-)) {
-    Install-ChocolateyPackage -Name $package.Name -Version $package.Version -AllowDowngrade
-}
-Write-Host "Installed pinned Mesa $($pin.mesa.version) llvmpipe for real Qt/libmpv OpenGL tests."
+Write-Host "Installed pinned Mesa $($pin.mesa.version) llvmpipe, FFmpeg $ffmpegVersion and Tesseract with English OCR data."
