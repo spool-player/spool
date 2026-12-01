@@ -15,13 +15,16 @@ function Get-PinnedWindowsDownload {
     }
 
     $partial = "$path.$([guid]::NewGuid()).partial"
-    $ProgressPreference = 'SilentlyContinue'
+    $PSNativeCommandUseErrorActionPreference = $false
     $delays = @(10, 30)
     try {
         for ($attempt = 0; ; $attempt++) {
             $source = $Uri[$attempt % $Uri.Count]
             try {
-                Invoke-WebRequest -Uri $source -OutFile $partial -UseBasicParsing -TimeoutSec 120
+                # SourceForge serves HTML to PowerShell's default web client.
+                & curl.exe --disable --fail --location --silent --show-error --connect-timeout 15 --max-time 120 `
+                    --output $partial -- $source.AbsoluteUri
+                if ($LASTEXITCODE -ne 0) { throw "curl exited with code $LASTEXITCODE." }
                 if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Sha256) {
                     throw "The pinned download $name failed SHA-256 verification."
                 }
