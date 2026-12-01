@@ -1,4 +1,5 @@
 #include "LocalizationManager.h"
+#include "SettingsSchema.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -38,7 +39,11 @@ QString LocalizationManager::bcp47Locale() const
 
 QStringList LocalizationManager::availableLocales() const
 {
-    return { QStringLiteral("system"), QStringLiteral("en-AU"), QStringLiteral("en-GB"), QStringLiteral("en-US") };
+    QStringList locales;
+    const auto& spec = *findSettingSpec(QLatin1String(kSettingsKey));
+    for (qsizetype i = 0; i < spec.choiceCount; ++i)
+        locales.append(QLatin1String(spec.choices[i].value));
+    return locales;
 }
 
 void LocalizationManager::attachToEngine(QQmlEngine *engine)

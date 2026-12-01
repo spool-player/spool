@@ -102,6 +102,7 @@ public:
     QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
+    QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
     // Calls an operation on the account behind a scoped or account ID.
@@ -180,6 +181,7 @@ public:
     // SearchSource: the selected viewer on every independent server, ranked
     // together as the answers arrive.
     QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) override;
+    QCoro::Task<std::vector<MovieItem>> searchForControl(QString searchTerm, int limit, QString kind, QString sourceId);
     QCoro::Task<void> searchProgressively(QString searchTerm, int limit, SearchUpdate update) override;
     QCoro::Task<std::vector<MovieItem>> fetchSearchSuggestions(int limit = 20) override;
 
@@ -250,6 +252,7 @@ private:
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
     bool accountEnabled(const QString& accountId) const;
+    QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
     QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm);
     Provider *owner(const QString& scopedId) const;
     QVariantList baselineItemActions(const QString& itemId, const QString& itemType) const;
@@ -290,6 +293,7 @@ private:
     bool m_explicitSpeedTest = false;
     QString m_lastDetailsAccount;
     quint64 m_searchSerial = 0;
+    quint64 m_controlSearchSerial = 0;
     int m_itemActionsRequest = 0;
     QString m_itemActionsAccount;
 };

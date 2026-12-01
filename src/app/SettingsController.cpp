@@ -12,6 +12,7 @@
 #include "LocalizationManager.h"
 #include "SettingsSchema.h"
 #include "SettingsSyncController.h"
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -239,6 +240,12 @@ QVariantMap SettingsController::values() const
 
 QVariant SettingsController::value(const QString& key) const
 {
+    if (key == QLatin1String("about/version"))
+        return QCoreApplication::applicationVersion();
+    if (key == QLatin1String("about/locale"))
+        return m_localization ? m_localization->currentLocale() : QLocale().bcp47Name();
+    if (key == QLatin1String("action/subtitleAppearancePreset"))
+        return subtitleAppearancePreset();
     if (m_values.contains(key))
         return m_values.value(key);
     if (const SettingSpec *spec = findSettingSpec(key))
@@ -1086,6 +1093,14 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
     case SettingTarget::LogStreamingPerformance:
         if (m_player && (apply || !m_localSettingsLoaded))
             m_player->setLogStreamingPerformance(value.toBool());
+        break;
+    case SettingTarget::MpvLogLevel:
+        if (m_player && (apply || !m_localSettingsLoaded))
+            m_player->setMpvLogLevel(value.toString());
+        break;
+    case SettingTarget::LogPlayerStats:
+        if (m_player && (apply || !m_localSettingsLoaded))
+            m_player->setLogPlayerStats(value.toBool());
         break;
     case SettingTarget::PlayerVolumeSlider:
         break;

@@ -40,14 +40,17 @@ QJsonObject help()
                         QStringLiteral("browse sort SORT_KEY [Ascending|Descending] (server-side library ordering)"),
                         QStringLiteral(
                             "catalog LIBRARY_ID [OFFSET] [LIMIT] (bounded provider page; preserves the view)"),
-                        QStringLiteral("play QUALIFIED_ID [--from-start] | pause | resume | stop | seek SECONDS"),
+                        QStringLiteral("search QUERY [--kind KIND] [--limit N] [--account SOURCE_ID]"),
+                        QStringLiteral(
+                            "play ID [--from-start] [--muted] | mute on|off | pause | resume | stop | seek SECONDS"),
+                        QStringLiteral("play-url URL [--from SECONDS] [--muted] | play-file PATH [--muted]"),
                         QStringLiteral("preview SECONDS (actual timeline hover; key up first if controls are hidden)"),
                         QStringLiteral("qualities | quality INDEX"), QStringLiteral("screenshot FILE.png"),
                         QStringLiteral("pointer move|click|press|release|right-click X Y (window logical coordinates)"),
                         QStringLiteral("text TEXT | text --stdin (commit to the focused editable field; no echo)"),
                         QStringLiteral(
                             "downloads list | options ITEM_ID | start ITEM_ID INDEX | cancel|retry|remove|play JOB_ID"),
-                        QStringLiteral("settings get [KEY] | settings set KEY JSON_VALUE"),
+                        QStringLiteral("settings list | settings get [KEY] | settings set KEY JSON_VALUE"),
                         QStringLiteral("speed-test [status] (start measurement, or read numeric progress and results)"),
                         QStringLiteral("open browse|resume|next-up|context|similar INDEX (select like a person would)"),
                         QStringLiteral("item-state QUALIFIED_ID [played|favorite true|false | position SECONDS] "
@@ -160,11 +163,61 @@ int main(int argc, char **argv)
         if (text.size() > 4096)
             return error(QStringLiteral("Text must be at most 4096 characters"));
         args.insert(QStringLiteral("text"), text);
-    } else if (command == QStringLiteral("play")) {
-        if (!count(1, 2) || (arguments.size() == 2 && arguments.last() != QStringLiteral("--from-start")))
-            return error(QStringLiteral("Usage: play QUALIFIED_ID [--from-start]"));
-        args.insert(QStringLiteral("id"), arguments.first());
-        args.insert(QStringLiteral("fromStart"), arguments.size() == 2);
+    } else if (command == QStringLiteral("search")) {
+        if (arguments.isEmpty() || arguments.first().trimmed().isEmpty())
+            return error(QStringLiteral("Usage: search QUERY [--kind KIND] [--limit N] [--account SOURCE_ID]"));
+        args.insert(QStringLiteral("query"), arguments.takeFirst());
+        while (!arguments.isEmpty()) {
+            const QString option = arguments.takeFirst();
+            const QString key = option.mid(2);
+            if ((option != QStringLiteral("--kind") && option != QStringLiteral("--limit")
+                    && option != QStringLiteral("--account"))
+                || arguments.isEmpty() || args.contains(key))
+                return error(QStringLiteral("Expected one value for each of --kind, --limit or --account"));
+            const QString value = arguments.takeFirst();
+            if (option == QStringLiteral("--limit")) {
+                bool valid = false;
+                const int limit = value.toInt(&valid);
+                if (!valid || limit < 1 || limit > 100)
+                    return error(QStringLiteral("Search limit must be 1..100"));
+                args.insert(key, limit);
+            } else {
+                args.insert(key, value);
+            }
+        }
+    } else if (command == QStringLiteral("play") || command == QStringLiteral("play-url")
+        || command == QStringLiteral("play-file")) {
+        if (arguments.isEmpty() || arguments.first().isEmpty())
+            return error(QStringLiteral("Expected an item ID, URL or path; see spoolet help"));
+        const QString input = arguments.takeFirst();
+        const bool item = command == QStringLiteral("play");
+        const bool url = command == QStringLiteral("play-url");
+        args.insert(item ? QStringLiteral("id")
+                : url    ? QStringLiteral("url")
+                         : QStringLiteral("path"),
+            !item && !url && host.isEmpty() ? QFileInfo(input).absoluteFilePath() : input);
+        while (!arguments.isEmpty()) {
+            const QString option = arguments.takeFirst();
+            if (option == QStringLiteral("--muted") && !args.contains(QStringLiteral("muted"))) {
+                args.insert(QStringLiteral("muted"), true);
+            } else if (item && option == QStringLiteral("--from-start")
+                && !args.contains(QStringLiteral("fromStart"))) {
+                args.insert(QStringLiteral("fromStart"), true);
+            } else if (url && option == QStringLiteral("--from") && !arguments.isEmpty()
+                && !args.contains(QStringLiteral("seconds"))) {
+                bool valid = false;
+                const double seconds = arguments.takeFirst().toDouble(&valid);
+                if (!valid || !std::isfinite(seconds) || seconds < 0)
+                    return error(QStringLiteral("Start time must be finite and nonnegative"));
+                args.insert(QStringLiteral("seconds"), seconds);
+            } else {
+                return error(QStringLiteral("Invalid playback option; see spoolet help"));
+            }
+        }
+    } else if (command == QStringLiteral("mute")) {
+        if (!count(1, 1) || (arguments.first() != QStringLiteral("on") && arguments.first() != QStringLiteral("off")))
+            return error(QStringLiteral("Usage: mute on|off"));
+        args.insert(QStringLiteral("muted"), arguments.first() == QStringLiteral("on"));
     } else if (command == QStringLiteral("seek") || command == QStringLiteral("preview")
         || command == QStringLiteral("quality")) {
         if (!count(1, 1))
@@ -294,9 +347,11 @@ int main(int argc, char **argv)
         }
     } else if (command == QStringLiteral("settings")) {
         if (arguments.isEmpty())
-            return error(QStringLiteral("Usage: settings get [KEY] or settings set KEY JSON_VALUE"));
+            return error(QStringLiteral("Usage: settings list | settings get [KEY] | settings set KEY JSON_VALUE"));
         const QString action = arguments.takeFirst();
-        if (action == QStringLiteral("get") && count(0, 1)) {
+        if (action == QStringLiteral("list") && count(0, 0)) {
+            command = QStringLiteral("settings-list");
+        } else if (action == QStringLiteral("get") && count(0, 1)) {
             command = QStringLiteral("settings-get");
             if (!arguments.isEmpty())
                 args.insert(QStringLiteral("key"), arguments.first());
@@ -310,7 +365,7 @@ int main(int argc, char **argv)
                 return error(QStringLiteral("Setting value must be valid JSON (strings need double quotes)"));
             args.insert(QStringLiteral("value"), value.array().first());
         } else {
-            return error(QStringLiteral("Usage: settings get [KEY] or settings set KEY JSON_VALUE"));
+            return error(QStringLiteral("Usage: settings list | settings get [KEY] | settings set KEY JSON_VALUE"));
         }
     } else if (!QStringList { QStringLiteral("instances"), QStringLiteral("status"), QStringLiteral("state"),
                    QStringLiteral("home"), QStringLiteral("back"), QStringLiteral("load-more"), QStringLiteral("pause"),
