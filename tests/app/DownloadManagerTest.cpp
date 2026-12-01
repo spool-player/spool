@@ -422,6 +422,23 @@ export function createSource(config, sourceHost) {
                     == "bytes=" + QByteArray::number(restartOffset) + '-',
             "206 after restart resumes at the durable file length");
 
+        item = start("resume-detached");
+        const QString detachedId = idFor(item);
+        downloads->pause(detachedId);
+        const qint64 detachedOffset = downloads->statusFor(item).value("received").toLongLong();
+        downloads.reset();
+        // A removable download folder may mount after Spool starts.
+        const QString detached = root.filePath("detached-downloads");
+        require(QDir().rename(destination, detached), "download folder detaches before restart");
+        downloads = std::make_unique<DownloadManager>(&hub, ledger);
+        require(downloads->statusFor(item).value("state") == "paused", "a part unreadable at startup stays paused");
+        require(QDir().rename(detached, destination), "download folder returns");
+        downloads->resume(detachedId);
+        require(completedBytes(item) == media
+                && requests["/resume-detached.mp4"].back().value("range").toByteArray()
+                    == "bytes=" + QByteArray::number(detachedOffset) + '-',
+            "a part unreadable at startup resumes from its length once its folder returns");
+
         item = start("resume-changed");
         downloads->pause(idFor(item));
         etags["/resume-changed.mp4"] = "\"version-2\"";

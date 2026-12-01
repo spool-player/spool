@@ -396,7 +396,8 @@ void DownloadManager::transfer(const std::shared_ptr<Job>& job, DownloadPlan pla
     job->responseEnd = -1;
     if (!job->temporary.startsWith(QStringLiteral("content://"))
         && !QDir().mkpath(QFileInfo(job->path).absolutePath())) {
-        finish(job, tr("Could not create the download folder."));
+        // A removable folder may only be unmounted: keep the part for a later resume.
+        finish(job, tr("Could not create the download folder."), true);
         return;
     }
     job->file.setFileName(job->temporary);
@@ -589,9 +590,11 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
             return;
         }
     }
-    // Checkpoint large transfers without rewriting the ledger for every packet.
+    // Hand buffered bytes to the OS periodically. The ledger already holds the
+    // validators and restore takes the offset from the part's length, so it is
+    // not rewritten (and fsynced on the GUI thread) for progress.
     if (job->received - job->checkpoint >= 4 * 1024 * 1024) {
-        if (!job->file.flush() || !persist()) {
+        if (!job->file.flush()) {
             finish(job, tr("Could not save download progress. Check free space."), true);
             return;
         }
@@ -908,14 +911,9 @@ void DownloadManager::restore()
         if (!job->temporary.isEmpty()) {
             QFile partial(job->temporary);
             // File length is authoritative if the process died between checkpoints.
-            if (partial.open(QIODevice::ReadOnly))
-                job->received = partial.size();
-            else {
-                job->temporary.clear();
-                job->received = 0;
-                job->etag.clear();
-                job->lastModified.clear();
-            }
+            // An unreadable part (e.g. an unmounted USB folder) keeps its path:
+            // resuming reopens it, or starts again from zero if it is gone.
+            job->received = partial.open(QIODevice::ReadOnly) ? partial.size() : 0;
         }
         QFile existing(job->path);
         if (job->state == QStringLiteral("complete") && !existing.open(QIODevice::ReadOnly)) {
