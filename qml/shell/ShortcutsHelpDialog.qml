@@ -10,6 +10,7 @@ OverlayDialog {
     property bool opened: false
     property var focusFallback: null
     property Item returnFocus: null
+    property bool pinnedToEnd: false
 
     visible: opened
     focus: false
@@ -27,6 +28,7 @@ OverlayDialog {
             return
         returnFocus = Window.window ? Window.window.activeFocusItem : null
         opened = true
+        pinnedToEnd = false
         shortcutsList.contentY = 0
         closeButton.forceActiveFocus(Qt.ShortcutFocusReason)
     }
@@ -66,6 +68,9 @@ OverlayDialog {
             if (delta !== undefined) {
                 wheel.stopScrolling()
                 shortcutsList.cancelFlick()
+                // End keeps the list on its last row while rows finish laying
+                // out (fonts, wrapping); any other movement releases it.
+                pinnedToEnd = key === Qt.Key_End
                 const maximumY = Math.max(0, shortcutsList.contentHeight - shortcutsList.height)
                 shortcutsList.contentY = Math.max(0, Math.min(maximumY, shortcutsList.contentY + delta))
             }
@@ -95,6 +100,14 @@ OverlayDialog {
         contentHeight: groups.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
         clip: true
+
+        function keepPinnedEnd() {
+            if (root.pinnedToEnd)
+                contentY = Math.max(0, contentHeight - height)
+        }
+        onContentHeightChanged: keepPinnedEnd()
+        onHeightChanged: keepPinnedEnd()
+        onMovementStarted: root.pinnedToEnd = false
 
         FastWheelHandler {
             id: wheel
