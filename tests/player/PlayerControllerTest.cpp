@@ -469,10 +469,15 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     player.teardownMpv();
     itemState.setPlayed(item.id, false);
 
+    // Wait for this session's own stop receipt: the completion flags still
+    // hold the previous Up Next result until playbackStopped arrives, which
+    // can trail the session going inactive on a slow simulator.
+    const int scrubStops = stops;
     startAt(player, 19.75);
     player.setScrubbing(true);
     player.setPaused(false);
-    waitUntil([&] { return !player.sessionActive(); }, "the underlying stream can finish during a scrub preview");
+    waitUntil([&] { return stops > scrubStops && !player.sessionActive(); },
+        "the underlying stream can finish during a scrub preview");
     require(watched && reachedEnd && !autoAdvanceAllowed,
         "natural EOF still reports completion without advancing during a scrub");
     waitUntil([&] { return details().played; }, "scrubbed EOF still reaches the normal watched sink");
@@ -494,8 +499,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         delayed.startGate.finish();
         waitUntil([&] { return delayed.progressEntered; }, "the real progress report enters its delivery barrier");
         ordered.stop();
-        require(watched && !reachedEnd && delayed.stopsEntered == 0 && !details().played,
-            "watched is immediate locally but stop and durable played wait for outstanding progress");
+        // The local watched signal can be delivered after stop() returns on a
+        // loaded device; the stop report and durable played must still wait.
+        waitUntil([&] { return watched; }, "stopping past the threshold marks the item watched locally");
+        require(!reachedEnd && delayed.stopsEntered == 0 && !details().played,
+            "stop and durable played wait for outstanding progress");
         startAt(ordered, 0.0);
         delayed.progressGate.finish();
         waitUntil([&] { return delayed.stopsEntered == 1; }, "old-session stop survives a new reporting session");

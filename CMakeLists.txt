@@ -1152,6 +1152,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     endif()
     add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
     set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}" TIMEOUT 0)
+    add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
+        COMMAND spool-tests --child bundled-jellyfin-interpreter "${CMAKE_CURRENT_BINARY_DIR}/missing-contract-fixture.mjs")
+    set_tests_properties(bundled-jellyfin-interpreter-explicit-fixture PROPERTIES
+        WILL_FAIL TRUE LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}" TIMEOUT 15)
     add_test(NAME provider-sdk-tool
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/provider_package_test.py")
     add_test(NAME local-provider-overrides
@@ -1269,6 +1273,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/report-player-setup.py")
     add_test(NAME test-driver-ordering
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/TestDriverTest.py")
+    # These fixture trees exercise Bash scripts and POSIX executable stubs.
+    if(UNIX)
+        add_test(NAME build-metadata-tools
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/BuildMetadataTest.py")
+        add_test(NAME module-seam-guard
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ModuleSeamTest.py")
+        add_test(NAME release-helpers
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ReleaseHelpersTest.py")
+    endif()
 
     # URL-only native playlists require real video-surface admission; the
     # desktop controller consumer therefore belongs to the serial GPU phase.
