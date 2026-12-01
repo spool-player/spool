@@ -173,6 +173,12 @@ TestCase {
         verify(list.contentY > 0)
         keyClick(Qt.Key_End)
         compare(list.contentY, list.contentHeight - list.height)
+        // Late layout (font fallback, wrapping) must not strand End short of
+        // the last row; simulate a viewport change after the key press.
+        const laidOutHeight = list.height
+        list.height = laidOutHeight - 40
+        compare(list.contentY, list.contentHeight - list.height)
+        list.height = laidOutHeight
         keyClick(Qt.Key_Home)
         compare(list.contentY, 0)
 
