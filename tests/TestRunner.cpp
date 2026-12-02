@@ -462,14 +462,6 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
     int result = 0;
     for (qsizetype index = 0; index < names.size(); ++index) {
         const QString& name = names[index];
-        if (index > 0) {
-            state.restore();
-#ifdef SPOOL_MOBILE_TEST_BUNDLE
-            SpoolTests::cleanupMobileFixtures();
-            if (!SpoolTests::prepareMobileFixtures())
-                return 2;
-#endif
-        }
         if (!redirectSelectorLog(root.filePath(name + QStringLiteral(".log"))))
             return 2;
         receipt = { { QStringLiteral("format"), 1 }, { QStringLiteral("nonce"), nonce },
@@ -480,6 +472,20 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
         receiptPath = root.filePath(name + QStringLiteral(".json"));
         if (!save(receiptPath, started))
             return 2;
+        // Reset after this selector's log and receipt exist: a failed fixture
+        // re-extraction is then its failed receipt and log line, never a
+        // receipt-less, breadcrumb-less exit the host reads as a startup kill.
+        if (index > 0) {
+            state.restore();
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+            SpoolTests::cleanupMobileFixtures();
+            if (!SpoolTests::prepareMobileFixtures()) {
+                std::cerr << "cannot re-extract mobile test fixtures\n";
+                return 2;
+            }
+            nativeStage("fixtures-ready");
+#endif
+        }
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         nativeStage("selector-entry");
 #endif
