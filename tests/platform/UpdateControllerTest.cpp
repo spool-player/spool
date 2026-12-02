@@ -99,6 +99,15 @@ public:
         require(!replies.empty() && replies.back(), "a controlled network request is pending");
         replies.back()->deliver();
     }
+    void deliverWithRetries(int retries)
+    {
+        deliverLast();
+        for (int retry = 0; retry < retries; ++retry) {
+            const auto requestsBeforeRetry = requests.size();
+            waitUntil([&] { return requests.size() > requestsBeforeRetry; }, "a transient failure is retried");
+            deliverLast();
+        }
+    }
 
 protected:
     QNetworkReply *createRequest(Operation operation, const QNetworkRequest& request, QIODevice *) override
@@ -219,14 +228,16 @@ void quietBackgroundFailures()
             network.metadata = QByteArray(512 * 1024 + 1, 'x');
         else
             network.metadata = manifest({});
+        const int retries = scenario < 2 ? 2 : 0;
         controller.setAutomaticUpdatesEnabled(true);
-        network.deliverLast();
+        network.deliverWithRetries(retries);
         require(stages == QStringList { QStringLiteral("checking"), QStringLiteral("idle") }
                 && controller.errorText().isEmpty() && controller.version().isEmpty(),
             "background failures and empty checks remain quiet, never offering an error dialog");
         controller.download();
         controller.retry();
-        require(network.requests.size() == 1, "idle failure cannot accidentally start a download");
+        require(network.requests.size() == static_cast<size_t>(1 + retries),
+            "idle failure cannot accidentally start a download");
     }
 }
 
@@ -269,7 +280,7 @@ void failedDownloadsAndRetry()
             network.packageError = QNetworkReply::ServiceUnavailableError;
         }
         controller.download();
-        network.deliverLast();
+        network.deliverWithRetries(badHash ? 0 : 2);
         waitUntil([&] { return controller.stage() == QStringLiteral("error"); },
             "failed download or verification surfaces actionable error");
         require(!controller.errorText().isEmpty() && !QFile::exists(packagePath(directory))

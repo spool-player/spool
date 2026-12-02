@@ -46,6 +46,7 @@ namespace Spool {
 namespace {
 
     constexpr int kLibraryPageSize = 100;
+    const QString BrowseScope = QStringLiteral("library-browse");
     // Long enough to cover a slow negotiate, short enough that a stuck one does
     // not leave the shell holding a player surface over nothing.
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
@@ -398,7 +399,7 @@ AppController::AppController(
             return;
         qInfo() << "player: lowering picture quality to" << lowered << "after" << droppedFrames << "dropped frames";
         showToast(QStringLiteral("Switched to faster playback for this device."));
-        const qint64 positionTicks = static_cast<qint64>(m_player->positionSeconds() * 10'000'000.0);
+        const qint64 positionTicks = playbackPositionTicks(m_player->positionSeconds());
         const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
         setBusy(true, QStringLiteral("Switching to faster playback…"));
         Async::runScoped(
@@ -520,8 +521,11 @@ void AppController::initialize()
 
 QCoro::Task<void> AppController::initializeAsync()
 {
+    const QPointer<AppController> guard(this);
     Diagnostics::Task task(QStringLiteral("app_initialize"));
     StartupState startupState = co_await m_database->loadStartupStateAsync(SettingsController::localSettingKeys());
+    if (!guard)
+        co_return;
 
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
@@ -538,11 +542,17 @@ QCoro::Task<void> AppController::initializeAsync()
         qInfo() << "app: another instance holds the stored device identity; running as instance" << instanceSlot + 1;
     }
     m_settings->applyLocalValues(startupState.values);
+    if (!guard)
+        co_return;
     m_player->setWatchedThresholdPercent(m_settings->value(QStringLiteral("playback/watchedThresholdPercent")).toInt());
     if (m_settingsSync)
         co_await m_settingsSync->loadLocalAsync();
+    if (!guard)
+        co_return;
     emit deviceIdentityReady(deviceId);
 
+    if (!guard)
+        co_return;
     m_initialized = true;
     emit initializedChanged();
 }
@@ -568,7 +578,7 @@ void AppController::resetVisibleModels()
 {
     m_prefetch->stop();
     if (m_artwork)
-        m_artwork->cancelPrefetches();
+        m_artwork->cancelRequests();
     m_libraries.clear();
     m_librariesLoading = false;
     m_browse->clear();
@@ -578,6 +588,7 @@ void AppController::resetVisibleModels()
     m_itemState->reset();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
+    m_catalog->cancelRequests(BrowseScope);
     m_libraryListGeneration.invalidate();
     m_browse->reset();
     setBusy(false);
@@ -616,6 +627,7 @@ void AppController::goHome()
     qInfo() << "app: go home viewKind=" << m_browse->viewKind();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
+    m_catalog->cancelRequests(BrowseScope);
     setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
@@ -1326,10 +1338,11 @@ void AppController::loadBrowseIndex()
     const QString cacheKey = m_browse->cacheKey();
     QVariantMap query = m_libraryQueryPlan.providerQuery;
     Async::runLatest(
-        this, m_catalog->fetchBrowseIndex(descriptor, std::move(query)), m_libraryLoadGeneration, loadGeneration,
+        this, m_catalog->fetchBrowseIndex(descriptor, std::move(query), BrowseScope), m_libraryLoadGeneration,
+        loadGeneration,
         [this, cacheKey](const std::vector<BrowseIndexEntry>& entries) { m_browse->setExactIndex(entries, cacheKey); },
-        [this, cacheKey](const std::exception_ptr& error) {
-            qWarning() << "browse index failed" << exceptionMessage(error);
+        [this, cacheKey](const std::exception_ptr&) {
+            qWarning("browse index failed");
             m_browse->indexFailed(cacheKey);
         });
 }
@@ -1396,10 +1409,10 @@ void AppController::queueEpisodicContainer(const QString& seriesId, const QStrin
             if (!m_playQueue->addToQueue(episodes, next))
                 setErrorText(QStringLiteral("This item cannot be queued."));
         },
-        [this, destination](const std::exception_ptr& error) {
+        [this, destination](const std::exception_ptr&) {
             if (!destinationIsCurrent(destination))
                 return;
-            qWarning() << "queue: episode lookup failed" << exceptionMessage(error);
+            qWarning("queue: episode lookup failed");
             setErrorText(QStringLiteral("Could not reach the server to queue that."));
         });
 }
@@ -1625,10 +1638,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
         Async::runScoped(
             this, m_catalog->fetchItemDetails(itemId),
             [this, itemId](const MovieItem& details) { m_playQueue->updatePeople(itemId, details.people); },
-            [itemId](const std::exception_ptr& error) {
-                qInfo() << "app: movie credits unavailable for" << itemId << ":" << exceptionMessage(error);
-            },
-            "movie credits");
+            [](const std::exception_ptr&) { qInfo("app: movie credits unavailable"); }, "movie credits");
     }
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
@@ -1750,9 +1760,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
             if (m_playbackLoadGeneration.isCurrent(generation) && m_player && !segments.empty())
                 m_player->setMediaSegments(itemId, segments);
         },
-        [itemId](const std::exception_ptr& error) {
-            qInfo() << "app: media segments unavailable for" << itemId << ":" << exceptionMessage(error);
-        });
+        [](const std::exception_ptr&) { qInfo("app: media segments unavailable"); });
 }
 
 void AppController::onMemoryPressure(const QString& level)
@@ -1803,9 +1811,7 @@ void AppController::clearLogs()
 QString AppController::diagnosticsPreview() const
 {
 #ifdef SPOOL_ANDROID
-    return QStringLiteral(
-        "Creates a ZIP containing the app log, mpv log, rotated logs, and a system report, then opens Android’s "
-        "share menu. Logs are intended for private support channels; review the recipient before sending.\n\n%1")
+    return QStringLiteral("Creates a ZIP containing this system report and opens Android’s share menu.\n\n%1")
         .arg(Diagnostics::supportReportPreview());
 #else
     return Diagnostics::supportReportPreview();
@@ -1916,8 +1922,8 @@ void AppController::loadLibraryFilterOptions(const LibraryItem& library, bool de
             beginBrowse();
     };
     Async::runLatest(this, m_catalog->fetchLibraryFilterOptions(library.id, library.collectionType),
-        m_libraryFilterOptionsGeneration, generation, applyOptions, [applyOptions](const std::exception_ptr& error) {
-            qWarning() << "library filters: failed" << exceptionMessage(error);
+        m_libraryFilterOptionsGeneration, generation, applyOptions, [applyOptions](const std::exception_ptr&) {
+            qWarning("library filters: failed");
             applyOptions({});
         });
 }
@@ -1928,7 +1934,7 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
 {
     if (plan.localFilters.isEmpty()) {
         co_return BrowsePageResult { co_await m_catalog->fetchBrowsePage(
-            descriptor, startIndex, kLibraryPageSize, std::move(plan.providerQuery), std::move(cursor)) };
+            descriptor, startIndex, kLibraryPageSize, std::move(plan.providerQuery), std::move(cursor), BrowseScope) };
     }
 
     // A residual predicate applies to the entire server listing, not just
@@ -1940,7 +1946,7 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
         seen.insert(*cursor);
     while (true) {
         auto page = co_await m_catalog->fetchBrowsePage(
-            descriptor, sourceOffset, kLibraryPageSize, plan.providerQuery, cursor);
+            descriptor, sourceOffset, kLibraryPageSize, plan.providerQuery, cursor, BrowseScope);
         if (!guard || !guard->m_libraryLoadGeneration.isCurrent(generation))
             co_return BrowsePageResult {};
         sourceOffset += static_cast<int>(page.items.size());
@@ -1986,6 +1992,7 @@ void AppController::beginBrowse(BrowseLoad mode)
         return;
 
     const RequestGeneration::Token generation = m_libraryLoadGeneration.next();
+    m_catalog->cancelRequests(BrowseScope);
     const QVariantMap query = descriptor.kind == BrowseKind::Library ? m_browse->query() : QVariantMap {};
     m_libraryQueryPlan = planLibraryQuery(query, m_browse->providerFilterOptions());
     m_librarySourceOffset = 0;
@@ -2166,7 +2173,7 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
     // audio and subtitle tracks they had selected.
     if (m_playbackLookupPending || !m_player->sessionActive() || m_activePlaybackItem.id.isEmpty())
         return;
-    const qint64 positionTicks = static_cast<qint64>(m_player->positionSeconds() * 10'000'000.0);
+    const qint64 positionTicks = playbackPositionTicks(m_player->positionSeconds());
     const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
     const int audioStreamIndex = m_activeAudioStreamIndex;
     const int subtitleStreamIndex = m_activeSubtitleStreamIndex;

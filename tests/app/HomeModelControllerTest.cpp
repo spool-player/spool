@@ -137,31 +137,31 @@ public:
         co_return latest.value(parent);
     }
     QCoro::Task<PagedMovieItems> fetchBrowsePage(
-        BrowseDescriptor, int, int, QVariantMap, std::optional<QString>) override
+        BrowseDescriptor, int, int, QVariantMap, std::optional<QString>, QString) override
     {
         co_return PagedMovieItems {};
     }
-    QCoro::Task<MovieItem> fetchItemDetails(QString id) override
+    QCoro::Task<MovieItem> fetchItemDetails(QString id, QString) override
     {
         co_return movie(id);
     }
-    QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString) override
+    QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString, QString) override
     {
         co_return std::vector<MovieItem> {};
     }
-    QCoro::Task<std::vector<MovieItem>> fetchEpisodes(QString, QString) override
+    QCoro::Task<std::vector<MovieItem>> fetchEpisodes(QString, QString, QString) override
     {
         co_return std::vector<MovieItem> {};
     }
-    QCoro::Task<std::vector<MovieItem>> fetchSimilarItems(QString, int) override
+    QCoro::Task<std::vector<MovieItem>> fetchSimilarItems(QString, int, QString) override
     {
         co_return std::vector<MovieItem> {};
     }
-    QCoro::Task<std::vector<MovieItem>> fetchRelatedMedia(QString, QString) override
+    QCoro::Task<std::vector<MovieItem>> fetchRelatedMedia(QString, QString, QString) override
     {
         co_return std::vector<MovieItem> {};
     }
-    QCoro::Task<PersonCredits> fetchItemsByPerson(QString, int) override
+    QCoro::Task<PersonCredits> fetchItemsByPerson(QString, int, QString) override
     {
         co_return PersonCredits {};
     }
@@ -173,7 +173,7 @@ public:
     {
         co_return QVariantMap {};
     }
-    QCoro::Task<std::vector<BrowseIndexEntry>> fetchBrowseIndex(BrowseDescriptor, QVariantMap) override
+    QCoro::Task<std::vector<BrowseIndexEntry>> fetchBrowseIndex(BrowseDescriptor, QVariantMap, QString) override
     {
         co_return std::vector<BrowseIndexEntry> {};
     }

@@ -4,6 +4,7 @@
 #include <QNetworkRequest>
 #include <QObject>
 #include <QPointer>
+#include <QTimer>
 
 #include <functional>
 #include <memory>
@@ -25,9 +26,6 @@ class RangedDownload final : public QObject {
     Q_OBJECT
 
 public:
-    // Runs on every reply before it is read, e.g. to vet its redirects.
-    using PrepareReply = std::function<void(QNetworkReply *)>;
-
     RangedDownload(QNetworkAccessManager *network, QNetworkRequest request, QString path, QObject *parent = nullptr);
     ~RangedDownload() override;
 
@@ -37,7 +35,8 @@ public:
     void setExpectedBytes(qint64 bytes);
     // A lane is never split into parts smaller than this.
     void setMinimumLaneBytes(qint64 bytes);
-    void setPrepareReply(PrepareReply prepare);
+    // Otherwise a redirect must stay on the request's origin.
+    void setRedirectValidator(std::function<bool(const QUrl&)> allowed);
 
     void start();
     void abort();
@@ -53,6 +52,7 @@ signals:
 private:
     struct Lane {
         QPointer<QNetworkReply> reply;
+        QTimer retry;
         qint64 next = 0;
         // Exclusive; -1 while the size is unknown.
         qint64 end = -1;
@@ -72,16 +72,17 @@ private:
     void stopLanes();
     bool setTotal(qint64 total);
 
-    QNetworkAccessManager *m_network = nullptr;
+    QPointer<QNetworkAccessManager> m_network;
     QNetworkRequest m_request;
     QFile m_file;
-    PrepareReply m_prepare;
+    std::function<bool(const QUrl&)> m_redirectAllowed;
     std::vector<std::unique_ptr<Lane>> m_lanes;
     int m_laneLimit = 2;
     qint64 m_expected = -1;
     qint64 m_minimumLaneBytes = 1024 * 1024;
     qint64 m_total = -1;
     qint64 m_received = 0;
+    quint64 m_generation = 0;
     bool m_ranged = true;
     bool m_running = false;
 };

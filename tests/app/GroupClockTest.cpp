@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 using namespace Spool;
 
@@ -30,5 +31,11 @@ SPOOL_TEST_MAIN("group-clock")
 
     clock.reset();
     require(!clock.ready(), "reset should discard measurements");
+    const auto lowest = std::numeric_limits<std::int64_t>::min();
+    const auto highest = std::numeric_limits<std::int64_t>::max();
+    require(clock.localDelayUntil(highest, lowest) == highest, "extreme clock differences saturate");
+    require(clock.estimatePositionTicks(highest, 1000, 1001) == highest, "position advances saturate");
+    clock.addMeasurement({ 1000, highest, highest, 1001 });
+    require(clock.serverTimeAt(2000) == highest, "server clock offsets saturate");
     return 0;
 }

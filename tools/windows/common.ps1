@@ -49,6 +49,10 @@ function Get-RepositoryRoot {
     return (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 }
 
+function Get-WindowsImageMagickDirectory {
+    return Join-Path (Get-RepositoryRoot) 'build\windows-tools\imagemagick'
+}
+
 function Get-Msys2Root {
     # CI supplies setup-msys2's actual installation; local installs use its usual path.
     $root = if ($env:MSYS2_LOCATION) { $env:MSYS2_LOCATION } else { 'C:\msys64' }
@@ -226,9 +230,10 @@ function Test-MpvBuildCurrent {
 function Initialize-WindowsBuildEnvironment {
     Import-MsvcEnvironment
 
-    $cmakeBin = Join-Path $env:ProgramFiles 'CMake\bin'
-    if (Test-Path -LiteralPath $cmakeBin) {
-        $env:PATH = "$cmakeBin;$env:PATH"
+    foreach ($directory in @((Join-Path $env:ProgramFiles 'CMake\bin'), (Get-WindowsImageMagickDirectory))) {
+        if (Test-Path -LiteralPath $directory) {
+            $env:PATH = "$directory;$env:PATH"
+        }
     }
 
     $qtRoot = if ($env:SPOOL_QT_ROOT) { $env:SPOOL_QT_ROOT } else { Get-DefaultQtRoot }

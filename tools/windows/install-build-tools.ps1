@@ -13,26 +13,18 @@ param(
     [switch] $VerifyOnly
 )
 
-. (Join-Path $PSScriptRoot 'common.ps1')
+. (Join-Path $PSScriptRoot 'install-tools-common.ps1')
 
-$chocolateyPackages = @(
-    @{ Name = 'meson'; Version = '1.9.1'; Provides = 'meson' },
-    @{ Name = 'nasm'; Provides = 'nasm' },
-    @{ Name = 'strawberryperl'; Provides = 'perl' },
-    @{ Name = 'nsis'; Provides = 'makensis' },
-    # The launch screen carries the version, so it is rendered at configure
-    # time rather than kept in the tree, and ImageMagick draws it.
-    @{ Name = 'imagemagick.tool'; Provides = 'magick' }
-)
-
-# Chocolatey installs to machine-wide locations, and these are where its
-# packages put the tools that do not land on PATH by themselves.
+$nasmDirectory = Join-Path $env:ProgramFiles 'NASM'
+$nsisDirectory = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+$magickDirectory = Get-WindowsImageMagickDirectory
 $toolDirectories = @(
     (Join-Path $env:ProgramFiles 'LLVM\bin'),
     (Join-Path $env:ProgramFiles 'Meson'),
-    (Join-Path $env:ProgramFiles 'NASM'),
+    $nasmDirectory,
     (Join-Path $env:SystemDrive 'Strawberry\perl\bin'),
-    (Join-Path ${env:ProgramFiles(x86)} 'NSIS')
+    $nsisDirectory,
+    $magickDirectory
 )
 
 $requiredTools = @('cmake', 'ninja', 'clang', 'lld-link', 'meson', 'nasm', 'makensis', 'magick', 'perl')
@@ -40,7 +32,7 @@ $msys2Packages = @('make', 'diffutils', 'pkgconf', 'patch', 'tar', 'curl')
 
 function Add-ToolDirectoriesToPath {
     foreach ($directory in $toolDirectories) {
-        if ((Test-Path -LiteralPath $directory) -and ($env:PATH -notlike "*$directory*")) {
+        if ((Test-Path -LiteralPath $directory) -and ($directory -notin ($env:PATH -split ';'))) {
             $env:PATH = "$directory;$env:PATH"
         }
     }
@@ -49,44 +41,26 @@ function Add-ToolDirectoriesToPath {
 Add-ToolDirectoriesToPath
 
 if (-not $VerifyOnly) {
-    if (-not (Get-Command choco.exe -ErrorAction SilentlyContinue)) {
-        throw 'Chocolatey is required to install the Windows build tools. Install it from https://chocolatey.org/install, or install the tools yourself and re-run with -VerifyOnly.'
+    $pins = (Get-ToolchainManifest).windowsTools
+    $mesonExe = Join-Path $env:ProgramFiles 'Meson\meson.exe'
+    if (-not (Test-Path -LiteralPath $mesonExe -PathType Leaf) -or (& $mesonExe --version) -ne $pins.meson.version) {
+        Install-PinnedWindowsMsi -Pin $pins.meson
+        if ((& $mesonExe --version) -ne $pins.meson.version) { throw "Expected Meson $($pins.meson.version)." }
     }
-    foreach ($package in $chocolateyPackages) {
-        # A pinned package is installed even when something of that name is
-        # already on PATH: the pin is the point, and the runner images carry
-        # their own builds of some of these. Chocolatey is a no-op when the
-        # pinned version is the installed one.
-        $pinned = $package.ContainsKey('Version')
-        $available = if ($package.Provides -eq 'perl') {
-            [bool](Get-NativeWindowsPerl)
-        } else { [bool](Get-Command "$($package.Provides).exe" -ErrorAction SilentlyContinue) }
-        if (-not $pinned -and $available) {
-            Write-Host "$($package.Name) is already installed"
-            continue
-        }
-        $arguments = @('install', $package.Name, '-y', '--no-progress')
-        if ($pinned) {
-            $arguments += "--version=$($package.Version)"
-        }
-        Write-Host "Installing $($package.Name)"
-        $installLog = & choco @arguments 2>&1
-        $installExitCode = $LASTEXITCODE
-        $installLog | Out-Host
-        # A feed outage can leave a pinned package uninstalled even when
-        # Chocolatey exits zero. Retry only a reported gateway/service error.
-        $feedUnavailable = 'Failed to fetch results from V2 feed at ''https://community\.chocolatey\.org/api/v2/Packages.*(?:503|504)\b'
-        if ($installLog -match $feedUnavailable) {
-            Write-Warning "Chocolatey feed unavailable while installing $($package.Name). Retrying once."
-            Start-Sleep -Seconds 10
-            & choco @arguments
-            $installExitCode = $LASTEXITCODE
-        }
-        if ($installExitCode -ne 0) {
-            throw "Chocolatey failed to install $($package.Name) (exit $installExitCode). See the installation output above."
-        }
-        Add-ToolDirectoriesToPath
+    if (-not (Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
+        Install-PinnedWindowsNsisPackage -Uri $pins.nasm.url -Sha256 $pins.nasm.sha256 -Destination $nasmDirectory
     }
+    if (-not (Get-NativeWindowsPerl)) {
+        Install-PinnedWindowsMsi -Pin $pins.strawberryPerl
+    }
+    if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+        Install-PinnedWindowsNsisPackage -Uri $pins.nsis.urls -Sha256 $pins.nsis.sha256 -Destination $nsisDirectory
+    }
+    if (-not (Get-Command magick.exe -ErrorAction SilentlyContinue)) {
+        $archive = Get-PinnedWindowsDownload -Uri $pins.imageMagick.url -Sha256 $pins.imageMagick.sha256
+        Expand-PinnedWindowsArchive -Archive $archive -Destination $magickDirectory
+    }
+    Add-ToolDirectoriesToPath
 }
 
 $missing = @()

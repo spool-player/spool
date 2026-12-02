@@ -1,4 +1,5 @@
 #include "TrickplayService.h"
+#include "../common/HttpRequest.h"
 #include "../common/TlsTrust.h"
 #include "../provider/ProviderLogging.h"
 
@@ -29,7 +30,7 @@ public:
             moveToThread(context->thread());
         const QPointer<TrickplayImageResponse> self(this);
         QMetaObject::invokeMethod(
-            context,
+            this,
             [self, id = std::move(id)] {
                 if (!self)
                     return;
@@ -57,9 +58,8 @@ public:
     {
         m_cancelled = true;
         const QPointer<TrickplayImageResponse> self(this);
-        QObject *context = m_service ? static_cast<QObject *>(m_service.data()) : QCoreApplication::instance();
         QMetaObject::invokeMethod(
-            context,
+            this,
             [self] {
                 if (self)
                     self->finish({}, QStringLiteral("Cancelled"));
@@ -412,17 +412,15 @@ void TrickplayService::fetch(int index, bool speculative)
     }
     abortFetch();
     const auto resource = m_source ? m_source->resolveImage(QUrl(scoped)) : ArtworkSource::ImageResource {};
-    if (!resource.url.isValid() || resource.url.scheme().isEmpty()) {
+    const bool local = resource.url.isLocalFile() || resource.url.scheme() == QStringLiteral("qrc");
+    if (!resource.url.isValid() || (!local && !Http::validUrl(resource.url))) {
         clear();
         return;
     }
     QNetworkRequest request(resource.url);
-    request.setTransferTimeout(15000);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    Http::configure(request, 15000, QNetworkRequest::UserVerifiedRedirectPolicy);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
     request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
-    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     for (const auto& line : resource.headers.split('\n')) {
         const auto colon = line.indexOf(':');
         if (colon > 0)
@@ -432,6 +430,8 @@ void TrickplayService::fetch(int index, bool speculative)
     m_fetchIndex = index;
     m_fetchSpeculative = speculative;
     QNetworkReply *reply = m_network->get(request);
+    Http::verifyRedirects(reply, Http::Redirects::SameOrigin);
+    Http::abortAfter(reply, 30000);
     m_reply = reply;
     setFetching(true);
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
@@ -441,15 +441,17 @@ void TrickplayService::fetch(int index, bool speculative)
         }
         m_fetchBytes += reply->readAll();
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, local] {
         m_reply.clear();
         setFetching(false);
         const int index = std::exchange(m_fetchIndex, -1);
         const bool speculative = m_fetchSpeculative;
-        QString error = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
+        const int status = Http::status(reply);
+        const bool valid = local || (status >= 200 && status < 300);
+        QString error = reply->error() == QNetworkReply::NoError && valid ? QString() : Http::failure(reply);
         if (reply->bytesAvailable() > MaximumBytes - m_fetchBytes.size())
             error = QStringLiteral("Preview exceeds byte budget");
-        else
+        else if (reply->isOpen())
             m_fetchBytes += reply->readAll();
         reply->deleteLater();
         QByteArray bytes = std::move(m_fetchBytes);

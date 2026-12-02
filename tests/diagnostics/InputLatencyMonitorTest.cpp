@@ -5,6 +5,7 @@
 
 #include <QDebug>
 #include <QEvent>
+#include <QInputDevice>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointingDevice>
@@ -79,8 +80,9 @@ void testEventClassifier()
 {
     require(!classifyInputEvent(nullptr, true), "null event should be excluded");
 
-    QKeyEvent keyPress(
-        QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, 0x34, 0x41, 0, QStringLiteral("private typed text"));
+    const QInputDevice keyboard(QStringLiteral("keyboard"), 1, QInputDevice::DeviceType::Keyboard);
+    QKeyEvent keyPress(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, 0x34, 0x41, 0, QStringLiteral("private typed text"),
+        false, 1, &keyboard);
     require(!classifyInputEvent(&keyPress, false), "non-spontaneous key event should be excluded");
     const auto classifiedKey = classifyInputEvent(&keyPress, true);
     require(classifiedKey && classifiedKey->kind == InputLatencyEventKind::KeyPress,
@@ -88,7 +90,7 @@ void testEventClassifier()
     require(classifiedKey->key == Qt::Key_A && classifiedKey->nativeScanCode == 0x34,
         "key classifier should retain code and native scan code");
 
-    QKeyEvent keyRelease(QEvent::KeyRelease, Qt::Key_A, Qt::NoModifier);
+    QKeyEvent keyRelease(QEvent::KeyRelease, Qt::Key_A, Qt::NoModifier, 0, 0, 0, {}, false, 1, &keyboard);
     const auto classifiedRelease = classifyInputEvent(&keyRelease, true);
     require(classifiedRelease && classifiedRelease->kind == InputLatencyEventKind::KeyRelease,
         "spontaneous key release should be included");

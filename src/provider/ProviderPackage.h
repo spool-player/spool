@@ -17,6 +17,7 @@ namespace Spool {
 // manifest.json, format 3. Everything the host needs to list, install and
 // mount a provider without running any of its code.
 struct ProviderManifest {
+    static constexpr qsizetype maxBytes = 64 * 1024;
     QString id;
     QString name;
     QString version;
@@ -40,6 +41,7 @@ struct ProviderManifest {
         return ui.contains(QStringLiteral("login"));
     }
     static std::optional<ProviderManifest> parse(const QByteArray& json, QString *error = nullptr);
+    bool operator==(const ProviderManifest&) const = default;
 };
 
 struct ProviderPackageContents {
@@ -51,6 +53,7 @@ struct ProviderPackageContents {
 // executes anything: paths, types, sizes and the manifest are validated and
 // native binaries are rejected before a byte touches the disk.
 namespace ProviderPackage {
+    inline constexpr qsizetype maxArchiveBytes = 16 * 1024 * 1024;
     std::optional<ProviderPackageContents> read(const QByteArray& archive, QString *error = nullptr);
     // Staging is inert. The registry admits and activates it only after
     // rechecking its owner, module revision and the caller's consent.
