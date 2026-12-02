@@ -18,6 +18,7 @@
 #include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -127,15 +128,30 @@ void checkResolveFailuresSettle()
 }
 
 // E12 root cause: a worker that is blocked or descheduled past the budget, as
-// on a loaded runner, has run no script. Runaway CPU is covered below.
-void checkWatchdogIgnoresIdleTime()
+// on a loaded runner, has run no script. Held for the whole operation
+// deadline, though, it is released all the same. Runaway CPU is covered below.
+// The watchdog guards the thread that builds it, so this runs on its own
+// thread beside the other checks rather than adding its wait to them.
+struct IdleWorker {
+    bool interruptedWithinBudget = true;
+    qint64 interruptedAfterMs = -1;
+};
+
+IdleWorker holdIdleWorker()
 {
+    IdleWorker result;
     QJSEngine engine;
     Spool::ScriptWatchdog watchdog(&engine);
+    QElapsedTimer held;
+    held.start();
     watchdog.arm();
     QThread::msleep(800);
-    require(!engine.isInterrupted(), "time the worker does not run does not spend the script budget");
-    watchdog.disarm();
+    result.interruptedWithinBudget = engine.isInterrupted();
+    while (!engine.isInterrupted() && held.elapsed() < 30000)
+        QThread::msleep(20);
+    if (engine.isInterrupted())
+        result.interruptedAfterMs = held.elapsed();
+    return result;
 }
 }
 
@@ -144,7 +160,8 @@ SPOOL_TEST_MAIN("script-runtime")
     QCoreApplication app(argc, argv);
     checkRetiredOperation();
     checkResolveFailuresSettle();
-    checkWatchdogIgnoresIdleTime();
+    IdleWorker idle;
+    std::thread idleWorker([&idle] { idle = holdIdleWorker(); });
     using Spool::ScriptRuntime;
     {
         ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/capabilities.mjs"), QVariantMap {});
@@ -697,5 +714,9 @@ SPOOL_TEST_MAIN("script-runtime")
         require(elapsed.elapsed() < 10000 && guiTurns >= 5, "watchdog bounds runaway work without blocking GUI events");
         rejects(runaway.call("a", "state"), "interrupted module is disabled rather than silently reused");
     }
+    idleWorker.join();
+    require(!idle.interruptedWithinBudget, "time the worker does not run does not spend the script budget");
+    require(idle.interruptedAfterMs >= 14900,
+        "a worker held without spending CPU is interrupted at the operation deadline, never before");
     return 0;
 }

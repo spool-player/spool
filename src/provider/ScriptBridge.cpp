@@ -142,6 +142,10 @@ namespace {
 
     constexpr quint64 kCpuUnavailable = std::numeric_limits<quint64>::max();
     constexpr quint64 kScriptCpuBudgetNs = 500'000'000;
+    // An operation's QTimer deadline fires on the worker's event loop, so a
+    // script that keeps the worker this long has already missed every
+    // deadline it could settle by, whether it spent CPU or sat blocked.
+    constexpr std::chrono::milliseconds kOperationDeadline(15000);
 
     // The calling thread's CPU clock, readable from the watchdog thread.
     std::function<quint64()> currentThreadCpuClock()
@@ -248,7 +252,8 @@ void ScriptWatchdog::arm()
     m_armed = m_cpuStarted != kCpuUnavailable;
     if (!m_armed)
         m_engine->setInterrupted(true);
-    m_deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(kScriptCpuBudgetNs);
+    m_armedAt = std::chrono::steady_clock::now();
+    m_deadline = m_armedAt + std::chrono::nanoseconds(kScriptCpuBudgetNs);
     m_changed.notify_one();
 }
 
@@ -272,12 +277,14 @@ void ScriptWatchdog::run()
             continue;
         const quint64 cpuNow = m_workerCpuTime();
         const quint64 spent = cpuNow > m_cpuStarted ? cpuNow - m_cpuStarted : 0;
-        if (cpuNow != kCpuUnavailable && spent < kScriptCpuBudgetNs) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto ceiling = m_armedAt + kOperationDeadline;
+        if (cpuNow != kCpuUnavailable && spent < kScriptCpuBudgetNs && now < ceiling) {
             // One thread cannot spend CPU faster than wall time, so the unspent
             // budget is also the earliest the script could exhaust it.
             const std::chrono::nanoseconds unspent(kScriptCpuBudgetNs - spent);
-            m_deadline = std::chrono::steady_clock::now()
-                + std::max<std::chrono::nanoseconds>(unspent, std::chrono::milliseconds(10));
+            m_deadline = std::min<std::chrono::steady_clock::time_point>(
+                ceiling, now + std::max<std::chrono::nanoseconds>(unspent, std::chrono::milliseconds(10)));
             continue;
         }
         m_engine->setInterrupted(true);
@@ -731,7 +738,7 @@ ScriptOperation::ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptRes
     m_deadline.setSingleShot(true);
     connect(&m_deadline, &QTimer::timeout, this, [this] { cancel("operation_timeout"); });
     connect(&m_requests, &ScriptRequests::overflowed, this, [this] { cancel("response_limit"); });
-    m_deadline.start(15000);
+    m_deadline.start(kOperationDeadline);
 }
 
 ScriptOperation::~ScriptOperation()

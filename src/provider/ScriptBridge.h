@@ -33,9 +33,12 @@ struct LanProbeSession;
 // Interrupts JS once the worker thread has spent 500 ms of its own CPU time
 // without returning to the event loop. Wall-clock time would also count
 // native IO and a starved or descheduled worker, interrupting an innocent
-// module on a loaded machine. Construct it on the worker thread it guards; if
-// that thread's CPU clock is unavailable it fails closed and arm() interrupts.
-// Qt permits setInterrupted() from another thread.
+// module on a loaded machine. A worker that spends little CPU but still holds
+// the event loop for the 15 s operation deadline, blocked rather than busy, is
+// interrupted too: nothing it could settle is still waiting for it. Construct
+// it on the worker thread it guards; if that thread's CPU clock is unavailable
+// it fails closed and arm() interrupts. Qt permits setInterrupted() from
+// another thread.
 class ScriptWatchdog {
 public:
     explicit ScriptWatchdog(QJSEngine *engine);
@@ -53,6 +56,7 @@ private:
     std::condition_variable m_changed;
     bool m_stopping = false;
     bool m_armed = false;
+    std::chrono::steady_clock::time_point m_armedAt;
     std::chrono::steady_clock::time_point m_deadline;
     quint64 m_cpuStarted = 0;
     std::thread m_thread;
