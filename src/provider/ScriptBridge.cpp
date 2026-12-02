@@ -30,6 +30,12 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#elif defined(Q_OS_DARWIN)
+#include <mach/mach.h>
+#include <pthread.h>
+#else
+#include <pthread.h>
+#include <time.h>
 #endif
 namespace Spool {
 
@@ -134,25 +140,53 @@ namespace {
         }
     }
 
-#ifdef Q_OS_WIN
-    void *openWorkerThread()
+    constexpr quint64 kCpuUnavailable = std::numeric_limits<quint64>::max();
+    constexpr quint64 kScriptCpuBudgetNs = 500'000'000;
+    // An operation's QTimer deadline fires on the worker's event loop, so a
+    // script that keeps the worker this long has already missed every
+    // deadline it could settle by, whether it spent CPU or sat blocked.
+    constexpr std::chrono::milliseconds kOperationDeadline(15000);
+
+    // The calling thread's CPU clock, readable from the watchdog thread.
+    std::function<quint64()> currentThreadCpuClock()
     {
+#ifdef Q_OS_WIN
         HANDLE handle = OpenThread(THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId());
         if (!handle)
-            throw std::runtime_error("thread_cpu_unavailable");
-        return handle;
-    }
-
-    quint64 workerCpuTime(void *handle)
-    {
-        FILETIME created {}, exited {}, kernel {}, user {};
-        if (!GetThreadTimes(handle, &created, &exited, &kernel, &user))
-            return std::numeric_limits<quint64>::max();
-        const auto ticks
-            = [](const FILETIME& value) { return (quint64(value.dwHighDateTime) << 32) | value.dwLowDateTime; };
-        return ticks(kernel) + ticks(user);
-    }
+            return {};
+        std::shared_ptr<void> thread(handle, CloseHandle);
+        return [thread] {
+            FILETIME created {}, exited {}, kernel {}, user {};
+            if (!GetThreadTimes(thread.get(), &created, &exited, &kernel, &user))
+                return kCpuUnavailable;
+            const auto ticks
+                = [](const FILETIME& value) { return (quint64(value.dwHighDateTime) << 32) | value.dwLowDateTime; };
+            return (ticks(kernel) + ticks(user)) * 100; // FILETIME counts 100 ns ticks.
+        };
+#elif defined(Q_OS_DARWIN)
+        const mach_port_t thread = pthread_mach_thread_np(pthread_self());
+        if (thread == MACH_PORT_NULL)
+            return {};
+        return [thread] {
+            thread_basic_info_data_t info {};
+            mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+            if (thread_info(thread, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS)
+                return kCpuUnavailable;
+            return (quint64(info.user_time.seconds) + quint64(info.system_time.seconds)) * 1'000'000'000
+                + (quint64(info.user_time.microseconds) + quint64(info.system_time.microseconds)) * 1'000;
+        };
+#else
+        clockid_t clock {};
+        if (pthread_getcpuclockid(pthread_self(), &clock) != 0)
+            return {};
+        return [clock] {
+            timespec now {};
+            if (clock_gettime(clock, &now) != 0)
+                return kCpuUnavailable;
+            return quint64(now.tv_sec) * 1'000'000'000 + quint64(now.tv_nsec);
+        };
 #endif
+    }
 
     // Qt hands a QVariantList to script as a sequence wrapper, not an Array,
     // and a provider that passes it back unchanged returns an object keyed
@@ -195,9 +229,7 @@ namespace {
 
 ScriptWatchdog::ScriptWatchdog(QJSEngine *engine)
     : m_engine(engine)
-#ifdef Q_OS_WIN
-    , m_workerHandle(openWorkerThread())
-#endif
+    , m_workerCpuTime(currentThreadCpuClock())
     , m_thread([this] { run(); })
 {
 }
@@ -211,23 +243,17 @@ ScriptWatchdog::~ScriptWatchdog()
     }
     m_changed.notify_one();
     m_thread.join();
-#ifdef Q_OS_WIN
-    CloseHandle(m_workerHandle);
-#endif
 }
 
 void ScriptWatchdog::arm()
 {
     std::lock_guard lock(m_mutex);
-    m_armed = true;
-    m_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-#ifdef Q_OS_WIN
-    m_cpuStarted = workerCpuTime(m_workerHandle);
-    if (m_cpuStarted == std::numeric_limits<quint64>::max()) {
+    m_cpuStarted = m_workerCpuTime ? m_workerCpuTime() : kCpuUnavailable;
+    m_armed = m_cpuStarted != kCpuUnavailable;
+    if (!m_armed)
         m_engine->setInterrupted(true);
-        m_armed = false;
-    }
-#endif
+    m_armedAt = std::chrono::steady_clock::now();
+    m_deadline = m_armedAt + std::chrono::nanoseconds(kScriptCpuBudgetNs);
     m_changed.notify_one();
 }
 
@@ -246,20 +272,23 @@ void ScriptWatchdog::run()
         if (m_stopping)
             break;
         const auto deadline = m_deadline;
-        if (!m_changed.wait_until(
-                lock, deadline, [this, deadline] { return m_stopping || !m_armed || m_deadline != deadline; })) {
-#ifdef Q_OS_WIN
-            // FILETIME is in 100 ns ticks. Native IO and time when this worker
-            // was not scheduled cannot make a short script look runaway.
-            const quint64 cpuNow = workerCpuTime(m_workerHandle);
-            if (cpuNow != std::numeric_limits<quint64>::max() && cpuNow - m_cpuStarted < 5000000) {
-                m_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
-                continue;
-            }
-#endif
-            m_engine->setInterrupted(true);
-            m_armed = false;
+        if (m_changed.wait_until(
+                lock, deadline, [this, deadline] { return m_stopping || !m_armed || m_deadline != deadline; }))
+            continue;
+        const quint64 cpuNow = m_workerCpuTime();
+        const quint64 spent = cpuNow > m_cpuStarted ? cpuNow - m_cpuStarted : 0;
+        const auto now = std::chrono::steady_clock::now();
+        const auto ceiling = m_armedAt + kOperationDeadline;
+        if (cpuNow != kCpuUnavailable && spent < kScriptCpuBudgetNs && now < ceiling) {
+            // One thread cannot spend CPU faster than wall time, so the unspent
+            // budget is also the earliest the script could exhaust it.
+            const std::chrono::nanoseconds unspent(kScriptCpuBudgetNs - spent);
+            m_deadline = std::min<std::chrono::steady_clock::time_point>(
+                ceiling, now + std::max<std::chrono::nanoseconds>(unspent, std::chrono::milliseconds(10)));
+            continue;
         }
+        m_engine->setInterrupted(true);
+        m_armed = false;
     }
 }
 
@@ -709,7 +738,7 @@ ScriptOperation::ScriptOperation(ScriptAccess *access, std::shared_ptr<ScriptRes
     m_deadline.setSingleShot(true);
     connect(&m_deadline, &QTimer::timeout, this, [this] { cancel("operation_timeout"); });
     connect(&m_requests, &ScriptRequests::overflowed, this, [this] { cancel("response_limit"); });
-    m_deadline.start(15000);
+    m_deadline.start(kOperationDeadline);
 }
 
 ScriptOperation::~ScriptOperation()
@@ -731,21 +760,31 @@ void ScriptOperation::resolve(const QJSValue& result)
 {
     if (m_settled)
         return;
+    // JS calls this, so nothing may unwind out of it: an exception crossing the
+    // engine's native frames terminates the process. Every failure settles.
+    const char *failure = nullptr;
     try {
         if (!result.isObject() || result.isArray() || result.isError())
-            throw std::runtime_error("invalid_result");
-        m_sink->prepare(result);
-        if (m_access->engine->isInterrupted())
-            throw std::runtime_error("script_interrupted");
-        m_settled = true;
-        m_sink->complete();
-        release();
+            failure = "invalid_result";
+        else
+            m_sink->prepare(result);
     } catch (const std::exception& error) {
         // Only this native decoder contract is exposed; arbitrary exception
         // messages can contain provider data.
-        cancel(QByteArrayView(error.what()) == QByteArrayView("invalid_pagination") ? "invalid_pagination"
-                                                                                    : "invalid_result");
+        failure = QByteArrayView(error.what()) == QByteArrayView("invalid_pagination") ? "invalid_pagination"
+                                                                                       : "invalid_result";
+    } catch (...) {
+        failure = "invalid_result";
     }
+    // The watchdog may have fired while the result was converted. That is the
+    // runtime's verdict, not a malformed provider result.
+    if (m_access->engine->isInterrupted())
+        return cancel("script_interrupted");
+    if (failure)
+        return cancel(failure);
+    m_settled = true;
+    m_sink->complete();
+    release();
 }
 
 void ScriptOperation::reject(const QJSValue& error)
