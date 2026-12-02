@@ -101,6 +101,42 @@ QString executable(const char *variable, const QString& fallback)
     require(!result.isEmpty() && QFileInfo(result).isExecutable(), "required built app or runtime tool is unavailable");
     return result;
 }
+#if defined(Q_OS_MACOS)
+// Reduce one sample(1) frame to a bare function or Objective-C method name:
+// no parameters, template arguments, offsets, addresses or library paths.
+QString stackSymbol(QString symbol)
+{
+    symbol = symbol.trimmed();
+    if (symbol.isEmpty() || symbol.startsWith(QLatin1String("???")))
+        return {};
+    symbol.replace(QLatin1String("(anonymous namespace)"), QLatin1String("anon"));
+    const qsizetype open = symbol.indexOf(QLatin1Char('['));
+    const qsizetype close = symbol.indexOf(QLatin1Char(']'), open + 1);
+    if (open > 0 && close > open && (symbol[open - 1] == QLatin1Char('-') || symbol[open - 1] == QLatin1Char('+'))) {
+        // -[UIKeyboardImpl setDelegate:force:], including blocks inside one.
+        symbol = symbol.mid(open + 1, close - open - 1).replace(QLatin1Char(' '), QLatin1Char('.'));
+    } else {
+        QString plain;
+        int depth = 0;
+        for (const QChar c : std::as_const(symbol)) {
+            if (c == QLatin1Char('<'))
+                ++depth;
+            else if (c == QLatin1Char('>'))
+                depth = std::max(0, depth - 1);
+            else if (depth == 0)
+                plain += c;
+        }
+        symbol = plain.section(QLatin1Char('('), 0, 0).trimmed();
+    }
+    QString clean;
+    for (const QChar c : std::as_const(symbol)) {
+        if ((c.unicode() < 128 && c.isLetterOrNumber()) || c == QLatin1Char('_') || c == QLatin1Char(':')
+            || c == QLatin1Char('~') || c == QLatin1Char('.'))
+            clean += c;
+    }
+    return clean.left(96);
+}
+#endif
 QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProcessEnvironment& environment)
 {
 #if defined(Q_OS_MACOS)
@@ -111,65 +147,97 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
         return QStringLiteral("unavailable");
     file.close();
     try {
-        run("/usr/bin/sample", { QString::number(pid), "1", "10", "-file", path }, environment, {}, 10000);
+        // Symbolicating a simulator process on a loaded runner can take
+        // longer than the one-second sample itself.
+        run("/usr/bin/sample", { QString::number(pid), "1", "10", "-file", path }, environment, {}, 30000);
     } catch (const std::exception&) {
         QFile::remove(path);
         return QStringLiteral("unavailable");
     }
-    QStringList symbols;
-    int thread = 0;
-    QStringList threadSymbols;
-    const auto finishThread = [&] {
-        for (const auto& symbol : threadSymbols)
-            symbols.append(QStringLiteral("T%1:%2").arg(thread).arg(symbol));
-        threadSymbols.clear();
+    struct Thread {
+        QString name;
+        int samples = 0;
+        int leafSamples = 0;
+        int depth = -1;
+        bool complete = false;
+        QStringList frames;
     };
+    QList<Thread> threads;
     if (file.open(QIODevice::ReadOnly)) {
-        // A sample includes process paths and other metadata. Export only
-        // known stack symbols, never its header, addresses or arbitrary text.
+        // sample(1) prints one call tree per thread, root first and heaviest
+        // child first. Follow that first chain to the stack the thread spent
+        // most samples in. Export symbol names only, never the report header,
+        // paths, addresses or arbitrary text.
+        static const QRegularExpression header(
+            QStringLiteral(R"(^\s*(\d+)\s+Thread_\d+(?:\s+DispatchQueue_\d+)?:?\s*([A-Za-z0-9_. -]{0,64}))"));
+        static const QRegularExpression frame(QStringLiteral(R"(^([\s+!:|]*)(\d+)\s+(.+?)\s+\(in\s+[^)]*\))"));
         const QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
         for (const QString& line : lines) {
-            if (line.contains("Thread_")) {
-                finishThread();
-                ++thread;
+            if (line.startsWith(QLatin1String("Total number in stack"))
+                || line.startsWith(QLatin1String("Sort by top of stack")) || line.startsWith(QLatin1String("Binary")))
+                break;
+            const auto thread = header.match(line);
+            if (thread.hasMatch()) {
+                QString name = thread.captured(2).trimmed();
+                if (name.contains(QLatin1String("main-thread")))
+                    name = QStringLiteral("main");
+                name = stackSymbol(name.section(QLatin1Char(' '), 0, 0));
+                Thread entry;
+                entry.name = name;
+                entry.samples = thread.captured(1).toInt();
+                threads.append(entry);
+                continue;
             }
-            const QStringList words = line.simplified().split(' ');
-            for (const QString& word : words) {
-                const QString symbol = word.section('(', 0, 0);
-                if (!symbol.startsWith("mpv_") && !symbol.startsWith("mp_") && !symbol.startsWith("vo_")
-                    && !symbol.startsWith("Spool::") && !symbol.startsWith("QQuick") && !symbol.startsWith("QSG")
-                    && !symbol.startsWith("QEvent") && !symbol.startsWith("QCoreApplication::")
-                    && !symbol.startsWith("QIOS") && !symbol.startsWith("QRhi") && !symbol.startsWith("QOpenGL")
-                    && !symbol.startsWith("CA::") && !symbol.startsWith("EAGL")
-                    && !symbol.startsWith("presentRenderbuffer") && !symbol.startsWith("gl_")
-                    && !symbol.startsWith("setproperty_fn") && !symbol.startsWith("set_pause_state")
-                    && !symbol.startsWith("flip_page") && !symbol.startsWith("render_frame")
-                    && !symbol.startsWith("draw_frame") && !symbol.startsWith("wait_until")
-                    && !symbol.startsWith("lock_core") && !symbol.startsWith("run_locked")
-                    && !symbol.startsWith("play_current_file") && !symbol.startsWith("write_video")
-                    && !symbol.startsWith("grabWindow") && !symbol.startsWith("fill_audio_out_buffers")
-                    && !symbol.startsWith("run_playloop") && !symbol.startsWith("AudioOutputUnit")
-                    && !symbol.startsWith("AudioUnit") && !symbol.startsWith("AURemoteIO")
-                    && !symbol.startsWith("AUIOClient") && !symbol.startsWith("ao_") && !symbol.startsWith("ca_")
-                    && !symbol.startsWith("pl_") && !symbol.startsWith("__psynch_") && !symbol.startsWith("pthread_")
-                    && !symbol.startsWith("_pthread_") && !symbol.startsWith("mach_msg"))
-                    continue;
-                if (symbol.size() > 160 || !std::all_of(symbol.cbegin(), symbol.cend(), [](QChar c) {
-                        return c.isLetterOrNumber() || c == '_' || c == ':' || c == '~';
-                    }))
-                    continue;
-                // sample prints root first. Retain the leaf-side waits, not
-                // only the entry frames that explain nothing about the stall.
-                threadSymbols.removeAll(symbol);
-                threadSymbols.append(symbol);
-                if (threadSymbols.size() > 12)
-                    threadSymbols.removeFirst();
+            const auto match = frame.match(line);
+            if (threads.isEmpty() || threads.last().complete || !match.hasMatch())
+                continue;
+            Thread& current = threads.last();
+            const int depth = int(match.capturedLength(1));
+            if (depth <= current.depth) {
+                current.complete = true;
+                continue;
             }
+            current.depth = depth;
+            current.leafSamples = match.captured(2).toInt();
+            const QString symbol = stackSymbol(match.captured(3));
+            if (!symbol.isEmpty())
+                current.frames.append(symbol);
         }
     }
-    finishThread();
     file.close();
     QFile::remove(path);
+    static const QStringList interesting { "Spool", "mpv_", "mp_", "vo_", "ao_", "render_", "QSG", "QQuick", "QRhi",
+        "QOpenGL", "QIOS", "QCocoa", "CA::", "EAGL", "MTL", "AGX", "gl", "UI", "RTI", "Sec", "AudioUnit", "AURemote",
+        "AUIOClient", "QNetwork", "QSql", "sqlite3", "QJS", "QV4", "QQml" };
+    const auto relevant = [](const Thread& thread) {
+        return std::any_of(thread.frames.cbegin(), thread.frames.cend(), [](const QString& symbol) {
+            return std::any_of(interesting.cbegin(), interesting.cend(),
+                [&symbol](const QString& prefix) { return symbol.startsWith(prefix); });
+        });
+    };
+    // The first thread is the main thread. Keep its leaf-side stack, then the
+    // render, player and audio threads, within the exported line budget.
+    QStringList symbols;
+    qsizetype length = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (qsizetype index = 0; index < threads.size(); ++index) {
+            const Thread& thread = threads[index];
+            if ((pass == 0) != (index == 0 || relevant(thread)))
+                continue;
+            QStringList entries { QStringLiteral("T%1:thread.%2").arg(index + 1).arg(thread.name),
+                QStringLiteral("T%1:leaf-share.%2")
+                    .arg(index + 1)
+                    .arg(thread.samples > 0 ? thread.leafSamples * 100 / thread.samples : 0) };
+            const qsizetype kept = index == 0 ? 28 : 10;
+            for (const QString& symbol : thread.frames.mid(std::max<qsizetype>(0, thread.frames.size() - kept)))
+                entries.append(QStringLiteral("T%1:%2").arg(index + 1).arg(symbol));
+            const qsizetype added = entries.join(',').size() + 1;
+            if (length + added > 11500)
+                continue;
+            length += added;
+            symbols += entries;
+        }
+    }
     return symbols.isEmpty() ? QStringLiteral("unavailable") : symbols.join(',');
 #else
     Q_UNUSED(pid);
@@ -747,6 +815,11 @@ public:
                 else if (message == "Instance did not complete command in time")
                     timeoutOrigin = QStringLiteral("client_response");
             }
+            if (code == "timeout") {
+                // A missed deadline is a stalled product thread. Record where
+                // the app is blocked while the stall is still in progress.
+                std::cerr << "app-journey-stack: " << blockedProcessSample().toStdString() << '\n';
+            }
             QString geometry;
             if (args.value(0) == "screenshot" && code == "not_exposed") {
                 const auto window = command({ "status" }, {}, false)["window"].toObject();
@@ -1302,8 +1375,8 @@ public:
                 if (!summary.isEmpty())
                     summary += QStringLiteral("; ");
                 summary += clean;
-                if (summary.size() >= 110) {
-                    summary.truncate(110);
+                if (summary.size() >= 150) {
+                    summary.truncate(150);
                     break;
                 }
             }
@@ -1428,14 +1501,11 @@ public:
                         candidate = locate(positiveLines);
                         if (candidate.isEmpty())
                             candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::Positive));
-                        if (candidate.isEmpty()) {
-                            const QString pos = summarize(positiveLines);
-                            if (!pos.isEmpty()) {
-                                const QString combined
-                                    = QStringLiteral("pos: ") + pos + QStringLiteral("; ") + lastObserved;
-                                lastObserved = combined.left(110);
-                            }
-                        }
+                        if (candidate.isEmpty() && lastObserved.isEmpty())
+                            // Dark-on-light isolation turns a dark theme's
+                            // light glyphs into noise. Report it only when the
+                            // unprocessed frame read as nothing at all.
+                            lastObserved = QStringLiteral("pos: ") + summarize(positiveLines);
                     }
                     if (candidate.isEmpty())
                         candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::Adaptive));
@@ -1586,9 +1656,7 @@ public:
                 },
                 message);
         } catch (const std::exception& error) {
-            const QString sample = device
-                ? device->blockedProcessSample()
-                : sampleBlockedProcess(app.processId(), QFileInfo(screenshotPath).absolutePath(), environment);
+            const QString sample = blockedProcessSample();
             std::cerr << "app-journey-stack: " << sample.toStdString() << '\n';
             std::cerr << "app-journey-pause: observations=" << observations << ", timeouts=" << timeouts
                       << ", position_sample_age_ms=" << playback["positionSampleAgeMs"].toInteger(-1)
@@ -1638,6 +1706,11 @@ public:
     QProcess app;
 
 private:
+    QString blockedProcessSample() const
+    {
+        return device ? device->blockedProcessSample()
+                      : sampleBlockedProcess(app.processId(), QFileInfo(screenshotPath).absolutePath(), environment);
+    }
     static QRect visualBounds(const QJsonObject& observed, const QString& key)
     {
         const auto bounds = observed["visual"].toObject()[key].toObject();
@@ -2451,9 +2524,38 @@ SPOOL_TEST_MAIN("app-journey")
         // isMeaningfulResumePosition, keeping "Start from beginning" visible
         // on fast runners) while still leaving 6.5s of pause-settlement
         // headroom before the 12s red-to-lime band boundary.
+        // Name what a start that never loads did instead: negotiation, the
+        // route it left behind, or a numeric mpv end receipt.
+        const auto awaitLoaded = [&](const char *message, int negotiationsBefore) {
+            QJsonObject observed;
+            try {
+                journey.await(
+                    [&] {
+                        observed = journey.state();
+                        if (observed["playback"].toObject()["failed"].toBool())
+                            throw std::runtime_error("playback failed before it loaded");
+                        return observed["playback"].toObject()["loaded"].toBool();
+                    },
+                    message);
+            } catch (const std::exception& error) {
+                const auto playback = observed["playback"].toObject();
+                throw std::runtime_error(QStringLiteral("%1 (negotiations=%2, route=%3, busy=%4, active=%5, loaded=%6, "
+                                                        "failed=%7, mpv_end_reason=%8, mpv_end_error=%9)")
+                        .arg(QString::fromUtf8(error.what()))
+                        .arg(fixture.playbackNegotiations - negotiationsBefore)
+                        .arg(observed["route"].toString())
+                        .arg(observed["busy"].toBool())
+                        .arg(playback["active"].toBool())
+                        .arg(playback["loaded"].toBool())
+                        .arg(playback["failed"].toBool())
+                        .arg(playback["mpvEndReason"].toInt(-1))
+                        .arg(playback["mpvEndError"].toInt())
+                        .toStdString());
+            }
+        };
+        const int negotiationsBeforeRemote = fixture.playbackNegotiations;
         require(fixture.sendRemotePlay(55000000), "real remote event socket was not connected");
-        journey.await([&] { return journey.state()["playback"].toObject()["loaded"].toBool(); },
-            "real inbound remote Play did not load the selected episode");
+        awaitLoaded("real inbound remote Play did not load the selected episode", negotiationsBeforeRemote);
         journey.pauseForObservation("inbound remote episode did not pause before observing its requested position");
         journey.await(
             [&] {
@@ -2509,9 +2611,9 @@ SPOOL_TEST_MAIN("app-journey")
         journey.label("Start from beginning");
         const qsizetype reportsBeforeRestart = fixture.reports.size();
         fixturePhase = QStringLiteral("episode-restart");
+        const int negotiationsBeforeRestart = fixture.playbackNegotiations;
         journey.click("Start from beginning", true);
-        journey.await([&] { return journey.state()["playback"].toObject()["loaded"].toBool(); },
-            "explicit episode restart did not load");
+        awaitLoaded("explicit episode restart did not load", negotiationsBeforeRestart);
         journey.pauseForObservation("explicit episode restart did not pause before observing the beginning");
         journey.await(
             [&] {
