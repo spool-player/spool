@@ -33,6 +33,7 @@
 #include <windows.h>
 #endif
 #ifdef Q_OS_UNIX
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -349,8 +350,25 @@ bool initializeDiagnosticLog(int argc, char **argv)
             return false;
         file.close();
         const QByteArray nativePath = QFile::encodeName(path);
+#ifdef Q_OS_UNIX
+        // dup2() replaces fds 1 and 2 in one step. Bionic's freopen() closes
+        // the old descriptor first and dup3()s over the gap afterwards, and an
+        // Android app opens files on other threads while main() starts: one
+        // handed fd 1 in that gap tags it for fdsan, and freopen's own
+        // ownership check then aborts the process before any selector runs.
+        const int log = ::open(nativePath.constData(), O_WRONLY | O_APPEND | O_CLOEXEC);
+        if (log < 0)
+            return false;
+        std::fflush(stdout);
+        std::fflush(stderr);
+        const bool redirected = ::dup2(log, STDOUT_FILENO) >= 0 && ::dup2(log, STDERR_FILENO) >= 0;
+        ::close(log);
+        if (!redirected)
+            return false;
+#else
         if (!std::freopen(nativePath.constData(), "ab", stdout) || !std::freopen(nativePath.constData(), "ab", stderr))
             return false;
+#endif
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         std::setvbuf(stderr, nullptr, _IONBF, 0);
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
