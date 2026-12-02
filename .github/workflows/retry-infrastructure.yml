@@ -9,6 +9,7 @@ name: Retry infrastructure failures
 #   simulator-startup-kill  "<phase>/<selector>: infrastructure: killed before runner entry"
 #                           (CoreSimulator killed the selector before its first breadcrumb)
 #   download-http-5xx-6xx   "The requested URL returned error: 5xx|6xx"
+#   maven-http-429-5xx      Gradle "Could not GET '…'. Received status code 429|5xx from server"
 #   chocolatey-5xx          community.chocolatey.org "… does not indicate success: 5xx"
 #   runner-shutdown         "The runner has received a shutdown signal"
 #   runner-not-acquired     never-started job annotated "The job was not acquired by Runner

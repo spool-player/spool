@@ -36,6 +36,10 @@ class Signatures(unittest.TestCase):
                                "120s; recovering CoreSimulator", STALL, "e2e/app-journey: passed", FAILED],
             "download-http-5xx-6xx": ["  HTTP/1.1 618 jwt:expired", "  The requested URL returned error: 618",
                                       "** BUILD FAILED **", FAILED],
+            "maven-http-429-5xx": ["      > Could not resolve com.google.code.gson:gson:2.11.0.",
+                                   "            > Could not GET 'https://repo.maven.apache.org/maven2/com/google/"
+                                   "code/gson/gson/2.11.0/gson-2.11.0.pom'. Received status code 429 from server: "
+                                   "Too Many Requests", "error: ./gradlew still failed resolving dependencies", FAILED],
             "chocolatey-5xx": ["Failed to fetch results from V2 feed at 'https://community.chocolatey.org/api/v2/"
                                "Packages(Id='meson',Version='1.9.1')' with following message : Response status "
                                "code does not indicate success: 503 (Service Unavailable).", FAILED],
@@ -76,6 +80,13 @@ class Signatures(unittest.TestCase):
         self.assert_not_retried(log(STEP, crash, kill, crash, FAILED), reason="crashed")
         self.assert_not_retried(log(STEP, crash, "traditional/other: infrastructure: killed before runner entry",
                                     FAILED), reason="crashed")
+
+    def test_maven_client_errors_are_not_infrastructure(self):
+        for status in ("401 from server: Unauthorized", "403 from server: Forbidden", "404 from server: Not Found"):
+            with self.subTest(status=status):
+                self.assert_not_retried(log(STEP, "> Could not GET 'https://repo.maven.apache.org/maven2/x.pom'. "
+                                            f"Received status code {status}", FAILED),
+                                        reason="no infrastructure signature")
 
     def test_signature_outside_the_failing_step_is_not_enough(self):
         recovered = log("##[group]Run tools/windows/install-build-tools.ps1",
