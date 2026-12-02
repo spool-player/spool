@@ -105,6 +105,19 @@ TestCase {
         host.sources = sources
     }
 
+    // A missing or uncompilable source can fail inside setSource(): the type
+    // loader thread may finish before the Loader looks, so Loader.Error and
+    // handleLoadError() run synchronously. A page that compiles but cannot be
+    // created fails from the asynchronous incubation, so the loader is still
+    // Loading when the caller looks and reports its error on a later tick.
+    function failIncubation(key) {
+        const name = sourceName(key) + "Uncreatable"
+        verify(RouteStackTest.writePage(name, "import QtQuick; FocusScope { required property var unset }"))
+        const sources = Object.assign({}, host.sources)
+        sources[key] = RouteStackTest.source(name)
+        host.sources = sources
+    }
+
     function repairSource(key) {
         verify(RouteStackTest.writePage(sourceName(key) + "Repaired", pageQml))
     }
@@ -315,7 +328,7 @@ TestCase {
     function test_promotedErrorClearsPendingAndPrewarmContinues() {
         Providers.hasAccounts = true
         start()
-        failSource("itemDetails")
+        failIncubation("itemDetails")
         host.preloadRoute("itemDetails")
         compare(host.pages.itemDetails.status, Loader.Loading)
         navigate("itemDetails")
@@ -350,7 +363,7 @@ TestCase {
     function test_backgroundFailureRestartsPrewarmStoppedAtBudget() {
         start()
         host.preloadRoute("libraryGrid")
-        failSource("itemDetails")
+        failIncubation("itemDetails")
         host.preloadRoute("itemDetails")
         const failed = host.pages.itemDetails
         compare(failed.status, Loader.Loading)
