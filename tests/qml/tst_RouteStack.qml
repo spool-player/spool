@@ -112,7 +112,8 @@ TestCase {
     // Loading when the caller looks and reports its error on a later tick.
     function failIncubation(key) {
         const name = sourceName(key) + "Uncreatable"
-        verify(RouteStackTest.writePage(name, "import QtQuick; FocusScope { required property var unset }"))
+        verify(RouteStackTest.writePage(name,
+                                        "import QtQuick; FocusScope { property var shell; required property var unset }"))
         const sources = Object.assign({}, host.sources)
         sources[key] = RouteStackTest.source(name)
         host.sources = sources
