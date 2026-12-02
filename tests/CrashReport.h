@@ -7,7 +7,8 @@ namespace SpoolTests {
 // symbolised backtrace, all on stderr and prefixed "spool-test-crash: ".
 // Every previous handler still runs afterwards, so the process dies with the
 // same signal or NTSTATUS and platform crash reporters are unaffected.
-// Desktop test binaries only; a no-op in mobile test bundles.
+// Mobile test bundles report only the uncaught exception: their OS crash
+// reporter owns fatal signals and stacks.
 void installCrashReport();
 
 // "SIGABRT", "EXCEPTION_ACCESS_VIOLATION", ... for a crashed child's exit code

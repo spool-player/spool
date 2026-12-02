@@ -9,7 +9,6 @@
 #include <iterator>
 #include <string>
 
-#if !defined(SPOOL_MOBILE_TEST_BUNDLE)
 #if defined(__GLIBCXX__) || defined(_LIBCPP_VERSION)
 #include <cxxabi.h>
 #include <typeinfo>
@@ -20,10 +19,11 @@
 // dbghelp.h needs windows.h first.
 #include <dbghelp.h>
 #else
+#include <unistd.h>
+#if !defined(SPOOL_MOBILE_TEST_BUNDLE)
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <signal.h>
-#include <unistd.h>
 #endif
 #endif
 
@@ -96,14 +96,8 @@ const char *crashName(int exitCode)
 #endif
 }
 
-#if defined(SPOOL_MOBILE_TEST_BUNDLE)
-void installCrashReport() { }
-#else
 namespace {
-    constexpr int kMaxFrames = 64;
-    // Set once a backtrace is in the log, so the abort() that follows an
-    // uncaught exception adds only its signal line.
-    volatile std::sig_atomic_t stackReported = 0;
+    std::terminate_handler previousTerminate = nullptr;
 
     // write(2) on Unix: callable from a signal handler.
     void put(const char *text)
@@ -136,6 +130,12 @@ namespace {
 #endif
         return name;
     }
+
+#if !defined(SPOOL_MOBILE_TEST_BUNDLE)
+    constexpr int kMaxFrames = 64;
+    // Set once a backtrace is in the log, so the abort() that follows an
+    // uncaught exception adds only its signal line.
+    volatile std::sig_atomic_t stackReported = 0;
 
 #ifdef _WIN32
     bool symbolsReady = false;
@@ -292,6 +292,7 @@ namespace {
             raise(signal);
     }
 #endif
+#endif
 
     [[noreturn]] void onTerminate()
     {
@@ -316,18 +317,28 @@ namespace {
         }
         line += '\n';
         put(line.c_str());
+#if !defined(SPOOL_MOBILE_TEST_BUNDLE)
         if (!stackReported) {
             stackReported = 1;
             writeBacktrace();
         }
+#endif
+        // The platform's own handler still runs: Android and Apple put its
+        // message in the crash report they file for the abort it raises.
+        if (previousTerminate)
+            previousTerminate();
         std::abort();
     }
 } // namespace
 
 void installCrashReport()
 {
-    std::set_terminate(onTerminate);
-#ifdef _WIN32
+    previousTerminate = std::set_terminate(onTerminate);
+#if defined(SPOOL_MOBILE_TEST_BUNDLE)
+    // The OS crash reporter owns signals and stacks on a phone or TV. The
+    // uncaught exception still lands in the selector's own log, which the
+    // device runner reads back when the selector dies.
+#elif defined(_WIN32)
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
     symbolsReady = SymInitialize(GetCurrentProcess(), nullptr, TRUE);
     previousAbort = std::signal(SIGABRT, onAbort);
@@ -349,6 +360,5 @@ void installCrashReport()
     }
 #endif
 }
-#endif
 
 } // namespace SpoolTests
