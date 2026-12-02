@@ -35,6 +35,7 @@
 #include <windows.h>
 #endif
 #ifdef Q_OS_UNIX
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 extern char **environ;
@@ -331,31 +332,28 @@ void finishReceipt()
         std::fprintf(stderr, "cannot write native test receipt\n");
 }
 
-bool redirectDiagnosticLog(const QString& path)
-{
-    if (!QDir::isAbsolutePath(path))
-        return false;
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
-        || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-        return false;
-    file.close();
-    const QByteArray nativePath = QFile::encodeName(path);
-    if (!std::freopen(nativePath.constData(), "ab", stdout) || !std::freopen(nativePath.constData(), "ab", stderr))
-        return false;
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    std::setvbuf(stderr, nullptr, _IONBF, 0);
-#ifdef SPOOL_MOBILE_TEST_BUNDLE
-    diagnosticLogReady = true;
-#endif
-    return true;
-}
-
 bool initializeDiagnosticLog(int argc, char **argv)
 {
     for (int index = 1; index + 1 < argc; ++index) {
-        if (std::string_view(argv[index]) == "--log")
-            return redirectDiagnosticLog(QString::fromUtf8(argv[index + 1]));
+        if (std::string_view(argv[index]) != "--log")
+            continue;
+        const QString path = QString::fromUtf8(argv[index + 1]);
+        if (!QDir::isAbsolutePath(path))
+            return false;
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+            return false;
+        file.close();
+        const QByteArray nativePath = QFile::encodeName(path);
+        if (!std::freopen(nativePath.constData(), "ab", stdout) || !std::freopen(nativePath.constData(), "ab", stderr))
+            return false;
+        std::setvbuf(stdout, nullptr, _IOLBF, 0);
+        std::setvbuf(stderr, nullptr, _IONBF, 0);
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+        diagnosticLogReady = true;
+#endif
+        return true;
     }
     return true;
 }
@@ -424,6 +422,21 @@ private:
     QString directory;
 };
 
+// Point stdout and stderr at the next selector's log. dup2() swaps each
+// descriptor in one step, so another thread can never be handed fd 1 or 2.
+bool redirectSelectorLog(const QString& path)
+{
+    const QByteArray nativePath = QFile::encodeName(path);
+    const int log = ::open(nativePath.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (log < 0)
+        return false;
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const bool redirected = ::dup2(log, STDOUT_FILENO) >= 0 && ::dup2(log, STDERR_FILENO) >= 0;
+    ::close(log);
+    return redirected;
+}
+
 // Run several selectors in one process, in order. Every simctl launch is a
 // CoreSimulator round trip that can stall or be killed, so the Apple host
 // batches traditional selectors instead of launching each one. Each selector
@@ -457,7 +470,7 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
                 return 2;
 #endif
         }
-        if (!redirectDiagnosticLog(root.filePath(name + QStringLiteral(".log"))))
+        if (!redirectSelectorLog(root.filePath(name + QStringLiteral(".log"))))
             return 2;
         receipt = { { QStringLiteral("format"), 1 }, { QStringLiteral("nonce"), nonce },
             { QStringLiteral("selector"), name }, { QStringLiteral("pid"), QCoreApplication::applicationPid() },
