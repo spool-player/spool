@@ -373,8 +373,11 @@ jobs:
           nix develop .#native -c python tools/run-tests.py \
             --build-dir build/linux-release/app --workers "$(nproc)"
 
+      # Real-server playback is independent evidence, like the provider
+      # compatibility checks below: a unit-test failure must not also hide it.
       - name: Verify required real-server playback over HTTP and HTTPS
-        if: ${{ !inputs.cache_only }}
+        id: real-server-playback
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths \
@@ -388,13 +391,15 @@ jobs:
             --harness-revision "$(git rev-parse HEAD)" \
             --output build/linux-release/app/required-jellyfin-playback.json
 
+      # A passing verification must leave its receipt; a failing one has
+      # already reported itself and may have stopped before writing it.
       - name: Retain real-server playback receipt
-        if: ${{ !inputs.cache_only && !cancelled() }}
+        if: ${{ !cancelled() && (steps.real-server-playback.outcome == 'success' || steps.real-server-playback.outcome == 'failure') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-required-jellyfin-playback
           path: build/linux-release/app/required-jellyfin-playback.json
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.real-server-playback.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       - name: Check the bundled provider against pinned Jellyfin 12.4
@@ -498,7 +503,7 @@ jobs:
             build/linux-release/app/test-phases.json
             build/linux-release/app/test-artifacts/app-journey-*/*.png
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 7
 
 
       - name: Lint compiled QML
@@ -1317,6 +1322,7 @@ jobs:
             build/android/app-x86_64/test-phases.json
             build/android/launch-test/*/safe-export/**
             build/android/launch-test/*/*.png
+            build/android/launch-test/*/*-logcat.txt
           if-no-files-found: ignore
           retention-days: 7
 
