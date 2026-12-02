@@ -96,6 +96,34 @@ class AppleRunnerShare(unittest.TestCase):
                                      expected)
 
 
+class GradleDependencyCache(unittest.TestCase):
+    STEP = re.compile(r"^      - name: (Restore|Save) Gradle dependencies\n((?:        .*\n)+)", re.MULTILINE)
+
+    def test_every_gradle_job_restores_and_only_master_pushes_save(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        steps = self.STEP.findall(text)
+        self.assertEqual([kind for kind, _ in steps], ["Restore", "Save", "Restore"])
+        paths = {re.search(r"path: \|\n((?:            .*\n)+)", body).group(1) for _, body in steps}
+        self.assertEqual(len(paths), 1, "restore and save must name the same paths")
+        (paths,) = paths
+        self.assertNotIn("~/.gradle\n", paths)
+        self.assertTrue(all(line.strip().startswith(("~/.gradle/caches/modules-2", "~/.gradle/wrapper",
+                                                     "!~/.gradle/")) for line in paths.splitlines()))
+        condition = re.search(r"if: \$\{\{ (.*?) \}\}", steps[1][1]).group(1)
+        names = {"github.event_name": "event", "github.ref": "ref", "inputs.release": "release",
+                 "matrix.abi": "abi", "steps.android-apk.outcome": "built",
+                 "steps.gradle-cache.outputs.cache-hit": "hit"}
+        base = {"event": "push", "ref": "refs/heads/master", "release": False, "abi": "x86_64",
+                "built": "success", "hit": "false"}
+        for change, expected in (({}, True), ({"release": True}, False), ({"event": "pull_request"}, False),
+                                 ({"ref": "refs/heads/topic"}, False), ({"ref": "refs/tags/v1.0.0"}, False),
+                                 ({"hit": "true"}, False), ({"built": "failure"}, False),
+                                 ({"abi": "arm64-v8a"}, False)):
+            with self.subTest(change=change):
+                self.assertEqual(evaluate(condition, names, cancelled=lambda: False, **dict(base, **change)),
+                                 expected)
+
+
 class InfrastructureRetry(unittest.TestCase):
     def test_retry_fires_once_for_same_repository_build_runs(self):
         text = (WORKFLOWS / "retry-infrastructure.yml").read_text()

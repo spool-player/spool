@@ -24,6 +24,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT/tools/android/signing.sh"
 # shellcheck source=tools/lib/manifest-sources.sh
 source "$ROOT/tools/lib/manifest-sources.sh"
+# shellcheck source=tools/android/gradle-mirror.sh
+source "$ROOT/tools/android/gradle-mirror.sh"
+# shellcheck source=tools/android/gradle-retry.sh
+source "$ROOT/tools/android/gradle-retry.sh"
 
 [[ $# -ge 4 ]] || {
   echo "usage: $0 OUT.apk INPUTS_DIR IN.apk IN.apk [...]" >&2
@@ -59,20 +63,11 @@ python3 "$ROOT/tools/android/universal_project.py" \
   --output "$project" --inputs "$INPUTS" "$@"
 
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" >"$project/local.properties"
+# Resolve through the same mirror the per-ABI builds use, so the restored
+# Gradle cache answers and Maven Central's rate limit is not in the way.
+configure_android_gradle_mirror
 # Compress the multi-ABI download; Android extracts only the device's ABI.
-gradle_ok=0
-for attempt in 1 2 3; do
-  if (cd "$project" && ./gradlew --no-daemon -PlegacyPackaging=true assembleRelease); then
-    gradle_ok=1
-    break
-  fi
-  echo "Gradle invocation failed on attempt $attempt, retrying in 5 seconds..." >&2
-  sleep 5
-done
-if [[ $gradle_ok -ne 1 ]]; then
-  echo "error: Gradle build failed after 3 attempts" >&2
-  exit 1
-fi
+gradle_retry "$project/gradlew" -p "$project" --no-daemon -PlegacyPackaging=true assembleRelease
 
 # AGP names the output after the project directory, so find it rather than
 # spell it: exactly one release APK is expected, and two would mean the project
