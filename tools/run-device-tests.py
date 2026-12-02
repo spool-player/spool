@@ -162,7 +162,7 @@ class Android:
             if self.crash_launch is None:
                 self.stop()
 
-    def collect_native_diagnostic(self, output, _selector):
+    def collect_native_diagnostic(self, output, selector):
         if self.crash_launch is None:
             return None
         pid, started, finished = self.crash_launch
@@ -193,6 +193,7 @@ class Android:
                             self.receipt + ".log", check=False, timeout=2)
             if log.returncode == 0:
                 value["stages"] = parse_native_stages(log.stdout)
+                print_crash_causes(selector, log.stdout)
         except (OSError, subprocess.SubprocessError, UnicodeError):
             pass
         safe = safe_native_diagnostic(value)
@@ -255,6 +256,15 @@ NATIVE_REPORT_LIMIT = 1024 * 1024
 NATIVE_FRAME_LIMIT = 64
 ANDROID_CRASH_GRACE = 3
 ANDROID_BUILD_ID = re.compile(r"(?:[0-9a-fA-F]{2}){8,32}")
+# Fixed vocabulary for the tombstone's abort message, whose text can carry
+# application data. The first matching prefix names it; nothing else is kept.
+ANDROID_ABORT_KINDS = (
+    ("FORTIFY: pthread_mutex_lock called on a destroyed mutex", "destroyed-mutex"),
+    ("fdsan: ", "fdsan"),
+    ("terminating due to uncaught exception", "uncaught-exception"),
+    ("FORTIFY: ", "fortify"),
+    ("stack corruption detected", "stack-corruption"),
+)
 ANDROID_IMAGE = re.compile(r"lib(?:spool-(?:e2e-)?tests_x86_64|Qt6\w{1,30}_x86_64|c|art|android_runtime|mpv)\.so")
 
 
@@ -306,8 +316,11 @@ def android_crash_fields(text, bundle, pid, started, finished):
                 elif match := re.match(r"signal " + signal_code, message):
                     if int(match[1]) <= 64:
                         result["exception"] = {"signal": int(match[1]), "codes": [int(match[2])]}
-                elif message.startswith("Abort message: 'FORTIFY: pthread_mutex_lock called on a destroyed mutex"):
-                    result["abortKind"] = "destroyed-mutex"
+                elif message.startswith("Abort message: '"):
+                    text = message.removeprefix("Abort message: '")
+                    kind = next((kind for prefix, kind in ANDROID_ABORT_KINDS if text.startswith(prefix)), None)
+                    if kind:
+                        result["abortKind"] = kind
                 continue
             if message.startswith(" NOTE:"):
                 continue
@@ -434,8 +447,8 @@ def safe_native_diagnostic(value):
             result[key] = value[key]
     if value.get("collection") in ("matched", "unavailable", "launch-unidentified"):
         result["collection"] = value["collection"]
-    if value.get("abortKind") == "destroyed-mutex":
-        result["abortKind"] = "destroyed-mutex"
+    if value.get("abortKind") in {kind for _, kind in ANDROID_ABORT_KINDS}:
+        result["abortKind"] = value["abortKind"]
     if type(value.get("launcherExitCode")) is int and -64 <= value["launcherExitCode"] <= 255:
         result["launcherExitCode"] = value["launcherExitCode"]
     stages = []
@@ -535,14 +548,28 @@ def native_report_fields(payload):
     return safe_native_diagnostic(result)
 
 
-def native_stages(path):
+def native_log_tail(path):
     if not path.is_file() or path.is_symlink():
-        return []
+        return ""
     # Only the final bounded private log window is needed for return/atexit
     # breadcrumbs; renderer debug output must not make collection unbounded.
     with path.open("rb") as stream:
         stream.seek(max(0, path.stat().st_size - NATIVE_REPORT_LIMIT))
-        return parse_native_stages(stream.read(NATIVE_REPORT_LIMIT).decode("utf-8", errors="replace"))
+        return stream.read(NATIVE_REPORT_LIMIT).decode("utf-8", errors="replace")
+
+
+def native_stages(path):
+    return parse_native_stages(native_log_tail(path))
+
+
+def print_crash_causes(selector, text):
+    # What tests/CrashReport.cpp wrote before the selector died, under the
+    # desktop supervisor's rule: cause lines only, none with a URL.
+    causes = [line.strip()[:512] for line in text.splitlines()
+              if line.startswith("spool-test-crash: ") and line.strip() != "spool-test-crash: backtrace"
+              and "://" not in line]
+    for cause in causes[-4:]:
+        print(f"{selector}: {cause}", flush=True)
 
 
 def parse_native_stages(text):
@@ -635,6 +662,7 @@ class TvOS:
     def collect_native_diagnostic(self, output, selector):
         if self.launch is None or self.launch["selector"] != selector:
             return
+        print_crash_causes(selector, native_log_tail(Path(self.receipt + ".log")))
         write_journal(output / "native-launch-private.json", self.launch)
         descriptor = os.open(output / "simctl-console-private.log",
                              os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
