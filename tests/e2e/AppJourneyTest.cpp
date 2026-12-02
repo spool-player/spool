@@ -2310,6 +2310,7 @@ SPOOL_TEST_MAIN("app-journey")
                 return position > 13.5 && position < 14.5 && frameHasBands(journey.capture(true), 1);
             },
             "online GPU playback did not deliver negotiated media");
+        const int responsesBeforeStop = fixture.episodeDetailResponses;
         journey.command({ "stop" });
         fixturePhase = QStringLiteral("episode-first-stop");
         qint64 firstStopTicks = -1;
@@ -2328,10 +2329,21 @@ SPOOL_TEST_MAIN("app-journey")
             "provider stop receipt did not independently observe the played media position");
         journey.await([&] { return !journey.state()["playback"].toObject()["active"].toBool(); },
             "episode did not finish stopping before delayed details were released");
-        const int responsesBeforeRelease = fixture.episodeDetailResponses;
+        // The stop report released the held pre-stop details; this only
+        // covers a stop that reached the app without reaching the server.
         fixture.setEpisodeDetailsHeld(false);
-        journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeRelease; },
-            "stale episode detail response was not released");
+        try {
+            journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeStop; },
+                "stale episode detail response was not released");
+        } catch (const std::exception& error) {
+            // The app bounds each provider request; a release that comes after
+            // it gave up has no reader. Say so rather than an unexplained miss.
+            throw std::runtime_error(QStringLiteral("%1 (held_ms=%2, abandoned_by_app=%3)")
+                    .arg(QString::fromUtf8(error.what()))
+                    .arg(fixture.releasedDetailsHeldMs)
+                    .arg(fixture.abandonedEpisodeDetails)
+                    .toStdString());
+        }
         // Read the rendered caption without the accent button's focus outline
         // or the neighboring Start from beginning action in the OCR region.
         journey.label("Resume", false, TextSurface::DetailPrimaryCaption);
