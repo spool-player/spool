@@ -240,8 +240,11 @@ launch_category() {
     fail "$package" "$package exited during launch"
   "$ADB" shell dumpsys activity activities | grep -F "$component" >/dev/null ||
     fail "$package" "$package activity is not present"
-  "$ADB" logcat -d -s Spool:V | grep -qF 'startup: QML source loaded' ||
+  if ! "$ADB" logcat -d -s Spool:V | grep -qF 'startup: QML source loaded'; then
+    # The app's own startup trail shows the phase it stopped in.
+    "$ADB" logcat -d -s Spool:V | grep -F 'startup: ' | sed -E 's#https?://[^ ]+#<url>#g' | tail -n 20 >&2 || true
     fail "$package" "$package did not load its QML scene"
+  fi
   if "$ADB" logcat -d -s Spool:V | grep -qE '\[qml\] |\[qt:(crit|fatal)\] '; then
     "$ADB" logcat -d -s Spool:V | grep -E '\[qml\] |\[qt:(crit|fatal)\] ' |
       sed -E 's#https?://[^ ]+#<url>#g' | head -n 40 >&2 || true

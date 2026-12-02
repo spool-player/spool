@@ -1336,6 +1336,7 @@ jobs:
             build/android/app-x86_64/test-phases.json
             build/android/launch-test/*/safe-export/**
             build/android/launch-test/*/*.png
+            build/android/launch-test/*/*-logcat.txt
           if-no-files-found: ignore
           retention-days: 7
 
