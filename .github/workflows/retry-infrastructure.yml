@@ -8,6 +8,8 @@ name: Retry infrastructure failures
 #                           "Apple simulator smoke infrastructure failed: TimeoutExpired (simctl …)"
 #   simulator-startup-kill  "<phase>/<selector>: infrastructure: killed before runner entry"
 #                           (CoreSimulator killed the selector before its first breadcrumb)
+#   simulator-control-plane "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
+#                           (simctl stopped answering, still after its in-job retry)
 #   download-http-5xx-6xx   "The requested URL returned error: 5xx|6xx"
 #   chocolatey-5xx          community.chocolatey.org "… does not indicate success: 5xx"
 #   runner-shutdown         "The runner has received a shutdown signal"
@@ -15,7 +17,7 @@ name: Retry infrastructure failures
 #                           of type hosted even after multiple attempts"
 #
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
-# start-failed|interrupted", a crash without its startup-kill line,
+# start-failed|interrupted", a crash or timeout without its infrastructure line,
 # "spool-test-require:" assertions, QtTest "FAIL!  :", "application UI launch:
 # FAILED", job timeouts, manual or superseded cancellations, and any failure
 # without a signature. Release runs are left to a person.

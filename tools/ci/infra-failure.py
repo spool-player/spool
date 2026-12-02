@@ -23,6 +23,8 @@ LOG_SIGNATURES = {
         r"^(?:device test|Apple simulator smoke) infrastructure failed: TimeoutExpired \(simctl [a-z_]+\)"),
     "simulator-startup-kill": re.compile(
         r"^(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*: infrastructure: killed before runner entry$"),
+    "simulator-control-plane": re.compile(
+        r"^(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*: infrastructure: CoreSimulator control plane timed out$"),
     "download-http-5xx-6xx": re.compile(r"The requested URL returned error: [56][0-9]{2}\b"),
     "chocolatey-5xx": re.compile(
         r"community\.chocolatey\.org.*Response status code does not indicate success: 5[0-9]{2}\b"),
@@ -39,8 +41,10 @@ ANNOTATION_VETOES = (re.compile(r"^The run was canceled by "),
 # Any test outcome anywhere in the log vetoes a retry.
 OUTCOME = re.compile(r"^(?P<selector>(?:(?:traditional|e2e)/)?[A-Za-z0-9][A-Za-z0-9._-]*): "
                      r"(?P<status>failed|crashed|timed-out|start-failed|interrupted)$")
-STARTUP_KILLED = re.compile(r"^(?P<selector>(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*): "
-                            r"infrastructure: killed before runner entry$")
+# The status each selector-level infrastructure line accounts for.
+INFRASTRUCTURE = re.compile(r"^(?P<selector>(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*): infrastructure: "
+                            r"(?P<cause>killed before runner entry|CoreSimulator control plane timed out)$")
+EXPLAINS = {"killed before runner entry": "crashed", "CoreSimulator control plane timed out": "timed-out"}
 VETOES = (re.compile(r"spool-test-require:"), re.compile(r"^FAIL!  : "),
           re.compile(r"^application UI launch: FAILED$"))
 
@@ -62,21 +66,22 @@ def failing_step(rows):
 
 
 def veto(rows):
-    crashes, killed = Counter(), Counter()
+    outcomes, explained = Counter(), Counter()
     for row in rows:
-        if match := STARTUP_KILLED.match(row):
-            killed[match["selector"]] += 1
+        if match := INFRASTRUCTURE.match(row):
+            explained[match["selector"], EXPLAINS[match["cause"]]] += 1
         elif match := OUTCOME.match(row):
-            if match["status"] != "crashed":
+            if match["status"] not in ("crashed", "timed-out"):
                 return f"test outcome: {row}"
-            crashes[match["selector"]] += 1
+            outcomes[match["selector"], match["status"]] += 1
         elif any(pattern.search(row) for pattern in VETOES):
             return f"test outcome: {row}"
     # A crash is infrastructure only when its own diagnostic showed a kill
-    # before the runner's first breadcrumb; any other crash is a real one.
-    for selector, count in crashes.items():
-        if count > killed[selector]:
-            return f"test outcome: {selector}: crashed"
+    # before the runner's first breadcrumb, and a timeout only when simctl,
+    # not the selector, stopped answering; any other one is real.
+    for (selector, status), count in outcomes.items():
+        if count > explained[selector, status]:
+            return f"test outcome: {selector}: {status}"
     return None
 
 

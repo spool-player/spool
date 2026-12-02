@@ -14,6 +14,7 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
 import signal
 import socket
@@ -23,6 +24,7 @@ import time
 import threading
 import uuid
 
+from apple import diagnostics
 from apple.simulator import Simulator, control_plane_timeout, failure_detail
 
 
@@ -227,8 +229,11 @@ class Android:
 
 
 NATIVE_DIAGNOSTIC_NAME = "native-crash-diagnostic.json"
-# Printed after a selector's status; tools/ci/infra-failure.py matches it.
+# Printed after a selector's status; tools/ci/infra-failure.py matches both.
 STARTUP_KILLED = "infrastructure: killed before runner entry"
+CONTROL_PLANE_TIMEOUT = "infrastructure: CoreSimulator control plane timed out"
+# Failed selectors per phase that get host/simulator diagnostics (each ~1 min).
+DIAGNOSTIC_CAPTURES = 4
 
 
 def startup_killed(attempt_directory):
@@ -247,10 +252,50 @@ def startup_killed(attempt_directory):
 
 
 def infrastructure_only(results):
-    # Every outcome either passed or was a CoreSimulator startup kill.
+    # Every outcome either passed or was a CoreSimulator kill or stall.
     return all(not result.get("diagnosticFailure") and
-               (result.get("status") in ("passed", "skipped") or result.get("startupKilled"))
+               (result.get("status") in ("passed", "skipped") or result.get("startupKilled") or
+                result.get("controlPlaneTimeout"))
                for result in results.values())
+
+
+def batched(name):
+    # The credentials consumer takes a positional nonce and its own receipt;
+    # journeys drive the product app, not the selector bundle.
+    return name != "tvos-credentials" and not name.startswith("app-journey")
+
+
+class Batch:
+    """Per-selector outcomes of batched simulator launches, in run order.
+
+    A selector without an outcome starts a new launch with itself and every
+    later batched selector (at most `limit`, 0 for all of them).
+    """
+
+    def __init__(self, device, names, timeout, limit):
+        self.device = device
+        self.names = names
+        self.timeout = timeout
+        self.limit = limit
+        self.outcomes = {}
+
+    def receipt(self, name, output):
+        if name not in self.outcomes:
+            pending = self.names[self.names.index(name):]
+            self.outcomes = self.device.run_batch(pending[:self.limit] if self.limit > 0 else pending,
+                                                  self.timeout)
+        outcome, log = self.outcomes.pop(name)
+        try:
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        descriptor = os.open(output / "native-output-private.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        diagnostic(text)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
 NATIVE_REPORT_LIMIT = 1024 * 1024
 NATIVE_FRAME_LIMIT = 64
 ANDROID_CRASH_GRACE = 3
@@ -586,6 +631,8 @@ class TvOS:
             raise RuntimeError("installed simulator selector binary identity is unavailable")
         self.launch = None
         self.console = ""
+        self.stage_logs = []
+        self.launches = 0
 
     def unlink(self, path):
         Path(path).unlink(missing_ok=True)
@@ -600,6 +647,7 @@ class TvOS:
                        "selector": arguments[1] if len(arguments) >= 2 and arguments[0] == "--child" else None,
                        "nonce": arguments[-1]}
         self.console = ""
+        self.launches += 1
         launch_env = dict(os.environ)
         launch_env.pop("SIMCTL_CHILD_SPOOL_TEST_MPV_LOG", None)
         if mpv_log_requested(arguments):
@@ -627,6 +675,85 @@ class TvOS:
     def stop(self):
         self.simulator.call("terminate", self.bundle, check=False, timeout=10)
 
+    def stages(self):
+        return [stage for path in self.stage_logs for stage in native_stages(path)][-16:]
+
+    def run_batch(self, names, timeout):
+        """Run `names` in order in one app launch.
+
+        Returns {name: report, or the exception that selector ends with} for
+        every selector this launch reached; the last entry may be the one that
+        ended the process early. The caller relaunches for the rest.
+        """
+        directory = self.container / "tmp" / "spool-test-batch"
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True)
+        nonce = uuid.uuid4().hex
+        runner_log = directory / "runner.log"
+        arguments = ["--batch", ",".join(names), "--batch-dir", str(directory), "--nonce", nonce,
+                     "--log", str(runner_log)]
+        self.launch = {"bundle": self.bundle, "device": self.device, "appPath": self.app_path,
+                       "executable": self.executable, "binaryIdentities": self.binary_identities,
+                       "started": time.time(), "pid": None, "selector": names[0], "nonce": nonce}
+        self.console = ""
+        self.stage_logs = [runner_log, directory / f"{names[0]}.log"]
+        self.launches += 1
+        launch_env = dict(os.environ)
+        launch_env.pop("SIMCTL_CHILD_SPOOL_TEST_MPV_LOG", None)
+        ended = None
+        try:
+            # Each selector's running receipt renews its own execution budget.
+            process = self.simulator.launch(self.bundle, Path(self.app_path) / self.executable, arguments, timeout,
+                                            observed=runner_log.exists,
+                                            progress=lambda: sum(1 for _ in directory.glob("*.json")),
+                                            env=launch_env)
+            self.console = process.stdout
+            self.launch["launcherExitCode"] = process.returncode
+            if (process.returncode and "An error was encountered processing the command" in process.stdout and
+                    not runner_log.exists()):
+                ended = SelectorStartFailure("Apple simulator rejected the native consumer launch")
+        except subprocess.TimeoutExpired as error:
+            captured = error.stdout or ""
+            self.console = captured.decode("utf-8", errors="replace") if isinstance(captured, bytes) else captured
+            ended = error
+        finally:
+            self.launch["finished"] = time.time()
+            self.launch["pid"] = simulator_launch_pid(self.console, self.bundle)
+        outcomes = {}
+        for index, name in enumerate(names):
+            log = directory / f"{name}.log"
+            try:
+                report = json.loads((directory / f"{name}.json").read_text())
+            except (OSError, ValueError):
+                report = None
+            if not isinstance(report, dict) or report.get("nonce") != nonce:
+                # Not started: the process ended before or between selectors.
+                # The first selector without a receipt carries that ending.
+                outcomes[name] = (ended or SelectorCrash("native selector exited without a final receipt"), log)
+                self.launch["selector"] = name
+                self.stage_logs = [runner_log, log] if index == 0 else [log]
+                break
+            if report.get("status") == "running":
+                outcomes[name] = (ended or SelectorCrash("native selector crashed before its final receipt"), log)
+                self.launch["selector"] = name
+                self.stage_logs = [runner_log, log] if index == 0 else [log]
+                break
+            code = report.get("exitCode")
+            status = report.get("status")
+            if (report.get("selector") != name or type(code) is not int or
+                    status not in ("passed", "failed", "skipped") or
+                    (status == "passed" and code != 0) or (status == "skipped" and code != 77) or
+                    (status == "failed" and code in (0, 77))):
+                outcomes[name] = (RuntimeError("native selector result is invalid"), log)
+                break
+            outcomes[name] = (report, log)
+            if not report.get("returned"):
+                # The selector ended the process itself (exit or requirement).
+                self.launch["selector"] = name
+                self.stage_logs = [runner_log, log] if index == 0 else [log]
+                break
+        return outcomes
+
     def capture(self, output, selector):
         frame = self.container / "tmp" / "mpv-video-item-failure.png"
         if selector.startswith("mpv-video-item") and frame.exists():
@@ -642,7 +769,7 @@ class TvOS:
             stream.write(self.console)
         value = {"launchStarted": self.launch["started"], "launchFinished": self.launch["finished"],
                  "launcherExitCode": self.launch.get("launcherExitCode"),
-                 "stages": native_stages(Path(self.receipt + ".log")),
+                 "stages": self.stages(),
                  "collection": "unavailable"}
         if self.launch["pid"] is None:
             value["collection"] = "launch-unidentified"
@@ -671,8 +798,7 @@ class TvOS:
                         continue
                     if payload is not None:
                         value.update(native_report_fields(payload))
-                        value.update(collection="matched",
-                                     stages=native_stages(Path(self.receipt + ".log")))
+                        value.update(collection="matched", stages=self.stages())
                         write_journal(output / NATIVE_DIAGNOSTIC_NAME, safe_native_diagnostic(value))
                         return
                 time.sleep(min(0.25, max(0, deadline - time.monotonic())))
@@ -690,6 +816,8 @@ def receipt(device, arguments, timeout, selector=None, output=None):
     device.unlink(device.receipt)
     log_path = device.receipt + ".log"
     device.unlink(log_path)
+    if isinstance(device, TvOS):
+        device.stage_logs = [Path(log_path)]
     if selector == "tvos-credentials":
         device.unlink(device.credentials)
         # Existing native credentials consumer requires a positional nonce.
@@ -1378,13 +1506,16 @@ def safe_result(value):
             result[key] = value[key]
     for key in ("productGone", "ownedMappingsGone", "otherConsumerWorks",
                 "safeExportVerified", "diagnosticFailure", "resumeSkipped",
-                "publicControllerReady", "faultInjected", "slowClientRejected"):
+                "publicControllerReady", "faultInjected", "slowClientRejected",
+                "startupKilled", "controlPlaneTimeout"):
         if type(value.get(key)) is bool:
             result[key] = value[key]
     if isinstance(value.get("nonce"), str) and re.fullmatch("[a-f0-9]{32}", value["nonce"]):
         result["nonce"] = value["nonce"]
     if value.get("platform") in ("android", "tvos", "ios"):
         result["platform"] = value["platform"]
+    if value.get("infrastructureRetry") in ("startup-killed", "control-plane-timeout"):
+        result["infrastructureRetry"] = value["infrastructureRetry"]
     if isinstance(value.get("selector"), str) and re.fullmatch("[a-zA-Z0-9_-]+", value["selector"]):
         result["selector"] = value["selector"]
     if value.get("status") in ("pending", "running", "passed", "failed", "skipped", "crashed",
@@ -1538,11 +1669,10 @@ def main():
         override = os.environ.get("ANDROID_LAUNCH_TEST_DIR")
         output = Path(override).resolve() if override else output / os.environ.get("SPOOL_ANDROID_FORM_FACTOR", "phone")
     output.mkdir(parents=True, exist_ok=True)
-    suffix = f"-cleanup-{args.cleanup_regression}" if args.cleanup_regression else ""
-    state_path = output / f"{args.phase}{suffix}-result.json"
+    state_path = output / f"{args.phase}{suffix(args)}-result.json"
     # The Apple smoke driver retries a phase once on a fresh simulator only
     # when this marker says CoreSimulator, not a selector, failed it.
-    marker = output / f"{args.phase}{suffix}-infrastructure.json"
+    marker = output / f"{args.phase}{suffix(args)}-infrastructure.json"
     marker.unlink(missing_ok=True)
     results = {}
     try:
@@ -1550,10 +1680,21 @@ def main():
     except subprocess.TimeoutExpired as error:
         if control_plane_timeout(error) and infrastructure_only(results):
             write_journal(marker, {"phase": args.phase, "failure": failure_detail(error)})
+        if args.platform != "android":
+            diagnostics.capture(output / "diagnostics" / f"{args.phase}-infrastructure-{int(time.time())}",
+                                device=os.environ.get("SPOOL_TVOS_DEVICE"),
+                                reason=f"{args.phase} phase: {failure_detail(error)}")
         raise
-    if code and infrastructure_only(results) and any(result.get("startupKilled") for result in results.values()):
-        write_journal(marker, {"phase": args.phase, "failure": STARTUP_KILLED})
+    if code and infrastructure_only(results):
+        if any(result.get("controlPlaneTimeout") for result in results.values()):
+            write_journal(marker, {"phase": args.phase, "failure": CONTROL_PLANE_TIMEOUT})
+        elif any(result.get("startupKilled") for result in results.values()):
+            write_journal(marker, {"phase": args.phase, "failure": STARTUP_KILLED})
     return code
+
+
+def suffix(args):
+    return f"-cleanup-{args.cleanup_regression}" if args.cleanup_regression else ""
 
 
 def run_phase(args, output, state_path, results):
@@ -1604,93 +1745,139 @@ def run_phase(args, output, state_path, results):
                       {"platform": args.platform, "selectors": names,
                        "results": {name: safe_result(result) for name, result in results.items()}})
 
-    persist()
-    for name in names:
+    def should_run(previous):
         # Supervisor interruption is unknown, not a product crash. Resume it
         # while retaining its attempt; only observed crashes stay resume-skipped.
-        previous = results.get(name, {})
         resumable = previous.get("status") in ("pending", "interrupted")
         retriable = retry and previous.get("status") in ("failed", "timed-out", "start-failed")
-        if previous and not (resumable or retriable):
-            continue
-        attempts = previous.get("attempts", [])
-        started = time.time()
-        results[name] = {"status": "running", "started": started, "attempts": attempts}
-        persist()
-        attempt_directory = output / name / f"attempt-{len(attempts) + 1}-{uuid.uuid4().hex[:8]}"
-        attempt_directory.mkdir(parents=True, exist_ok=False, mode=0o700)
-        try:
-            if name == "tvos-credentials":
-                (output / "credentials-result.json").unlink(missing_ok=True)
-            if name == "app-journey":
-                result = app_journey(args.platform, attempt_directory, args.timeout)
-            elif name.startswith("app-journey-cleanup-"):
-                result = cleanup_regression(args.platform, device, attempt_directory,
-                                            args.timeout, name.removeprefix("app-journey-cleanup-"))
-            else:
-                result = receipt(device, ["--child", name], args.timeout, name, attempt_directory)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TimeoutError) as error:
-            # Subprocess exception strings can contain full argv. Only controlled
-            # errors are retained, never native stdout or command payloads.
-            result = failure_result(error)
-            # JourneyOwner cleaned the production bundle. Do not confuse it
-            # with the separate native selector bundle (especially on tvOS).
-            already_gone = isinstance(device, Android) and device.crash_launch is not None
-            if not name.startswith("app-journey") and not already_gone:
-                try:
-                    device.stop()
-                except (OSError, subprocess.SubprocessError):
-                    result["diagnosticFailure"] = True
-        cleanup_path = attempt_directory / "cleanup-result.json"
-        if "cleanup" not in result and cleanup_path.exists():
-            result["cleanup"] = json.loads(cleanup_path.read_text())
-        if result.get("cleanup", {}).get("errors"):
-            result["diagnosticFailure"] = True
-        result.update(started=started, finished=time.time())
-        result["attempts"] = attempts + [dict(result)]
-        results[name] = result
-        # Save the terminal result before optional diagnostic work can fail or
-        # be interrupted. Each retry retains its earlier receipts and captures.
-        persist()
-        print(f"{args.phase}/{name}: {result['status']}", flush=True)
-        if result["status"] not in ("passed", "skipped"):
-            if (not name.startswith("app-journey") and
-                    (isinstance(device, TvOS) or (isinstance(device, Android) and result["status"] == "crashed"))):
-                try:
-                    number = device.collect_native_diagnostic(attempt_directory, name)
-                    if number is not None:
-                        result["signal"] = result["attempts"][-1]["signal"] = number
-                        persist()
-                except (OSError, ValueError, RuntimeError):
-                    print(f"{name}: native crash diagnostic unavailable", flush=True)
-            if result["status"] == "crashed" and isinstance(device, TvOS) and startup_killed(attempt_directory):
-                result["startupKilled"] = result["attempts"][-1]["startupKilled"] = True
-                persist()
-                print(f"{args.phase}/{name}: {STARTUP_KILLED}", flush=True)
+        return not previous or resumable or retriable
+
+    todo = [name for name in names if should_run(results.get(name, {}))]
+    batch = None
+    if isinstance(device, TvOS) and args.phase == "traditional" and not args.cleanup_regression:
+        batch = Batch(device, [name for name in todo if batched(name)], args.timeout,
+                      int(os.environ.get("SPOOL_DEVICE_TEST_BATCH", "0")))
+    phase_started = time.time()
+    captures = 0
+    retried = []
+    persist()
+    for name in todo:
+        infrastructure_retry = None
+        while True:
+            attempts = results.get(name, {}).get("attempts", [])
+            started = time.time()
+            results[name] = {"status": "running", "started": started, "attempts": attempts}
+            persist()
+            attempt_directory = output / name / f"attempt-{len(attempts) + 1}-{uuid.uuid4().hex[:8]}"
+            attempt_directory.mkdir(parents=True, exist_ok=False, mode=0o700)
             try:
-                device.capture(attempt_directory, name)
-            except (OSError, subprocess.SubprocessError):
-                print(f"{name}: failure capture unavailable", flush=True)
-        if "credentials" in result:
-            try:
-                write_journal(output / "credentials-result.json", result["credentials"])
-            except OSError:
+                if name == "tvos-credentials":
+                    (output / "credentials-result.json").unlink(missing_ok=True)
+                if name == "app-journey":
+                    result = app_journey(args.platform, attempt_directory, args.timeout)
+                elif name.startswith("app-journey-cleanup-"):
+                    result = cleanup_regression(args.platform, device, attempt_directory,
+                                                args.timeout, name.removeprefix("app-journey-cleanup-"))
+                elif batch is not None and name in batch.names:
+                    result = batch.receipt(name, attempt_directory)
+                else:
+                    result = receipt(device, ["--child", name], args.timeout, name, attempt_directory)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TimeoutError) as error:
+                # Subprocess exception strings can contain full argv. Only controlled
+                # errors are retained, never native stdout or command payloads.
+                result = failure_result(error)
+                stalled = isinstance(device, TvOS) and control_plane_timeout(error)
+                if stalled:
+                    result["controlPlaneTimeout"] = True
+                # JourneyOwner cleaned the production bundle. Do not confuse it
+                # with the separate native selector bundle (especially on tvOS).
+                already_gone = isinstance(device, Android) and device.crash_launch is not None
+                if not name.startswith("app-journey") and not already_gone:
+                    try:
+                        device.stop()
+                    except subprocess.TimeoutExpired:
+                        # A stalled control plane also stalls terminate.
+                        result["diagnosticFailure"] = not stalled
+                    except (OSError, subprocess.SubprocessError):
+                        result["diagnosticFailure"] = True
+            cleanup_path = attempt_directory / "cleanup-result.json"
+            if "cleanup" not in result and cleanup_path.exists():
+                result["cleanup"] = json.loads(cleanup_path.read_text())
+            if result.get("cleanup", {}).get("errors"):
                 result["diagnosticFailure"] = True
-                persist()
-                print(f"{name}: credential receipt artifact unavailable", flush=True)
-        try:
-            export_attempt(attempt_directory,
-                           output / "safe-export" / args.phase / name / attempt_directory.name, result)
-            if name.startswith("app-journey-cleanup-"):
-                result["safeExportVerified"] = True
-                result["attempts"][-1]["safeExportVerified"] = True
+            result.update(started=started, finished=time.time())
+            result["attempts"] = attempts + [dict(result)]
+            results[name] = result
+            # Save the terminal result before optional diagnostic work can fail or
+            # be interrupted. Each retry retains its earlier receipts and captures.
+            persist()
+            print(f"{args.phase}/{name}: {result['status']}", flush=True)
+            if result["status"] not in ("passed", "skipped"):
+                if (not name.startswith("app-journey") and
+                        (isinstance(device, TvOS) or (isinstance(device, Android) and result["status"] == "crashed"))):
+                    try:
+                        number = device.collect_native_diagnostic(attempt_directory, name)
+                        if number is not None:
+                            result["signal"] = result["attempts"][-1]["signal"] = number
+                            persist()
+                    except (OSError, ValueError, RuntimeError):
+                        print(f"{name}: native crash diagnostic unavailable", flush=True)
+                if result["status"] == "crashed" and isinstance(device, TvOS) and startup_killed(attempt_directory):
+                    result["startupKilled"] = result["attempts"][-1]["startupKilled"] = True
+                    persist()
+                    print(f"{args.phase}/{name}: {STARTUP_KILLED}", flush=True)
+                if result.get("controlPlaneTimeout"):
+                    print(f"{args.phase}/{name}: {CONTROL_PLANE_TIMEOUT}", flush=True)
+                try:
+                    device.capture(attempt_directory, name)
+                except (OSError, subprocess.SubprocessError):
+                    print(f"{name}: failure capture unavailable", flush=True)
+                if isinstance(device, TvOS) and captures < DIAGNOSTIC_CAPTURES:
+                    captures += 1
+                    diagnostics.capture(output / "diagnostics" / args.phase / f"{name}-{attempt_directory.name}",
+                                        device=device.device, since=started,
+                                        reason=f"{args.phase}/{name} {result['status']}")
+            if "credentials" in result:
+                try:
+                    write_journal(output / "credentials-result.json", result["credentials"])
+                except OSError:
+                    result["diagnosticFailure"] = True
+                    persist()
+                    print(f"{name}: credential receipt artifact unavailable", flush=True)
+            try:
                 export_attempt(attempt_directory,
                                output / "safe-export" / args.phase / name / attempt_directory.name, result)
-        except (OSError, ValueError, RuntimeError):
-            result["diagnosticFailure"] = True
-            result["attempts"][-1]["diagnosticFailure"] = True
-            print(f"{name}: safe artifact export unavailable", flush=True)
-        persist()
+                if name.startswith("app-journey-cleanup-"):
+                    result["safeExportVerified"] = True
+                    result["attempts"][-1]["safeExportVerified"] = True
+                    export_attempt(attempt_directory,
+                                   output / "safe-export" / args.phase / name / attempt_directory.name, result)
+            except (OSError, ValueError, RuntimeError):
+                result["diagnosticFailure"] = True
+                result["attempts"][-1]["diagnosticFailure"] = True
+                print(f"{name}: safe artifact export unavailable", flush=True)
+            persist()
+            # CoreSimulator, not the selector, ended this attempt: no test code
+            # ran (startup kill) or the control plane stopped answering. Run it
+            # once more; assertions and crashes after a breadcrumb never rerun.
+            kind = ("startup-killed" if result.get("startupKilled") else
+                    "control-plane-timeout" if result.get("controlPlaneTimeout") else None)
+            if kind is None or infrastructure_retry is not None:
+                break
+            infrastructure_retry = kind
+            result["infrastructureRetry"] = result["attempts"][-1]["infrastructureRetry"] = kind
+            persist()
+            print(f"{args.phase}/{name}: retrying once after infrastructure failure ({kind})", flush=True)
+        if infrastructure_retry is not None:
+            retried.append({"selector": name, "reason": infrastructure_retry, "status": results[name]["status"]})
+    summary = {"phase": args.phase, "selectors": len(todo), "seconds": round(time.time() - phase_started, 1),
+               "infrastructureRetries": retried}
+    if isinstance(device, TvOS):
+        summary["appLaunches"] = device.launches
+    write_journal(output / "safe-export" / f"{args.phase}{suffix(args)}-summary.json", summary)
+    print(f"{args.phase}: {summary['selectors']} selectors" +
+          (f" in {device.launches} app launches" if isinstance(device, TvOS) else "") +
+          f", {summary['seconds']:g}s, {len(retried)} infrastructure retries", flush=True)
     return int(any(result.get("status") not in ("passed", "skipped") or result.get("diagnosticFailure")
                    for result in results.values()))
 

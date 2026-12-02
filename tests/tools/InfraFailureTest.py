@@ -77,6 +77,25 @@ class Signatures(unittest.TestCase):
         self.assert_not_retried(log(STEP, crash, "traditional/other: infrastructure: killed before runner entry",
                                     FAILED), reason="crashed")
 
+    def test_only_timeouts_with_a_stalled_control_plane_are_infrastructure(self):
+        timeout = "traditional/meta-json: timed-out"
+        stall = "traditional/meta-json: infrastructure: CoreSimulator control plane timed out"
+        retry = "traditional/meta-json: retrying once after infrastructure failure (control-plane-timeout)"
+        self.assertEqual(classify(log(STEP, timeout, stall, retry, timeout, stall, FAILED)),
+                         (True, "simulator-control-plane"))
+        # The in-job retry started the selector and it then hung: a real timeout.
+        self.assert_not_retried(log(STEP, timeout, stall, retry, timeout, FAILED), reason="timed-out")
+        # A kill line never explains a timeout, nor a stall line a crash.
+        self.assert_not_retried(log(STEP, timeout, "traditional/meta-json: infrastructure: killed before runner "
+                                    "entry", FAILED), reason="timed-out")
+        self.assert_not_retried(log(STEP, "traditional/meta-json: crashed", stall, FAILED), reason="crashed")
+
+    def test_an_in_job_retry_that_passed_leaves_only_the_real_failure(self):
+        crash = "traditional/meta-json: crashed"
+        kill = "traditional/meta-json: infrastructure: killed before runner entry"
+        self.assert_not_retried(log(STEP, crash, kill, "traditional/meta-json: passed",
+                                    "traditional/player-controller: failed", FAILED), reason="test outcome")
+
     def test_signature_outside_the_failing_step_is_not_enough(self):
         recovered = log("##[group]Run tools/windows/install-build-tools.ps1",
                         "  The requested URL returned error: 503", "download succeeded on retry",

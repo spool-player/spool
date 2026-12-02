@@ -10,6 +10,7 @@ import sys
 import tempfile
 import uuid
 
+import diagnostics
 from simulator import Simulator, command, failure_detail, restart_service, retry_timeout, timeout_detail
 
 
@@ -82,6 +83,7 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
     prepare(simulator, app)
     tests = run_phases(simulator, output, build_dir)
     retry = infrastructure_phases(output, build_dir) if tests and fresh is not None else ()
+    summarize(output, simulator.platform, retry)
     if retry:
         # Recovery already restarted CoreSimulator in place. Never retry a
         # selector assertion or crash; those phases carry no marker.
@@ -90,6 +92,7 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
         simulator = fresh()
         prepare(simulator, app)
         tests = run_phases(simulator, output, build_dir, retry)
+        summarize(output, simulator.platform, retry, fresh_simulator=True)
 
     # Retain the separate product UI launch contract after either test outcome.
     metadata = plistlib.loads((app / "Info.plist").read_bytes())
@@ -109,8 +112,38 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
         print(f"Apple simulator application UI launch failed: {failure_detail(error)}", file=sys.stderr)
     (output / "launch-result.json").write_text(json.dumps({"application-ui-rendered": passed}, indent=2) + "\n")
     print("application UI launch: " + ("passed" if passed else "FAILED"), flush=True)
+    if not passed:
+        diagnostics.capture(output / "diagnostics" / "application-ui-launch", device=simulator.device,
+                            reason="application UI launch failed")
     simulator.call("io", "screenshot", str(output / "simulator.png"))
     return int(tests != 0 or not passed)
+
+
+def summarize(output, platform, retried=(), fresh_simulator=False):
+    """Print each phase's launches, duration and in-job infrastructure retries,
+    and add them to the GitHub job summary."""
+    rows = []
+    for phase in PHASES:
+        try:
+            summary = json.loads((output / "safe-export" / f"{phase}-summary.json").read_text())
+        except (OSError, ValueError):
+            continue
+        retries = ", ".join(f"{row['selector']} ({row['reason']}, then {row['status']})"
+                            for row in summary.get("infrastructureRetries", [])) or "none"
+        rows.append(f"| {phase}{' (fresh simulator)' if fresh_simulator else ''} | {summary.get('selectors')} | "
+                    f"{summary.get('appLaunches', '-')} | {summary.get('seconds')} | {retries} |")
+    if not rows:
+        return
+    lines = [f"### {'iOS' if platform == 'ios' else 'tvOS'} simulator tests", "",
+             "| Phase | Selectors | App launches | Seconds | Selectors retried after an infrastructure failure |",
+             "| --- | --- | --- | --- | --- |", *rows]
+    if retried and not fresh_simulator:
+        lines.append(f"\nCoreSimulator failed the {', '.join(retried)} phase; it reruns once on a fresh simulator.")
+    text = "\n".join(lines) + "\n"
+    print(text, flush=True)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(text + "\n")
 
 
 def discard(simulator):
@@ -136,6 +169,10 @@ def main(platform, app, output, build_dir):
 
     try:
         return run_smoke(owned[0], app, output, build_dir, fresh)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        diagnostics.capture(output / "diagnostics" / "smoke-infrastructure", device=owned[0].device if owned else None,
+                            reason=f"smoke infrastructure: {type(error).__name__}")
+        raise
     finally:
         if owned:
             discard(owned[0])
