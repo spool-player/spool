@@ -4,17 +4,17 @@ name: Retry infrastructure failures
 # failed or cancelled job matches one of these infrastructure signatures in
 # the step that failed (tools/ci/infra-failure.py holds the patterns):
 #
-#   simctl-timeout          "device test infrastructure failed: TimeoutExpired (simctl …)" or
-#                           "Apple simulator smoke infrastructure failed: TimeoutExpired (simctl …)"
-#   simulator-startup-kill  "<phase>/<selector>: infrastructure: killed before runner entry"
-#                           (CoreSimulator killed the selector before its first breadcrumb)
-#   simulator-control-plane "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
-#                           (simctl stopped answering, still after its in-job retry)
-#   download-http-5xx-6xx   "The requested URL returned error: 5xx|6xx"
-#   chocolatey-5xx          community.chocolatey.org "… does not indicate success: 5xx"
-#   runner-shutdown         "The runner has received a shutdown signal"
-#   runner-not-acquired     never-started job annotated "The job was not acquired by Runner
-#                           of type hosted even after multiple attempts"
+#   simctl-timeout            "device test infrastructure failed: TimeoutExpired (simctl …)" or
+#                             "Apple simulator smoke infrastructure failed: TimeoutExpired (simctl …)"
+#   simulator-startup-kill    "<phase>/<selector>: infrastructure: killed before runner entry"
+#                             (CoreSimulator killed the selector before its first breadcrumb)
+#   simulator-control-plane   "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
+#                             (simctl stopped answering, still after its in-job retry)
+#   download-http-5xx-6xx     "The requested URL returned error: 5xx|6xx"
+#   chocolatey-5xx            community.chocolatey.org "… does not indicate success: 5xx"
+#   runner-shutdown           "The runner has received a shutdown signal"
+#   runner-not-acquired       never-started job annotated "The job was not acquired by Runner
+#                             of type hosted even after multiple attempts"
 #
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
 # start-failed|interrupted", a crash or timeout without its infrastructure line,
