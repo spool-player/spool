@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the packaged Plex provider against fake and unclaimed local PMS instances."""
 
-from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, set_phase
+from compatibility_receipt import (compatibility_runner, echo_tail, fixture_failure, receipt_results, selector_result,
+                                   set_phase)
 
 import argparse
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from urllib.request import Request, urlopen
 VERSION = '1.43.5.11079-b3b13e506'
 DIGEST = 'sha256:32dead43c01e8ff6189504ff0d048b16cf084a1dc37d8906fef8f3537d067e4d'
 IMAGE = 'docker.io/plexinc/pms-docker'
+LOGS = '/config/Library/Application Support/Plex Media Server/Logs'
 
 
 @contextmanager
@@ -143,6 +145,18 @@ def provision(origin, version, engine, container):
     raise RuntimeError('PMS synthetic media scan timeout')
 
 
+def echo_server_logs(engine, container):
+    # Bounded and redacted; best effort, since the server may already be gone.
+    for label, command in (('container', [engine, 'logs', '--tail', '30', container]),
+                           ('server', [engine, 'exec', container, 'sh', '-c',
+                                       f'cd "{LOGS}" && grep -h -E " (WARN|ERROR) - " *.log | tail -n 30'])):
+        try:
+            output = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        echo_tail(f'upstream {label}', f'{output.stdout or ""}{output.stderr or ""}'.splitlines(), limit=30)
+
+
 @contextmanager
 def upstream_server(root, version, image_digest, engine):
     image = f'{IMAGE}@{image_digest}'
@@ -163,7 +177,11 @@ def upstream_server(root, version, image_digest, engine):
         if not re.fullmatch(r'127\.0\.0\.1:[0-9]+', port):
             raise RuntimeError('PMS container did not assign a loopback port')
         origin = f'http://{port}'
-        provision(origin, version, engine, container)
+        try:
+            provision(origin, version, engine, container)
+        except Exception:
+            echo_server_logs(engine, container)
+            raise
         yield origin, None
     finally:
         subprocess.run([engine, 'rm', '--force', container], check=False, timeout=15, **quiet)
@@ -201,11 +219,10 @@ def main():
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                              env=os.environ | {'SPOOL_TEST_PLEX_ORIGIN': origin,
                                                                'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'})
-                    for line in process.stderr.splitlines():
-                        if line.startswith('spool-test-require: '):
-                            print(f'{name}: {line}')
-                    passed = process.returncode == 0
-                    results[name] = {'selectorExitCode': process.returncode, 'passed': passed}
+                    results[name] = selector_result(name, process)
+                    passed = results[name]['passed']
+                    if not passed and name == 'upstream':
+                        echo_server_logs(args.container_engine, root.name)
                     if counts is not None:
                         results[name]['wireCounts'] = {key: counts[key] for key in ('starts', 'stops', 'mediaReads')}
                         results[name]['passed'] = passed and all(counts[key] > 0 for key in ('starts', 'stops', 'mediaReads'))
