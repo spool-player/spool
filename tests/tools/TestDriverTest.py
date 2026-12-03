@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -386,16 +386,29 @@ class TestSimulatorRecovery(unittest.TestCase):
                   patch.object(self.sim, "recover") as recover,
                   redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors):
                 if isinstance(second, Exception):
-                    with self.assertRaises(subprocess.TimeoutExpired):
+                    with self.assertRaises(subprocess.TimeoutExpired) as failure:
                         self.launch()
+                    # Recovery left no consumer: CoreSimulator, not the selector.
+                    self.assertTrue(simulator.control_plane_timeout(failure.exception))
                 else:
                     self.assertIs(self.launch(), self.success)
                 self.assertEqual(launch.call_count, 2)
                 probe.assert_called_once_with("get_app_container", "test.bundle", "app", timeout=15)
                 self.assertIn("(simctl launch) timed out after 120s; recovering", log.getvalue())
                 self.assert_timeout_redacted(log, errors)
-                self.assertEqual(consumer.call_count, 2)
+                self.assertEqual(consumer.call_count, 2 + isinstance(second, Exception))
                 recover.assert_called_once()
+
+    def test_relaunch_timeout_with_consumer_evidence_is_not_control_plane(self):
+        first = self.timed_out("launch", 120, output=b"")
+        hung = self.timed_out("launch", 180, output=b"selector output")
+        with (patch.object(simulator, "console_launch", side_effect=[first, hung]),
+              patch.object(self.sim, "call", side_effect=self.timed_out("get_app_container", 15)),
+              patch.object(simulator, "consumer_seen", return_value=False),
+              patch.object(self.sim, "recover"), redirect_stdout(io.StringIO()),
+              self.assertRaises(subprocess.TimeoutExpired) as failure):
+            self.launch()
+        self.assertFalse(simulator.control_plane_timeout(failure.exception))
 
     def test_silent_launch_recovers_from_shutdown_race_with_mixed_case_udid(self):
         clock = ProbeClock()
@@ -499,6 +512,163 @@ class TestSimulatorRecovery(unittest.TestCase):
                     self.sim.container("test.bundle", "app")
                 run.assert_called_once()
                 self.assertEqual(recover.call_count, int(initial is self.timeout))
+
+
+class TestPhaseInfrastructureMarker(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.adapter = runpy.run_path(str(ROOT / "tools/run-device-tests.py"))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="spool-phase-marker-")
+        self.addCleanup(directory.cleanup)
+        self.output = Path(directory.name)
+        self.marker = self.output / "traditional-infrastructure.json"
+
+    def run_main(self, run_phase):
+        argv = ["run-device-tests.py", "--platform", "ios", "--phase", "traditional",
+                "--artifact-dir", str(self.output)]
+        with (patch.object(sys, "argv", argv),
+              patch.dict(self.adapter["main"].__globals__, {"run_phase": run_phase})):
+            return self.adapter["main"]()
+
+    @staticmethod
+    def stall(operation, tagged=False):
+        error = subprocess.TimeoutExpired(["xcrun", "simctl", operation, "DEVICE"], 30)
+        if tagged:
+            error.control_plane = True
+        return error
+
+    def test_simctl_stall_before_any_selector_outcome_marks_the_phase(self):
+        for error in (self.stall("get_app_container"), self.stall("launch", tagged=True)):
+            with self.subTest(error=error.cmd[2]):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.run_main(Mock(side_effect=error))
+                marker = json.loads(self.marker.read_text())
+                self.assertEqual(marker["phase"], "traditional")
+                self.assertIn(f"(simctl {error.cmd[2]})", marker["failure"])
+                self.assertNotIn("DEVICE", marker["failure"])
+
+    def test_selector_outcomes_and_other_errors_never_mark_the_phase(self):
+        def failed_then_stalled(args, output, state_path, results):
+            results["selector"] = {"status": "failed"}
+            raise self.stall("get_app_container")
+
+        for run_phase in (Mock(side_effect=self.stall("launch")),
+                          Mock(side_effect=subprocess.CalledProcessError(2, ["xcrun", "simctl", "launch"])),
+                          Mock(side_effect=subprocess.TimeoutExpired(["xcrun", "dwarfdump"], 30)),
+                          failed_then_stalled):
+            with self.subTest(run_phase=run_phase):
+                self.marker.write_text("{}")  # a stale marker never survives a new run
+                with self.assertRaises(subprocess.SubprocessError):
+                    self.run_main(run_phase)
+                self.assertFalse(self.marker.exists())
+
+    def test_only_startup_kills_mark_a_completed_phase(self):
+        killed = {"status": "crashed", "startupKilled": True}
+        for outcomes, marked in (({"a": {"status": "passed"}, "b": killed}, True),
+                                 ({"a": {"status": "failed"}, "b": killed}, False),
+                                 ({"a": {"status": "crashed"}}, False),
+                                 ({"b": dict(killed, diagnosticFailure=True)}, False),
+                                 ({"a": {"status": "passed", "diagnosticFailure": True}}, False)):
+            with self.subTest(outcomes=outcomes):
+                def run_phase(args, output, state_path, results):
+                    results.update(copy.deepcopy(outcomes))
+                    return 1
+                self.assertEqual(self.run_main(run_phase), 1)
+                self.assertEqual(self.marker.exists(), marked)
+
+    def test_startup_kill_requires_an_empty_stage_list_and_no_crash_report(self):
+        name = self.adapter["NATIVE_DIAGNOSTIC_NAME"]
+        killed = {"format": 1, "pid": 4242, "collection": "unavailable", "launcherExitCode": 0, "stages": []}
+        for change, expected in (({}, True), ({"stages": [{"stage": "runner-entry"}]}, False),
+                                 ({"collection": "matched"}, False), ({"collection": "launch-unidentified"}, False),
+                                 ({"launcherExitCode": 1}, False), ({"pid": None}, False)):
+            with self.subTest(change=change):
+                (self.output / name).write_text(json.dumps(dict(killed, **change)))
+                self.assertEqual(self.adapter["startup_killed"](self.output), expected)
+        (self.output / name).unlink()
+        self.assertFalse(self.adapter["startup_killed"](self.output))
+
+
+class TestSmokePhaseRetry(unittest.TestCase):
+    def setUp(self):
+        with patch.dict(sys.modules, {"simulator": simulator}):
+            self.smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        directory = tempfile.TemporaryDirectory(prefix="spool-smoke-retry-")
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)
+        (self.path / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "test.bundle",
+                                                                 "CFBundleExecutable": "test"}))
+
+    @staticmethod
+    def device(name):
+        device = MagicMock(device=name, platform="ios")
+        device.launch.return_value = subprocess.CompletedProcess([], 0, "launch test: application UI rendered")
+        return device
+
+    def run_smoke(self, first, markers, second=None):
+        calls = []
+
+        def run_tests(argv, env):
+            phases = first if not calls else second or {}
+            calls.append((argv, env["SPOOL_TVOS_DEVICE"]))
+            if len(calls) == 1:
+                for phase in markers:
+                    (self.path / f"{phase}-infrastructure.json").write_text("{}")
+            (self.path / "test-phases.json").write_text(json.dumps(
+                {"phases": [{"phase": phase, "exitCode": code} for phase, code in phases.items()]}))
+            return subprocess.CompletedProcess(argv, int(any(phases.values())))
+
+        fresh = Mock(return_value=self.device("FRESH"))
+        with (patch.dict(self.smoke["run_smoke"].__globals__, {"install_bundles": Mock()}),
+              patch.object(subprocess, "run", side_effect=run_tests),
+              redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO())):
+            code = self.smoke["run_smoke"](self.device("STALLED"), self.path, self.path, self.path, fresh)
+        return code, calls, fresh, log.getvalue()
+
+    def test_marked_phase_reruns_once_on_a_fresh_simulator(self):
+        code, calls, fresh, log = self.run_smoke({"traditional": 8, "e2e": 0}, ["traditional"],
+                                                 {"traditional": 0})
+        self.assertEqual(code, 0)
+        fresh.assert_called_once()
+        self.assertEqual([device for _, device in calls], ["STALLED", "FRESH"])
+        self.assertNotIn("--phase", calls[0][0])
+        self.assertEqual(calls[1][0][-2:], ["--phase", "traditional"])
+        self.assertIn("traditional phase failed in CoreSimulator; retrying once", log)
+        fresh.return_value.launch.assert_called_once()
+
+    def test_a_second_infrastructure_failure_is_not_retried_again(self):
+        code, calls, fresh, _ = self.run_smoke({"traditional": 8, "e2e": 0}, ["traditional"],
+                                               {"traditional": 8})
+        self.assertEqual(code, 1)
+        self.assertEqual(len(calls), 2)
+        fresh.assert_called_once()
+
+    def test_unmarked_failures_never_retry(self):
+        for first, markers in (({"traditional": 8, "e2e": 0}, []),
+                               ({"traditional": 8, "e2e": 8}, ["traditional"]),
+                               ({"traditional": 0, "e2e": 0}, ["traditional"])):
+            with self.subTest(first=first, markers=markers):
+                for stale in self.path.glob("*-infrastructure.json"):
+                    stale.unlink()
+                code, calls, fresh, _ = self.run_smoke(first, markers)
+                self.assertEqual(code, int(any(first.values())))
+                self.assertEqual(len(calls), 1)
+                fresh.assert_not_called()
+
+    def test_stalled_cleanup_does_not_replace_the_verdict(self):
+        stalled = self.device("STALLED")
+        def stall(operation, **_):
+            raise subprocess.TimeoutExpired(["xcrun", "simctl", operation, "STALLED"], 30)
+        stalled.call.side_effect = stall
+        with (patch.dict(self.smoke["main"].__globals__, {"create_simulator": Mock(return_value=stalled),
+                                                          "run_smoke": Mock(return_value=0)}),
+              redirect_stderr(io.StringIO()) as errors):
+            self.assertEqual(self.smoke["main"]("ios", self.path, self.path, self.path), 0)
+        self.assertIn("cleanup failed: TimeoutExpired (simctl shutdown) timed out after 30s", errors.getvalue())
+        self.assertIn("(simctl delete)", errors.getvalue())
+        self.assertNotIn("STALLED", errors.getvalue())
 
 
 class TestSimulatorCrashReport(unittest.TestCase):

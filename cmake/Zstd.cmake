@@ -11,6 +11,10 @@ string(JSON spool_zstd_sha256 GET "${spool_dependency_manifest}" sources zstd sh
 # Nix supplies the same digest-pinned source outside the build sandbox.
 if(NOT "$ENV{SPOOL_ZSTD_SOURCE_DIR}" STREQUAL "")
     set(FETCHCONTENT_SOURCE_DIR_SPOOL_ZSTD "$ENV{SPOOL_ZSTD_SOURCE_DIR}")
+    set(spool_zstd_archive "${spool_zstd_url}")
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/PinnedArchive.cmake")
+    spool_pinned_archive(zstd "${spool_zstd_url}" "${spool_zstd_sha256}" spool_zstd_archive)
 endif()
 set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -23,7 +27,7 @@ set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
 set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
 set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(spool_zstd
-    URL "${spool_zstd_url}"
+    URL "${spool_zstd_archive}"
     URL_HASH "SHA256=${spool_zstd_sha256}"
     SOURCE_SUBDIR build/cmake
 )

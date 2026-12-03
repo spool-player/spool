@@ -92,6 +92,36 @@ class BuildMetadataTest(unittest.TestCase):
         self.assertNotIn("unexpected download", result.stderr)
         self.assertEqual(cached.read_bytes(), b"pinned source bytes")
 
+    def test_verified_download_retries_transient_failures_then_accepts_only_the_pin(self):
+        good = b"pinned source bytes"
+        digest = hashlib.sha256(good).hexdigest()
+        # Fail, then serve an error page, then the pinned bytes.
+        binary = self.root / "bin/curl"
+        binary.parent.mkdir()
+        binary.write_text(f"#!{sys.executable}\n" + """
+import pathlib, sys
+count = pathlib.Path(sys.argv[0]).with_name("count")
+attempt = int(count.read_text()) + 1 if count.exists() else 1
+count.write_text(str(attempt))
+if attempt == 1:
+    sys.exit(22)
+target = pathlib.Path(sys.argv[sys.argv.index("-o") + 1])
+target.write_bytes(b"<html>error</html>" if attempt == 2 else b"pinned source bytes")
+""", encoding="utf-8")
+        binary.chmod(0o755)
+        self.env |= {"PATH": str(binary.parent) + os.pathsep + self.env["PATH"],
+                     "SPOOL_DOWNLOAD_RETRY_DELAY": "0"}
+        destination = self.root / "downloads/source.archive"
+        self.assert_ok(self.manifest_call("download_verified", "fixture://flaky", digest, destination))
+        self.assertEqual(destination.read_bytes(), good)
+        self.assertEqual((binary.parent / "count").read_text(), "3")
+        # A wrong pin is never accepted and the retry budget is bounded.
+        (binary.parent / "count").unlink()
+        result = self.manifest_call("download_verified", "fixture://flaky", "0" * 64, destination)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(destination.exists())
+        self.assertEqual((binary.parent / "count").read_text(), "4")
+
     def splash(self):
         self.copy("tools/generate-splash.sh")
         self.copy("tools/lib/manifest-sources.sh")

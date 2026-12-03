@@ -14,6 +14,7 @@ from simulator import Simulator, command, failure_detail, restart_service, retry
 
 
 ROOT = Path(__file__).resolve().parents[2]
+PHASES = ("traditional", "e2e")
 
 
 def create_simulator(platform, output):
@@ -48,14 +49,47 @@ def install_bundles(simulator, app):
             simulator.install(bundle)
 
 
-def run_smoke(simulator, app, output, build_dir):
+def prepare(simulator, app):
     retry_timeout("simulator boot readiness", simulator.wait_ready, simulator.recover)
     print(f"{simulator.platform} simulator UI service is ready", flush=True)
     install_bundles(simulator, app)
+
+
+def run_phases(simulator, output, build_dir, phases=()):
+    for phase in phases or PHASES:
+        (output / f"{phase}-infrastructure.json").unlink(missing_ok=True)
     env = dict(os.environ, SPOOL_TVOS_DEVICE=simulator.device)
+    selected = [argument for phase in phases for argument in ("--phase", phase)]
     # CTest retains fresh native receipts and runs both phases after failures.
-    tests = subprocess.run([sys.executable, str(ROOT / "tools/run-tests.py"), "--build-dir", str(build_dir),
-                            "--config", "Release", "--workers", "1"], env=env)
+    return subprocess.run([sys.executable, str(ROOT / "tools/run-tests.py"), "--build-dir", str(build_dir),
+                           "--config", "Release", "--workers", "1", *selected], env=env).returncode
+
+
+def infrastructure_phases(output, build_dir):
+    """The failed phases, or none unless run-device-tests marked every one as
+    a CoreSimulator failure (a simctl stall or a kill before runner entry)."""
+    try:
+        journal = json.loads((Path(build_dir) / "test-phases.json").read_text())
+        failed = tuple(row["phase"] for row in journal["phases"] if row["exitCode"] != 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ()
+    if failed and all(phase in PHASES and (output / f"{phase}-infrastructure.json").is_file() for phase in failed):
+        return failed
+    return ()
+
+
+def run_smoke(simulator, app, output, build_dir, fresh=None):
+    prepare(simulator, app)
+    tests = run_phases(simulator, output, build_dir)
+    retry = infrastructure_phases(output, build_dir) if tests and fresh is not None else ()
+    if retry:
+        # Recovery already restarted CoreSimulator in place. Never retry a
+        # selector assertion or crash; those phases carry no marker.
+        print(f"Apple simulator: {', '.join(retry)} phase failed in CoreSimulator; "
+              "retrying once on a fresh simulator", flush=True)
+        simulator = fresh()
+        prepare(simulator, app)
+        tests = run_phases(simulator, output, build_dir, retry)
 
     # Retain the separate product UI launch contract after either test outcome.
     metadata = plistlib.loads((app / "Info.plist").read_bytes())
@@ -76,19 +110,35 @@ def run_smoke(simulator, app, output, build_dir):
     (output / "launch-result.json").write_text(json.dumps({"application-ui-rendered": passed}, indent=2) + "\n")
     print("application UI launch: " + ("passed" if passed else "FAILED"), flush=True)
     simulator.call("io", "screenshot", str(output / "simulator.png"))
-    return int(tests.returncode != 0 or not passed)
+    return int(tests != 0 or not passed)
+
+
+def discard(simulator):
+    # The device is disposable; a stalled cleanup must not replace the verdict.
+    for operation in ("shutdown", "delete"):
+        try:
+            simulator.call(operation, check=operation == "delete", timeout=30)
+        except subprocess.SubprocessError as error:
+            detail = timeout_detail(error) if isinstance(error, subprocess.TimeoutExpired) else failure_detail(error)
+            print(f"Apple simulator cleanup failed: {detail}", file=sys.stderr, flush=True)
 
 
 def main(platform, app, output, build_dir):
     output.mkdir(parents=True, exist_ok=True)
-    simulator = create_simulator(platform, output)
+    owned = [create_simulator(platform, output)]
+
+    def fresh():
+        # Replace rather than reuse the stalled device and its service.
+        restart_service()
+        discard(owned.pop())
+        owned.append(create_simulator(platform, output))
+        return owned[0]
+
     try:
-        return run_smoke(simulator, app, output, build_dir)
+        return run_smoke(owned[0], app, output, build_dir, fresh)
     finally:
-        try:
-            simulator.call("shutdown", check=False, timeout=30)
-        finally:
-            simulator.call("delete", timeout=30)
+        if owned:
+            discard(owned[0])
 
 
 if __name__ == "__main__":
