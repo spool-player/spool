@@ -5,6 +5,7 @@ import importlib
 import io
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,7 +65,7 @@ class Receipts(unittest.TestCase):
                             return subprocess.CompletedProcess(command, 0, stderr="")
                         # A selector killed by an uncaught rejection, with an
                         # endpoint and credential in its log.
-                        return subprocess.CompletedProcess(command, -6, stderr=(
+                        return subprocess.CompletedProcess(command, -signal.SIGABRT, stderr=(
                             "ui message: GET http://127.0.0.1:1/SECRET?X-Plex-Token=SECRET failed\n"
                             "spool-test-crash: uncaught exception of type std::runtime_error: network_error\n"
                             "spool-test-crash: fatal signal SIGABRT\n"))
@@ -79,7 +80,7 @@ class Receipts(unittest.TestCase):
                     for row in result["fixtures"].values():
                         self.assertEqual(row["passed"], failure is None)
                         if failure == "selector":
-                            self.assertEqual(row["selectorExitCode"], -6)
+                            self.assertEqual(row["selectorExitCode"], -signal.SIGABRT)
                             self.assertEqual(row["selectorSignal"], "SIGABRT")
                             self.assertEqual(row["selectorFailure"],
                                              "spool-test-crash: uncaught exception of type std::runtime_error: network_error")
