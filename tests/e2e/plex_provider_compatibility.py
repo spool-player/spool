@@ -159,15 +159,17 @@ def provision(origin, version, engine, container):
 def echo_server_logs(engine, container):
     # Bounded and redacted; best effort, since the server may already be gone.
     # The events show which request PMS held and the job or download it waited on.
+    # Server and scanner lines share one timestamp format, so sorting interleaves them.
     events = ('Request: |Completed|Activity: (registered|Ended)|Job running|Killing job|exit code|refresh queue'
               '|need to refresh|already in progress|Media Analyzer|CodecManager|HTTP requesting|HttpClient')
     for label, limit, command in (
             ('container', 30, [engine, 'logs', '--tail', '30', container]),
-            ('server', 30, [engine, 'exec', container, 'sh', '-c',
-                            f'cd "{LOGS}" && grep -h -E " (WARN|ERROR) - " *.log | tail -n 30']),
+            ('server', 60, [engine, 'exec', container, 'sh', '-c',
+                            f'cd "{LOGS}" && for log in *.log; do grep -H -E " (WARN|ERROR) - " "$log" | tail -n 12; done']),
             ('server events', 80, [engine, 'exec', container, 'sh', '-c',
-                                   f'cd "{LOGS}" && grep -E "{events}" "Plex Media Server.log"'
-                                   ' | grep -v -E " /activities |Loopback|127\\.0\\.0\\.1:" | tail -n 80'])):
+                                   f'cd "{LOGS}" && grep -h -E "{events}" "Plex Media Server.log"'
+                                   ' "Plex Media Scanner Analysis.log" "Plex Media Scanner Matcher.log"'
+                                   ' | grep -v -E " /activities |Loopback|127\\.0\\.0\\.1:" | sort | tail -n 80'])):
         try:
             output = subprocess.run(command, capture_output=True, text=True, timeout=15)
         except (OSError, subprocess.SubprocessError):
