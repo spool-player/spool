@@ -179,6 +179,7 @@ jobs:
             build/ios/smoke/launch-result.json
             build/ios/smoke/simulator.png
             build/ios/smoke/simulator-boot-*.log
+            build/ios/smoke/diagnostics
           if-no-files-found: warn
           retention-days: 7
       - name: Document unsigned artifact boundary

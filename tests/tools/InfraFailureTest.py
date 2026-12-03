@@ -67,19 +67,46 @@ class Signatures(unittest.TestCase):
         for outcome in ("traditional/ranged-download: failed", "e2e/app-journey: timed-out",
                         "provider-store: failed", "traditional/provider-activation: crashed",
                         "spool-test-require: natural EOF still reports completion",
+                        "apple-media-controls: spool-test-crash: fatal signal SIGSEGV",
                         "FAIL!  : tst_ServerLogin::test_login() Compared values are not the same",
                         "application UI launch: FAILED"):
             with self.subTest(outcome=outcome):
                 self.assert_not_retried(log(STEP, outcome, STALL, FAILED), reason="test outcome")
 
-    def test_only_crashes_killed_before_runner_entry_are_infrastructure(self):
+    def test_only_crashes_killed_before_test_code_ran_are_infrastructure(self):
         crash = "traditional/shortcut-registry: crashed"
         kill = "traditional/shortcut-registry: infrastructure: killed before runner entry"
         self.assertEqual(classify(log(STEP, crash, kill, FAILED)), (True, "simulator-startup-kill"))
+        # tvOS master run 47055782393: dead with only the runner-entry breadcrumb.
+        entered = ("traditional/apple-media-controls: crashed",
+                   "traditional/apple-media-controls: infrastructure: killed right after runner entry")
+        self.assertEqual(classify(log(STEP, *entered, FAILED)), (True, "simulator-startup-kill"))
+        # A crash cause line means the selector's own fault, whatever follows it.
+        self.assert_not_retried(log(STEP, entered[0], "apple-media-controls: spool-test-crash: fatal signal SIGBUS",
+                                    entered[1], FAILED), reason="spool-test-crash")
         # The fresh-simulator retry crashed again with breadcrumbs: a real crash.
         self.assert_not_retried(log(STEP, crash, kill, crash, FAILED), reason="crashed")
         self.assert_not_retried(log(STEP, crash, "traditional/other: infrastructure: killed before runner entry",
                                     FAILED), reason="crashed")
+
+    def test_only_timeouts_with_a_stalled_control_plane_are_infrastructure(self):
+        timeout = "traditional/meta-json: timed-out"
+        stall = "traditional/meta-json: infrastructure: CoreSimulator control plane timed out"
+        retry = "traditional/meta-json: retrying once after infrastructure failure (control-plane-timeout)"
+        self.assertEqual(classify(log(STEP, timeout, stall, retry, timeout, stall, FAILED)),
+                         (True, "simulator-control-plane"))
+        # The in-job retry started the selector and it then hung: a real timeout.
+        self.assert_not_retried(log(STEP, timeout, stall, retry, timeout, FAILED), reason="timed-out")
+        # A kill line never explains a timeout, nor a stall line a crash.
+        self.assert_not_retried(log(STEP, timeout, "traditional/meta-json: infrastructure: killed before runner "
+                                    "entry", FAILED), reason="timed-out")
+        self.assert_not_retried(log(STEP, "traditional/meta-json: crashed", stall, FAILED), reason="crashed")
+
+    def test_an_in_job_retry_that_passed_leaves_only_the_real_failure(self):
+        crash = "traditional/meta-json: crashed"
+        kill = "traditional/meta-json: infrastructure: killed before runner entry"
+        self.assert_not_retried(log(STEP, crash, kill, "traditional/meta-json: passed",
+                                    "traditional/player-controller: failed", FAILED), reason="test outcome")
 
     def test_maven_client_errors_are_not_infrastructure(self):
         for status in ("401 from server: Unauthorized", "403 from server: Forbidden", "404 from server: Not Found"):
