@@ -204,6 +204,16 @@ TestCase {
         const submit = accessibleItem(view, "Sign in")
         verify(submit)
         const passwordRow = items.password.parent
+        const icon = findItem(error, child => child.name === "error_outline")
+        const caption = findItem(error, child => child.text === rejection && typeof child.lineCount === "number")
+        verify(icon && caption)
+        // The wrapped caption feeds its height back through the RowLayout into
+        // the ColumnLayout, which can take more than one polish pass (and more
+        // than one frame) after the metrics change to converge. Read geometry
+        // only once the layout has settled; one that never settles still fails.
+        tryVerify(() => error.height > 0 && error.y >= passwordRow.y + passwordRow.height && submit.y >= error.y
+                        + error.height && caption.x >= icon.x + icon.width && caption.x + caption.width <= error.width + 1,
+        5000, "account form layout settles")
         compare(error.parent, passwordRow.parent)
         compare(submit.parent, error.parent)
         const rows = error.parent.children.filter(child => child.visible && child.height > 0)
@@ -212,8 +222,6 @@ TestCase {
         verify(error.y >= passwordRow.y + passwordRow.height)
         verify(submit.y >= error.y + error.height)
 
-        const icon = findItem(error, child => child.name === "error_outline")
-        const caption = findItem(error, child => child.text === rejection && typeof child.lineCount === "number")
         verify(icon && icon.visible && icon.width > 0 && icon.height > 0)
         verify(caption)
         compare(icon.iconSize, Metrics.scaled(24))
@@ -328,7 +336,7 @@ TestCase {
         keyClick(Qt.Key_Tab)
         const submit = accessibleItem(view, "Sign in")
         verify(submit.activeFocus, "the alert is not a keyboard/remote stop")
-        verify(fullyVisible(submit, view))
+        tryVerify(() => fullyVisible(submit, view))
         keyClick(Qt.Key_Tab, Qt.ShiftModifier)
         keyClick(Qt.Key_Tab, Qt.ShiftModifier)
         verify(passwordRow.activeFocus)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify the bundled Emby provider against fake HTTP and an official server image."""
 
-from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, set_phase
+from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, selector_result, set_phase
 
 import argparse
 from contextlib import contextmanager
@@ -215,11 +215,8 @@ def main():
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                              env=os.environ | {'SPOOL_TEST_EMBY_ORIGIN': origin, 'SPOOL_TEST_EMBY_VERSION': args.version,
                                                                'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'})
-                    for line in process.stderr.splitlines():
-                        if line.startswith('spool-test-require: '):
-                            print(f'{name}: {line}')
-                    passed = process.returncode == 0
-                    results[name] = {'selectorExitCode': process.returncode, 'passed': passed}
+                    results[name] = selector_result(name, process)
+                    passed = results[name]['passed']
                     if counts is not None:
                         results[name]['wireCounts'] = {key: counts[key] for key in ('starts', 'stops', 'mediaReads')}
                         results[name]['passed'] = passed and all(counts[key] > 0 for key in ('starts', 'stops', 'mediaReads'))

@@ -164,6 +164,13 @@ DownloadManager::~DownloadManager()
         release(m_sources, std::move(job->plan)).then([] { });
     }
     persist();
+    // An observer of changed() may destroy this manager from inside a reply's
+    // own readyRead/finished emission. ~QNetworkAccessManager deletes its
+    // replies outright, which would free the reply whose signal is still on
+    // the stack; Qt then reads it after the emit returns. The aborted replies
+    // are already queued for deletion, so let the manager follow them.
+    m_network->setParent(nullptr);
+    m_network->deleteLater();
 }
 QVariantList DownloadManager::jobs() const
 {
