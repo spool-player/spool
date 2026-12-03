@@ -8,13 +8,13 @@ import signal
 
 _active = None
 _MARKERS = ("spool-test-require: ", "spool-test-crash: ")
-_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+_URL = re.compile(r"\b([a-z][a-z0-9+.-]*://)(?:[^@/\s]*@)?([^/\s?#]+)\S*", re.IGNORECASE)
 _SECRET = re.compile(r"(token|password|secret|authorization|api[_-]?key)(\S*?[=:]\s*)\S+", re.IGNORECASE)
 
 
 def redacted(line, limit=300):
-    """One log line without endpoints or credential values, bounded."""
-    return _SECRET.sub(r"\1\2<redacted>", _URL.sub("<url>", line))[:limit]
+    """One log line with only the host of each URL and no credential values, bounded."""
+    return _SECRET.sub(r"\1\2<redacted>", _URL.sub(r"\1\2/<redacted>", line))[:limit]
 
 
 def echo_tail(label, lines, limit=60):

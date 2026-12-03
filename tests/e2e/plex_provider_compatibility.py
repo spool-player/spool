@@ -158,14 +158,21 @@ def provision(origin, version, engine, container):
 
 def echo_server_logs(engine, container):
     # Bounded and redacted; best effort, since the server may already be gone.
-    for label, command in (('container', [engine, 'logs', '--tail', '30', container]),
-                           ('server', [engine, 'exec', container, 'sh', '-c',
-                                       f'cd "{LOGS}" && grep -h -E " (WARN|ERROR) - " *.log | tail -n 30'])):
+    # The events show which request PMS held and the job or download it waited on.
+    events = ('Request: |Completed|Activity: (registered|Ended)|Job running|Killing job|exit code|refresh queue'
+              '|need to refresh|already in progress|Media Analyzer|CodecManager|HTTP requesting|HttpClient')
+    for label, limit, command in (
+            ('container', 30, [engine, 'logs', '--tail', '30', container]),
+            ('server', 30, [engine, 'exec', container, 'sh', '-c',
+                            f'cd "{LOGS}" && grep -h -E " (WARN|ERROR) - " *.log | tail -n 30']),
+            ('server events', 80, [engine, 'exec', container, 'sh', '-c',
+                                   f'cd "{LOGS}" && grep -E "{events}" "Plex Media Server.log"'
+                                   ' | grep -v -E " /activities |Loopback|127\\.0\\.0\\.1:" | tail -n 80'])):
         try:
             output = subprocess.run(command, capture_output=True, text=True, timeout=15)
         except (OSError, subprocess.SubprocessError):
             continue
-        echo_tail(f'upstream {label}', f'{output.stdout or ""}{output.stderr or ""}'.splitlines(), limit=30)
+        echo_tail(f'upstream {label}', f'{output.stdout or ""}{output.stderr or ""}'.splitlines(), limit=limit)
 
 
 @contextmanager
