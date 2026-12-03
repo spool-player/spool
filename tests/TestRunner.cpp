@@ -881,6 +881,9 @@ int main(int argc, char **argv)
             if (std::string_view(argv[option]) == "--nonce")
                 nonce = QString::fromUtf8(argv[option + 1]);
         }
+        // As for --child: a batched selector that dies says why in its own
+        // log, which runBatch points stderr at while that selector runs.
+        SpoolTests::installCrashReport();
         return runBatch(argv[0], QString::fromUtf8(argv[index + 1]), directory, nonce);
 #else
         std::cerr << "--batch is only available on Unix test bundles\n";

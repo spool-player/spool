@@ -607,7 +607,7 @@ class TestBatchedSelectors(unittest.TestCase):
         self.root = Path(directory.name)
         (self.root / "tmp").mkdir()
 
-    def device(self, script):
+    def device(self, script, console="com.sachk.spool.tests: 4242\n"):
         """A TvOS whose simulator launch writes receipts as `script(directory, nonce, names)` says."""
         device = object.__new__(self.adapter["TvOS"])
         device.bundle, device.device, device.executable = "com.sachk.spool.tests", "DEVICE", "spool-tests"
@@ -620,7 +620,7 @@ class TestBatchedSelectors(unittest.TestCase):
             outcome = script(directory, arguments[arguments.index("--nonce") + 1], names)
             if isinstance(outcome, BaseException):
                 raise outcome
-            return subprocess.CompletedProcess([], 0, f"{bundle}: 4242\n")
+            return subprocess.CompletedProcess([], 0, console)
 
         device.simulator = Mock(launch=Mock(side_effect=launch))
         return device
@@ -667,6 +667,28 @@ class TestBatchedSelectors(unittest.TestCase):
                     # Only the first selector of a launch inherits the runner's breadcrumbs.
                     self.assertEqual([path.name for path in device.stage_logs],
                                      (["runner.log"] if last == "a" else []) + [f"{last}.log"])
+
+    def test_a_crashed_selector_prints_the_cause_from_its_own_batch_log(self):
+        cause = "spool-test-crash: uncaught exception of type std::runtime_error: module_unavailable"
+
+        def crash(directory, nonce, names):
+            self.write(directory, nonce, "a", "passed")
+            self.write(directory, nonce, "b", "running", returned=False)
+            with (directory / "b.log").open("a") as log:
+                log.write(cause + "\n")
+        # No launch PID line: skip the wait for a matching .ips report.
+        device = self.device(crash, console="")
+        # A batch never writes the per-launch log; an earlier --list or
+        # --child launch can leave one behind with someone else's cause.
+        device.receipt = str(self.root / "tmp" / "spool-test-receipt.json")
+        Path(device.receipt + ".log").write_text("spool-test-crash: uncaught exception of type std::logic_error\n")
+        outcome, _ = device.run_batch(["a", "b", "c"], 180)["b"]
+        self.assertIsInstance(outcome, self.adapter["SelectorCrash"])
+        output = self.root / "attempt"
+        output.mkdir()
+        with redirect_stdout(io.StringIO()) as printed:
+            device.collect_native_diagnostic(output, "b")
+        self.assertEqual(printed.getvalue().splitlines(), [f"b: {cause}"])
 
     def test_stale_or_invalid_receipts_never_count(self):
         def stale(directory, nonce, names):

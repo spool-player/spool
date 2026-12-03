@@ -789,7 +789,9 @@ class TvOS:
     def collect_native_diagnostic(self, output, selector):
         if self.launch is None or self.launch["selector"] != selector:
             return
-        print_crash_causes(selector, native_log_tail(Path(self.receipt + ".log")))
+        # The log(s) of the selector that ended this launch: its own batch log,
+        # or the per-launch log of a --child launch.
+        print_crash_causes(selector, "\n".join(native_log_tail(path) for path in self.stage_logs))
         write_journal(output / "native-launch-private.json", self.launch)
         descriptor = os.open(output / "simctl-console-private.log",
                              os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
