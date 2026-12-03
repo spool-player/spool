@@ -1342,6 +1342,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             player-up-next-overlay tests/qml/tst_PlayerUpNextOverlay.qml
             player-queue-panel tests/qml/tst_PlayerQueuePanel.qml
             item-context-menu tests/qml/tst_ItemContextMenu.qml
+            collection-editor-page tests/qml/tst_CollectionEditorPage.qml
             media-info-overlay tests/qml/tst_MediaInfoOverlay.qml
             top-bar tests/qml/tst_TopBar.qml
             search-page tests/qml/tst_SearchPage.qml
@@ -1406,6 +1407,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/SurfaceTestUtils.js
                 tests/qml/tst_PlayerQueuePanel.qml
                 tests/qml/tst_ItemContextMenu.qml
+                tests/qml/tst_CollectionEditorPage.qml
                 tests/qml/tst_MediaInfoOverlay.qml
                 tests/qml/tst_TopBar.qml
                 tests/qml/tst_SearchPage.qml
@@ -1440,7 +1442,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1448,7 +1450,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(qml_environment "")
             if(qml_test_name STREQUAL "route-stack")
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
-            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page)$")
+            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
