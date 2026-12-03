@@ -103,9 +103,9 @@ def fake_server(media, version):
 
 
 def provision(origin, version, engine, container):
-    def call(path):
+    def call(path, timeout=8):
         headers = {'Accept': 'application/json', 'X-Plex-Client-Identifier': 'spool-pms-scanner-fixture'}
-        with urlopen(Request(origin + path, headers=headers), timeout=8) as response:
+        with urlopen(Request(origin + path, headers=headers), timeout=timeout) as response:
             return json.load(response)['MediaContainer']
 
     deadline = time.monotonic() + 50
@@ -151,9 +151,17 @@ def provision(origin, version, engine, container):
         analysed = any(media.get('videoCodec') for item in items for media in item.get('Media', []))
         jobs = call('/activities').get('Activity', [])
         if analysed and not any(job.get('type', '').startswith('library.') for job in jobs):
-            return
+            break
         time.sleep(0.25)
-    raise RuntimeError('PMS synthetic media scan timeout')
+    else:
+        raise RuntimeError('PMS synthetic media scan timeout')
+    # Even on an idle library, a CI runner's fresh PMS has held the first request
+    # for the item's details past the provider's 10 s deadline, while later ones
+    # answer at once. Make that request here, the provider's way, and say how
+    # long it took.
+    started = time.monotonic()
+    call(f"/library/metadata/{items[0]['ratingKey']}?includeMarkers=1&includeGuids=1", timeout=60)
+    print(f'upstream: first item request answered in {time.monotonic() - started:.1f} s')
 
 
 def echo_server_logs(engine, container):
