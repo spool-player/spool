@@ -124,22 +124,33 @@ def provision(origin, version, engine, container):
 
     # The vendor's local scanner provisions the same library database that PMS
     # serves. No claim code, account login or Plex cloud request is needed.
-    subprocess.run([engine, 'exec', '--user', str(os.getuid()),
-                    '-e', 'PLEX_MEDIA_SERVER_APPLICATION_SUPPORT_DIR=/config/Library/Application Support',
-                    '-e', 'LD_LIBRARY_PATH=/usr/lib/plexmediaserver', container,
-                    '/usr/lib/plexmediaserver/Plex Media Scanner', '--add-section', 'Spool Fixture Movies',
-                    '--type', '1', '--agent', 'tv.plex.agents.movie', '--location', '/data', '--lang', 'en-US'],
-                   check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    sections = call('/library/sections')['Directory']
+    # On a starved host its changestamp request to a still-starting PMS can
+    # time out; it then exits 0 without a section, and adding it again is safe.
+    for _attempt in range(3):
+        subprocess.run([engine, 'exec', '--user', str(os.getuid()),
+                        '-e', 'PLEX_MEDIA_SERVER_APPLICATION_SUPPORT_DIR=/config/Library/Application Support',
+                        '-e', 'LD_LIBRARY_PATH=/usr/lib/plexmediaserver', container,
+                        '/usr/lib/plexmediaserver/Plex Media Scanner', '--add-section', 'Spool Fixture Movies',
+                        '--type', '1', '--agent', 'tv.plex.agents.movie', '--location', '/data', '--lang', 'en-US'],
+                       check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sections = call('/library/sections').get('Directory', [])
+        if sections:
+            break
     if len(sections) != 1:
         raise RuntimeError('PMS scanner must create exactly one local section')
     section = sections[0]['key']
     with urlopen(f'{origin}/library/sections/{section}/refresh', timeout=8):
         pass
-    deadline = time.monotonic() + 45
+    # The scanner's first row is a stub. Its media analysis runs after it and,
+    # in a fresh container, first fetches the H.264 decoder from plex.tv (15 s
+    # per attempt). PMS holds item requests until that analysis ends, so the
+    # selector starts only once no scan or metadata job is left running.
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
-        media = call(f'/library/sections/{section}/all').get('Metadata', [])
-        if any(item.get('Media') for item in media):
+        items = call(f'/library/sections/{section}/all').get('Metadata', [])
+        analysed = any(media.get('videoCodec') for item in items for media in item.get('Media', []))
+        jobs = call('/activities').get('Activity', [])
+        if analysed and not any(job.get('type', '').startswith('library.') for job in jobs):
             return
         time.sleep(0.25)
     raise RuntimeError('PMS synthetic media scan timeout')
