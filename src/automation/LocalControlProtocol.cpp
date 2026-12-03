@@ -16,6 +16,7 @@
 #include <QTcpSocket>
 #include <QUuid>
 #include <algorithm>
+#include <type_traits>
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -321,6 +322,7 @@ QJsonObject request(const QJsonObject& descriptor, const QString& command, const
             || descriptor.value(QStringLiteral("port")).toInt() > 65535))
         return failure(id, QStringLiteral("invalid_descriptor"), QStringLiteral("TCP control must use IPv4 loopback"));
     const auto exchange = [&](auto& socket) -> QJsonObject {
+        using Socket = std::remove_reference_t<decltype(socket)>;
         if (!socket.waitForConnected(remaining()))
             return failure(id, QStringLiteral("unavailable"), QStringLiteral("Instance is not reachable"));
         if (socket.write(bytes) != bytes.size())
@@ -344,9 +346,16 @@ QJsonObject request(const QJsonObject& descriptor, const QString& command, const
             if (remaining() <= 0)
                 return failure(
                     id, QStringLiteral("timeout"), QStringLiteral("Instance did not complete command in time"));
-            if (!socket.waitForReadyRead(remaining()) && socket.bytesAvailable() == 0)
+            if (!socket.waitForReadyRead(remaining()) && socket.bytesAvailable() == 0) {
+                // A peer that hung up before its newline will never answer:
+                // the instance dropped the request or its process went away.
+                // Only a peer still connected at the deadline is slow.
+                if (socket.state() != Socket::ConnectedState)
+                    return failure(id, QStringLiteral("closed"),
+                        QStringLiteral("Instance closed the connection without a complete reply"));
                 return failure(
                     id, QStringLiteral("timeout"), QStringLiteral("Instance did not complete command in time"));
+            }
         }
         QJsonParseError parseError;
         const QJsonObject result = QJsonDocument::fromJson(reply.left(reply.indexOf('\n')), &parseError).object();
