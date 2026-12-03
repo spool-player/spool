@@ -155,10 +155,23 @@ def provision(origin, version, engine, container):
         time.sleep(0.25)
     else:
         raise RuntimeError('PMS synthetic media scan timeout')
-    # Even on an idle library, a CI runner's fresh PMS has held the first request
-    # for the item's details past the provider's 10 s deadline, while later ones
-    # answer at once. Make that request here, the provider's way, and say how
-    # long it took.
+    # PMS starts its 16 legacy agent plug-ins after it is already serving, six
+    # processes at a time, so start-up runs in 20 s timeout waves: 25-50 s in a
+    # fresh container, longer on a loaded runner. Until it ends, PMS holds every
+    # item request (/library/metadata/<id>) from any client and on any
+    # connection, past the provider's 10 s deadline. Only its log says when.
+    started = time.monotonic()
+    deadline = started + 300
+    while time.monotonic() < deadline:
+        states = subprocess.run([engine, 'exec', container, 'grep', '-h', 'PluginRepository::setStartState',
+                                 f'{LOGS}/Plex Media Server.log'], capture_output=True, text=True, timeout=15).stdout
+        if states.rstrip().endswith('3, complete'):
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError('PMS plug-in start-up timeout')
+    print(f'upstream: plug-in start-up waited {time.monotonic() - started:.1f} s')
+    # With the server settled, the provider's first item request must answer at once.
     started = time.monotonic()
     call(f"/library/metadata/{items[0]['ratingKey']}?includeMarkers=1&includeGuids=1", timeout=60)
     print(f'upstream: first item request answered in {time.monotonic() - started:.1f} s')
@@ -166,10 +179,12 @@ def provision(origin, version, engine, container):
 
 def echo_server_logs(engine, container):
     # Bounded and redacted; best effort, since the server may already be gone.
-    # The events show which request PMS held and the job or download it waited on.
-    # Server and scanner lines share one timestamp format, so sorting interleaves them.
+    # The events show which request PMS held and the job, download or plug-in
+    # start-up it waited on. Server and scanner lines share one timestamp
+    # format, so sorting interleaves them.
     events = ('Request: |Completed|Activity: (registered|Ended)|Job running|Killing job|exit code|refresh queue'
-              '|need to refresh|already in progress|Media Analyzer|CodecManager|HTTP requesting|HttpClient')
+              '|need to refresh|already in progress|Media Analyzer|CodecManager|HTTP requesting|HttpClient'
+              '|PluginRepository|plug-ins to finish starting|waiting for all plug-ins')
     for label, limit, command in (
             ('container', 30, [engine, 'logs', '--tail', '30', container]),
             ('server', 60, [engine, 'exec', container, 'sh', '-c',

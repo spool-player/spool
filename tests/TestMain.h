@@ -5,7 +5,9 @@
 // One native binary owns traditional selectors and one owns GUI e2e selectors.
 // The shared runner supervises isolated SAME-binary subprocesses so a test may
 // own its Q(Core/Gui)Application, environment and exit() without harming peers.
-// Use --list, --child SELECTOR, or --run-all --workers N --results FILE.
+// Use --list, --child SELECTOR, or --run-all --workers N --results FILE. Mobile
+// hosts, which cannot fork, may run --batch A,B,... --batch-dir DIR --nonce N:
+// one process, a fresh application and restored process state per selector.
 // Resume retains genuine crashes without rerunning them. An interrupted running
 // attempt remains distinct and is rerun on resume; every attempt keeps its log.
 // Each selector owns an isolated process tree, reclaimed at timeout or teardown.
