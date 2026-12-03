@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the packaged Open Movies provider with synthetic HTTPS directory listings."""
 
-from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, set_phase
+from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, selector_result, set_phase
 
 import argparse
 from contextlib import contextmanager
@@ -179,10 +179,7 @@ def main():
                                                                'SPOOL_TEST_OPEN_MOVIES_CA': str(certificate),
                                                                'SPOOL_TEST_OPEN_MOVIES_ROOT': str(files)},
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-                    for line in process.stderr.splitlines():
-                        if line.startswith('spool-test-require: '):
-                            print(f'{name}: {line}')
-                    results[name] = {'selectorExitCode': process.returncode, 'passed': process.returncode == 0}
+                    results[name] = selector_result(name, process)
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 fixture_failure(results, name, error)
             print(f"Open Movies {name}: {'passed' if results[name]['passed'] else 'failed'}")

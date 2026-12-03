@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Offline checks: never launch an app, a container or a provider endpoint.
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import importlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -59,15 +60,29 @@ class Receipts(unittest.TestCase):
                         if failure == "cleanup":
                             raise RuntimeError("SECRET")
                     def run(command, **kwargs):
-                        code = 7 if command[0] != "ffmpeg" and failure == "selector" else 0
-                        return subprocess.CompletedProcess(command, code, stderr="")
-                    with patch.object(module, "fake_server", fixture), patch.object(module, "upstream_server", fixture), patch.object(module.subprocess, "run", side_effect=run):
+                        if command[0] == "ffmpeg" or failure != "selector":
+                            return subprocess.CompletedProcess(command, 0, stderr="")
+                        # A selector killed by an uncaught rejection, with an
+                        # endpoint and credential in its log.
+                        return subprocess.CompletedProcess(command, -6, stderr=(
+                            "ui message: GET http://127.0.0.1:1/SECRET?X-Plex-Token=SECRET failed\n"
+                            "spool-test-crash: uncaught exception of type std::runtime_error: network_error\n"
+                            "spool-test-crash: fatal signal SIGABRT\n"))
+                    output = io.StringIO()
+                    with patch.object(module, "fake_server", fixture), patch.object(module, "upstream_server", fixture), patch.object(module.subprocess, "run", side_effect=run), redirect_stdout(output):
                         code, result = self.run_main(module, directory)
                     self.assertEqual(code, 0 if failure is None else 1)
+                    if failure == "selector":
+                        self.assertIn("spool-test-crash: uncaught exception of type std::runtime_error: network_error",
+                                      output.getvalue())
+                        self.assertNotIn("SECRET", output.getvalue())
                     for row in result["fixtures"].values():
                         self.assertEqual(row["passed"], failure is None)
                         if failure == "selector":
-                            self.assertEqual(row["selectorExitCode"], 7)
+                            self.assertEqual(row["selectorExitCode"], -6)
+                            self.assertEqual(row["selectorSignal"], "SIGABRT")
+                            self.assertEqual(row["selectorFailure"],
+                                             "spool-test-crash: uncaught exception of type std::runtime_error: network_error")
                         if failure == "cleanup":
                             self.assertEqual(row["selectorExitCode"], 0)
                             self.assertEqual(row["cleanupErrorType"], "RuntimeError")
