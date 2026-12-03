@@ -472,12 +472,14 @@ QString exceptionMessage(const std::exception_ptr& exception);
 QString normalizedAudioOutputMode(const QString& mode);
 void setDiagnosticUrlsUnredacted(bool enabled);
 bool diagnosticUrlsUnredacted();
+bool isDiagnosticCredentialKey(QStringView key);
 QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength = -1);
 // Provider diagnostics pass false: URL disclosure never applies to provider text.
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls = true);
 QUrl serverUrlWithPath(const QString& serverUrl, const QStringList& segments);
 bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
+qint64 playbackPositionTicks(double seconds);
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage);
 
 } // namespace Spool

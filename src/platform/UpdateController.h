@@ -101,6 +101,8 @@ private:
     UpdateRelease m_release;
     QString m_errorText;
     QByteArray m_manifestBytes;
+    QTimer m_manifestRetry;
+    int m_manifestAttempts = 0;
     QPointer<QNetworkReply> m_reply;
     QPointer<RangedDownload> m_download;
     quint64 m_verification = 0;

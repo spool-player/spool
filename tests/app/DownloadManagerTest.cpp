@@ -315,10 +315,14 @@ export function createSource(config, sourceHost) {
             { "configuration", QVariantMap { { "origin", origin } } } });
     waitUntil([&] { return registry.sourceRunning(account); }, "download account activates");
     int releases = 0;
+    int retiredReleases = 0;
     QObject::connect(
-        &hub, &SourceHub::accountEvent, &app, [&](const QString&, const QString& type, const QVariantMap&) {
-            if (type == "released")
+        &hub, &SourceHub::accountEvent, &app, [&](const QString&, const QString& type, const QVariantMap& data) {
+            if (type == "released") {
                 ++releases;
+                if (data.value("id") == "queue-retired-transfer")
+                    ++retiredReleases;
+            }
         });
     QList<QPointer<ProviderUiContext>> pickers;
     QObject::connect(&registry, &ProviderRegistry::componentRequested, &app,
@@ -649,6 +653,29 @@ export function createSource(config, sourceHost) {
         require(foreignRequests == 0, "redirect never leaks download authentication to a foreign origin");
         waitUntil([&] { return releases >= resumableReleases + 6; },
             "every negotiated session releases after success cancellation and failure");
+        {
+            const QString item = SourceHub::scoped(account, QStringLiteral("queue-retired-transfer"));
+            const QString retiredLedger = root.filePath("retired-ledger");
+            auto discarded = std::make_unique<DownloadManager>(&hub, retiredLedger);
+            discarded->setDestination(QUrl::fromLocalFile(destination));
+            discarded->setEnabled(true);
+            QObject::connect(discarded.get(), &DownloadManager::changed, &app, [&] {
+                if (discarded->statusFor(item).value("received").toLongLong() > 0)
+                    discarded.reset();
+            });
+            discarded->start(item, hub.downloadOptions(item).front().toMap());
+            waitUntil(
+                [&] {
+                    return !discarded && retiredReleases > 0 && !queuedSockets.value("/queue-retired-transfer.mp4");
+                },
+                "destruction in a transfer observer aborts the reply and releases the negotiation");
+            DownloadManager restored(&hub, retiredLedger);
+            const auto status = restored.statusFor(item);
+            require(retiredReleases == 1 && status.value("state") == "paused"
+                    && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
+                "destruction releases exactly once and keeps the interrupted bytes resumable");
+            restored.cancel(status.value("id").toString());
+        }
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();
         downloads.start(removedItem, hub.downloadOptions(removedItem).front().toMap());

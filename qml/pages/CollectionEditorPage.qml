@@ -11,6 +11,7 @@ FocusScope {
     readonly property bool contentReady: !CollectionEditing.busy || CollectionEditing.entries.length > 0
     property int actionIndex: -1
     property int pendingIndex: -1
+    property int revealedIndex: -1
     readonly property var actions: {
         const result = []
         if (CollectionEditing.movable) {
@@ -50,7 +51,10 @@ FocusScope {
         CollectionEditing.open(String(Router.args.containerId || ""), String(Router.args.title || "Collection"))
         InputKeys.focus(root)
     }
-    Component.onCompleted: enter()
+    Component.onCompleted: {
+        updateEntries(true)
+        enter()
+    }
     onVisibleChanged: {
         if (visible)
             enter()
@@ -58,11 +62,16 @@ FocusScope {
             CollectionEditing.close()
     }
     Component.onDestruction: {
+        editorEvents.enabled = false
         if (Router.route === "collectionEditor")
             CollectionEditing.close()
     }
     Connections {
+        id: editorEvents
         target: CollectionEditing
+        function onEntriesUpdated(reset) {
+            root.updateEntries(reset)
+        }
         function onChanged() {
             if (root.pendingIndex >= 0 && !CollectionEditing.busy) {
                 const index = Math.min(root.pendingIndex, CollectionEditing.entries.length - 1)
@@ -70,8 +79,28 @@ FocusScope {
                 if (index >= 0)
                     CollectionEditing.selectEntry(CollectionEditing.entries[index].entryId)
             }
-            if (CollectionEditing.selectedIndex >= 0)
-                list.positionViewAtIndex(CollectionEditing.selectedIndex, ListView.Contain)
+            const selectedIndex = CollectionEditing.selectedIndex
+            if (selectedIndex !== root.revealedIndex) {
+                root.revealedIndex = selectedIndex
+                if (selectedIndex >= 0)
+                    list.positionViewAtIndex(selectedIndex, ListView.Contain)
+            }
+        }
+    }
+
+    function updateEntries(reset) {
+        if (reset) {
+            entryRows.clear()
+            revealedIndex = -1
+        }
+        // Append new pages to keep the existing delegates and scroll position.
+        const entries = CollectionEditing.entries
+        for (let index = entryRows.count; index < entries.length; ++index) {
+            const entry = entries[index]
+            entryRows.append({
+                                 entryId: entry.entryId,
+                                 title: entry.title
+                             })
         }
     }
 
@@ -142,17 +171,39 @@ FocusScope {
         anchors.fill: parent
         anchors.margins: Metrics.pageMarginPx
         spacing: Metrics.gapPx
-        AppText {
+        RowLayout {
             Layout.fillWidth: true
-            text: CollectionEditing.title || "Collection entries"
-            font.pixelSize: Metrics.titleSizePx
-            elide: Text.ElideRight
+            spacing: Metrics.gapPx
+            IconButton {
+                visible: Metrics.mobileLayout
+                Layout.preferredWidth: Metrics.controlHeightPx
+                Layout.preferredHeight: Metrics.controlHeightPx
+                iconName: "arrow_back"
+                accessibleName: qsTr("Back")
+                chromeless: true
+                focusOnClick: false
+                onClicked: Router.pop()
+            }
+            AppText {
+                Layout.fillWidth: true
+                text: CollectionEditing.title || "Collection entries"
+                font.pixelSize: Metrics.titleSizePx
+                elide: Text.ElideRight
+            }
         }
         AppText {
             Layout.fillWidth: true
-            text: CollectionEditing.problem || (CollectionEditing.busy ? "Loading…" : CollectionEditing.entries.length
-                                                                         === 0 ? "No entries." :
-                                                                                 "Select an entry. Right opens its actions; Up and Down select entries.")
+            text: {
+                if (CollectionEditing.problem)
+                    return CollectionEditing.problem
+                if (CollectionEditing.busy)
+                    return qsTr("Loading…")
+                if (CollectionEditing.entries.length === 0)
+                    return qsTr("No entries.")
+                return Metrics.keyboardFocusActive ? qsTr(
+                                                         "Use Up and Down to select an entry, and Right to choose its actions.") :
+                                                     qsTr("Tap an entry to select it.")
+            }
             color: Theme.textSecondary
             font.pixelSize: Metrics.bodySizePx
             wrapMode: Text.WordWrap
@@ -162,20 +213,22 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: CollectionEditing.entries
+            model: ListModel {
+                id: entryRows
+            }
             currentIndex: CollectionEditing.selectedIndex
             boundsBehavior: Flickable.StopAtBounds
             delegate: MenuRow {
                 required property int index
-                required property var modelData
                 // Media IDs may repeat; this identity is the exact occurrence.
-                readonly property string entryId: modelData.entryId
+                required property string entryId
+                required property string title
                 width: list.width
-                label: String(index + 1) + ". " + modelData.title
+                label: String(index + 1) + ". " + title
                 highlighted: entryId === CollectionEditing.selectedEntryId
                 onActivated: {
                     CollectionEditing.selectEntry(entryId)
-                    root.actionIndex = 0
+                    root.actionIndex = Metrics.keyboardFocusActive ? 0 : -1
                     InputKeys.focus(root)
                 }
                 Accessible.name: label
@@ -194,21 +247,27 @@ FocusScope {
                 flickable: list
             }
         }
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Metrics.gapPx
+            readonly property int minimumActionWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(160))
+            columns: Math.min(root.actions.length, Math.max(1, Math.floor((width + columnSpacing) / (minimumActionWidth
+                                                                                                     + columnSpacing))))
+            columnSpacing: Metrics.gapPx
+            rowSpacing: Metrics.scaled(4)
+            uniformCellWidths: true
             Repeater {
                 model: root.actions
                 delegate: MenuRow {
                     required property int index
                     required property var modelData
                     Layout.fillWidth: true
+                    Layout.preferredHeight: rowHeight
                     label: modelData.label
                     iconName: modelData.icon
                     highlighted: root.actionIndex === index
                     actionable: root.actionEnabled(modelData.id)
                     onActivated: {
-                        root.actionIndex = index
+                        root.actionIndex = Metrics.keyboardFocusActive ? index : -1
                         root.perform(modelData.id)
                         InputKeys.focus(root)
                     }

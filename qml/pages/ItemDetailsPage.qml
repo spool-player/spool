@@ -596,6 +596,7 @@ FocusScope {
             enterRoute(false)
         else {
             overflowOpen = false
+            Content.cancelDetailRequests()
             App.cancelEpisodicPlaybackSelection()
         }
     }

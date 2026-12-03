@@ -125,6 +125,7 @@ SPOOL_TEST_MAIN("provider-store")
 
     QHash<QByteArray, QByteArray> routes;
     QHash<QByteArray, QPointer<QTcpSocket>> heldReplies;
+    QHash<QByteArray, QByteArray> redirects;
     QList<QByteArray> requested;
     int requests = 0;
     std::function<void()> onRequest;
@@ -151,6 +152,14 @@ SPOOL_TEST_MAIN("provider-store")
                 requested.append(path);
                 if (onRequest)
                     onRequest();
+                if (const auto destination = redirects.value(path); !destination.isEmpty()) {
+                    socket->write("HTTP/1.1 302 Found\r\nLocation: " + destination
+                        + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    socket->disconnectFromHost();
+                    return;
+                }
+                if (path.startsWith("/pending.test/"))
+                    return;
                 if (heldReplies.contains(path))
                     heldReplies[path] = socket;
                 else
@@ -174,12 +183,41 @@ SPOOL_TEST_MAIN("provider-store")
     registry.loadModules();
     QCoro::waitFor(registry.restore());
 
+    {
+        const QUrl pendingBase(QStringLiteral("https://pending.test/"));
+        auto pendingNetwork = std::make_unique<LocalNetwork>();
+        pendingNetwork->port = server.serverPort();
+        ProviderStore store(&registry, &database, pendingNetwork.get(), pendingBase);
+        const int before = requests;
+        store.refresh(false);
+        waitUntil([&] { return requests > before; }, "catalogue request reaches the stalled server");
+        pendingNetwork.reset();
+        waitUntil([&] { return !store.loading(); }, "deleting the network manager settles the pending catalogue");
+        require(!store.error().isEmpty(), "the cancelled catalogue reports a network error");
+
+        auto discarded = std::make_unique<ProviderStore>(&registry, &database, &network, pendingBase);
+        const int beforeDiscard = requests;
+        discarded->addFromUrl(QStringLiteral("https://pending.test/spool-provider.json"));
+        waitUntil([&] { return requests > beforeDiscard; }, "the feed request reaches the stalled server");
+        const QPointer<QNetworkReply> reply(network.findChild<QNetworkReply *>());
+        require(reply && !reply->isFinished(), "the store has a reply in flight");
+        discarded.reset();
+        waitUntil(
+            [&] {
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                return !reply;
+            },
+            "destroying the store aborts and deletes its feed reply");
+    }
+
     const QByteArray v1 = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.test")));
     const QByteArray v2
         = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.test"), QStringLiteral("1.1.0")));
     const QByteArray other = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.other")));
     const QByteArray linked = ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.linked")));
-    routes.insert("/store.test/v1.tar.zst", v1);
+    redirects.insert("/store.test/v1.tar.zst", "https://cdn.test/v1.tar.zst");
+    routes.insert("/cdn.test/v1.tar.zst", v1);
+    redirects.insert("/downgrade.test/spool-provider.json", "http://cdn.test/insecure?proof=fixture-secret");
     routes.insert("/store.test/v2.tar.zst", v2);
     routes.insert("/store.test/other.tar.zst", other);
     routes.insert("/feed.test/linked.tar.zst", linked);
@@ -227,6 +265,7 @@ SPOOL_TEST_MAIN("provider-store")
         store.install(QStringLiteral("fixture.test"));
         waitUntil([&] { return installed.contains(QStringLiteral("fixture.test")); }, "a store install completes");
         require(registry.module(QStringLiteral("fixture.test")), "and registers the provider");
+        require(requested.contains("/cdn.test/v1.tar.zst"), "a public package can move to an HTTPS CDN");
         bool downloaded = false, installing = false;
         for (const auto& transfer : transferHistory) {
             const auto row = transfer.toMap();
@@ -260,6 +299,12 @@ SPOOL_TEST_MAIN("provider-store")
         store.addFromUrl(QStringLiteral("https://nowhere.test/"));
         waitUntil([&] { return !problems.isEmpty(); }, "a missing feed is reported");
         require(problems.last().contains(QStringLiteral("No spool-provider.json")), "as a missing feed");
+        problems.clear();
+        store.addFromUrl(QStringLiteral("https://downgrade.test/"));
+        waitUntil([&] { return !problems.isEmpty(); }, "an insecure provider feed redirect is refused");
+        require(!requested.contains("/cdn.test/insecure?proof=fixture-secret")
+                && !problems.last().contains(QStringLiteral("fixture-secret")),
+            "the insecure peer is never contacted and errors do not echo redirect secrets");
     }
 
     // A fresh store (a later launch) installing before its update check must
@@ -484,6 +529,10 @@ SPOOL_TEST_MAIN("provider-store")
 
         store.refresh(true);
         waitUntil([&] { return !store.loading(); }, "takeover catalogue loads");
+        require(!registry.module(QStringLiteral("fixture.other"))
+                && inspect(ProviderFixture::archive(ProviderFixture::package(QStringLiteral("fixture.other"))))
+                    .isEmpty(),
+            "a local package cannot claim an identity in the loaded store catalogue before its first install");
         installed.removeAll(QStringLiteral("fixture.other"));
         store.install(QStringLiteral("fixture.other"));
         waitUntil([&] { return installed.contains(QStringLiteral("fixture.other")); }, "community identity exists");
@@ -500,11 +549,25 @@ SPOOL_TEST_MAIN("provider-store")
                     && problems.last().contains(QStringLiteral("unverified local file")),
                 "matching identity and publisher claims never authorize trusted-distribution takeover");
         }
+        const QString relinkedId = QStringLiteral("fixture.linked");
+        const QString linkedVersion = registry.module(relinkedId)->manifest.version;
+        routes.insert("/other-feed.test/spool-provider.json",
+            QJsonDocument(QJsonObject::fromVariantMap(entryFor(linkedV2, relinkedId, QStringLiteral("1.1.0"),
+                              QStringLiteral("https://other-feed.test/linked.tar.zst"))))
+                .toJson());
+        const qsizetype problemCount = problems.size();
+        store.addFromUrl(QStringLiteral("other-feed.test"));
+        waitUntil([&] { return problems.size() > problemCount; }, "the alternate feed is denied");
+        require(registry.module(relinkedId)->manifest.version == linkedVersion
+                && !requested.contains("/other-feed.test/linked.tar.zst"),
+            "an installed URL provider accepts updates only from its own feed");
 
         const QString cancelledId = QStringLiteral("fixture.cancelled");
         const QString cancelled
             = inspect(ProviderFixture::archive(ProviderFixture::package(cancelledId))).value("token").toString();
         store.installInspected(cancelled);
+        require(!registry.module(cancelledId) && store.busy().contains(cancelledId),
+            "approval returns while staging is still busy and before the provider is active");
         store.cancelInspection();
         waitUntil([&] { return !store.busy().contains(cancelledId); }, "cancelled staging settles");
         require(!registry.module(cancelledId)
@@ -597,6 +660,7 @@ SPOOL_TEST_MAIN("provider-store")
         auto abandoned = owner->install(ProviderFixture::package(QStringLiteral("fixture.abandoned")));
         auto queued
             = owner->install(ProviderFixture::package(QStringLiteral("fixture.abandoned"), QStringLiteral("1.1.0")));
+        auto removal = owner->uninstall(QStringLiteral("fixture.abandoned"));
         owner.reset();
         cancelled = false;
         try {
@@ -612,8 +676,9 @@ SPOOL_TEST_MAIN("provider-store")
         } catch (const std::exception&) {
             cancelled = true;
         }
+        QCoro::waitFor(std::move(removal));
         require(cancelled && !QFileInfo::exists(QDir(root).filePath(QStringLiteral("fixture.abandoned/1.1.0"))),
-            "a queued installation cannot begin after the registry is destroyed");
+            "queued install and removal settle without revisiting the destroyed registry");
     }
 
     for (ProviderSources policy : { ProviderSources::Curated, ProviderSources::Bundled }) {
@@ -645,11 +710,19 @@ SPOOL_TEST_MAIN("provider-store")
         routes.insert(path, catalog({ entry }));
         heldReplies.insert(path, {});
         auto store = std::make_unique<ProviderStore>(&registry, &database, &network, storeUrl);
+        bool finished = false;
+        const auto connection = QObject::connect(&network, &QNetworkAccessManager::finished, [&](QNetworkReply *reply) {
+            if (reply->url().path().toUtf8() == path)
+                finished = true;
+        });
         store->checkForUpdates(QStringLiteral("ask"));
         waitUntil([&] { return heldReplies.value(path); }, "the store is awaiting an icon-bearing catalogue response");
         store.reset();
-        deliver(path);
-        // Drain the late reply without reusing the freed store address.
+        if (QTcpSocket *socket = heldReplies.take(path))
+            respond(socket, path);
+        waitUntil([&] { return finished; }, "destroying the store settles its in-flight catalogue response");
+        QObject::disconnect(connection);
+        // Drain any late reply without reusing the freed store address.
         QCoreApplication::processEvents();
     }
 

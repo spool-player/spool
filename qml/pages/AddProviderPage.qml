@@ -359,7 +359,11 @@ FocusScope {
                                 ProviderIcon {
                                     Layout.preferredWidth: Metrics.scaled(64)
                                     Layout.preferredHeight: Metrics.scaled(64)
-                                    source: slot.modelData.iconUrl || ""
+                                    source: {
+                                        const url = String(slot.modelData.iconUrl || "")
+                                        return /^https?:\/\//.test(url) ? "image://artwork/" + encodeURIComponent(url) :
+                                                                          url
+                                    }
                                     name: slot.modelData.name || ""
                                     seed: slot.modelData.id || ""
                                     // The folders provider is built in and has no package icon.

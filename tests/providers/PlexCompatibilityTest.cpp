@@ -1,4 +1,5 @@
 #include "ProviderCompatibilityVideo.h"
+#include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "cache/DatabaseManager.h"
@@ -13,6 +14,7 @@
 #include <QThread>
 
 using namespace Spool;
+using SpoolTests::awaitCall;
 using SpoolTests::require;
 
 SPOOL_TEST_MAIN("plex-provider-compatibility")
@@ -38,13 +40,13 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         {});
     registry.loadModules();
     SourceHub hub(&registry);
-    QCoro::waitFor(registry.restore());
+    awaitCall("plex restore", registry.restore());
 
     auto *setup = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("spool.plex")));
     require(setup, "open the bundled Plex setup context");
-    QCoro::waitFor(registry.allowSetupOrigin(setup->sourceId(), url));
-    const auto identity
-        = QCoro::waitFor(registry.callSource(setup->sourceId(), QStringLiteral("identify"), { { "address", origin } }));
+    awaitCall("plex allowSetupOrigin", registry.allowSetupOrigin(setup->sourceId(), url));
+    const auto identity = awaitCall(
+        "plex identify", registry.callSource(setup->sourceId(), QStringLiteral("identify"), { { "address", origin } }));
     const auto serverId = identity.value("id").toString();
     require(!serverId.isEmpty() && identity.value("address") == origin, "identify the exact local PMS origin");
 
@@ -67,13 +69,14 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
     require(!accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(),
         "open the local PMS-only source");
 
-    const auto libraries = QCoro::waitFor(hub.fetchLibraries());
+    const auto libraries = awaitCall("plex fetchLibraries", hub.fetchLibraries());
     require(libraries.size() == 1, "list the synthetic local library");
-    const auto page = QCoro::waitFor(hub.fetchBrowsePage(
-        BrowseDescriptor::library(libraries.front().id, libraries.front().collectionType), 0, 10, {}, std::nullopt));
+    const auto page = awaitCall("plex fetchBrowsePage",
+        hub.fetchBrowsePage(BrowseDescriptor::library(libraries.front().id, libraries.front().collectionType), 0, 10,
+            {}, std::nullopt));
     require(
         page.items.size() == 1 && hub.accountOf(page.items.front().id) == accountId, "browse one scoped local movie");
-    const auto item = QCoro::waitFor(hub.fetchItemDetails(page.items.front().id));
+    const auto item = awaitCall("plex fetchItemDetails", hub.fetchItemDetails(page.items.front().id));
     require(item.id == page.items.front().id && item.title.startsWith(QLatin1String("Synthetic Film")),
         "load the same movie details");
     bool rejected = false;
@@ -83,26 +86,28 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         rejected = true;
     }
     require(rejected, "surface a missing item from the local server");
-    const auto results = QCoro::waitFor(hub.searchItems(QStringLiteral("Synthetic")));
+    const auto results = awaitCall("plex searchItems", hub.searchItems(QStringLiteral("Synthetic")));
     require(!results.empty() && results.front().id == item.id, "search finds the same local movie");
     require(hub.capabilities().testFlag(Provider::UserItemState)
             && hub.capabilities().testFlag(Provider::PlaybackReporting)
             && !hub.capabilities().testFlag(Provider::GroupPlayback),
         "the PMS-only source offers state and reporting without group playback");
-    QCoro::waitFor(hub.setItemFavorite(item.id, true));
-    require(QCoro::waitFor(hub.fetchItemDetails(item.id)).favorite, "persist the running profile's favorite state");
-    QCoro::waitFor(hub.setItemFavorite(item.id, false));
-    require(!QCoro::waitFor(hub.fetchItemDetails(item.id)).favorite, "remove the favorite on the same server");
+    awaitCall("plex setItemFavorite(true)", hub.setItemFavorite(item.id, true));
+    require(awaitCall("plex fetchItemDetails(favorite)", hub.fetchItemDetails(item.id)).favorite,
+        "persist the running profile's favorite state");
+    awaitCall("plex setItemFavorite(false)", hub.setItemFavorite(item.id, false));
+    require(!awaitCall("plex fetchItemDetails(unfavorite)", hub.fetchItemDetails(item.id)).favorite,
+        "remove the favorite on the same server");
 
     auto *provider = hub.playback();
-    const auto playback = QCoro::waitFor(provider->resolvePlayback(item, false));
+    const auto playback = awaitCall("plex resolvePlayback", provider->resolvePlayback(item, false));
     require(playback.itemId == item.id && playback.playMethod == QLatin1String("DirectPlay"),
         "resolve direct playback for the scoped local movie");
     require(QUrl(playback.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery) == url
             && !provider->mediaRequestHeaders().isEmpty(),
         "return the local part and use the app's media headers");
-    QCoro::waitFor(provider->reportPlaybackStart(playback, 1.0, 100, false));
+    awaitCall("plex reportPlaybackStart", provider->reportPlaybackStart(playback, 1.0, 100, false));
     ProviderCompatibility::verifyDecodedVideo(playback, provider->mediaRequestHeaders());
-    QCoro::waitFor(provider->reportPlaybackStopped(playback, 30'000'000, false, 1.0));
+    awaitCall("plex reportPlaybackStopped", provider->reportPlaybackStopped(playback, 30'000'000, false, 1.0));
     return 0;
 }

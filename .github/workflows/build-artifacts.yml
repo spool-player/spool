@@ -373,8 +373,11 @@ jobs:
           nix develop .#native -c python tools/run-tests.py \
             --build-dir build/linux-release/app --workers "$(nproc)"
 
+      # Real-server playback is independent evidence, like the provider
+      # compatibility checks below: a unit-test failure must not also hide it.
       - name: Verify required real-server playback over HTTP and HTTPS
-        if: ${{ !inputs.cache_only }}
+        id: real-server-playback
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths \
@@ -388,13 +391,15 @@ jobs:
             --harness-revision "$(git rev-parse HEAD)" \
             --output build/linux-release/app/required-jellyfin-playback.json
 
+      # A passing verification must leave its receipt; a failing one has
+      # already reported itself and may have stopped before writing it.
       - name: Retain real-server playback receipt
-        if: ${{ !inputs.cache_only && !cancelled() }}
+        if: ${{ !cancelled() && (steps.real-server-playback.outcome == 'success' || steps.real-server-playback.outcome == 'failure') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-required-jellyfin-playback
           path: build/linux-release/app/required-jellyfin-playback.json
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.real-server-playback.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       - name: Check the bundled provider against pinned Jellyfin 12.4
@@ -498,7 +503,7 @@ jobs:
             build/linux-release/app/test-phases.json
             build/linux-release/app/test-artifacts/app-journey-*/*.png
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 7
 
 
       - name: Lint compiled QML
@@ -895,18 +900,37 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      - name: Collect macOS crash reports for spool-tests
+        if: ${{ !inputs.cache_only && always() }}
+        shell: bash
+        run: |
+          # A selector that dies on a signal leaves only "crashed" in its log;
+          # ReportCrash's .ips holds the stack. Keep the newest few, size-capped.
+          out=build/macos/app/crash-reports
+          mkdir -p "$out"
+          shopt -s nullglob
+          reports=("$HOME"/Library/Logs/DiagnosticReports/spool-tests*.ips "$HOME"/Library/Logs/DiagnosticReports/spool-tests*.crash)
+          if ((${#reports[@]})); then
+            stat -f '%m %z %N' "${reports[@]}" | sort -rn | head -n 8 | while read -r _ size report; do
+              if [ "$size" -le 4194304 ]; then cp "$report" "$out/"; fi
+            done
+          fi
+          ls -l "$out"
+
       - name: Retain native macOS test journals and selector logs
         if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-macos-${{ matrix.arch }}-unified-tests
-          # Only CI fixture supervisor outputs; never an application data directory.
+          # Only CI fixture supervisor outputs and crash reports of the test
+          # binary; never an application data directory.
           path: |
             build/macos/app/*-results.json
             build/macos/app/*-results.json.*.log
             build/macos/app/test-phases.json
             build/macos/app/Testing/Temporary/LastTest.log
             build/macos/app/test-artifacts/app-journey-*/frame.png
+            build/macos/app/crash-reports/*
           if-no-files-found: warn
           retention-days: 7
 
@@ -1195,6 +1219,24 @@ jobs:
           path: build/android/qt
           key: android-qt-${{ matrix.abi }}-${{ steps.cache-inputs.outputs.toolchain }}-${{ needs.toolchain.outputs.key_android_qt }}
 
+      # Gradle resolves AGP and its dependencies for every package, and a cold
+      # resolution is what Maven Central rate-limits. The Qt Android templates
+      # pin the Gradle and AGP versions, so the Qt pins key this. A near miss is
+      # still worth restoring: Gradle checks what it reuses. Only resolved
+      # modules and the unpacked wrapper: no build outputs, daemons or zips.
+      - name: Restore Gradle dependencies
+        id: gradle-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+            !~/.gradle/wrapper/dists/*/*/*.zip
+          key: gradle-android-${{ hashFiles('tools/manifests/toolchain.json', 'tools/manifests/qt-android.json', 'tools/android/gradle-mirror.sh', 'tools/android/universal_project.py') }}
+          restore-keys: gradle-android-
+
       - name: Build Android media dependencies
         if: ${{ steps.android-cache.outputs.cache-hit != 'true' }}
         env:
@@ -1234,6 +1276,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/spool-release.p12"
 
       - name: Build the Android APK
+        id: android-apk
         if: ${{ !inputs.cache_only }}
         env:
           SPOOL_ANDROID_KEYSTORE_PATH: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && format('{0}/spool-release.p12', runner.temp) || '' }}
@@ -1243,6 +1286,20 @@ jobs:
           ANDROID_ABI: ${{ matrix.abi }}
           SPOOL_ANDROID_BUILD_TESTS: ${{ matrix.abi == 'x86_64' && 'ON' || 'OFF' }}
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
+
+      # Master pushes write the dependency cache; everything else reads it. The
+      # x86_64 leg also packages the test APKs, so it resolves the most.
+      - name: Save Gradle dependencies
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && matrix.abi == 'x86_64' && steps.android-apk.outcome == 'success' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+            !~/.gradle/wrapper/dists/*/*/*.zip
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Verify native libraries stay compressed
         if: ${{ !inputs.cache_only }}
@@ -1317,6 +1374,7 @@ jobs:
             build/android/app-x86_64/test-phases.json
             build/android/launch-test/*/safe-export/**
             build/android/launch-test/*/*.png
+            build/android/launch-test/*/*-logcat.txt
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1408,6 +1466,19 @@ jobs:
           test -n "$KEYSTORE_BASE64"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode >"$RUNNER_TEMP/spool-release.p12"
           chmod 600 "$RUNNER_TEMP/spool-release.p12"
+
+      # Written by the x86_64 APK leg on master; same key, so read only here.
+      - name: Restore Gradle dependencies
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+            !~/.gradle/wrapper/dists/*/*/*.zip
+          key: gradle-android-${{ hashFiles('tools/manifests/toolchain.json', 'tools/manifests/qt-android.json', 'tools/android/gradle-mirror.sh', 'tools/android/universal_project.py') }}
+          restore-keys: gradle-android-
 
       - name: Package the universal APK
         env:

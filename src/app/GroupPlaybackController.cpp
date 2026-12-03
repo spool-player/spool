@@ -121,7 +121,7 @@ bool GroupPlaybackController::available() const
 
 qint64 GroupPlaybackController::serverNowMs() const
 {
-    return QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(std::llround(m_clock.offsetMs()));
+    return m_clock.serverTimeAt(QDateTime::currentMSecsSinceEpoch());
 }
 
 void GroupPlaybackController::send(const QString& action, QVariantMap arguments, const char *failure)
@@ -306,8 +306,7 @@ void GroupPlaybackController::requestSeek(double positionSeconds)
     m_seekResume.arm(!m_player->paused());
     const quint64 generation = m_playbackCancellationGeneration;
     QVariantMap arguments { { QStringLiteral("action"), QStringLiteral("seek") },
-        { QStringLiteral("positionTicks"),
-            QString::number(qint64(std::max(0.0, positionSeconds) * kTicksPerSecond)) } };
+        { QStringLiteral("positionTicks"), QString::number(playbackPositionTicks(positionSeconds)) } };
     Async::runScoped(
         this, m_hub->call(m_account, QStringLiteral("groupSend"), arguments), [](QVariantMap) {},
         [this, generation](const std::exception_ptr& error) {
@@ -440,7 +439,7 @@ void GroupPlaybackController::handleCommand(const QVariantMap& event)
         return;
     const QString command = event.value(QStringLiteral("command")).toString();
     const qint64 serverTimeMs = ms(event, "at");
-    const qint64 positionTicks = event.value(QStringLiteral("positionTicks")).toLongLong();
+    const qint64 positionTicks = std::max<qint64>(0, event.value(QStringLiteral("positionTicks")).toLongLong());
     const QString entryId = event.value(QStringLiteral("entryId")).toString();
     if (!entryId.isEmpty() && !m_entryId.isEmpty() && entryId != m_entryId)
         return;
@@ -697,7 +696,7 @@ void GroupPlaybackController::correctPlaybackDrift(qint64 nowMs)
     }
     const qint64 expectedTicks
         = m_clock.estimatePositionTicks(m_scheduledPositionTicks, m_scheduledServerTimeMs, nowMs);
-    const qint64 actualTicks = static_cast<qint64>(m_player->estimatedPositionSeconds() * kTicksPerSecond);
+    const qint64 actualTicks = playbackPositionTicks(m_player->estimatedPositionSeconds());
     const qint64 signedDiffTicks = expectedTicks - actualTicks;
     setPlaybackDiff(signedDiffTicks, true);
     const GroupCorrection correction
@@ -778,7 +777,7 @@ void GroupPlaybackController::sendPlayerBufferingState(bool force)
     m_lastPlayerBuffering = buffering;
     send(QStringLiteral("buffering"),
         { { QStringLiteral("buffering"), buffering }, { QStringLiteral("playing"), !m_player->paused() },
-            { QStringLiteral("positionTicks"), QString::number(qint64(m_player->positionSeconds() * kTicksPerSecond)) },
+            { QStringLiteral("positionTicks"), QString::number(playbackPositionTicks(m_player->positionSeconds())) },
             { QStringLiteral("entryId"), m_entryId }, { QStringLiteral("at"), serverNowMs() } });
 }
 
@@ -869,7 +868,9 @@ void GroupPlaybackController::requestTimeSync()
             if (serverReceived > 0 && serverSent > 0) {
                 m_clock.addMeasurement({ sentMs, serverReceived, serverSent, receivedMs });
                 emit clockChanged();
-                send(QStringLiteral("ping"), { { QStringLiteral("ms"), qint64(std::llround(m_clock.pingMs())) } });
+                const double ping = std::round(m_clock.pingMs());
+                const auto pingMs = ping >= 0x1p63 ? std::numeric_limits<qint64>::max() : qint64(ping);
+                send(QStringLiteral("ping"), { { QStringLiteral("ms"), pingMs } });
             }
             const int interval = m_greedyTimeSyncRemaining > 0 ? kGreedyTimeSyncIntervalMs : kSteadyTimeSyncIntervalMs;
             m_greedyTimeSyncRemaining = std::max(0, m_greedyTimeSyncRemaining - 1);

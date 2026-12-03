@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 
@@ -380,43 +381,15 @@ QString normalizedAudioOutputMode(const QString& mode)
 
 namespace {
 
-    QString redactedCredentialText(QString url)
-    {
-        static const QRegularExpression credentialQuery(
-            QStringLiteral("((?:[?&]|%26)(?:secret|code|password|pw|pin|api[_-]?key|(?:access|refresh)[_-]?token|token|"
-                           "x-(?:emby|plex)-token)"
-                           "(?:=|%3d))[^&\\s]+"),
-            QRegularExpression::CaseInsensitiveOption);
-        static const QRegularExpression credentialField(
-            QStringLiteral("((?:\\\"?(?:secret|code|password|pw|pin|api[_-]?key|(?:access|refresh)[_-]?token|token|x-(?"
-                           ":emby|plex)-token)\\\"?)"
-                           "\\s*[:=]\\s*)(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\\",}\\s]+)"),
-            QRegularExpression::CaseInsensitiveOption);
-        static const QRegularExpression credentialHeader(
-            QStringLiteral(
-                R"(((?<![A-Za-z0-9_-])["']?(?:Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Emby-Token|X-Plex-Token)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?!["']\s*[,}])[^\r\n}])+))"),
-            QRegularExpression::CaseInsensitiveOption);
-        // Quoted header values stop at their own closing quote, preserving
-        // neighboring JSON metadata. Plain Cookie/Set-Cookie headers consume
-        // the whole line, including additional cookies and Expires commas.
-        // A closing JSON string delimiter also bounds header text nested in
-        // ordinary metadata strings when the native sink sanitizes it again.
-        url.replace(credentialHeader, QStringLiteral("\\1<redacted:credential>"));
-        url.replace(credentialQuery, QStringLiteral("\\1<redacted:credential>"));
-        url.replace(credentialField, QStringLiteral("\\1<redacted:credential>"));
-        return url;
-    }
+    const QString credentialFragments
+        = QStringLiteral("token|secret|password|passphrase|api[_-]?key|authorization|cookie|session[_-]?id|credential");
+    const QString credentialNames = QStringLiteral("pw|pwd|code|pin|otp|signature|sig");
 
-    QString sanitizedLogText(QString message)
+    QString redactPersonalText(QString message)
     {
-        message = redactedCredentialText(std::move(message));
         static const QRegularExpression personalField(
             QStringLiteral(
-                "((?:\\\"?(?:title|episode[_-]?name|library[_-]?name|user[_-]?name|server[_-]?url|address|"
-                "item[_-]?id|profile[_-]?id|cache[_-]?key|device[_-]?id)\\\"?)\\s*[:=]\\s*\\\"?)[^\\\",}\\s]+"),
-            QRegularExpression::CaseInsensitiveOption);
-        static const QRegularExpression url(
-            QStringLiteral("\\b(?:https?|wss?)://[^\\s\\\"'<>]+|\\bmagnet:\\?[^\\s\\\"'<>]+"),
+                R"REGEX(((?<![\w-])["']?(?:title|episode[_-]?name|library[_-]?name|user[_-]?name|server[_-]?url|address|item[_-]?id|profile[_-]?id|cache[_-]?key|device[_-]?id)["']?[ \t]*[:=][ \t]*)(?:<redacted:personal>|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',}]+))REGEX"),
             QRegularExpression::CaseInsensitiveOption);
         static const QRegularExpression ipv4(
             QStringLiteral("(?<![0-9])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?::[0-9]{1,5})?(?![0-9])"));
@@ -425,11 +398,69 @@ namespace {
             QStringLiteral("\\b(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-"
                            "[0-9a-fA-F]{12})\\b"));
         message.replace(personalField, QStringLiteral("\\1<redacted:personal>"));
-        message.replace(url, QStringLiteral("<redacted:url>"));
         message.replace(ipv4, QStringLiteral("<redacted:address>"));
         message.replace(bracketedIpv6, QStringLiteral("<redacted:address>"));
         message.replace(stableId, QStringLiteral("<redacted:id>"));
         return message;
+    }
+
+    QString redactLogText(const QString& text, bool discloseUrls)
+    {
+        // Match credentials before a URL inside the same value. Only a
+        // standalone HTTP(S) URL can be disclosed by the local log opt-in.
+        static const QRegularExpression sensitive(
+            [] {
+                const QString keyPrefix = QStringLiteral(R"((?<![\w%-])\\?["']?(?:)");
+                const QString keySuffix = QStringLiteral(R"()\\?["']?[ \t]*[:=][ \t]*)");
+                const QString quoted = QStringLiteral(
+                    R"REGEX(<redacted:credential>|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\\"(?:(?!\\\")[^\r\n])*\\\")REGEX");
+                const QString headerNames = QStringLiteral(
+                    R"((?:[a-z0-9_-]*(?:authorization|cookie)[a-z0-9_-]*|x[-_][a-z0-9_-]*token|x[-_]api[-_]key))");
+                const QString fieldNames
+                    = QStringLiteral("[a-z0-9_-]*(?:%1)[a-z0-9_-]*|%2").arg(credentialFragments, credentialNames);
+                return QStringLiteral(
+                    R"REGEX((?<header>%1%2%3)(?<headerValue>%4|[\[{][^\r\n]*|(?:(?!\\?["']\s*[,}])[^\r\n])*(?:\r?\n[ \t]+[^\r\n]*)*)|)REGEX"
+                    R"REGEX((?<field>%1%5%3)(?<fieldValue>%4|[\[{"'][^\r\n]*|[^\s"',}&;]+)|)REGEX"
+                    R"REGEX((?<url>\b[a-z][a-z0-9+.-]*(?::\\?/\\?/|\x253a\x252f\x252f)(?:\\/|[^\s"'<>\\])+|\bmagnet:\?[^\s"'<>\\]+)|)REGEX"
+                    R"REGEX((?<query>(?:[?&]|\x253f|\x2526)[^=\s"'<>\\&]{1,256}(?:=|\x253d)[^\s"'<>\\]*))REGEX")
+                    .arg(keyPrefix, headerNames, keySuffix, quoted, fieldNames);
+            }(),
+            QRegularExpression::CaseInsensitiveOption);
+        QString output;
+        output.reserve(text.size());
+        qsizetype offset = 0;
+        auto matches = sensitive.globalMatch(text);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            output += redactPersonalText(text.mid(offset, match.capturedStart() - offset));
+            const auto header = match.capturedView(u"header");
+            const auto field = match.capturedView(u"field");
+            const auto url = match.capturedView(u"url");
+            if (!header.isEmpty() || !field.isEmpty()) {
+                output += header.isEmpty() ? field : header;
+                const auto value = match.capturedView(header.isEmpty() ? u"fieldValue" : u"headerValue");
+                QStringView quotes;
+                if (value.startsWith(QLatin1String("\\\"")))
+                    quotes = value.first(2);
+                else if (value.startsWith(QLatin1Char('"')) || value.startsWith(QLatin1Char('\'')))
+                    quotes = value.first(1);
+                output += quotes;
+                output += QStringLiteral("<redacted:credential>");
+                output += quotes;
+            } else if (!url.isEmpty()) {
+                const bool http = url.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+                    || url.startsWith(QLatin1String("https://"), Qt::CaseInsensitive);
+                if (http && discloseUrls)
+                    output += url;
+                else
+                    output += QStringLiteral("<redacted:url>");
+            } else {
+                output += QStringLiteral("<redacted:query>");
+            }
+            offset = match.capturedEnd();
+        }
+        output += redactPersonalText(text.mid(offset));
+        return output;
     }
 
 } // namespace
@@ -444,38 +475,33 @@ bool diagnosticUrlsUnredacted()
     return g_diagnosticUrlsUnredacted.load(std::memory_order_relaxed);
 }
 
+bool isDiagnosticCredentialKey(QStringView key)
+{
+    static const QRegularExpression pattern(
+        QStringLiteral("(?:%1)|\\A(?:%2)\\z").arg(credentialFragments, credentialNames),
+        QRegularExpression::CaseInsensitiveOption);
+    return pattern.matchView(key).hasMatch();
+}
+
 QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength)
 {
-    if (diagnosticUrlsUnredacted()
-        && (url.startsWith(QLatin1String("https://")) || url.startsWith(QLatin1String("http://"))))
+    const bool disclose = diagnosticUrlsUnredacted();
+    url = redactLogText(url, disclose);
+    if (disclose
+        && (url.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)
+            || url.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)))
         return url;
-    url = redactedCredentialText(std::move(url));
     return maxLength >= 0 ? url.left(maxLength) : url;
 }
 
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls)
 {
-    if (!allowDiagnosticUrls || !diagnosticUrlsUnredacted())
-        return sanitizedLogText(std::move(message));
-
-    // Preserve URLs verbatim, including encoded credentials/profile parameters;
-    // unrelated password/header fields and personal data remain redacted.
-    static const QRegularExpression url(
-        QStringLiteral("\\bhttps?://[^\\s\\\"'<>]+"), QRegularExpression::CaseInsensitiveOption);
-    auto matches = url.globalMatch(message);
-    if (!matches.hasNext())
-        return sanitizedLogText(std::move(message));
-    QString result;
-    result.reserve(message.size());
-    qsizetype offset = 0;
-    while (matches.hasNext()) {
-        const auto match = matches.next();
-        result += sanitizedLogText(message.mid(offset, match.capturedStart() - offset));
-        result += match.capturedView();
-        offset = match.capturedEnd();
-    }
-    result += sanitizedLogText(message.mid(offset));
-    return result;
+    // Qt Quick includes failed image source URIs in warnings. Artwork
+    // provider paths can contain an entire percent-encoded signed URL.
+    static const QRegularExpression artworkUrl(
+        QStringLiteral("\\bimage://(?:artwork|trickplay)/[^\\s\\\"'<>]+"), QRegularExpression::CaseInsensitiveOption);
+    message.replace(artworkUrl, QStringLiteral("<redacted:url>"));
+    return redactLogText(message, allowDiagnosticUrls && diagnosticUrlsUnredacted());
 }
 
 std::optional<MediaSegment::Kind> MediaSegment::kind() const
@@ -721,6 +747,16 @@ bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks)
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks)
 {
     return isMeaningfulResumePosition(resumeTicks, runtimeTicks) ? resumeTicks : 0;
+}
+
+qint64 playbackPositionTicks(double seconds)
+{
+    const double ticks = seconds * kTicksPerSecond;
+    if (!(ticks > 0))
+        return 0;
+    if (ticks >= 0x1p63)
+        return std::numeric_limits<qint64>::max();
+    return static_cast<qint64>(ticks);
 }
 
 } // namespace Spool

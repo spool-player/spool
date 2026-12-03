@@ -139,14 +139,19 @@ export function createSource(configuration) {
         require(started == 0, "explicit refresh cannot compete with active playback");
         hub.setPlaybackActive(false);
         hub.refreshSpeedTests();
+        // The probe event is queued before its result reaches the registry.
+        // Playback cancels an in-progress probe, so wait for both remote profiles.
         waitUntil(
             [&] {
                 const auto accounts = hub.speedTestStatus().value("accounts").toList();
                 return finished == 3 && accounts.size() == 3
-                    && std::none_of(accounts.cbegin(), accounts.cend(), [](const QVariant& value) {
-                           const auto account = value.toMap();
-                           return account.value("pending").toBool() || account.value("running").toBool();
-                       });
+                    && std::none_of(accounts.cbegin(), accounts.cend(),
+                        [](const QVariant& value) {
+                            const auto account = value.toMap();
+                            return account.value("pending").toBool() || account.value("running").toBool();
+                        })
+                    && registry.playbackNetworkProfile(melbourne).value("measured-bitrate").toLongLong() > 0
+                    && registry.playbackNetworkProfile(nj).value("measured-bitrate").toLongLong() > 0;
             },
             "idle explicit probes complete serially and commit their results");
         require(active == 0, "all probes settle");

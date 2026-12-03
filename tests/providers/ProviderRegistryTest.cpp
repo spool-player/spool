@@ -3,6 +3,7 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
+#include "common/AsyncTask.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
 #include "provider/ProviderUiContext.h"
@@ -435,6 +436,26 @@ void profileStartupChoices()
 SPOOL_TEST_MAIN("provider-registry")
 {
     QCoreApplication app(argc, argv);
+    {
+        QPromise<int> staging;
+        staging.start();
+        auto ready = staging.future();
+        staging.addResult(42);
+        staging.finish();
+        bool approved = true;
+        int observed = 0;
+        int published = 0;
+        const auto publish = [&]() -> QCoro::Task<void> {
+            observed = co_await Async::deferred(ready);
+            if (approved)
+                published = observed;
+        };
+        auto install = publish();
+        approved = false;
+        require(observed == 0, "already-finished staging returns to its caller before delivering the result");
+        QCoro::waitFor(std::move(install));
+        require(observed == 42 && published == 0, "already-finished staging yields before checking admission");
+    }
     credentialRecordRestore();
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
@@ -622,7 +643,10 @@ SPOOL_TEST_MAIN("provider-registry")
     // A newer package replaces the module in place and restarts its accounts.
     int restarted = 0;
     QObject::connect(&registry, &ProviderRegistry::sourceStarted, [&restarted](Provider *) { ++restarted; });
-    QCoro::waitFor(registry.install(ProviderFixture::package(QStringLiteral("fixture.test"), QStringLiteral("1.1.0"))));
+    auto update = registry.install(ProviderFixture::package(QStringLiteral("fixture.test"), QStringLiteral("1.1.0")));
+    require(registry.module(QStringLiteral("fixture.test"))->manifest.version == QStringLiteral("1.0.0"),
+        "install returns to its caller before replacing the active package");
+    QCoro::waitFor(std::move(update));
     require(registry.module(QStringLiteral("fixture.test"))->manifest.version == QStringLiteral("1.1.0"),
         "the newer version is loaded");
     waitUntil([&] { return restarted >= 2 && started(alice) && started(carol); },

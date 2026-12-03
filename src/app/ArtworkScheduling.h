@@ -13,6 +13,8 @@
 #include <optional>
 #include <utility>
 
+class QObject;
+
 namespace Spool {
 
 QString artworkOrigin(const QUrl& url);
@@ -105,7 +107,7 @@ public:
     {
         m_delivered = 0;
     }
-    void drain();
+    void drain(const QObject *owner = nullptr);
     bool empty() const
     {
         return m_pending.empty();

@@ -13,8 +13,6 @@ import java.io.BufferedOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import java.io.File;
@@ -22,6 +20,7 @@ import java.io.File;
 public final class AndroidUpdateBridge {
     private static final String TAG = "SpoolUpdate";
     private static final String APK_MIME_TYPE = "application/vnd.android.package-archive";
+    private static final int MAX_REPORT_BYTES = 64 * 1024;
 
     private AndroidUpdateBridge() { }
 
@@ -65,15 +64,14 @@ public final class AndroidUpdateBridge {
             return false;
         try {
             File report = new File(reportPath);
-            File logs = report.getParentFile();
-            if (!report.isFile() || logs == null || !logs.isDirectory())
+            if (!report.isFile() || report.length() <= 0 || report.length() > MAX_REPORT_BYTES)
                 return false;
 
             File exportDirectory = new File(context.getCacheDir(), "diagnostics");
             if (!exportDirectory.isDirectory() && !exportDirectory.mkdirs())
                 return false;
             File archive = new File(exportDirectory, "Spool-Diagnostics.zip");
-            writeZip(logs, archive);
+            writeReportZip(report, archive);
 
             Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".qtprovider", archive);
             Intent intent = new Intent(Intent.ACTION_SEND);
@@ -84,40 +82,24 @@ public final class AndroidUpdateBridge {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             return startActivity(context, Intent.createChooser(intent, "Share diagnostics"));
         } catch (IOException | RuntimeException exception) {
-            Log.e(TAG, "Could not share diagnostics", exception);
+            Log.e(TAG, "Could not share diagnostics");
             return false;
         }
     }
 
-    private static void writeZip(File root, File archive) throws IOException
+    private static void writeReportZip(File report, File archive) throws IOException
     {
-        try (ZipOutputStream output = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(archive)))) {
-            addDirectoryToZip(root, root, output);
-        }
-    }
-
-    private static void addDirectoryToZip(File root, File directory, ZipOutputStream output) throws IOException
-    {
-        File[] files = directory.listFiles();
-        if (files == null)
-            throw new IOException("Could not read diagnostics directory");
-        Arrays.sort(files, Comparator.comparing(File::getName));
-        byte[] buffer = new byte[64 * 1024];
-        for (File file : files) {
-            if (file.equals(root) || file.equals(directory))
-                continue;
-            if (file.isDirectory()) {
-                addDirectoryToZip(root, file, output);
-                continue;
-            }
-            if (!file.isFile())
-                continue;
-            String entryName = root.toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/');
-            output.putNextEntry(new ZipEntry(entryName));
-            try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(file))) {
-                int count;
-                while ((count = input.read(buffer)) != -1)
-                    output.write(buffer, 0, count);
+        try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(report));
+             ZipOutputStream output = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(archive)))) {
+            output.putNextEntry(new ZipEntry("Spool-Diagnostics.json"));
+            byte[] buffer = new byte[4096];
+            int total = 0;
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                total += count;
+                if (total > MAX_REPORT_BYTES)
+                    throw new IOException("Diagnostics report exceeds its size limit");
+                output.write(buffer, 0, count);
             }
             output.closeEntry();
         }

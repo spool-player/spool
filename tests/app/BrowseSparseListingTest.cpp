@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <deque>
+#include <limits>
 #include <random>
 #include <set>
 
@@ -207,6 +208,15 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
     QSettings().clear();
     const QStringList prefixes { QStringLiteral("m"), QStringLiteral("ma"), QStringLiteral("st"), QStringLiteral("z"),
         QStringLiteral("a"), QStringLiteral("q"), QStringLiteral("wzz") };
+
+    {
+        Spool::MovieGridModel model;
+        const int count = std::numeric_limits<int>::max();
+        model.beginSparse(count);
+        model.setRows(count - 1, { titleItem(QStringLiteral("last"), 1), titleItem(QStringLiteral("extra"), 2) });
+        require(model.loadedCount() == 1 && model.rowOfSlot(0) == count - 1,
+            "a page spanning the largest sparse row number is clipped without overflow");
+    }
 
     // A seekable first page with more rows behind it holds only that page.
     {

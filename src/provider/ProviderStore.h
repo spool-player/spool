@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -14,6 +15,7 @@
 #include <optional>
 
 class QNetworkAccessManager;
+class QNetworkReply;
 
 namespace Spool {
 
@@ -160,7 +162,8 @@ private:
     bool permitsFileReplacement(const QString& id) const;
     // Where each installed provider came from; every write waits for it.
     QCoro::Task<void> loadOrigins();
-    QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {});
+    QCoro::Task<QByteArray> fetch(
+        QUrl url, qint64 limit, QString transferId = {}, std::shared_ptr<bool> cancelled = {});
     QCoro::Task<QVariantList> fetchCatalog(QString name);
     QCoro::Task<void> installEntry(
         QVariantMap entry, Origin origin, quint64 updateRevision = 0, bool background = false);
@@ -169,6 +172,7 @@ private:
     bool canUpdate(const Update& candidate) const;
     void startUpdate(const Update& candidate, bool background = false);
     bool allows(const Origin& origin) const;
+    bool permitsSource(const QString& id, const Origin& origin) const;
     QCoro::Task<void> checkAsync(QString policy);
     QVariantList annotate(const QVariantList& entries, const QString& channel, const Catalog& catalog) const;
     void setBusy(const QString& id, const QString& state);
@@ -176,7 +180,7 @@ private:
 
     QPointer<ProviderRegistry> m_registry;
     QPointer<DatabaseManager> m_database;
-    QNetworkAccessManager *m_network;
+    QPointer<QNetworkAccessManager> m_network;
     QUrl m_catalogBase;
     ProviderSources m_sources;
     Catalog m_official;
@@ -184,6 +188,10 @@ private:
     QList<Update> m_updates;
     QVariantMap m_busy;
     QVariantMap m_transferProgress;
+    QHash<QNetworkReply *, QString> m_activeReplies;
+    QHash<QString, std::shared_ptr<bool>> m_installations;
+    QHash<QString, std::shared_ptr<bool>> m_feedChecks;
+    QSet<QString> m_refreshing;
     QHash<QString, Origin> m_origins;
     QString m_error;
     int m_loading = 0;

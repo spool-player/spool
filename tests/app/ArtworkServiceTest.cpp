@@ -181,6 +181,15 @@ void deliveryTicks()
     queue.beginTick();
     queue.drain();
     require(reentrant == 9 && queue.empty(), "reentrant tail completes on the next tick");
+
+    struct Owner final : QObject {
+        ArtworkDeliveryQueue deliveries;
+    };
+    auto owner = std::make_unique<Owner>();
+    owner->deliveries.enqueue([&] { owner.reset(); });
+    owner->deliveries.enqueue([] { require(false, "destroying the owner prevents further delivery"); });
+    owner->deliveries.drain(owner.get());
+    require(!owner, "a delivery callback can destroy the queue owner");
 }
 
 void credentialPolicy()
@@ -216,12 +225,14 @@ void credentialPolicy()
             && !protectedRequest.attribute(QNetworkRequest::CacheSaveControlAttribute).toBool(),
         "protected requests bypass both reading and writing the URL-only disk cache");
     require(protectedRequest.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt()
-                == QNetworkRequest::SameOriginRedirectPolicy
+                == QNetworkRequest::UserVerifiedRedirectPolicy
             && protectedRequest.attribute(QNetworkRequest::CookieLoadControlAttribute).toInt()
                 == QNetworkRequest::Manual
             && protectedRequest.attribute(QNetworkRequest::CookieSaveControlAttribute).toInt()
+                == QNetworkRequest::Manual
+            && protectedRequest.attribute(QNetworkRequest::AuthenticationReuseAttribute).toInt()
                 == QNetworkRequest::Manual,
-        "protected requests constrain redirects and disable shared cookie state");
+        "protected requests require redirect approval and disable shared credentials");
     require(publicRequest.http1Configuration().numberOfConnectionsPerHost() == 32
             && protectedRequest.http1Configuration().numberOfConnectionsPerHost() == 32,
         "HTTP/1 connection ceiling permits adaptive concurrency");

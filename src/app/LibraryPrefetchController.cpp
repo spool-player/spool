@@ -15,6 +15,7 @@ namespace Spool {
 namespace {
 
     constexpr int kLibraryPageSize = 100;
+    const QString PrefetchScope = QStringLiteral("library-prefetch");
     constexpr int kBackgroundLibraryPrefetchLimit = 3;
 
 } // namespace
@@ -31,6 +32,8 @@ LibraryPrefetchController::LibraryPrefetchController(Catalog *catalog, ArtworkPr
 void LibraryPrefetchController::stop()
 {
     m_generation.invalidate();
+    if (m_active)
+        m_api->cancelRequests(PrefetchScope);
     m_timer.stop();
     m_queue.clear();
     m_index = 0;
@@ -170,16 +173,16 @@ void LibraryPrefetchController::startNext()
     qInfo() << "library prefetch: fetching" << request.title << request.cacheKey;
 
     Async::runLatest(
-        this, m_api->fetchBrowsePage(request.descriptor, 0, kLibraryPageSize, {}, std::nullopt), m_generation,
-        generation,
+        this, m_api->fetchBrowsePage(request.descriptor, 0, kLibraryPageSize, {}, std::nullopt, PrefetchScope),
+        m_generation, generation,
         [this, request](const PagedMovieItems& page) {
             qInfo() << "library prefetch: cached" << request.title << page.items.size();
             storePage(request.cacheKey, page);
             m_active = false;
             m_timer.start(2000);
         },
-        [this, request](const std::exception_ptr& error) {
-            qWarning() << "library prefetch: failed" << request.title << request.cacheKey << exceptionMessage(error);
+        [this](const std::exception_ptr&) {
+            qWarning("library prefetch: failed");
             m_active = false;
             m_timer.start(2000);
         });

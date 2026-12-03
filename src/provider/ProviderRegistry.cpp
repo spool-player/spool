@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -378,7 +379,8 @@ void ProviderRegistry::registerPackage(ProviderManifest manifest, QUrl root, boo
     const QString id = manifest.id;
     const auto existing = m_modules.constFind(id);
     if (existing != m_modules.cend()) {
-        if (bundled || ProviderPackage::compareVersions(manifest.version, existing->manifest.version) <= 0)
+        if (bundled || existing->native
+            || ProviderPackage::compareVersions(manifest.version, existing->manifest.version) <= 0)
             return;
     }
     ProviderModule module;
@@ -399,21 +401,23 @@ void ProviderRegistry::loadModules()
         QFile file(path + QStringLiteral("/manifest.json"));
         if (!file.open(QIODevice::ReadOnly))
             continue;
-        if (auto manifest = ProviderManifest::parse(file.readAll()))
+        if (auto manifest = ProviderManifest::parse(file.read(ProviderManifest::maxBytes + 1)))
             registerPackage(std::move(*manifest), QUrl(QStringLiteral("qrc") + path + QLatin1Char('/')), true);
     }
     // A build with no install directory runs only what it bundles.
     const auto installed = m_installDirectory.isEmpty() ? QMap<QString, QString> {}
                                                         : ProviderPackage::installedVersions(m_installDirectory);
     for (auto it = installed.cbegin(); it != installed.cend(); ++it) {
-        QFile file(it.value() + QStringLiteral("/manifest.json"));
-        if (!file.open(QIODevice::ReadOnly))
+        const QString path = it.value() + QStringLiteral("/manifest.json");
+        const QFileInfo info(path);
+        QFile file(path);
+        if (!info.isFile() || info.isSymLink() || !file.open(QIODevice::ReadOnly))
             continue;
-        QString error;
-        if (auto manifest = ProviderManifest::parse(file.readAll(), &error))
+        auto manifest = ProviderManifest::parse(file.read(ProviderManifest::maxBytes + 1));
+        if (manifest && manifest->id == it.key() && manifest->version == QFileInfo(it.value()).fileName())
             registerPackage(std::move(*manifest), QUrl::fromLocalFile(it.value() + QLatin1Char('/')), false);
         else
-            qWarning("providers: skipping %s: %s", qPrintable(it.key()), qPrintable(error));
+            qWarning("providers: skipping an invalid installed manifest");
     }
     emit modulesChanged();
 }
@@ -1350,26 +1354,26 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     turn.start();
     const QFuture<void> previous = std::exchange(m_installTails[id], turn.future());
     const auto releaseTurn = qScopeGuard([&turn] { turn.finish(); });
-    QPointer<ProviderRegistry> guard(this);
+    const QPointer<ProviderRegistry> guard(this);
     if (previous.isValid())
         co_await qCoro(previous).result();
-    if (!guard)
+    if (!guard || (admission && !admission()))
         throw std::runtime_error("install_cancelled");
-    if (admission && !admission())
-        throw std::runtime_error("install_cancelled");
-    if (const auto *existing = module(id);
-        existing && ProviderPackage::compareVersions(package.manifest.version, existing->manifest.version) <= 0)
+    if (const auto *existing = module(id); existing
+        && (existing->native
+            || ProviderPackage::compareVersions(package.manifest.version, existing->manifest.version) <= 0))
         throw std::runtime_error("install_version_not_newer");
     // Only inert files are written in the worker. Admission and activation
     // share the registry thread, so a concurrent replacement cannot slip
     // between the final revision check and publishing candidate code.
-    auto staged = co_await Async::background([package, root, progress = std::move(progress)] {
+    auto staging = Async::background([package, root, progress = std::move(progress)] {
         QString error;
         auto staged = ProviderPackage::stage(package, root, &error, progress);
         if (!staged)
             throw std::runtime_error(error.toStdString());
         return staged;
     });
+    auto staged = co_await Async::deferred(std::move(staging));
     if (!guard)
         throw std::runtime_error("install_cancelled");
     if (m_installRevisions.value(id) != revision || m_installDirectory != root || (admission && !admission()))
@@ -1396,21 +1400,26 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     turn.start();
     const QFuture<void> previous = std::exchange(m_installTails[moduleId], turn.future());
     const auto releaseTurn = qScopeGuard([&turn] { turn.finish(); });
+    const QPointer<ProviderRegistry> guard(this);
     if (previous.isValid())
         co_await qCoro(previous).result();
+    if (!guard)
+        co_return;
     clearGrants(moduleId);
     const ProviderModule *existing = module(moduleId);
     if (!existing || (existing->bundled && !existing->overridesBundled) || existing->native)
         co_return;
+    const bool hadBundled = existing->overridesBundled;
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
             stop(id, true);
     }
     delete std::exchange(m_modules[moduleId].runtime, nullptr);
-    const bool hadBundled = existing->overridesBundled;
     m_modules.remove(moduleId);
     const QString directory = QDir(m_installDirectory).filePath(moduleId);
-    co_await Async::background([directory] { return QDir(directory).removeRecursively(); });
+    co_await Async::deferred(Async::background([directory] { return QDir(directory).removeRecursively(); }));
+    if (!guard)
+        co_return;
     if (hadBundled) {
         loadModules();
         restartModule(moduleId);
@@ -1497,10 +1506,21 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
         scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const bool preferences = capability == QStringLiteral("playbackPreferences");
     const bool storage = capability == QStringLiteral("settingsStorage");
+    bool cancelled = false;
+    const auto cancellation = preferences || storage
+        ? connect(this, &ProviderRegistry::sourceScopeCancelled, this,
+              [&cancelled, sourceId, scope](const QString& id, const QString& ended) {
+                  if (id == sourceId && (ended.isEmpty() || ended == scope))
+                      cancelled = true;
+              })
+        : QMetaObject::Connection {};
+    const auto disconnectCancellation = qScopeGuard([cancellation] { QObject::disconnect(cancellation); });
     const QPointer<ProviderRegistry> owner(this);
     const quint64 generation = m_running.value(sourceId).generation;
     const quint64 revision = m_running.value(sourceId).capabilityRevisions.value(capability);
-    const auto requireCurrent = [owner, sourceId, capability, generation, revision] {
+    const auto requireCurrent = [owner, sourceId, capability, generation, revision, &cancelled] {
+        if (cancelled)
+            throw std::runtime_error("action_cancelled");
         if (!owner || owner->m_running.value(sourceId).generation != generation)
             throw std::runtime_error("source_changed");
         if (!capability.isEmpty()
@@ -1573,14 +1593,16 @@ QCoro::Task<ProviderMediaPage> ProviderRegistry::callSourceMediaPage(
         capability, scope);
 }
 
-QCoro::Task<MovieItem> ProviderRegistry::callSourceItem(QString sourceId, QString operation, QVariantMap arguments)
+QCoro::Task<MovieItem> ProviderRegistry::callSourceItem(
+    QString sourceId, QString operation, QVariantMap arguments, QString scope)
 {
     if (operation == QStringLiteral("activate"))
         throw std::runtime_error("action_unavailable");
     const QString capability = ProviderCapabilityContract::operationCapability(operation);
     if (capability == QStringLiteral("playbackPreferences") || capability == QStringLiteral("settingsStorage"))
         throw std::runtime_error("unsupported_capability");
-    const QString scope = capability.isEmpty() ? QString() : QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!capability.isEmpty() && scope.isEmpty())
+        scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
     co_return co_await guarded<MovieItem>(
         sourceId,
         [=](ScriptRuntime *runtime, const QString& runtimeId) {
@@ -1665,6 +1687,21 @@ void ProviderRegistry::cancelSourceScope(const QString& sourceId, const QString&
     auto state = m_running.find(sourceId);
     if (state != m_running.end())
         ++state->networkRevision;
+    cancelRuntimeScope(sourceId, scope);
+}
+
+void ProviderRegistry::cancelSourceReadScope(const QString& sourceId, const QString& scope)
+{
+    // Catalog reads cannot request origin consent. Cancelling them must not
+    // invalidate an approval in progress for an unrelated operation.
+    if (scope.isEmpty())
+        return;
+    emit sourceScopeCancelled(sourceId, scope);
+    cancelRuntimeScope(sourceId, scope);
+}
+
+void ProviderRegistry::cancelRuntimeScope(const QString& sourceId, const QString& scope)
+{
     const auto running = m_running.constFind(sourceId);
     if (running != m_running.cend()) {
         if (ScriptRuntime *runtime = m_modules.value(running->module).runtime)
@@ -2269,8 +2306,8 @@ QCoro::Task<ProviderRegistry::PickerResult> ProviderRegistry::pickResult(
                     context->close();
             });
     }
-    QTimer::singleShot(0, context, [this, context] {
-        if (!context->closed())
+    QTimer::singleShot(0, this, [this, context = QPointer<ProviderUiContext>(context)] {
+        if (context && !context->closed())
             emit componentRequested(context);
     });
     const auto [result, cancelled] = co_await qCoro(context, &ProviderUiContext::finished);
