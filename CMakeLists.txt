@@ -319,6 +319,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/AsyncTask.h
     src/common/LogRotation.h
     src/common/MetaJson.h
+    src/common/HttpRequest.cpp
+    src/common/HttpRequest.h
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
@@ -1134,7 +1136,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     get_target_property(SPOOL_APP_SOURCES spool SOURCES)
     set(SPOOL_TEST_PLATFORM_SOURCES ${SPOOL_APP_SOURCES})
     list(FILTER SPOOL_TEST_PLATFORM_SOURCES INCLUDE REGEX "/[A-Za-z]+PlatformCapabilities\\.cpp$")
-    add_executable(spool-tests tests/TestRunner.cpp tests/TestVariants.cpp ${SPOOL_TRADITIONAL_TEST_SOURCES})
+    add_executable(spool-tests tests/TestRunner.cpp tests/CrashReport.cpp tests/TestVariants.cpp
+        ${SPOOL_TRADITIONAL_TEST_SOURCES})
     if(NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
         target_sources(spool-tests PRIVATE src/platform/UpdateController.cpp src/platform/UpdateController.h)
         target_compile_definitions(spool-tests PRIVATE SPOOL_VERSION="${PROJECT_VERSION}")
@@ -1244,7 +1247,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     add_test(NAME streaming-candidates
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingCandidatesTest.py")
 
-    foreach(policy_test IN ITEMS ArtifactWorkflowPolicy ProviderCompatibilityRunner)
+    foreach(policy_test IN ITEMS ArtifactWorkflowPolicy InfraFailure ProviderCompatibilityRunner)
         add_test(NAME ${policy_test} COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/${policy_test}Test.py")
         set_tests_properties(${policy_test} PROPERTIES LABELS traditional TIMEOUT 30)
@@ -1287,10 +1290,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
 
     # URL-only native playlists require real video-surface admission; the
     # desktop controller consumer therefore belongs to the serial GPU phase.
-    set(SPOOL_E2E_SOURCES tests/TestRunner.cpp tests/QmlTestRunner.cpp tests/ExtensionIntegration.h
-        tests/ArtworkIntegration.h tests/HomeSearchFixture.h tests/player/MpvVideoItemTest.cpp
-        tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp tests/player/PlayerSetupBenchmark.cpp
-        tests/e2e/AppJourneyTest.cpp tests/e2e/JellyfinFixture.cpp)
+    set(SPOOL_E2E_SOURCES tests/TestRunner.cpp tests/CrashReport.cpp tests/QmlTestRunner.cpp
+        tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
+        tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
+        tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/JellyfinFixture.cpp)
     if(APPLE AND NOT SPOOL_APPLE_MOBILE)
         set_source_files_properties(tests/player/MpvFullscreenTest.cpp PROPERTIES LANGUAGE OBJCXX)
     endif()
@@ -1306,6 +1309,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         target_compile_definitions(spool-e2e-tests PRIVATE SPOOL_TEST_OPENGL_ONLY=1)
     endif()
     target_link_libraries(spool-e2e-tests PRIVATE spool-core Qt6::QuickTest)
+    # tests/CrashReport.cpp names frames: Windows symbols come from DbgHelp,
+    # Linux dladdr() sees only the dynamic symbol table.
+    foreach(crash_reporting_target spool-tests spool-e2e-tests)
+        if(WIN32)
+            target_link_libraries(${crash_reporting_target} PRIVATE dbghelp)
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+            set_target_properties(${crash_reporting_target} PROPERTIES ENABLE_EXPORTS ON)
+        endif()
+    endforeach()
     add_dependencies(spool-e2e-tests spool spoolet)
     # The journey launches the actual build product, with its shipped runtime
     # fonts at the platform's normal application-root location.
@@ -1330,6 +1342,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             player-up-next-overlay tests/qml/tst_PlayerUpNextOverlay.qml
             player-queue-panel tests/qml/tst_PlayerQueuePanel.qml
             item-context-menu tests/qml/tst_ItemContextMenu.qml
+            collection-editor-page tests/qml/tst_CollectionEditorPage.qml
             media-info-overlay tests/qml/tst_MediaInfoOverlay.qml
             top-bar tests/qml/tst_TopBar.qml
             search-page tests/qml/tst_SearchPage.qml
@@ -1394,6 +1407,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/SurfaceTestUtils.js
                 tests/qml/tst_PlayerQueuePanel.qml
                 tests/qml/tst_ItemContextMenu.qml
+                tests/qml/tst_CollectionEditorPage.qml
                 tests/qml/tst_MediaInfoOverlay.qml
                 tests/qml/tst_TopBar.qml
                 tests/qml/tst_SearchPage.qml
@@ -1428,7 +1442,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
@@ -1436,7 +1450,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(qml_environment "")
             if(qml_test_name STREQUAL "route-stack")
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
-            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|media-info-overlay|top-bar|search-page)$")
+            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")

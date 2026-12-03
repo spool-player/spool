@@ -96,7 +96,7 @@ void AppController::transferPlaybackToRemote()
     for (int row = 0; row < m_playQueue->count(); ++row)
         items.push_back(m_playQueue->itemAt(row));
     dispatchRemotePlay(destination, items, m_playQueue->currentIndex(), false, QStringLiteral("now"),
-        std::max<qint64>(0, qint64(m_player->positionSeconds() * 10'000'000.0)));
+        playbackPositionTicks(m_player->positionSeconds()));
 }
 
 bool AppController::inGroup() const

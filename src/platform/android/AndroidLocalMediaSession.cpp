@@ -91,7 +91,6 @@ void AndroidLocalMediaSession::updateArtwork(const QString& url)
     m_artworkUrl = url;
     if (m_artworkResponse) {
         m_artworkResponse->cancel();
-        m_artworkResponse->deleteLater();
         m_artworkResponse = nullptr;
     }
     // Clear the previous album immediately; a slow response must not put it
@@ -102,8 +101,8 @@ void AndroidLocalMediaSession::updateArtwork(const QString& url)
     auto *response
         = m_hooks.artwork->requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(url)), QSize(512, 512));
     m_artworkResponse = response;
+    connect(response, &QQuickImageResponse::finished, response, &QObject::deleteLater);
     connect(response, &QQuickImageResponse::finished, this, [this, response]() {
-        response->deleteLater();
         if (!m_active || m_artworkResponse != response)
             return;
         m_artworkResponse = nullptr;

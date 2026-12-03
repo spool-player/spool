@@ -1,0 +1,16 @@
+name: Warm master caches
+
+on:
+  schedule:
+    - cron: '41 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/build-artifacts.yml
+    with:
+      cache_only: true

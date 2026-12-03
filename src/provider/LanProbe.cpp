@@ -1,4 +1,5 @@
 #include "LanProbe.h"
+#include "common/HttpRequest.h"
 
 #include <QNetworkProxy>
 #include <QNetworkReply>
@@ -176,11 +177,7 @@ void LanProbe::pump()
         const QString origin = url.toString();
         url.setPath(m_session->path, QUrl::StrictMode);
         QNetworkRequest request(url);
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
-        request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
-        request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
-        request.setTransferTimeout(600);
+        Http::configure(request, 600);
         QNetworkReply *reply = m_network.get(request);
         reply->setReadBufferSize(4097);
         m_replies.insert(reply);
@@ -198,9 +195,9 @@ void LanProbe::pump()
         connect(reply, &QNetworkReply::finished, this, [this, reply, body, take, origin] {
             m_replies.remove(reply);
             const bool bounded = take();
-            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const int status = Http::status(reply);
             if (m_elapsed.elapsed() < 600 && bounded && status
-                && (reply->error() == QNetworkReply::NoError || status >= 400))
+                && (reply->error() == QNetworkReply::NoError || Http::httpErrorResponse(reply)))
                 m_responses.append(QVariantMap { { QStringLiteral("origin"), origin },
                     { QStringLiteral("status"), status }, { QStringLiteral("body"), QString::fromUtf8(*body) } });
             reply->deleteLater();

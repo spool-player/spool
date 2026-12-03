@@ -106,8 +106,12 @@ export function createSource(config, sourceHost) {
             })};
         },
         // One film per library the account sees, and one exact title on request.
-        search: function(args) {
+        search: function(args, host) {
             failing();
+            if (config.delayedReads)
+                return host.delay(20).then(function() {
+                    return {items: [item('delayed')], exhausted: true};
+                });
             if (config.searchItems)
                 return {items: config.searchItems.slice(0, args.limit), cursor: null, exhausted: true};
             const rows = (config.libraries || ['lib']).map(function(id) {
@@ -138,7 +142,10 @@ export function createSource(config, sourceHost) {
             queue = Array.from(args.itemIds);
             return {};
         },
-        details: function(args) { return {item: item(args.itemId)}; },
+        details: function(args, host) {
+            const result = {item: item(args.itemId)};
+            return config.delayedReads ? host.delay(20).then(function() { return result; }) : result;
+        },
         items: function(args, host) {
             failing();
             if (!config.pagination)
@@ -176,7 +183,7 @@ export function createSource(config, sourceHost) {
             return {items: rows, cursor: null, total: args.count, exhausted: true};
         },
         raw: function(args, host) {
-            return host.http(config.origin + '/' + args.path);
+            return host.http(config.origin + '/' + args.path, {method: args.method || 'GET', body: args.body || ''});
         },
         speedTest: function(args, host) {
             return host.speedTest({

@@ -82,21 +82,23 @@ public:
         return m_accountId;
     }
     QCoro::Task<PagedMovieItems> fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
-        QVariantMap queryOptions, std::optional<QString> cursor) override;
+        QVariantMap queryOptions, std::optional<QString> cursor, QString scope = {}) override;
     void cancelBrowseJump(const BrowseDescriptor& descriptor, int startIndex) override;
-    QCoro::Task<MovieItem> fetchItemDetails(QString itemId) override;
-    QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString seriesId) override;
-    QCoro::Task<std::vector<MovieItem>> fetchEpisodes(QString seriesId, QString seasonId = {}) override;
+    QCoro::Task<MovieItem> fetchItemDetails(QString itemId, QString scope = {}) override;
+    QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString seriesId, QString scope = {}) override;
+    QCoro::Task<std::vector<MovieItem>> fetchEpisodes(
+        QString seriesId, QString seasonId = {}, QString scope = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchResumeItems(int limit = 24) override;
     QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(int limit = 24) override;
     QCoro::Task<std::vector<MovieItem>> fetchLatestItems(QString parentId = {}, int limit = 24) override;
-    QCoro::Task<std::vector<MovieItem>> fetchSimilarItems(QString itemId, int limit = 24) override;
-    QCoro::Task<std::vector<MovieItem>> fetchRelatedMedia(QString itemId, QString kind) override;
-    QCoro::Task<PersonCredits> fetchItemsByPerson(QString personId, int maximumItems = 4000) override;
+    QCoro::Task<std::vector<MovieItem>> fetchSimilarItems(QString itemId, int limit = 24, QString scope = {}) override;
+    QCoro::Task<std::vector<MovieItem>> fetchRelatedMedia(QString itemId, QString kind, QString scope = {}) override;
+    QCoro::Task<PersonCredits> fetchItemsByPerson(
+        QString personId, int maximumItems = 4000, QString scope = {}) override;
     QCoro::Task<std::vector<LibraryItem>> fetchLibraries() override;
     QCoro::Task<QVariantMap> fetchLibraryFilterOptions(QString libraryId, QString collectionType = {}) override;
     QCoro::Task<std::vector<BrowseIndexEntry>> fetchBrowseIndex(
-        BrowseDescriptor descriptor, QVariantMap queryOptions) override;
+        BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
 
     QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) override;

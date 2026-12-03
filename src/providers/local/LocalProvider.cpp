@@ -715,8 +715,8 @@ std::vector<const LocalProvider::Record *> LocalProvider::browseRecords(const QV
     return selected;
 }
 
-QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(
-    BrowseDescriptor descriptor, int startIndex, int limit, QVariantMap queryOptions, std::optional<QString> cursor)
+QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,
+    QVariantMap queryOptions, std::optional<QString> cursor, QString)
 {
     if (cursor) {
         bool valid = false;
@@ -748,19 +748,19 @@ QCoro::Task<PagedMovieItems> LocalProvider::fetchBrowsePage(
     co_return page;
 }
 
-QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId)
+QCoro::Task<MovieItem> LocalProvider::fetchItemDetails(QString itemId, QString)
 {
     if (const Record *found = record(itemId))
         co_return found->item;
     throw std::runtime_error("No such file in the library.");
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSeasons(QString)
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSeasons(QString, QString)
 {
     co_return {};
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchEpisodes(QString, QString)
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchEpisodes(QString, QString, QString)
 {
     co_return {};
 }
@@ -799,17 +799,17 @@ QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchLatestItems(QString, int
     co_return latest;
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSimilarItems(QString, int)
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchSimilarItems(QString, int, QString)
 {
     co_return {};
 }
 
-QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchRelatedMedia(QString, QString)
+QCoro::Task<std::vector<MovieItem>> LocalProvider::fetchRelatedMedia(QString, QString, QString)
 {
     co_return {};
 }
 
-QCoro::Task<PersonCredits> LocalProvider::fetchItemsByPerson(QString, int)
+QCoro::Task<PersonCredits> LocalProvider::fetchItemsByPerson(QString, int, QString)
 {
     co_return {};
 }
@@ -829,7 +829,7 @@ QCoro::Task<std::vector<LibraryItem>> LocalProvider::fetchLibraries()
 }
 
 QCoro::Task<std::vector<BrowseIndexEntry>> LocalProvider::fetchBrowseIndex(
-    BrowseDescriptor descriptor, QVariantMap options)
+    BrowseDescriptor descriptor, QVariantMap options, QString)
 {
     if (descriptor.kind != BrowseKind::Library || descriptor.id != QLatin1String(kLibraryId))
         co_return {};

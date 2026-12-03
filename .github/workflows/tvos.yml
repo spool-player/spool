@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      cache_only:
+        type: boolean
+        default: false
       release:
         type: boolean
         default: false
@@ -14,8 +17,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: tvos-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a newer pull request head cancels; master and tag runs each keep
+  # their own group, so a later push never cancels an earlier one.
+  group: tvos-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tvos:
@@ -24,6 +29,9 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      # Pull requests take one Apple runner per platform at a time so open
+      # PRs share the constrained macOS arm64 pool; master and tags fan out.
+      max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
         sdk: [appletvos, appletvsimulator]
     env:
@@ -33,7 +41,7 @@ jobs:
       APPLE_BUILD: build/apple/${{ matrix.sdk }}-arm64
       APPLE_MPV_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/mpv-prefix
       QT_TARGET_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/qt
-      SPOOL_CACHE_WRITE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
+      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
       CODE_SIGNING_ALLOWED: "NO"
       JOBS: "3"
       BUILD_JOBS: "3"
@@ -42,6 +50,12 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Restore pinned source downloads
+        id: pinned-sources
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: build/downloads/fetchcontent
+          key: pinned-sources-${{ runner.os }}-${{ hashFiles('tools/manifests/*.json') }}
       - uses: ./.github/actions/apple-build-tools
         id: apple
         with:
@@ -94,6 +108,13 @@ jobs:
           BUILD_QT: '0'
           BUILD_DEPENDENCIES: ${{ steps.app.outputs.cache-hit == 'true' && '0' || 'mpv' }}
         run: bash tools/build-tvos.sh
+      - name: Save pinned source downloads
+        # Master writes the archive cache; pull requests only read it.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && !inputs.release && steps.pinned-sources.outputs.cache-hit != 'true' && hashFiles('build/downloads/fetchcontent/*') != '' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: build/downloads/fetchcontent
+          key: ${{ steps.pinned-sources.outputs.cache-primary-key }}
       - name: Save tvOS mpv and app builds
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && steps.app.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
@@ -103,23 +124,33 @@ jobs:
             build/tvos/${{ matrix.sdk }}-arm64/app
           key: ${{ steps.app.outputs.cache-primary-key }}
       - name: Build native host controller for tvOS application journeys
-        if: matrix.sdk == 'appletvsimulator'
+        id: tvos-test-host
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         run: |
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
           cmake --build build/apple/device-journey-host
 
       - name: Run tvOS traditional and real GPU GUI e2e tests
-        if: matrix.sdk == 'appletvsimulator'
+        id: tvos-tests
+        if: ${{ !inputs.cache_only && steps.tvos-test-host.outcome == 'success' }}
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_DEVICE_HOST_BUILD_DIR: build/apple/device-journey-host
         run: bash tools/apple/smoke-tvos.sh build/tvos/appletvsimulator-arm64/install/Spool.app
 
+      - name: Report tvOS release simulator test failure
+        if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.tvos-test-host.outcome == 'failure' || steps.tvos-tests.outcome == 'failure') }}
+        run: |
+          echo '::warning::tvOS simulator test setup or execution failed. See the internal tvOS simulator test artifacts.'
+          echo '- ⚠️ tvOS simulator test setup or execution failed. See the internal tvOS simulator test artifacts.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Package artifact-audited unsigned device IPA (no device runtime claim)
-        if: ${{ matrix.sdk == 'appletvos' }}
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvos' }}
         run: bash tools/package-tvos.sh build/tvos/appletvos-arm64/install/Spool.app dist/tvos
       - name: Upload only the device release package
-        if: ${{ matrix.sdk == 'appletvos' }}
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvos' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: spool-tvos-device-arm64
@@ -127,12 +158,12 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
       - name: Archive simulator build without losing executable permissions
-        if: ${{ matrix.sdk == 'appletvsimulator' }}
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
         run: |
           tar -czf "$RUNNER_TEMP/tvos-simulator-arm64.tar.gz" \
             -C build/tvos/appletvsimulator-arm64 install
       - name: Keep simulator artifacts internal
-        if: ${{ always() && matrix.sdk == 'appletvsimulator' }}
+        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'appletvsimulator' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-tvos-simulator-arm64
@@ -140,4 +171,4 @@ jobs:
             ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
             build/tvos/smoke/safe-export
             build/tvos/smoke/launch-result.json
-          retention-days: ${{ inputs.release && 1 || 7 }}
+          retention-days: 7

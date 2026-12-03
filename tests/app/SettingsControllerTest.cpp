@@ -116,6 +116,12 @@ SPOOL_TEST_MAIN("settings-controller")
 
     SettingsController settings(&database, nullptr, &artwork);
     QCoro::waitFor(settings.loadLocalAsync());
+    {
+        auto discarded = std::make_unique<SettingsController>(&database, nullptr, nullptr);
+        auto loading = discarded->loadLocalAsync();
+        discarded.reset();
+        QCoro::waitFor(std::move(loading));
+    }
 
     const QString systemDialogs = QStringLiteral("appearance/systemFileDialogs");
     const QString systemMediaControls = QStringLiteral("appearance/appleMediaControls");

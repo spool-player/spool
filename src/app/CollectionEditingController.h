@@ -72,6 +72,7 @@ public:
     Q_INVOKABLE void removeEntry(const QString& entryId);
     Q_INVOKABLE void moveEntry(const QString& entryId, int direction);
 signals:
+    void entriesUpdated(bool reset);
     void changed();
 
 private:

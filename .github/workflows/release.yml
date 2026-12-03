@@ -207,7 +207,7 @@ jobs:
               echo 'The macOS DMG is **not Developer ID signed or notarized**.'
             fi
             echo
-            echo 'Release CI requires the complete Linux traditional and real OpenGL/Vulkan GUI suites, ASan/UBSan package consumers, and all platform builds and package audits. Windows, Android phone/TV, macOS native, and tvOS simulator runtime suites remain available manually but do not gate this release. Successful packages do not certify physical-device playback.'
+            echo 'Release CI requires the complete Linux traditional and real OpenGL/Vulkan GUI suites, ASan/UBSan package consumers, and all platform builds and package audits. Windows, Android phone/TV, macOS native, and iOS/tvOS simulator runtime suites run on release tags and report failures as warnings. Successful packages do not certify physical-device playback.'
             echo
             echo 'The Apple TV IPA is **unsigned**: it has no Apple signing identity or provisioning profile, and tvOS will not install it as downloaded. It is not distributed through the App Store or TestFlight and has not been reviewed by Apple.'
             echo "Build and sign from source with your own Apple Account, or use your own tvOS re-signing setup. See [Apple TV build and signing directions](https://github.com/$REPO/tree/$TAG#apple-tv)."
@@ -329,6 +329,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
           ref: master
+          fetch-depth: 0
       - name: Record the published tarball's checksum
         env:
           TAG: ${{ github.ref_name }}
@@ -339,7 +340,8 @@ jobs:
           # master can already be on the next version by the time a tag
           # finishes. A checksum for a release the recipe no longer names
           # would be worse than the one it has.
-          if ! grep -Fqx "pkgver=$version" packaging/aur/PKGBUILD; then
+          if [[ "$(cat VERSION)" != "$version" ]] ||
+             ! grep -Fqx "pkgver=$version" packaging/aur/PKGBUILD; then
             echo "::notice::packaging/aur is past $version on master; left alone"
             exit 0
           fi
@@ -353,20 +355,42 @@ jobs:
             printf 'no checksum for %s in the release\n' "$bundle" >&2
             exit 1
           }
-          bash tools/update-aur-checksums.sh "$checksum"
-      - name: Commit the recipe
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          if git diff --quiet -- packaging/aur; then
-            echo "::notice::the recipe already carries this checksum"
-            exit 0
-          fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "chore(aur): record the $TAG tarball checksum" -- packaging/aur
-          git push origin HEAD:master
+
+          update_recipe() {
+            bash tools/update-aur-checksums.sh "$checksum"
+            if ! git diff --quiet -- packaging/aur; then
+              git commit -m "chore(aur): record the $TAG tarball checksum" -- packaging/aur
+            fi
+          }
+
+          for attempt in 1 2 3; do
+            if git fetch --no-tags origin master; then
+              master="$(git rev-parse FETCH_HEAD)"
+              if [[ "$(git show "$master:VERSION")" != "$version" ]] ||
+                 ! git show "$master:packaging/aur/PKGBUILD" | grep -Fx "pkgver=$version" >/dev/null; then
+                echo "::notice::packaging/aur is past $version on master; left alone"
+                exit 0
+              fi
+              if ! git rebase "$master"; then
+                git rebase --abort
+                git switch --detach "$master"
+              fi
+              # Regenerate against the rebased recipe, including any concurrent
+              # recipe edits. A fresh checkout is enough after a rebase conflict.
+              update_recipe
+              if git push origin HEAD:master; then
+                exit 0
+              fi
+            fi
+            if (( attempt < 3 )); then
+              echo "::warning::Could not update master on attempt $attempt. Fetching the latest master before retrying."
+              sleep "$((attempt * 10))"
+            fi
+          done
+          echo '::error::Could not update the AUR checksum on master after three attempts.'
+          exit 1
 
   deploy-update-metadata:
     name: Publish platform update metadata

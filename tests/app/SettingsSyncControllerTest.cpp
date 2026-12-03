@@ -132,6 +132,9 @@ struct Replica {
     }
     void cycle()
     {
+        // An attempt already running (such as one superseded by a source
+        // switch) began before this request; its cycleFinished is not ours.
+        waitUntil([&] { return !sync->busy(); }, "earlier sync attempt settles");
         const int before = cycles;
         sync->retry();
         waitUntil([&] { return cycles > before && !sync->busy(); }, "explicit sync attempt completes");

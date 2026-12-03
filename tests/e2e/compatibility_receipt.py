@@ -3,8 +3,45 @@ import argparse
 from functools import wraps
 import json
 from pathlib import Path
+import re
+import signal
 
 _active = None
+_MARKERS = ("spool-test-require: ", "spool-test-crash: ")
+_URL = re.compile(r"\b([a-z][a-z0-9+.-]*://)(?:[^@/\s]*@)?([^/\s?#]+)\S*", re.IGNORECASE)
+_SECRET = re.compile(r"(token|password|secret|authorization|api[_-]?key)(\S*?[=:]\s*)\S+", re.IGNORECASE)
+
+
+def redacted(line, limit=300):
+    """One log line with only the host of each URL and no credential values, bounded."""
+    return _SECRET.sub(r"\1\2<redacted>", _URL.sub(r"\1\2/<redacted>", line))[:limit]
+
+
+def echo_tail(label, lines, limit=60):
+    """Print the last lines of a process log, keeping any earlier failure markers."""
+    lines = list(lines)
+    earlier = [line for line in lines[:-limit] if line.startswith(_MARKERS)][:20]
+    for line in earlier + lines[-limit:]:
+        print(f"{label}| {redacted(line)}")
+
+
+def selector_result(name, process):
+    """A selector's receipt row. A failure says why in the log and the receipt."""
+    result = {"selectorExitCode": process.returncode, "passed": process.returncode == 0}
+    if process.returncode == 0:
+        return result
+    lines = (process.stderr or "").splitlines()
+    if process.returncode < 0:
+        try:
+            result["selectorSignal"] = signal.Signals(-process.returncode).name
+        except ValueError:
+            pass
+    markers = [line for line in lines if line.startswith(_MARKERS)]
+    if markers:
+        result["selectorFailure"] = redacted(markers[0], 200)
+    print(f"{name}: selector exited {process.returncode} {result.get('selectorSignal', '')}".rstrip())
+    echo_tail(f"{name} stderr", lines)
+    return result
 
 
 def set_phase(phase):

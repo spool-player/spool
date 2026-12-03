@@ -44,7 +44,8 @@ QByteArray localThumbnail(const QUrl& url, const QString& cacheDirectory, QStrin
     const auto option
         = [&](const char *name, const char *value) { return mpv_set_option_string(decoder.get(), name, value) >= 0; };
     if (!option("config", "no") || !option("terminal", "no") || !option("load-scripts", "no") || !option("audio", "no")
-        || !option("sub", "no") || !option("hwdec", "no") || !option("vd-lavc-threads", "1") || !option("vo", "libmpv")
+        || !option("sub", "no") || !option("sub-font-provider", "none") || !option("osd-font-provider", "none")
+        || !option("hwdec", "no") || !option("vd-lavc-threads", "1") || !option("vo", "libmpv")
         || !option("pause", "yes") || !option("start", "10%") || mpv_initialize(decoder.get()) < 0) {
         error = QStringLiteral("Could not initialize the thumbnail decoder");
         return {};

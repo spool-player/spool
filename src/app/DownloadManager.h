@@ -8,6 +8,7 @@
 #include <memory>
 
 class QNetworkAccessManager;
+class QNetworkRequest;
 namespace Spool {
 class SourceHub;
 class AndroidDownloadStorage;
@@ -92,12 +93,13 @@ private:
     // the provider hub owns the acquisition and its normal release path.
     static QCoro::Task<void> release(SourceHub *sources, DownloadPlan plan);
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
+    void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void consume(const std::shared_ptr<Job>& job);
     void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
     bool persist();
     void restore();
     static QString defaultDestination();
-    SourceHub *m_sources;
+    QPointer<SourceHub> m_sources;
     QString m_dataRoot;
     QString m_destination;
     QString m_problem;

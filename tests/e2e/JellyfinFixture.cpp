@@ -98,6 +98,9 @@ void JellyfinFixture::setEpisodeDetailsHeld(bool held)
     episodeDetailsHeld = held;
     if (held)
         return;
+    if (heldDetailsClock.isValid())
+        releasedDetailsHeldMs = heldDetailsClock.elapsed();
+    heldDetailsClock.invalidate();
     for (const auto& [socket, snapshot] : std::exchange(pendingDetails, decltype(pendingDetails) {})) {
         if (!socket)
             continue;
@@ -146,7 +149,11 @@ void JellyfinFixture::accept()
 {
     while (auto *socket = server.nextPendingConnection()) {
         auto pending = std::make_shared<QByteArray>();
-        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, [this, socket] {
+            if (socket->property("heldDetails").toBool())
+                ++abandonedEpisodeDetails;
+            socket->deleteLater();
+        });
         QTimer::singleShot(10000, socket, [socket] {
             if (!socket->property("websocket").toBool() && !socket->property("heldDetails").toBool())
                 socket->abort();
@@ -381,6 +388,8 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         const QJsonObject item = episodeRequest ? episode() : movie();
         if (episodeRequest && episodeDetailsHeld) {
             socket->setProperty("heldDetails", true);
+            if (pendingDetails.isEmpty())
+                heldDetailsClock.start();
             pendingDetails.append({ socket, QJsonDocument(item).toJson(QJsonDocument::Compact) });
         } else {
             json(item);
@@ -493,6 +502,11 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         report.insert("endpoint", path);
         reports.append(report);
         json(QJsonObject {});
+        // Deliver held details the moment the app has reported its stop: a
+        // pre-stop snapshot now lands after the newer stop, while the app's
+        // own request deadline still has it waiting for the answer.
+        if (path == "/Sessions/Playing/Stopped" && report["ItemId"] == episodeId && episodeDetailsHeld)
+            setEpisodeDetailsHeld(false);
     } else if (method == "POST" && (path == "/Sessions/Capabilities/Full" || path == "/Sessions/Logout")) {
         json(QJsonObject {});
     } else {
