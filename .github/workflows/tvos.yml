@@ -171,4 +171,5 @@ jobs:
             ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
             build/tvos/smoke/safe-export
             build/tvos/smoke/launch-result.json
+            build/tvos/smoke/diagnostics
           retention-days: 7

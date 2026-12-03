@@ -125,7 +125,9 @@ class Simulator:
 
         # System jobs and LaunchServices can still be busy after a cold boot.
         # Give each probe time but share one deadline before restarting anything.
-        deadline = time.monotonic() + 180
+        # arm64 iOS runners spent up to ~170s here after bootstatus (2026-12-01),
+        # so 180s forced needless reboots that cost far more than waiting.
+        deadline = time.monotonic() + 300
         wait_for_probe([*self.prefix, "spawn", self.device, "launchctl", "list"], deadline,
                        timeout=90, ready=home_screen_running)
         wait_for_probe([*self.prefix, "listapps", self.device], deadline, timeout=90)
@@ -203,12 +205,12 @@ class Simulator:
             raise SimulatorStateError("installed simulator bundle container is unavailable")
         return path
 
-    def launch(self, bundle, executable, arguments, timeout, *, observed=lambda: False, env=None):
+    def launch(self, bundle, executable, arguments, timeout, *, observed=lambda: False, progress=None, env=None):
         argv = [*self.prefix, "launch", "--console", "--terminate-running-process", self.device, bundle, *arguments]
         started = time.time()
 
         def run():
-            return console_launch(argv, timeout, observed, env)
+            return console_launch(argv, timeout, observed, env, progress)
 
         try:
             return run()
@@ -261,11 +263,13 @@ def consumer_seen(executable, started):
     return False
 
 
-def console_launch(argv, timeout, observed, env):
+def console_launch(argv, timeout, observed, env, progress=None):
     # Keep the real console exit status. Use a separate startup deadline and
-    # give the native selector its full execution budget once it starts.
+    # give the native selector its full execution budget once it starts; a
+    # batch launch renews that budget whenever progress() changes value.
     # A file avoids waiting on inherited console pipes after killing simctl.
     startup_timeout = 120
+    last = None
     with tempfile.TemporaryFile() as console, subprocess.Popen(
             argv, stdout=console, stderr=subprocess.STDOUT, env=env) as process:
         deadline = time.monotonic() + startup_timeout
@@ -274,6 +278,9 @@ def console_launch(argv, timeout, observed, env):
             while process.poll() is None:
                 if not running and (os.fstat(console.fileno()).st_size or observed()):
                     running = True
+                    deadline = time.monotonic() + timeout
+                if running and progress is not None and (token := progress()) != last:
+                    last = token
                     deadline = time.monotonic() + timeout
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
