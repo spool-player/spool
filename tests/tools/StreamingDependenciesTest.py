@@ -44,9 +44,12 @@ class StreamingDependenciesTest(unittest.TestCase):
         self.manifest.write_text(json.dumps(self.data))
 
     def prepare(self, *extra, env=None):
+        # A rejected digest is retried with backoff (5+10+20 s by default);
+        # keep every attempt but none of the waits.
         return subprocess.run(['bash', str(self.root / 'tools/prepare-streaming-sources.sh'),
                                '--root', str(self.root), '--output', str(self.output), *extra],
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True,
+                              env=dict(os.environ if env is None else env, SPOOL_DOWNLOAD_RETRY_DELAY='0'))
 
     def test_digest_rejection_precedes_source_use(self):
         self.data['sources']['openssl']['sha256'] = '0' * 64

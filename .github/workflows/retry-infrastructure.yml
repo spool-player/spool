@@ -4,22 +4,26 @@ name: Retry infrastructure failures
 # failed or cancelled job matches one of these infrastructure signatures in
 # the step that failed (tools/ci/infra-failure.py holds the patterns):
 #
-#   simctl-timeout          "device test infrastructure failed: TimeoutExpired (simctl …)" or
-#                           "Apple simulator smoke infrastructure failed: TimeoutExpired (simctl …)"
-#   simulator-startup-kill  "<phase>/<selector>: infrastructure: killed before runner entry"
-#                           (CoreSimulator killed the selector before its first breadcrumb)
-#   download-http-5xx-6xx   "The requested URL returned error: 5xx|6xx"
-#   maven-http-429-5xx      Gradle "Could not GET '…'. Received status code 429|5xx from server"
-#   chocolatey-5xx          community.chocolatey.org "… does not indicate success: 5xx"
-#   runner-shutdown         "The runner has received a shutdown signal"
-#   runner-not-acquired     never-started job annotated "The job was not acquired by Runner
-#                           of type hosted even after multiple attempts"
+#   simctl-timeout            "device test infrastructure failed: TimeoutExpired (simctl …)" or
+#                             "Apple simulator smoke infrastructure failed: TimeoutExpired (simctl …)"
+#   simulator-startup-kill    "<phase>/<selector>: infrastructure: killed before|right after runner entry"
+#                             (the selector was killed before any test code ran: no breadcrumb,
+#                             or runner-entry alone within seconds of the launch)
+#   simulator-control-plane   "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
+#                             (simctl stopped answering, still after its in-job retry)
+#   download-http-5xx-6xx     "The requested URL returned error: 5xx|6xx"
+#   maven-http-429-5xx        Gradle "Could not GET '…'. Received status code 429|5xx from server"
+#   chocolatey-5xx            community.chocolatey.org "… does not indicate success: 5xx"
+#   runner-shutdown           "The runner has received a shutdown signal"
+#   runner-not-acquired       never-started job annotated "The job was not acquired by Runner
+#                             of type hosted even after multiple attempts"
 #
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
-# start-failed|interrupted", a crash without its startup-kill line,
-# "spool-test-require:" assertions, QtTest "FAIL!  :", "application UI launch:
-# FAILED", job timeouts, manual or superseded cancellations, and any failure
-# without a signature. Release runs are left to a person.
+# start-failed|interrupted", a crash or timeout without its infrastructure line,
+# "spool-test-require:" assertions, "spool-test-crash:" crash causes, QtTest
+# "FAIL!  :", "application UI launch: FAILED", job timeouts, manual or
+# superseded cancellations, and any failure without a signature. Release runs
+# are left to a person.
 
 on:
   workflow_run:
