@@ -581,17 +581,30 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
                 self.assertEqual(self.run_main(run_phase), 1)
                 self.assertEqual(self.marker.exists(), marked)
 
-    def test_startup_kill_requires_an_empty_stage_list_and_no_crash_report(self):
+    def test_startup_kill_requires_no_test_code_and_no_crash_evidence(self):
         name = self.adapter["NATIVE_DIAGNOSTIC_NAME"]
-        killed = {"format": 1, "pid": 4242, "collection": "unavailable", "launcherExitCode": 0, "stages": []}
-        for change, expected in (({}, True), ({"stages": [{"stage": "runner-entry"}]}, False),
-                                 ({"collection": "matched"}, False), ({"collection": "launch-unidentified"}, False),
-                                 ({"launcherExitCode": 1}, False), ({"pid": None}, False)):
+        before, after = self.adapter["STARTUP_KILLED"], self.adapter["RUNNER_ENTRY_KILLED"]
+        # tvOS apple-media-controls, master run 47055782393: dead 1.79 s into
+        # its launch with one breadcrumb, no .ips and a clean launcher exit.
+        killed = {"format": 1, "pid": 27153, "launchStarted": 1796285343.0499651,
+                  "launchFinished": 1796285344.843034, "collection": "unavailable", "launcherExitCode": 0,
+                  "crashCauses": 0, "stages": [{"stage": "runner-entry"}]}
+        entered = [{"stage": "runner-entry"}, {"stage": "fixtures-ready"}]
+        for change, expected in (({}, after), ({"stages": []}, before),
+                                 # Fixtures were ready: the crash handler and selectors may have run.
+                                 ({"stages": entered}, None), ({"stages": [{"stage": "selector-entry"}]}, None),
+                                 # Runner-entry alone, but long enough to have hung there first.
+                                 ({"launchFinished": 1796285343.0499651 + 30}, None),
+                                 ({"launchFinished": None}, None),
+                                 ({"crashCauses": 1}, None), ({"crashCauses": None}, None),
+                                 ({"stages": [], "crashCauses": 2}, None),
+                                 ({"collection": "matched"}, None), ({"collection": "launch-unidentified"}, None),
+                                 ({"launcherExitCode": 1}, None), ({"pid": None}, None)):
             with self.subTest(change=change):
                 (self.output / name).write_text(json.dumps(dict(killed, **change)))
-                self.assertEqual(self.adapter["startup_killed"](self.output), expected)
+                self.assertEqual(self.adapter["startup_kill"](self.output), expected)
         (self.output / name).unlink()
-        self.assertFalse(self.adapter["startup_killed"](self.output))
+        self.assertIsNone(self.adapter["startup_kill"](self.output))
 
 
 class TestBatchedSelectors(unittest.TestCase):
@@ -690,6 +703,42 @@ class TestBatchedSelectors(unittest.TestCase):
             device.collect_native_diagnostic(output, "b")
         self.assertEqual(printed.getvalue().splitlines(), [f"b: {cause}"])
 
+    def test_a_launch_killed_before_test_code_is_a_startup_kill_and_any_crash_evidence_is_not(self):
+        crash = "spool-test-crash: fatal signal SIGSEGV"
+
+        def runner(*stages):
+            def script(directory, nonce, names):
+                (directory / "runner.log").write_text("".join(f"native stage: {stage}\n" for stage in stages))
+            return script
+
+        def between(directory, nonce, names):
+            # a returned; the process faulted before b's receipt, still writing to a's log.
+            runner("runner-entry", "fixtures-ready")(directory, nonce, names)
+            self.write(directory, nonce, "a", "passed")
+            with (directory / "a.log").open("a") as log:
+                log.write(crash + "\n")
+
+        no_clock = SimpleNamespace(time=self.adapter["time"].time, sleep=lambda _: None,
+                                   monotonic=iter(range(0, 10 ** 6, 10)).__next__)
+        cases = (("killed before runner-entry", runner(), "a", self.adapter["STARTUP_KILLED"], []),
+                 ("killed right after runner-entry", runner("runner-entry"), "a",
+                  self.adapter["RUNNER_ENTRY_KILLED"], []),
+                 ("fixtures were ready", runner("runner-entry", "fixtures-ready"), "a", None, []),
+                 ("fault between batched selectors", between, "b", None, [f"b: {crash}"]))
+        for label, script, ending, expected, printed in cases:
+            with self.subTest(label):
+                device = self.device(script)
+                outcome, _ = device.run_batch(["a", "b"], 180)[ending]
+                self.assertIsInstance(outcome, self.adapter["SelectorCrash"])
+                output = self.root / label
+                output.mkdir()
+                # No .ips report exists; skip the wait for one.
+                with (patch.dict(device.collect_native_diagnostic.__globals__, {"time": no_clock}),
+                      redirect_stdout(io.StringIO()) as log):
+                    device.collect_native_diagnostic(output, ending)
+                self.assertEqual(log.getvalue().splitlines(), printed)
+                self.assertEqual(self.adapter["startup_kill"](output), expected)
+
     def test_stale_or_invalid_receipts_never_count(self):
         def stale(directory, nonce, names):
             self.write(directory, "0" * 32, "a", "passed")
@@ -703,8 +752,9 @@ class TestBatchedSelectors(unittest.TestCase):
         outcome, _ = self.device(invalid).run_batch(["a", "b"], 180)["a"]
         self.assertIsInstance(outcome, RuntimeError)
 
-    def run_phase(self, launches, names=("a", "b", "c")):
-        """Run the traditional phase loop against scripted batch launches."""
+    def run_phase(self, launches, names=("a", "b", "c"), stages=()):
+        """Run the traditional phase loop against scripted batch launches; a
+        selector that ends a launch leaves `stages` and no crash evidence."""
         adapter = self.adapter
         test = self
         output = self.root / "artifacts"
@@ -749,10 +799,10 @@ class TestBatchedSelectors(unittest.TestCase):
 
             def collect_native_diagnostic(self, output, selector):
                 if self.launch["selector"] == selector:
-                    # No breadcrumb and no crash report: a CoreSimulator kill.
                     adapter["write_journal"](output / adapter["NATIVE_DIAGNOSTIC_NAME"],
                                              {"collection": "unavailable", "pid": 7, "launcherExitCode": 0,
-                                              "stages": []})
+                                              "launchStarted": 10.0, "launchFinished": 11.5, "crashCauses": 0,
+                                              "stages": [{"stage": stage} for stage in stages]})
 
         Device.receipt = str(self.root / "receipt.json")
         args = SimpleNamespace(platform="ios", phase="traditional", timeout=180, cleanup_regression=None)
@@ -781,6 +831,25 @@ class TestBatchedSelectors(unittest.TestCase):
         self.assertIn("traditional/b: retrying once after infrastructure failure (startup-killed)", log)
         exported = json.loads((self.root / "artifacts/safe-export/traditional-result.json").read_text())
         self.assertEqual(exported["results"]["b"]["attempts"][0]["infrastructureRetry"], "startup-killed")
+
+    def test_a_first_selector_killed_right_after_runner_entry_reruns_once(self):
+        crash = self.adapter["SelectorCrash"]("native selector exited without a final receipt")
+        code, results, batches, summary, log = self.run_phase(
+            [{"a": crash}, {"a": self.passed("a"), "b": self.passed("b"), "c": self.passed("c")}],
+            stages=("runner-entry",))
+        self.assertEqual(code, 0)
+        self.assertEqual(batches, [["a", "b", "c"], ["a", "b", "c"]])
+        self.assertIn("traditional/a: infrastructure: killed right after runner entry", log)
+        self.assertEqual(summary["infrastructureRetries"],
+                         [{"selector": "a", "reason": "startup-killed", "status": "passed"}])
+        # Fixtures were ready, so test setup ran: a real crash, never rerun.
+        code, results, batches, _, log = self.run_phase(
+            [{"a": crash}, {"b": self.passed("b"), "c": self.passed("c")}], stages=("runner-entry", "fixtures-ready"))
+        self.assertEqual(code, 1)
+        self.assertEqual(batches, [["a", "b", "c"], ["b", "c"]])
+        self.assertNotIn("traditional/a: infrastructure", log)
+        self.assertNotIn("retrying", log)
+        self.assertNotIn("startupKilled", results["a"])
 
     def test_assertions_never_retry_and_the_batch_continues(self):
         failed = {"format": 1, "selector": "b", "status": "failed", "exitCode": 1, "returned": True}
@@ -902,6 +971,36 @@ class TestSmokePhaseRetry(unittest.TestCase):
         self.assertIn("cleanup failed: TimeoutExpired (simctl shutdown) timed out after 30s", errors.getvalue())
         self.assertIn("(simctl delete)", errors.getvalue())
         self.assertNotIn("STALLED", errors.getvalue())
+
+
+class TestSimulatorTermination(unittest.TestCase):
+    def test_only_fixed_facts_about_the_launch_pid_leave_the_private_logs(self):
+        from apple import diagnostics
+        rb = "Df runningboardd[61:3f0] [com.apple.runningboard:process] [app<application.com.sachk.spool.tests(501)>"
+        simulator_log = [
+            f"2026-12-03 08:13:46.101 {rb}:27153] termination reported by launchd (2, 9, 9)",
+            "2026-12-03 08:13:46.102 Df launchd_sim[1:2] [UIKitApplication:com.sachk.spool.tests[1a2b][rb-legacy] "
+            "[27153]:] exited due to SIGKILL | sent by runningboardd[61], ran for 790ms",
+            f"2026-12-03 08:13:46.103 {rb}:27153] Process exited: <RBSProcessExitContext| specific, "
+            "status:<RBSProcessExitStatus| domain:signal(2) code:SIGKILL(9)>>.",
+            f"2026-12-03 08:13:46.104 {rb}:271530] termination reported by launchd (0, 0, 0)",
+            "2026-12-03 08:13:46.105 Df launchd_sim[1:2] [UIKitApplication:other [99]:] exited with exit code: 3",
+            "2026-12-03 08:13:46.106 Df spool-tests[27153:9] https://private.example/?token=secret",
+        ]
+        host_log = ["2026-12-03 08:13:46.100 Df kernel[0:1] memorystatus: killing_specific_process pid 27153 "
+                    "[spool-tests] (per-process-limit 3) 1024KB - memorystatus_available_pages: 9000"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "simulator-log.txt").write_text("\n".join(simulator_log) + "\n")
+            (root / "host-log.txt").write_text("\n".join(host_log) + "\n")
+            facts = diagnostics.termination(27153, (root / "simulator-log.txt", root / "missing.txt",
+                                                    root / "host-log.txt"), root / "pid.txt")
+            self.assertEqual(facts, ["runningboard: launchd reported (2, 9, 9)",
+                                     "launchd: SIGKILL sent by runningboardd", "runningboard: signal SIGKILL",
+                                     "kernel: memorystatus killing_specific_process"])
+            # The private copy keeps every line naming the pid, and only those.
+            self.assertEqual((root / "pid.txt").read_text().splitlines(),
+                             [*simulator_log[:3], simulator_log[5], *host_log])
 
 
 class TestSimulatorCrashReport(unittest.TestCase):

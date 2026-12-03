@@ -8,6 +8,7 @@ neither hang the job nor bloat the uploaded artifact.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -22,6 +23,18 @@ SIMULATOR_LOG = ('process IN {"spool-tests", "spool-e2e-tests", "Spool", "runnin
                  'eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "memory pressure"')
 HOST_LOG = ('process == "CoreSimulatorService" OR (process == "kernel" AND (eventMessage CONTAINS[c] "jetsam" OR '
             'eventMessage CONTAINS[c] "memorystatus" OR eventMessage CONTAINS[c] "memory pressure"))')
+# How launchd, RunningBoard and the kernel record a process ending. Only these
+# fixed fields leave the private logs (job log and index.json).
+TERMINATION = (
+    (re.compile(r"exited due to (SIG[A-Z0-9]{2,10})(?: \| sent by ([A-Za-z_][A-Za-z0-9_.-]{0,63})\[[0-9]+\])?"),
+     lambda match: f"launchd: {match[1]}" + (f" sent by {match[2]}" if match[2] else "")),
+    (re.compile(r"exited with exit code: (-?[0-9]{1,10})"), lambda match: f"launchd: exit code {match[1]}"),
+    (re.compile(r"termination reported by launchd \((-?[0-9]{1,10}), (-?[0-9]{1,10}), (-?[0-9]{1,10})\)"),
+     lambda match: f"runningboard: launchd reported ({match[1]}, {match[2]}, {match[3]})"),
+    (re.compile(r"RBSProcessExitStatus\| domain:([a-z]{1,20})\([0-9a-fx]{1,10}\) code:([A-Za-z0-9_]{1,40})"),
+     lambda match: f"runningboard: {match[1]} {match[2]}"),
+    (re.compile(r"memorystatus: (kill[a-z_]{0,40})"), lambda match: f"kernel: memorystatus {match[1]}"),
+)
 
 
 def report_roots(device):
@@ -73,9 +86,32 @@ def copy_reports(destination, device, since):
     return copied
 
 
-def capture(destination, *, device=None, since=None, reason=""):
+def termination(pid, logs, destination):
+    """Copy the captured log lines that name `pid` to `destination` and return
+    what they say about how it ended, in TERMINATION's fixed vocabulary."""
+    token = re.compile(rf"(?<![0-9]){pid}(?![0-9])")
+    lines, facts = [], []
+    for path in logs:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if not token.search(line):
+                continue
+            lines.append(line)
+            for pattern, fact in TERMINATION:
+                if (match := pattern.search(line)) and fact(match) not in facts:
+                    facts.append(fact(match))
+    destination.write_text("".join(line + "\n" for line in lines)[-TEXT_LIMIT:], encoding="utf-8")
+    return facts[:8]
+
+
+def capture(destination, *, device=None, since=None, pid=None, reason=""):
     """Write host memory/CPU state, simulator jobs and logs, and crash reports
-    newer than `since` into `destination`. Returns the directory or None."""
+    newer than `since` into `destination`; with the `pid` of a launch that
+    ended, also how launchd, RunningBoard or jetsam ended it. Returns the
+    directory or None."""
     if os.environ.get("SPOOL_APPLE_DIAGNOSTICS") == "0" or not Path("/usr/bin/vm_stat").exists():
         return None
     destination.mkdir(parents=True, exist_ok=True)
@@ -97,6 +133,12 @@ def capture(destination, *, device=None, since=None, reason=""):
     index = {"reason": reason, "captured": time.time(), "since": since,
              "commands": [run(argv, destination / name, timeout) for argv, name, timeout in commands],
              "reports": copy_reports(destination, device, since - 5)}
-    (destination / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     print(f"Apple simulator diagnostics ({reason}): {destination}", flush=True)
+    if type(pid) is int and pid > 0:
+        facts = termination(pid, (destination / "simulator-log.txt", destination / "host-log.txt"),
+                            destination / f"pid-{pid}-log.txt")
+        index["termination"] = {"pid": pid, "facts": facts}
+        print(f"Apple simulator termination of pid {pid}: "
+              f"{'; '.join(facts) or 'no launchd, RunningBoard or memorystatus record'}", flush=True)
+    (destination / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     return destination

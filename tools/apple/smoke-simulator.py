@@ -68,7 +68,7 @@ def run_phases(simulator, output, build_dir, phases=()):
 
 def infrastructure_phases(output, build_dir):
     """The failed phases, or none unless run-device-tests marked every one as
-    a CoreSimulator failure (a simctl stall or a kill before runner entry)."""
+    a CoreSimulator failure (a simctl stall or a kill before any test code ran)."""
     try:
         journal = json.loads((Path(build_dir) / "test-phases.json").read_text())
         failed = tuple(row["phase"] for row in journal["phases"] if row["exitCode"] != 0)

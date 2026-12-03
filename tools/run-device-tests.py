@@ -230,26 +230,43 @@ class Android:
 
 
 NATIVE_DIAGNOSTIC_NAME = "native-crash-diagnostic.json"
-# Printed after a selector's status; tools/ci/infra-failure.py matches both.
+# Printed after a selector's status; tools/ci/infra-failure.py matches each.
 STARTUP_KILLED = "infrastructure: killed before runner entry"
+RUNNER_ENTRY_KILLED = "infrastructure: killed right after runner entry"
 CONTROL_PLANE_TIMEOUT = "infrastructure: CoreSimulator control plane timed out"
+# A launch that ended at runner-entry alone is a kill only this soon after it
+# started; recorded kills took 0.9-6.2 s from `simctl launch`.
+RUNNER_ENTRY_KILL_SECONDS = 10
 # Failed selectors per phase that get host/simulator diagnostics (each ~1 min).
 DIAGNOSTIC_CAPTURES = 4
 
 
-def startup_killed(attempt_directory):
-    """A simulator selector killed before TestRunner's first breadcrumb.
+def startup_kill(attempt_directory):
+    """The infrastructure line for a simulator selector killed during startup, else None.
 
-    TestRunner writes runner-entry right after opening its log. With a
-    launched pid, a clean launcher exit and no crash report, an empty stage
-    list means CoreSimulator ended the process before any test code ran.
+    A launched pid, a clean launcher exit, no .ips and no spool-test-crash
+    line: the process was ended from outside, not by a catchable fault.
+    TestRunner writes runner-entry right after opening its log; until
+    fixtures-ready it only sets up its receipt and extracts fixtures, and the
+    crash handler and every selector come after that. So no breadcrumb, or
+    runner-entry alone within seconds of the launch, means no test code ran.
     """
     try:
         value = json.loads((attempt_directory / NATIVE_DIAGNOSTIC_NAME).read_text())
     except (OSError, ValueError):
-        return False
-    return (isinstance(value, dict) and value.get("collection") == "unavailable" and
-            type(value.get("pid")) is int and value.get("launcherExitCode") == 0 and value.get("stages") == [])
+        return None
+    if not (isinstance(value, dict) and value.get("collection") == "unavailable" and
+            type(value.get("pid")) is int and value.get("launcherExitCode") == 0 and
+            value.get("crashCauses") == 0):
+        return None
+    if value.get("stages") == []:
+        return STARTUP_KILLED
+    started, finished = value.get("launchStarted"), value.get("launchFinished")
+    if (value.get("stages") == [{"stage": "runner-entry"}] and
+            all(type(stamp) in (int, float) for stamp in (started, finished)) and
+            0 <= finished - started <= RUNNER_ENTRY_KILL_SECONDS):
+        return RUNNER_ENTRY_KILLED
+    return None
 
 
 def infrastructure_only(results):
@@ -496,6 +513,8 @@ def safe_native_diagnostic(value):
         result["abortKind"] = value["abortKind"]
     if type(value.get("launcherExitCode")) is int and -64 <= value["launcherExitCode"] <= 255:
         result["launcherExitCode"] = value["launcherExitCode"]
+    if type(value.get("crashCauses")) is int and value["crashCauses"] >= 0:
+        result["crashCauses"] = value["crashCauses"]
     stages = []
     source_stages = value.get("stages")
     for stage in (source_stages if isinstance(source_stages, list) else [])[:16]:
@@ -608,13 +627,14 @@ def native_stages(path):
 
 
 def print_crash_causes(selector, text):
-    # What tests/CrashReport.cpp wrote before the selector died, under the
-    # desktop supervisor's rule: cause lines only, none with a URL.
-    causes = [line.strip()[:512] for line in text.splitlines()
-              if line.startswith("spool-test-crash: ") and line.strip() != "spool-test-crash: backtrace"
-              and "://" not in line]
+    """Print what tests/CrashReport.cpp wrote before the selector died, under
+    the desktop supervisor's rule: cause lines only, none with a URL. Returns
+    how many spool-test-crash lines there were, printed or not."""
+    lines = [line.strip() for line in text.splitlines() if line.startswith("spool-test-crash: ")]
+    causes = [line[:512] for line in lines if line != "spool-test-crash: backtrace" and "://" not in line]
     for cause in causes[-4:]:
         print(f"{selector}: {cause}", flush=True)
+    return len(lines)
 
 
 def parse_native_stages(text):
@@ -658,7 +678,9 @@ class TvOS:
             raise RuntimeError("installed simulator selector binary identity is unavailable")
         self.launch = None
         self.console = ""
+        # The ending selector's breadcrumbs, and every log the process wrote.
         self.stage_logs = []
+        self.launch_logs = []
         self.launches = 0
 
     def unlink(self, path):
@@ -724,6 +746,7 @@ class TvOS:
                        "started": time.time(), "pid": None, "selector": names[0], "nonce": nonce}
         self.console = ""
         self.stage_logs = [runner_log, directory / f"{names[0]}.log"]
+        self.launch_logs = list(self.stage_logs)
         self.launches += 1
         launch_env = dict(os.environ)
         launch_env.pop("SIMCTL_CHILD_SPOOL_TEST_MPV_LOG", None)
@@ -747,6 +770,15 @@ class TvOS:
             self.launch["finished"] = time.time()
             self.launch["pid"] = simulator_launch_pid(self.console, self.bundle)
         outcomes = {}
+
+        def ending(index, name):
+            # This selector ended the launch: its own breadcrumbs (the runner's
+            # too if it was first), and every log the process wrote.
+            self.launch["selector"] = name
+            logs = [directory / f"{done}.log" for done in names[:index + 1]]
+            self.stage_logs = [runner_log, logs[-1]] if index == 0 else [logs[-1]]
+            self.launch_logs = [runner_log, *logs]
+
         for index, name in enumerate(names):
             log = directory / f"{name}.log"
             try:
@@ -757,13 +789,11 @@ class TvOS:
                 # Not started: the process ended before or between selectors.
                 # The first selector without a receipt carries that ending.
                 outcomes[name] = (ended or SelectorCrash("native selector exited without a final receipt"), log)
-                self.launch["selector"] = name
-                self.stage_logs = [runner_log, log] if index == 0 else [log]
+                ending(index, name)
                 break
             if report.get("status") == "running":
                 outcomes[name] = (ended or SelectorCrash("native selector crashed before its final receipt"), log)
-                self.launch["selector"] = name
-                self.stage_logs = [runner_log, log] if index == 0 else [log]
+                ending(index, name)
                 break
             code = report.get("exitCode")
             status = report.get("status")
@@ -776,8 +806,7 @@ class TvOS:
             outcomes[name] = (report, log)
             if not report.get("returned"):
                 # The selector ended the process itself (exit or requirement).
-                self.launch["selector"] = name
-                self.stage_logs = [runner_log, log] if index == 0 else [log]
+                ending(index, name)
                 break
         return outcomes
 
@@ -789,9 +818,9 @@ class TvOS:
     def collect_native_diagnostic(self, output, selector):
         if self.launch is None or self.launch["selector"] != selector:
             return
-        # The log(s) of the selector that ended this launch: its own batch log,
-        # or the per-launch log of a --child launch.
-        print_crash_causes(selector, "\n".join(native_log_tail(path) for path in self.stage_logs))
+        # Every log this launch wrote: a fault between batched selectors can
+        # land in the previous selector's log before stderr moves on.
+        causes = print_crash_causes(selector, "\n".join(native_log_tail(path) for path in self.launch_logs))
         write_journal(output / "native-launch-private.json", self.launch)
         descriptor = os.open(output / "simctl-console-private.log",
                              os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -799,7 +828,7 @@ class TvOS:
             stream.write(self.console)
         value = {"launchStarted": self.launch["started"], "launchFinished": self.launch["finished"],
                  "launcherExitCode": self.launch.get("launcherExitCode"),
-                 "stages": self.stages(),
+                 "stages": self.stages(), "crashCauses": causes,
                  "collection": "unavailable"}
         if self.launch["pid"] is None:
             value["collection"] = "launch-unidentified"
@@ -847,7 +876,7 @@ def receipt(device, arguments, timeout, selector=None, output=None):
     log_path = device.receipt + ".log"
     device.unlink(log_path)
     if isinstance(device, TvOS):
-        device.stage_logs = [Path(log_path)]
+        device.stage_logs = device.launch_logs = [Path(log_path)]
     if selector == "tvos-credentials":
         device.unlink(device.credentials)
         # Existing native credentials consumer requires a positional nonce.
@@ -1852,10 +1881,11 @@ def run_phase(args, output, state_path, results):
                             persist()
                     except (OSError, ValueError, RuntimeError):
                         print(f"{name}: native crash diagnostic unavailable", flush=True)
-                if result["status"] == "crashed" and isinstance(device, TvOS) and startup_killed(attempt_directory):
+                kill = result["status"] == "crashed" and isinstance(device, TvOS) and startup_kill(attempt_directory)
+                if kill:
                     result["startupKilled"] = result["attempts"][-1]["startupKilled"] = True
                     persist()
-                    print(f"{args.phase}/{name}: {STARTUP_KILLED}", flush=True)
+                    print(f"{args.phase}/{name}: {kill}", flush=True)
                 if result.get("controlPlaneTimeout"):
                     print(f"{args.phase}/{name}: {CONTROL_PLANE_TIMEOUT}", flush=True)
                 try:
@@ -1864,8 +1894,10 @@ def run_phase(args, output, state_path, results):
                     print(f"{name}: failure capture unavailable", flush=True)
                 if isinstance(device, TvOS) and captures < DIAGNOSTIC_CAPTURES:
                     captures += 1
+                    # The pid of the launch this selector ended names how it ended.
+                    launch = device.launch if device.launch and device.launch.get("selector") == name else {}
                     diagnostics.capture(output / "diagnostics" / args.phase / f"{name}-{attempt_directory.name}",
-                                        device=device.device, since=started,
+                                        device=device.device, since=started, pid=launch.get("pid"),
                                         reason=f"{args.phase}/{name} {result['status']}")
             if "credentials" in result:
                 try:
