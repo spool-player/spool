@@ -23,7 +23,7 @@ import time
 import threading
 import uuid
 
-from apple.simulator import Simulator, failure_detail
+from apple.simulator import Simulator, control_plane_timeout, failure_detail
 
 
 class SelectorCrash(RuntimeError):
@@ -228,6 +228,30 @@ class Android:
 
 
 NATIVE_DIAGNOSTIC_NAME = "native-crash-diagnostic.json"
+# Printed after a selector's status; tools/ci/infra-failure.py matches it.
+STARTUP_KILLED = "infrastructure: killed before runner entry"
+
+
+def startup_killed(attempt_directory):
+    """A simulator selector killed before TestRunner's first breadcrumb.
+
+    TestRunner writes runner-entry right after opening its log. With a
+    launched pid, a clean launcher exit and no crash report, an empty stage
+    list means CoreSimulator ended the process before any test code ran.
+    """
+    try:
+        value = json.loads((attempt_directory / NATIVE_DIAGNOSTIC_NAME).read_text())
+    except (OSError, ValueError):
+        return False
+    return (isinstance(value, dict) and value.get("collection") == "unavailable" and
+            type(value.get("pid")) is int and value.get("launcherExitCode") == 0 and value.get("stages") == [])
+
+
+def infrastructure_only(results):
+    # Every outcome either passed or was a CoreSimulator startup kill.
+    return all(not result.get("diagnosticFailure") and
+               (result.get("status") in ("passed", "skipped") or result.get("startupKilled"))
+               for result in results.values())
 NATIVE_REPORT_LIMIT = 1024 * 1024
 NATIVE_FRAME_LIMIT = 64
 ANDROID_CRASH_GRACE = 3
@@ -1544,6 +1568,23 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     suffix = f"-cleanup-{args.cleanup_regression}" if args.cleanup_regression else ""
     state_path = output / f"{args.phase}{suffix}-result.json"
+    # The Apple smoke driver retries a phase once on a fresh simulator only
+    # when this marker says CoreSimulator, not a selector, failed it.
+    marker = output / f"{args.phase}{suffix}-infrastructure.json"
+    marker.unlink(missing_ok=True)
+    results = {}
+    try:
+        code = run_phase(args, output, state_path, results)
+    except subprocess.TimeoutExpired as error:
+        if control_plane_timeout(error) and infrastructure_only(results):
+            write_journal(marker, {"phase": args.phase, "failure": failure_detail(error)})
+        raise
+    if code and infrastructure_only(results) and any(result.get("startupKilled") for result in results.values()):
+        write_journal(marker, {"phase": args.phase, "failure": STARTUP_KILLED})
+    return code
+
+
+def run_phase(args, output, state_path, results):
     device = Android(args.phase) if args.platform == "android" else TvOS(args.platform, args.phase)
     if args.cleanup_regression:
         names = [f"app-journey-cleanup-{args.cleanup_regression}"]
@@ -1566,13 +1607,12 @@ def main():
     retry = os.environ.get("SPOOL_TEST_RETRY_FAILED") == "1"
     if retry and not resume:
         raise RuntimeError("retry-failed requires resume; previous results must remain intact")
-    results = {}
     if resume and state_path.exists():
         previous = json.loads(state_path.read_text())
         if (not isinstance(previous, dict) or previous.get("platform") != args.platform or
                 previous.get("selectors") != names or not isinstance(previous.get("results"), dict)):
             raise RuntimeError("resume journal belongs to another platform or selector registry")
-        results = previous["results"]
+        results.update(previous["results"])
         for name, result in results.items():
             if result.get("status") == "running":
                 interrupted = {key: value for key, value in result.items() if key != "attempts"}
@@ -1651,6 +1691,10 @@ def main():
                         persist()
                 except (OSError, ValueError, RuntimeError):
                     print(f"{name}: native crash diagnostic unavailable", flush=True)
+            if result["status"] == "crashed" and isinstance(device, TvOS) and startup_killed(attempt_directory):
+                result["startupKilled"] = result["attempts"][-1]["startupKilled"] = True
+                persist()
+                print(f"{args.phase}/{name}: {STARTUP_KILLED}", flush=True)
             try:
                 device.capture(attempt_directory, name)
             except (OSError, subprocess.SubprocessError):

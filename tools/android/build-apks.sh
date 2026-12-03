@@ -6,6 +6,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT/tools/lib/manifest-sources.sh"
 # shellcheck source=tools/android/gradle-mirror.sh
 source "$ROOT/tools/android/gradle-mirror.sh"
+# shellcheck source=tools/android/gradle-retry.sh
+source "$ROOT/tools/android/gradle-retry.sh"
 ABI="${ANDROID_ABI:-x86_64}"
 QT_VERSION="${QT_VERSION:-$(toolchain_field "$ROOT" qt.version)}"
 MINIMUM_SDK="$(toolchain_field "$ROOT" android.minimumSdk)"
@@ -171,25 +173,8 @@ PY
   done
   configure_android_gradle_mirror
   build_apk_target() {
-    local apk_target="$1"
-    local attempt
-    for attempt in 1 2 3; do
-      if cmake --build "$build" --target "$apk_target" --parallel "$JOBS"; then
-        return 0
-      fi
-      if [[ $attempt -lt 3 ]]; then
-        echo "Retrying $apk_target after transient Gradle/Maven failure (attempt $((attempt + 1))/3)..." >&2
-        local gradlew
-        for gradlew in "$build"/android-build*/gradlew; do
-          if [[ -x "$gradlew" ]]; then
-            "$gradlew" --stop >/dev/null 2>&1 || true
-          fi
-        done
-        rm -rf "${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2/metadata-"* 2>/dev/null || true
-        sleep $((attempt * 15))
-      fi
-    done
-    return 1
+    GRADLE_RETRY_STOP="$build/android-build*/gradlew" \
+      gradle_retry cmake --build "$build" --target "$1" --parallel "$JOBS"
   }
 
   build_apk_target spool_make_apk

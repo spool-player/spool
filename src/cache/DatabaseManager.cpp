@@ -568,12 +568,15 @@ public:
         return query.value(0).toByteArray();
     }
 
-    void setCacheValue(const QString& nameSpace, const QString& key, const QByteArray& value, qint64 ttlMs)
+    void setCacheValue(
+        const QString& nameSpace, const QString& key, const QByteArray& value, qint64 ttlMs, qint64 requestedAtMs)
     {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        // The TTL runs from the caller's save request, not from whenever the
+        // worker gets to the INSERT, so a busy worker cannot extend it.
         QVariant expiresAt;
         if (ttlMs > 0)
-            expiresAt = now + ttlMs;
+            expiresAt = requestedAtMs + ttlMs;
         QSqlQuery query(m_cacheDatabase);
         if (runCacheQuery(query,
                 QStringLiteral("INSERT INTO cache_entries(namespace, key, value, updated_at, "
@@ -932,8 +935,10 @@ QCoro::Task<QByteArray> DatabaseManager::loadCacheEntryAsync(QString nameSpace, 
 void DatabaseManager::saveCacheEntry(
     const QString& nameSpace, const QString& key, const QByteArray& value, qint64 ttlMs)
 {
-    invokeOnWorkerAsync(
-        [this, nameSpace, key, value, ttlMs]() { m_worker->setCacheValue(nameSpace, key, value, ttlMs); });
+    const qint64 requestedAtMs = QDateTime::currentMSecsSinceEpoch();
+    invokeOnWorkerAsync([this, nameSpace, key, value, ttlMs, requestedAtMs]() {
+        m_worker->setCacheValue(nameSpace, key, value, ttlMs, requestedAtMs);
+    });
 }
 
 void DatabaseManager::invalidateCacheNamespace(const QString& nameSpace)

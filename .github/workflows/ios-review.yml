@@ -26,6 +26,9 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      # Pull requests take one Apple runner per platform at a time so open
+      # PRs share the constrained macOS arm64 pool; master and tags fan out.
+      max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
         include:
           - sdk: iphonesimulator
@@ -58,6 +61,12 @@ jobs:
             }
           fi
           echo "Building source $GITHUB_SHA with bundle/package version $version"
+      - name: Restore pinned source downloads
+        id: pinned-sources
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: build/downloads/fetchcontent
+          key: pinned-sources-${{ runner.os }}-${{ hashFiles('tools/manifests/*.json') }}
       - uses: ./.github/actions/apple-build-tools
         id: apple
         with:
@@ -98,6 +107,13 @@ jobs:
           SPOOL_APPLE_APP_STORE: 'OFF'
           BUILD_JOBS: '4'
         run: bash tools/build-ios.sh
+      - name: Save pinned source downloads
+        # Master writes the archive cache; pull requests only read it.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && !inputs.release && steps.pinned-sources.outputs.cache-hit != 'true' && hashFiles('build/downloads/fetchcontent/*') != '' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: build/downloads/fetchcontent
+          key: ${{ steps.pinned-sources.outputs.cache-primary-key }}
       - name: Save iOS build
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && steps.ios-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3

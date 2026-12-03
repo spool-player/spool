@@ -116,9 +116,22 @@ download_verified() {
     return 0
   fi
 
-  rm -f "$destination"
-  curl -L --fail --retry 3 --retry-all-errors --retry-delay 2 -o "$destination" "$url"
-  verify_sha256 "$destination" "$expected"
+  # Upstream release hosts fail transiently (5xx, or 618 for an expired signed
+  # redirect) and sometimes serve an error page with 200. Retry both with
+  # backoff; the pin still decides what is accepted.
+  local attempt attempts="${SPOOL_DOWNLOAD_ATTEMPTS:-4}" delay="${SPOOL_DOWNLOAD_RETRY_DELAY:-5}"
+  for (( attempt = 1; ; attempt++ )); do
+    rm -f "$destination"
+    if curl -L --fail --connect-timeout 30 --retry 2 --retry-all-errors -o "$destination" "$url" \
+        && verify_sha256 "$destination" "$expected"; then
+      return 0
+    fi
+    rm -f "$destination"
+    (( attempt < attempts )) || return 1
+    echo "warning: download attempt $attempt/$attempts failed; retrying in ${delay}s" >&2
+    sleep "$delay"
+    delay=$(( delay * 2 ))
+  done
 }
 
 extract_verified_source() {
