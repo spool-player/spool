@@ -3,10 +3,12 @@
 #include "../media/MediaTypes.h"
 #include "RequestGeneration.h"
 
+#include <QCoroSignal>
 #include <QCoroTask>
 
 #include <QDebug>
 #include <QFuture>
+#include <QFutureWatcher>
 #include <QPointer>
 #include <QPromise>
 #include <QThreadPool>
@@ -40,6 +42,19 @@ template <typename Work> auto background(Work work, QThreadPool *pool = QThreadP
         promise->finish();
     });
     return future;
+}
+
+// Resume on the awaiting thread through its event loop even if the worker has
+// already finished. QCoro's signal await uses a queued connection.
+template <typename Result> QCoro::Task<Result> deferred(QFuture<Result> future)
+{
+    QFutureWatcher<Result> watcher;
+    watcher.setFuture(future);
+    co_await qCoro(&watcher, &QFutureWatcherBase::finished);
+    if constexpr (std::is_void_v<Result>)
+        future.waitForFinished();
+    else
+        co_return future.result();
 }
 
 namespace detail {

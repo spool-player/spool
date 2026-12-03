@@ -26,6 +26,7 @@ LOG_SIGNATURES = {
     "simulator-control-plane": re.compile(
         r"^(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*: infrastructure: CoreSimulator control plane timed out$"),
     "download-http-5xx-6xx": re.compile(r"The requested URL returned error: [56][0-9]{2}\b"),
+    "maven-http-429-5xx": re.compile(r"Could not GET '[^']+'\. Received status code (?:429|5[0-9]{2}) from server"),
     "chocolatey-5xx": re.compile(
         r"community\.chocolatey\.org.*Response status code does not indicate success: 5[0-9]{2}\b"),
     "runner-shutdown": re.compile(r"The runner has received a shutdown signal"),

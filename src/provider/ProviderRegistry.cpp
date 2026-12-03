@@ -1366,13 +1366,14 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     // Only inert files are written in the worker. Admission and activation
     // share the registry thread, so a concurrent replacement cannot slip
     // between the final revision check and publishing candidate code.
-    auto staged = co_await Async::background([package, root, progress = std::move(progress)] {
+    auto staging = Async::background([package, root, progress = std::move(progress)] {
         QString error;
         auto staged = ProviderPackage::stage(package, root, &error, progress);
         if (!staged)
             throw std::runtime_error(error.toStdString());
         return staged;
     });
+    auto staged = co_await Async::deferred(std::move(staging));
     if (!guard)
         throw std::runtime_error("install_cancelled");
     if (m_installRevisions.value(id) != revision || m_installDirectory != root || (admission && !admission()))
@@ -1416,7 +1417,7 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     delete std::exchange(m_modules[moduleId].runtime, nullptr);
     m_modules.remove(moduleId);
     const QString directory = QDir(m_installDirectory).filePath(moduleId);
-    co_await Async::background([directory] { return QDir(directory).removeRecursively(); });
+    co_await Async::deferred(Async::background([directory] { return QDir(directory).removeRecursively(); }));
     if (!guard)
         co_return;
     if (hadBundled) {

@@ -18,6 +18,7 @@
 #include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -81,12 +82,86 @@ void checkRetiredOperation()
         "retired operations ignore stale JS calls before deferred deletion");
     require(sink->rejections == QStringList { "source_removed" }, "retired operation settles only once");
 }
+
+// E12: provider JS calls resolve(), so a failure converting its result must
+// settle the operation; anything unwinding into the engine terminates.
+void checkResolveFailuresSettle()
+{
+    enum class Fault { InterruptedConversion, ForeignException };
+    for (const Fault fault : { Fault::InterruptedConversion, Fault::ForeignException }) {
+        struct Sink final : Spool::ScriptResultSink {
+            void prepare(const QJSValue&) override
+            {
+                if (fault == Fault::ForeignException)
+                    throw 42;
+                // The watchdog fires while the result is converted.
+                engine->setInterrupted(true);
+                throw std::runtime_error("invalid_result");
+            }
+            void complete() override
+            {
+                require(false, "a failed conversion never completes");
+            }
+            void reject(const char *code) override
+            {
+                rejections.append(QString::fromLatin1(code));
+            }
+            QJSEngine *engine = nullptr;
+            Fault fault = Fault::InterruptedConversion;
+            QStringList rejections;
+        };
+        auto sink = std::make_shared<Sink>();
+        sink->fault = fault;
+        {
+            QJSEngine engine;
+            sink->engine = &engine;
+            Spool::ScriptAccess access { &engine, nullptr, {}, {} };
+            Spool::ScriptOperation operation(&access, sink, {}, nullptr);
+            QJSEngine::setObjectOwnership(&operation, QJSEngine::CppOwnership);
+            engine.globalObject().setProperty("operation", engine.newQObject(&operation));
+            engine.evaluate(QStringLiteral("operation.resolve({ bitrate: 1 })"));
+        } // Destroyed before require() can exit: settling queued its deleteLater().
+        require(sink->rejections
+                == QStringList { fault == Fault::ForeignException ? "invalid_result" : "script_interrupted" },
+            "a failed result conversion rejects once, naming an interrupt as such");
+    }
+}
+
+// E12 root cause: a worker that is blocked or descheduled past the budget, as
+// on a loaded runner, has run no script. Held for the whole operation
+// deadline, though, it is released all the same. Runaway CPU is covered below.
+// The watchdog guards the thread that builds it, so this runs on its own
+// thread beside the other checks rather than adding its wait to them.
+struct IdleWorker {
+    bool interruptedWithinBudget = true;
+    qint64 interruptedAfterMs = -1;
+};
+
+IdleWorker holdIdleWorker()
+{
+    IdleWorker result;
+    QJSEngine engine;
+    Spool::ScriptWatchdog watchdog(&engine);
+    QElapsedTimer held;
+    held.start();
+    watchdog.arm();
+    QThread::msleep(800);
+    result.interruptedWithinBudget = engine.isInterrupted();
+    while (!engine.isInterrupted() && held.elapsed() < 30000)
+        QThread::msleep(20);
+    if (engine.isInterrupted())
+        result.interruptedAfterMs = held.elapsed();
+    return result;
+}
 }
 
 SPOOL_TEST_MAIN("script-runtime")
 {
     QCoreApplication app(argc, argv);
     checkRetiredOperation();
+    checkResolveFailuresSettle();
+    IdleWorker idle;
+    std::thread idleWorker([&idle] { idle = holdIdleWorker(); });
     using Spool::ScriptRuntime;
     {
         ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/capabilities.mjs"), QVariantMap {});
@@ -634,8 +709,14 @@ SPOOL_TEST_MAIN("script-runtime")
         QObject::connect(&responsiveness, &QTimer::timeout, &app, [&] { ++guiTurns; });
         responsiveness.start(10);
         rejects(runaway.call("a", method), "runaway JS is interrupted including Promise continuations");
-        require(elapsed.elapsed() < 3000 && guiTurns >= 5, "watchdog bounds runaway work without blocking GUI events");
+        // The budget is worker CPU time, so a loaded runner stretches it in
+        // wall time; 10 s still lies well inside the 15 s operation deadline.
+        require(elapsed.elapsed() < 10000 && guiTurns >= 5, "watchdog bounds runaway work without blocking GUI events");
         rejects(runaway.call("a", "state"), "interrupted module is disabled rather than silently reused");
     }
+    idleWorker.join();
+    require(!idle.interruptedWithinBudget, "time the worker does not run does not spend the script budget");
+    require(idle.interruptedAfterMs >= 14900,
+        "a worker held without spending CPU is interrupted at the operation deadline, never before");
     return 0;
 }

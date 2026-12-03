@@ -950,7 +950,7 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
         co_await m_registry->install(std::move(inspection->package), admitted, progress);
         if (!guard)
             co_return;
-        // A completed future may resume inline, ahead of queued worker progress.
+        // Publish the final byte count even if the progress callback did not.
         auto row = m_transferProgress.value(id).toMap();
         if (row.value(QStringLiteral("received")).toLongLong() != totalBytes
             || row.value(QStringLiteral("total")).toLongLong() != totalBytes) {

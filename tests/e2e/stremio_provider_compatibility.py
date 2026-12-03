@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the shipped Stremio provider through fake and upstream-SDK add-ons."""
 
-from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, set_phase
+from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, selector_result, set_phase
 
 import argparse
 import json
@@ -27,11 +27,7 @@ def check_fixture(server, media, mode, spool_tests, result):
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                     env=os.environ | {'SPOOL_TEST_STREMIO_ORIGIN': origin,
                                                       'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1'})
-            for line in process.stderr.splitlines():
-                if line.startswith('spool-test-require: '):
-                    print(f'{mode}: {line}')
-            result.update(passed=process.returncode == 0, selectorExitCode=process.returncode)
-            return process.returncode
+            result.update(selector_result(mode, process))
         finally:
             if "selectorExitCode" in result:
                 set_phase("cleanup")
@@ -62,8 +58,7 @@ def main():
             try:
                 set_phase("server-startup")
                 results[mode] = {}
-                code = check_fixture(server, media, mode, args.spool_tests.resolve(), results[mode])
-                results[mode] = {'passed': code == 0, 'selectorExitCode': code}
+                check_fixture(server, media, mode, args.spool_tests.resolve(), results[mode])
             except (RuntimeError, OSError, subprocess.SubprocessError) as error:
                 fixture_failure(results, mode, error)
             print(f"Stremio {mode} fixture: {'passed' if results[mode]['passed'] else 'failed'}")

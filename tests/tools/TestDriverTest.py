@@ -1045,6 +1045,20 @@ class TestAndroidSelectorCrashReport(unittest.TestCase):
         self.assertEqual(result["images"], [{"imageIndex": 0, "module": "libspool-tests_x86_64.so",
                                              "buildId": "abcdef0123456789"}])
         self.assertNotIn("private", json.dumps(result))
+        # The abort message is named from a fixed vocabulary; its text, which
+        # can carry application data, is never exported.
+        destroyed = "FORTIFY: pthread_mutex_lock called on a destroyed mutex (private)"
+        for message, kind in (
+                ("fdsan: failed to exchange ownership of file descriptor: fd 1 is owned by private", "fdsan"),
+                ("terminating due to uncaught exception of type private: private", "uncaught-exception"),
+                ("FORTIFY: memcpy: prevented private", "fortify"),
+                ("stack corruption detected (-fstack-protector) private", "stack-corruption"),
+                ("private assertion", None)):
+            with self.subTest(kind=kind):
+                result = self.adapter["safe_native_diagnostic"](
+                    parse(crash + dump.replace(destroyed, message), bundle, 1234, start, finish))
+                self.assertEqual(result.get("abortKind"), kind)
+                self.assertNotIn("private", json.dumps(result))
 
     def test_receipt_committed_during_last_pid_probe_still_counts(self):
         android = self.adapter["Android"]

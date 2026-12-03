@@ -18,9 +18,9 @@ function(spool_add_mobile_test_bundles)
     # Mobile OSes do not support the host supervisor's fork/exec contract.
     list(FILTER traditional_sources EXCLUDE REGEX "TestSupervisorTest\\.cpp$")
     list(REMOVE_DUPLICATES traditional_sources)
-    qt_add_executable(spool-tests tests/TestRunner.cpp tests/TestVariants.cpp
+    qt_add_executable(spool-tests tests/TestRunner.cpp tests/CrashReport.cpp tests/TestVariants.cpp
         sdk/provider-contract-runner.cpp tests/platform/MobileTestFixtures.cpp ${traditional_sources})
-    qt_add_executable(spool-e2e-tests tests/TestRunner.cpp
+    qt_add_executable(spool-e2e-tests tests/TestRunner.cpp tests/CrashReport.cpp
         tests/player/MpvVideoItemTest.cpp)
     if(ANDROID)
         # Android's NativeAppWindow is an application source, not in spool-core.

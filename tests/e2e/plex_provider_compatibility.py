@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the packaged Plex provider against fake and unclaimed local PMS instances."""
 
-from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, set_phase
+from compatibility_receipt import (compatibility_runner, echo_tail, fixture_failure, receipt_results, selector_result,
+                                   set_phase)
 
 import argparse
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from urllib.request import Request, urlopen
 VERSION = '1.43.5.11079-b3b13e506'
 DIGEST = 'sha256:32dead43c01e8ff6189504ff0d048b16cf084a1dc37d8906fef8f3537d067e4d'
 IMAGE = 'docker.io/plexinc/pms-docker'
+LOGS = '/config/Library/Application Support/Plex Media Server/Logs'
 
 
 @contextmanager
@@ -101,9 +103,9 @@ def fake_server(media, version):
 
 
 def provision(origin, version, engine, container):
-    def call(path):
+    def call(path, timeout=8):
         headers = {'Accept': 'application/json', 'X-Plex-Client-Identifier': 'spool-pms-scanner-fixture'}
-        with urlopen(Request(origin + path, headers=headers), timeout=8) as response:
+        with urlopen(Request(origin + path, headers=headers), timeout=timeout) as response:
             return json.load(response)['MediaContainer']
 
     deadline = time.monotonic() + 50
@@ -122,25 +124,65 @@ def provision(origin, version, engine, container):
 
     # The vendor's local scanner provisions the same library database that PMS
     # serves. No claim code, account login or Plex cloud request is needed.
-    subprocess.run([engine, 'exec', '--user', str(os.getuid()),
-                    '-e', 'PLEX_MEDIA_SERVER_APPLICATION_SUPPORT_DIR=/config/Library/Application Support',
-                    '-e', 'LD_LIBRARY_PATH=/usr/lib/plexmediaserver', container,
-                    '/usr/lib/plexmediaserver/Plex Media Scanner', '--add-section', 'Spool Fixture Movies',
-                    '--type', '1', '--agent', 'tv.plex.agents.movie', '--location', '/data', '--lang', 'en-US'],
-                   check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    sections = call('/library/sections')['Directory']
+    # On a starved host its changestamp request to a still-starting PMS can
+    # time out; it then exits 0 without a section, and adding it again is safe.
+    for _attempt in range(3):
+        subprocess.run([engine, 'exec', '--user', str(os.getuid()),
+                        '-e', 'PLEX_MEDIA_SERVER_APPLICATION_SUPPORT_DIR=/config/Library/Application Support',
+                        '-e', 'LD_LIBRARY_PATH=/usr/lib/plexmediaserver', container,
+                        '/usr/lib/plexmediaserver/Plex Media Scanner', '--add-section', 'Spool Fixture Movies',
+                        '--type', '1', '--agent', 'tv.plex.agents.movie', '--location', '/data', '--lang', 'en-US'],
+                       check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sections = call('/library/sections').get('Directory', [])
+        if sections:
+            break
     if len(sections) != 1:
         raise RuntimeError('PMS scanner must create exactly one local section')
     section = sections[0]['key']
     with urlopen(f'{origin}/library/sections/{section}/refresh', timeout=8):
         pass
-    deadline = time.monotonic() + 45
+    # The scanner's first row is a stub. Its media analysis runs after it and,
+    # in a fresh container, first fetches the H.264 decoder from plex.tv (15 s
+    # per attempt). PMS holds item requests until that analysis ends, so the
+    # selector starts only once no scan or metadata job is left running.
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
-        media = call(f'/library/sections/{section}/all').get('Metadata', [])
-        if any(item.get('Media') for item in media):
-            return
+        items = call(f'/library/sections/{section}/all').get('Metadata', [])
+        analysed = any(media.get('videoCodec') for item in items for media in item.get('Media', []))
+        jobs = call('/activities').get('Activity', [])
+        if analysed and not any(job.get('type', '').startswith('library.') for job in jobs):
+            break
         time.sleep(0.25)
-    raise RuntimeError('PMS synthetic media scan timeout')
+    else:
+        raise RuntimeError('PMS synthetic media scan timeout')
+    # Even on an idle library, a CI runner's fresh PMS has held the first request
+    # for the item's details past the provider's 10 s deadline, while later ones
+    # answer at once. Make that request here, the provider's way, and say how
+    # long it took.
+    started = time.monotonic()
+    call(f"/library/metadata/{items[0]['ratingKey']}?includeMarkers=1&includeGuids=1", timeout=60)
+    print(f'upstream: first item request answered in {time.monotonic() - started:.1f} s')
+
+
+def echo_server_logs(engine, container):
+    # Bounded and redacted; best effort, since the server may already be gone.
+    # The events show which request PMS held and the job or download it waited on.
+    # Server and scanner lines share one timestamp format, so sorting interleaves them.
+    events = ('Request: |Completed|Activity: (registered|Ended)|Job running|Killing job|exit code|refresh queue'
+              '|need to refresh|already in progress|Media Analyzer|CodecManager|HTTP requesting|HttpClient')
+    for label, limit, command in (
+            ('container', 30, [engine, 'logs', '--tail', '30', container]),
+            ('server', 60, [engine, 'exec', container, 'sh', '-c',
+                            f'cd "{LOGS}" && for log in *.log; do grep -H -E " (WARN|ERROR) - " "$log" | tail -n 12; done']),
+            ('server events', 80, [engine, 'exec', container, 'sh', '-c',
+                                   f'cd "{LOGS}" && grep -h -E "{events}" "Plex Media Server.log"'
+                                   ' "Plex Media Scanner Analysis.log" "Plex Media Scanner Matcher.log"'
+                                   ' | grep -v -E " /activities |Loopback|127\\.0\\.0\\.1:" | sort | tail -n 80'])):
+        try:
+            output = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        echo_tail(f'upstream {label}', f'{output.stdout or ""}{output.stderr or ""}'.splitlines(), limit=limit)
 
 
 @contextmanager
@@ -163,7 +205,11 @@ def upstream_server(root, version, image_digest, engine):
         if not re.fullmatch(r'127\.0\.0\.1:[0-9]+', port):
             raise RuntimeError('PMS container did not assign a loopback port')
         origin = f'http://{port}'
-        provision(origin, version, engine, container)
+        try:
+            provision(origin, version, engine, container)
+        except Exception:
+            echo_server_logs(engine, container)
+            raise
         yield origin, None
     finally:
         subprocess.run([engine, 'rm', '--force', container], check=False, timeout=15, **quiet)
@@ -201,11 +247,10 @@ def main():
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                              env=os.environ | {'SPOOL_TEST_PLEX_ORIGIN': origin,
                                                                'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'})
-                    for line in process.stderr.splitlines():
-                        if line.startswith('spool-test-require: '):
-                            print(f'{name}: {line}')
-                    passed = process.returncode == 0
-                    results[name] = {'selectorExitCode': process.returncode, 'passed': passed}
+                    results[name] = selector_result(name, process)
+                    passed = results[name]['passed']
+                    if not passed and name == 'upstream':
+                        echo_server_logs(args.container_engine, root.name)
                     if counts is not None:
                         results[name]['wireCounts'] = {key: counts[key] for key in ('starts', 'stops', 'mediaReads')}
                         results[name]['passed'] = passed and all(counts[key] > 0 for key in ('starts', 'stops', 'mediaReads'))

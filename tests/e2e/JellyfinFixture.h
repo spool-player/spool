@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QMap>
 #include <QPointer>
@@ -43,6 +44,16 @@ public:
     int episodeRequests = 0;
     int episodeDetailRequests = 0;
     int episodeDetailResponses = 0;
+    // Held episode details the app closed before release, and how long the
+    // oldest request had been held when they were last released.
+    int abandonedEpisodeDetails = 0;
+    qint64 releasedDetailsHeldMs = -1;
+    qint64 episodeDetailsHeldMs() const
+    {
+        return heldDetailsClock.isValid() ? heldDetailsClock.elapsed() : -1;
+    }
+    // Held episode details are released by the test or, earlier, by the
+    // app's stop report for the episode.
     void setEpisodeDetailsHeld(bool held);
     bool sendRemotePlay(qint64 positionTicks);
     void setLibraryBrowseHeld(bool held);
@@ -75,6 +86,7 @@ private:
     bool libraryBrowseHeld = false;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingBrowse;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingDetails;
+    QElapsedTimer heldDetailsClock;
     QList<QPointer<QWebSocket>> eventSockets;
 };
 }
