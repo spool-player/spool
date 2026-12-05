@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "app/UserItemStateController.h"
+#include "common/TlsTrust.h"
 #include "platform/NativeAppWindow.h"
 #include "player/MpvVideoItem.h"
 #include "providers/local/LocalProvider.h"
@@ -21,6 +22,7 @@
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 
 #include <atomic>
 #include <clocale>
@@ -728,6 +730,60 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
 #endif
 } // namespace
 
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
+{
+    NativeAppWindow delayedWindow(QStringLiteral("delayed-offline-window"));
+    delayedWindow.resize(320, 180);
+    MpvVideoItem delayedVideo(delayedWindow.contentItem());
+    delayedVideo.setSize(QSizeF(delayedWindow.size()));
+    QObject::connect(
+        &delayedWindow, &QWindow::widthChanged, &delayedVideo, [&] { delayedVideo.setWidth(delayedWindow.width()); });
+    QObject::connect(&delayedWindow, &QWindow::heightChanged, &delayedVideo,
+        [&] { delayedVideo.setHeight(delayedWindow.height()); });
+
+    TlsTrustController trust;
+    PlayerController player(&delayedWindow, nullptr, &trust, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    PlaybackSession offlineMovie = audioSession(directory, QStringLiteral("offline-movie"), 4);
+    offlineMovie.itemType = QStringLiteral("Movie");
+
+    int heartbeatTicks = 0;
+    qint64 maxTickGapMs = 0;
+    QElapsedTimer tickGapTimer;
+    tickGapTimer.start();
+    QTimer heartbeat;
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    heartbeat.setInterval(10);
+    QObject::connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] {
+        maxTickGapMs = qMax(maxTickGapMs, tickGapTimer.restart());
+        ++heartbeatTicks;
+    });
+    heartbeat.start();
+
+    QElapsedTimer callTimer;
+    callTimer.start();
+    player.play(offlineMovie);
+    const qint64 callMs = callTimer.elapsed();
+    require(callMs < 250, "offline playback start returns to GUI event loop without blocking");
+
+    processFor(250);
+    require(heartbeatTicks >= 8 && maxTickGapMs < 200,
+        "GUI event loop continues ticking while offline playback preparation and surface handoff wait asynchronously");
+    require(player.sessionActive() && !player.fileLoaded(),
+        "offline playback waits asynchronously until the video surface renders its first frame");
+
+    delayedWindow.show();
+    delayedWindow.requestUpdate();
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; },
+        "offline playback loads once the video surface completes its asynchronous handoff");
+    require(maxTickGapMs < 2500, "offline playback startup completes without multi-second GUI thread stalls");
+    heartbeat.stop();
+    player.stop();
+    player.teardownMpv();
+}
+#endif
+
 SPOOL_TEST_MAIN("player-controller")
 {
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
@@ -750,6 +806,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);
     MpvVideoItem video(window.contentItem());
     video.setSize(QSizeF(window.size()));

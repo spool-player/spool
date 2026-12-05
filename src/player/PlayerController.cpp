@@ -32,6 +32,7 @@ extern "C" {
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSet>
+#include <QStandardPaths>
 #include <QThread>
 #include <QUrl>
 #include <QtGlobal>
@@ -234,26 +235,38 @@ namespace {
         return error >= 0 || error == MPV_ERROR_OPTION_NOT_FOUND;
     }
 
-    bool setRequiredMpvProperty(mpv_handle *handle, const char *name, const char *value)
+    bool setAsyncMpvProperty(mpv_handle *handle, const char *name, const char *value)
     {
-        return mpv_set_property_string(handle, name, value) >= 0;
+        const char *raw = value;
+        const int error = mpv_set_property_async(handle, 0, name, MPV_FORMAT_STRING, &raw);
+        if (error >= 0)
+            return true;
+        qWarning() << "player: failed to queue mpv property" << name << "=" << value << mpv_error_string(error);
+        return false;
     }
 
-    bool setMpvDoubleProperty(mpv_handle *handle, const char *name, double value, double *appliedValue = nullptr)
+    bool setAsyncMpvDoubleProperty(mpv_handle *handle, const char *name, double value)
     {
-        const int error = mpv_set_property(handle, name, MPV_FORMAT_DOUBLE, &value);
-        if (error < 0 && error != MPV_ERROR_OPTION_NOT_FOUND)
-            return false;
+        const int error = mpv_set_property_async(handle, 0, name, MPV_FORMAT_DOUBLE, &value);
+        if (error >= 0)
+            return true;
+        qWarning() << "player: failed to queue mpv double property" << name << "=" << value << mpv_error_string(error);
+        return false;
+    }
 
-        if (appliedValue)
-            *appliedValue = value;
-
-        double readback = 0.0;
-        const int readError = mpv_get_property(handle, name, MPV_FORMAT_DOUBLE, &readback);
-        if (readError >= 0 && appliedValue)
-            *appliedValue = readback;
-
-        return true;
+    bool applyAsyncOptions(mpv_handle *handle, const std::vector<MpvOption>& options)
+    {
+        bool ok = true;
+        for (const MpvOption& option : options) {
+            const char *raw = option.value.constData();
+            const int error = mpv_set_property_async(handle, 0, option.name.constData(), MPV_FORMAT_STRING, &raw);
+            if (error < 0 && error != MPV_ERROR_OPTION_NOT_FOUND) {
+                qWarning() << "player: failed to queue mpv option" << option.name << "=" << option.value
+                           << mpv_error_string(error);
+                ok = false;
+            }
+        }
+        return ok;
     }
 
     QByteArray mpvBool(bool value)
@@ -382,12 +395,22 @@ namespace {
 struct PlayerController::MpvPreparation {
     std::vector<MpvOption> options;
     std::vector<MpvOption> runtimeOptions;
-    MpvOptionProfile::Platform platform;
+    MpvOptionProfile::Platform platform = MpvOptionProfile::Platform::Desktop;
     QByteArray logLevel;
+    QString trustBundleDirectory;
+    QList<QByteArray> rememberedCertificatePems;
+    MpvConfigPolicy configPolicy;
+    MpvOptionProfile::StreamingOptions streamingOptions;
+    QByteArray shaderCachePath;
+    QByteArray subtitleFontsPath;
+    QString audioOutputMode;
+    MpvOptionProfile::RenderQuality renderQuality = MpvOptionProfile::RenderQuality::Balanced;
+    int alsaBufferMs = 40;
     bool needsVideoSurface = true;
     bool embeddedVideo = false;
     bool hardwareDecoding = true;
     bool userConfig = false;
+    PreparedMpvMetadata metadata;
     mpv_handle *handle = nullptr;
     qint64 elapsedMs = 0;
 
@@ -631,6 +654,8 @@ void PlayerController::teardownMpv(bool async)
 #ifdef Q_OS_ANDROID
     m_contentPlaybackFile.close();
 #endif
+    m_adoptedMpvMetadata.reset();
+    m_appliedRequestHeaders.clear();
     m_nightModeFilterApplied = false;
     if (std::exchange(m_audioPassthroughEnabled, false))
         emit audioPassthroughEnabledChanged();
@@ -678,6 +703,16 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     auto preparation = std::make_shared<MpvPreparation>();
     preparation->platform = platformMpvOptionProfile();
     preparation->logLevel = m_mpvLogLevel;
+    preparation->trustBundleDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (m_tlsTrust)
+        preparation->rememberedCertificatePems = m_tlsTrust->rememberedCertificatePems();
+    preparation->configPolicy = m_mpvConfigPolicy;
+    preparation->streamingOptions = m_streamingOptions;
+    preparation->shaderCachePath = mpvShaderCachePath();
+    preparation->subtitleFontsPath = m_subtitleFontsPath;
+    preparation->audioOutputMode = m_audioOutputMode;
+    preparation->renderQuality = m_renderQuality;
+    preparation->alsaBufferMs = m_alsaBufferMs;
     preparation->needsVideoSurface = needsVideoSurface;
     preparation->embeddedVideo = embeddedVideo;
     preparation->hardwareDecoding = m_hardwareDecoding;
@@ -688,37 +723,74 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
                       << " rangeBytes=" << network.rangeBytes << " ringBytes=" << network.ringBytes
                       << " enabled=" << m_streamingOptions.enabled
                       << " forced=" << (m_streamingOptions.fixedRequests > 0);
-    QByteArray certificateBundle = QFile::encodeName(writeTrustBundle());
-    if (certificateBundle.isEmpty())
-        certificateBundle = MpvOptionProfile::systemCertificateBundle();
-    preparation->options = MpvOptionProfile::preInitializeOptions(m_mpvConfigPolicy);
     const StreamingCacheTarget cacheTarget = m_activeDemuxerTarget;
-    auto applicationOptions
-        = MpvOptionProfile::applicationOptions(preparation->platform, needsVideoSurface, m_audioOutputMode, {},
-            m_streamingOptions, QByteArray::number(cacheTarget.forwardBytes), QByteArray::number(cacheTarget.backBytes),
-            embeddedVideo, mpvShaderCachePath(), certificateBundle, m_renderQuality, m_alsaBufferMs);
-    applicationOptions.push_back({ "sub-fonts-dir", m_subtitleFontsPath });
-    applicationOptions.push_back({ "osd-fonts-dir", m_subtitleFontsPath });
-    applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
-    for (auto& option : applicationOptions)
-        preparation->options.push_back(std::move(option));
+    const int effectiveAudioDelay = effectiveAudioDelayMs();
+    const double speed = effectivePlaybackSpeed();
+    const bool toneMapping = m_toneMappingVisualizationEnabled.load();
+    const int subtitleDelay = m_subtitleDelayMs.load();
+    const bool subtitlesEnabled = m_tracks.subtitlesEnabled();
+    const bool nightMode = m_nightModeEnabled.load();
+    const int volume = m_volume.load();
+    const bool muted = m_muted.load();
+    const bool volumeApplied = m_volumeKnown || !preparation->userConfig;
+    const bool muteApplied = m_muteKnown || !preparation->userConfig;
+
+    preparation->metadata = PreparedMpvMetadata {
+        .demuxerTarget = cacheTarget,
+        .volume = volume,
+        .muted = muted,
+        .volumeApplied = volumeApplied,
+        .muteApplied = muteApplied,
+        .nightModeEnabled = nightMode,
+        .audioSpdifCodecs = m_audioSpdifCodecs,
+        .toneMappingVisualization = toneMapping,
+        .audioDelayMs = effectiveAudioDelay,
+        .subtitleDelayMs = subtitleDelay,
+        .playbackSpeed = speed,
+        .subtitlePreferences = m_subtitlePreferences,
+        .subtitlesEnabled = subtitlesEnabled,
+        .hdrPlayback = m_hdrPlayback,
+        .userConfig = preparation->userConfig,
+        .transportCapabilities = {},
+    };
+
     preparation->runtimeOptions = {
-        { "tone-mapping-visualize", mpvBool(m_toneMappingVisualizationEnabled.load()) },
-        { "audio-delay", QByteArray::number(static_cast<double>(effectiveAudioDelayMs()) / 1000.0, 'f', 3) },
-        { "sub-delay", QByteArray::number(static_cast<double>(m_subtitleDelayMs.load()) / 1000.0, 'f', 3) },
-        { "speed", QByteArray::number(effectivePlaybackSpeed(), 'f', 3) },
+        { "tone-mapping-visualize", mpvBool(toneMapping) },
+        { "audio-delay", QByteArray::number(static_cast<double>(effectiveAudioDelay) / 1000.0, 'f', 3) },
+        { "sub-delay", QByteArray::number(static_cast<double>(subtitleDelay) / 1000.0, 'f', 3) },
+        { "speed", QByteArray::number(speed, 'f', 3) },
         { "audio-spdif", m_audioSpdifCodecs },
     };
-    for (auto& option :
-        MpvOptionProfile::subtitleOptions(m_subtitlePreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback))
+    if (volumeApplied)
+        preparation->runtimeOptions.push_back({ "volume", QByteArray::number(volume) });
+    if (muteApplied)
+        preparation->runtimeOptions.push_back({ "mute", mpvBool(muted) });
+    for (auto& option : MpvOptionProfile::subtitleOptions(m_subtitlePreferences, subtitlesEnabled, m_hdrPlayback))
         preparation->runtimeOptions.push_back(std::move(option));
     m_mpvPreparation = preparation;
     auto *worker = QThread::create([preparation] {
         QElapsedTimer timer;
         timer.start();
+        QByteArray certificateBundle = QFile::encodeName(
+            writeTrustBundle(preparation->trustBundleDirectory, preparation->rememberedCertificatePems));
+        if (certificateBundle.isEmpty())
+            certificateBundle = MpvOptionProfile::systemCertificateBundle();
+        preparation->options = MpvOptionProfile::preInitializeOptions(preparation->configPolicy);
+        auto applicationOptions = MpvOptionProfile::applicationOptions(preparation->platform,
+            preparation->needsVideoSurface, preparation->audioOutputMode, {}, preparation->streamingOptions,
+            QByteArray::number(preparation->metadata.demuxerTarget.forwardBytes),
+            QByteArray::number(preparation->metadata.demuxerTarget.backBytes), preparation->embeddedVideo,
+            preparation->shaderCachePath, certificateBundle, preparation->renderQuality, preparation->alsaBufferMs);
+        applicationOptions.push_back({ "sub-fonts-dir", preparation->subtitleFontsPath });
+        applicationOptions.push_back({ "osd-fonts-dir", preparation->subtitleFontsPath });
+        applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
+        for (auto& option : applicationOptions)
+            preparation->options.push_back(std::move(option));
         preparation->handle = mpv_create();
         if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
             mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
+        } else if (preparation->handle) {
+            preparation->metadata.transportCapabilities = parseTransportCapabilities(preparation->handle);
         }
         preparation->elapsedMs = timer.elapsed();
     });
@@ -740,7 +812,11 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
                 return;
             }
             m_idleMpvHandle = std::exchange(preparation->handle, nullptr);
-            refreshTransportCapabilities(m_idleMpvHandle);
+            m_idleMpvMetadata = preparation->metadata;
+            if (m_transportCapabilities != preparation->metadata.transportCapabilities) {
+                m_transportCapabilities = preparation->metadata.transportCapabilities;
+                emit transportCapabilitiesChanged();
+            }
             m_idleMpvNeedsVideoSurface = preparation->needsVideoSurface;
             m_idleMpvEmbeddedVideo = preparation->embeddedVideo;
             qInfo() << "player: idle-prepared mpv initialized in" << preparation->elapsedMs << "ms";
@@ -753,11 +829,11 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     worker->start(QThread::LowPriority);
 }
 
-void PlayerController::refreshTransportCapabilities(mpv_handle *handle)
+QVariantMap PlayerController::parseTransportCapabilities(mpv_handle *handle)
 {
     mpv_node node {};
-    if (mpv_get_property(handle, "curl-transport-capabilities", MPV_FORMAT_NODE, &node) < 0)
-        return;
+    if (!handle || mpv_get_property(handle, "curl-transport-capabilities", MPV_FORMAT_NODE, &node) < 0)
+        return {};
     QVariantMap capabilities;
     if (node.format == MPV_FORMAT_NODE_MAP && node.u.list) {
         const QSet<QString> flags { QStringLiteral("http2"), QStringLiteral("http3"), QStringLiteral("alt-svc"),
@@ -778,7 +854,13 @@ void PlayerController::refreshTransportCapabilities(mpv_handle *handle)
         }
     }
     mpv_free_node_contents(&node);
-    if (m_transportCapabilities != capabilities) {
+    return capabilities;
+}
+
+void PlayerController::refreshTransportCapabilities(mpv_handle *handle)
+{
+    const QVariantMap capabilities = parseTransportCapabilities(handle);
+    if (!capabilities.isEmpty() && m_transportCapabilities != capabilities) {
         m_transportCapabilities = capabilities;
         emit transportCapabilitiesChanged();
     }
@@ -787,6 +869,7 @@ void PlayerController::refreshTransportCapabilities(mpv_handle *handle)
 void PlayerController::destroyIdleMpv(const char *reason)
 {
     m_mpvPreparation.reset();
+    m_idleMpvMetadata.reset();
     if (auto *handle = std::exchange(m_idleMpvHandle, nullptr)) {
         qInfo() << "player: destroying idle-prepared mpv" << (reason ? reason : "unspecified");
         destroyMpvOffThread(handle);
@@ -797,6 +880,7 @@ mpv_handle *PlayerController::takeIdleMpvHandle()
 {
     mpv_handle *handle = m_idleMpvHandle;
     m_idleMpvHandle = nullptr;
+    m_adoptedMpvMetadata = std::exchange(m_idleMpvMetadata, std::nullopt);
     if (handle)
         qInfo() << "player: adopting idle-prepared mpv handle";
     return handle;
@@ -885,6 +969,13 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, const MpvPr
         for (const MpvOption& option : preparation.runtimeOptions) {
             if (!setMpvProperty(handle, option.name.constData(), option.value.constData()))
                 return false;
+        }
+        const QByteArray filter = MpvOptionProfile::nightModeFilter(
+            preparation.metadata.nightModeEnabled, !preparation.metadata.audioSpdifCodecs.isEmpty());
+        if (!filter.isEmpty()) {
+            const char *command[] = { "af", "add", filter.constData(), nullptr };
+            if (mpv_command(handle, command) < 0)
+                qWarning() << "player: failed to initialize night mode filter";
         }
     }
     return true;
@@ -1093,7 +1184,7 @@ void PlayerController::updateRenderTarget()
     // Apply for every new mpv handle, even when the window profile is unchanged.
     // Encoding is an embedding invariant; user shaders/tone mapping remain theirs.
     if (auto *handle = m_mpvLifecycle.handle()) {
-        if (!applyOptions(handle, RenderTargetPolicy::targetOptions(m_renderTarget)))
+        if (!applyAsyncOptions(handle, RenderTargetPolicy::targetOptions(m_renderTarget)))
             qWarning() << "player: failed to apply the embedded output target";
     }
     updateHdrOutput(true);
@@ -1341,19 +1432,18 @@ bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionA
         break;
     }
 
-    double appliedDoubleValue = doubleValue;
     const bool numericOption = option == MpvRuntimeOption::AudioDelay || option == MpvRuntimeOption::SubtitleDelay
         || option == MpvRuntimeOption::PlaybackSpeed;
     const bool ok = mode == MpvOptionApplyMode::Initial ? setOption(handle, name, value.constData())
-        : numericOption ? setMpvDoubleProperty(handle, name, doubleValue, &appliedDoubleValue)
-                        : setMpvProperty(handle, name, value.constData());
+        : numericOption                                 ? setAsyncMpvDoubleProperty(handle, name, doubleValue)
+                                                        : setAsyncMpvProperty(handle, name, value.constData());
     if (!ok) {
         qWarning() << "player: failed to apply mpv runtime option" << name
                    << "mode=" << (mode == MpvOptionApplyMode::Initial ? "initial" : "runtime");
     } else if (numericOption) {
         qInfo() << "player: applied numeric playback option" << name
                 << "mode=" << (mode == MpvOptionApplyMode::Initial ? "initial" : "runtime")
-                << "requested=" << doubleValue << "applied=" << appliedDoubleValue;
+                << "requested=" << doubleValue << "applied=" << doubleValue;
     }
     return ok;
 }
@@ -1389,14 +1479,10 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
     if (!handle)
         return false;
 
-    auto applyString = [mode, handle, preserveTrackSelection](const char *name, const QByteArray& value) {
+    auto applyString = [mode, handle](const char *name, const QByteArray& value) {
         if (mode == MpvOptionApplyMode::Initial)
             return setOption(handle, name, value.constData());
-        if (!preserveTrackSelection)
-            return setMpvProperty(handle, name, value.constData());
-
-        const char *raw = value.constData();
-        return mpv_set_property_async(handle, 0, name, MPV_FORMAT_STRING, &raw) >= 0;
+        return setAsyncMpvProperty(handle, name, value.constData());
     };
 
     bool ok = true;
@@ -1450,20 +1536,40 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         return false;
     const bool idlePrepared = true;
 
-    // The preparation worker owns its snapshot until this handoff. Apply the
-    // current pair synchronously while idle, before any surface or load uses it.
-    if (!usesUserMpvConfig() && !applyInitialDemuxerCacheTarget(handle)) {
-        destroyMpvOffThread(handle);
-        m_errorText = QStringLiteral("libmpv rejected the cache limits.");
-        emit playbackStateChanged();
-        return false;
+    // The preparation worker owns its snapshot until this handoff. Reuse
+    // matching pre-initialized options and queue only what changed.
+    const bool userConfig = usesUserMpvConfig();
+    const auto& adopted = m_adoptedMpvMetadata;
+    const bool matchesPreparedBase = !userConfig && adopted.has_value() && !adopted->userConfig;
+
+    if (!userConfig) {
+        if (matchesPreparedBase && adopted->demuxerTarget == m_activeDemuxerTarget) {
+            ++m_demuxerCacheSerial;
+            m_demuxerCacheReplies = 0;
+            m_appliedDemuxerTarget = m_activeDemuxerTarget;
+        } else if (!applyInitialDemuxerCacheTarget(handle)) {
+            destroyMpvOffThread(handle);
+            m_adoptedMpvMetadata.reset();
+            m_appliedRequestHeaders.clear();
+            m_errorText = QStringLiteral("libmpv rejected the cache limits.");
+            emit playbackStateChanged();
+            return false;
+        }
     }
 
-    if (((m_volumeKnown || !usesUserMpvConfig())
-            && !setRequiredMpvProperty(handle, "volume", QByteArray::number(m_volume.load()).constData()))
-        || ((m_muteKnown || !usesUserMpvConfig())
-            && !setRequiredMpvProperty(handle, "mute", m_muted.load() ? "yes" : "no"))) {
+    const int currentVolume = m_volume.load();
+    const bool currentMuted = m_muted.load();
+    const bool needVolumeUpdate = (m_volumeKnown || !userConfig)
+        && (!adopted.has_value() || adopted->userConfig != userConfig || !adopted->volumeApplied
+            || adopted->volume != currentVolume);
+    const bool needMuteUpdate = (m_muteKnown || !userConfig)
+        && (!adopted.has_value() || adopted->userConfig != userConfig || !adopted->muteApplied
+            || adopted->muted != currentMuted);
+    if ((needVolumeUpdate && !setAsyncMpvProperty(handle, "volume", QByteArray::number(currentVolume).constData()))
+        || (needMuteUpdate && !setAsyncMpvProperty(handle, "mute", currentMuted ? "yes" : "no"))) {
         destroyMpvOffThread(handle);
+        m_adoptedMpvMetadata.reset();
+        m_appliedRequestHeaders.clear();
         m_errorText = QStringLiteral("Failed to restore the playback volume.");
         emit playbackStateChanged();
         return false;
@@ -1472,6 +1578,8 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     QString surfaceError;
     if (!configurePlatformMpvSurface(handle, *m_window, needsVideoSurface, embeddedVideo, surfaceError)) {
         destroyMpvOffThread(handle);
+        m_adoptedMpvMetadata.reset();
+        m_appliedRequestHeaders.clear();
         m_errorText = surfaceError;
         emit playbackStateChanged();
         return false;
@@ -1494,14 +1602,18 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
             handle, needsVideoSurface, embeddedVideo, *this,
             [this](const QString& message) { handleVideoRenderError(message); }, attachmentError)) {
         destroyMpvOffThread(handle);
+        m_adoptedMpvMetadata.reset();
+        m_appliedRequestHeaders.clear();
         m_errorText = attachmentError;
         m_statusText = QStringLiteral("Playback unavailable");
         emit playbackStateChanged();
         return false;
     }
 
-    m_embeddedVideoOutput = needsVideoSurface && embeddedVideo;
-    m_activeUserMpvConfig = usesUserMpvConfig();
+    const bool embeddedChanged
+        = std::exchange(m_embeddedVideoOutput, needsVideoSurface && embeddedVideo) != m_embeddedVideoOutput;
+    m_activeUserMpvConfig = userConfig;
+    m_appliedRequestHeaders.clear();
     const quint64 generation = ++m_mpvEventGeneration;
     if (!m_mpvLifecycle.adopt(
             handle, [this, generation, handle](mpv_event *event) { handleMpvEvent(event, generation, handle); })) {
@@ -1509,11 +1621,25 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
             releasePlatformMpvSurface(m_embeddedVideoOutput);
         m_embeddedVideoOutput = false;
         destroyMpvOffThread(handle);
+        m_adoptedMpvMetadata.reset();
+        m_appliedRequestHeaders.clear();
         m_errorText = QStringLiteral("Failed to start the libmpv event loop.");
         emit playbackStateChanged();
         return false;
     }
-    refreshNightMode();
+    if (embeddedChanged)
+        emit playbackStateChanged();
+    if (matchesPreparedBase && adopted->nightModeEnabled == m_nightModeEnabled.load()
+        && adopted->audioSpdifCodecs == m_audioSpdifCodecs) {
+        const bool passthroughEnabled = !m_audioSpdifCodecs.isEmpty();
+        const bool passthroughChanged
+            = std::exchange(m_audioPassthroughEnabled, passthroughEnabled) != passthroughEnabled;
+        m_nightModeFilterApplied = m_nightModeEnabled.load() && !passthroughEnabled;
+        if (passthroughChanged)
+            emit audioPassthroughEnabledChanged();
+    } else {
+        refreshNightMode();
+    }
     return true;
 }
 
@@ -1772,19 +1898,30 @@ void PlayerController::finishPlaySession(
         return;
     }
 
-    QString surfaceReadyError;
-    const bool surfaceReady = waitForPlatformMpvSurfaceReady(needsVideoSurface, embeddedVideo, surfaceReadyError);
+    whenPlatformMpvSurfaceReady(needsVideoSurface, embeddedVideo, this,
+        [this, session, startPaused, localFiles, generation](bool surfaceReady, const QString& surfaceReadyError) {
+            if (generation != m_playGeneration)
+                return;
+            if (!surfaceReady) {
+                m_errorText = surfaceReadyError;
+                m_statusText = QStringLiteral("Playback unavailable");
+                teardownMpv();
+                if (generation == m_playGeneration)
+                    stopProgressReporting(true);
+                return;
+            }
+            completePlaySessionLoad(session, localFiles, generation);
+        });
+}
+
+void PlayerController::completePlaySessionLoad(
+    const PlaybackSession& session, const QList<QUrl>& localFiles, quint64 generation)
+{
     if (generation != m_playGeneration)
         return;
-    if (!surfaceReady) {
-        m_errorText = surfaceReadyError;
-        m_statusText = QStringLiteral("Playback unavailable");
-        teardownMpv();
-        if (generation == m_playGeneration)
-            stopProgressReporting(true);
-        return;
-    }
     auto *handle = m_mpvLifecycle.handle();
+    if (!handle)
+        return;
     // The scene graph has a swapchain by now, which it does not when mpv is
     // first configured, so this is the first moment the target can be asked
     // about at all.
@@ -1792,11 +1929,20 @@ void PlayerController::finishPlaySession(
 
     // Session-specific HDR and per-file delays may have changed since an idle
     // core's snapshot. Restore current runtime settings before loading media.
-    if (!usesUserMpvConfig() && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle)) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = QStringLiteral("libmpv rejected the playback settings.");
-        stopProgressReporting(true);
-        return;
+    if (!usesUserMpvConfig()) {
+        const auto& adopted = m_adoptedMpvMetadata;
+        const bool runtimeMatches = adopted.has_value() && !adopted->userConfig
+            && adopted->toneMappingVisualization == m_toneMappingVisualizationEnabled.load()
+            && adopted->audioDelayMs == effectiveAudioDelayMs() && adopted->subtitleDelayMs == m_subtitleDelayMs.load()
+            && qFuzzyCompare(adopted->playbackSpeed + 1.0, effectivePlaybackSpeed() + 1.0)
+            && adopted->subtitlePreferences == m_subtitlePreferences
+            && adopted->subtitlesEnabled == m_tracks.subtitlesEnabled() && adopted->hdrPlayback == m_hdrPlayback;
+        if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle)) {
+            m_mpvLifecycle.cancelFileLoad();
+            m_errorText = QStringLiteral("libmpv rejected the playback settings.");
+            stopProgressReporting(true);
+            return;
+        }
     }
 
     m_mpvLifecycle.beginFileLoad();
@@ -1805,7 +1951,7 @@ void PlayerController::finishPlaySession(
     // timeline before the server's scheduled Unpause command. Set pause on
     // the idle mpv core before loadfile so even the first decoded frame is
     // held. Ordinary playback explicitly clears any inherited pause state.
-    if (!setRequiredMpvProperty(handle, "pause", m_paused ? "yes" : "no")) {
+    if (!setAsyncMpvProperty(handle, "pause", m_paused ? "yes" : "no")) {
         m_mpvLifecycle.cancelFileLoad();
         m_errorText = QStringLiteral("libmpv rejected the initial playback state.");
         stopProgressReporting(true);
@@ -1821,13 +1967,16 @@ void PlayerController::finishPlaySession(
     }
 
     QByteArray urlBytes = session.url.toUtf8();
-    if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders)) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = QStringLiteral("libmpv rejected the authenticated media request.");
-        stopProgressReporting(true);
-        return;
+    if (usesUserMpvConfig() || m_sessionRequestHeaders != m_appliedRequestHeaders) {
+        if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders, true)) {
+            m_mpvLifecycle.cancelFileLoad();
+            m_errorText = QStringLiteral("libmpv rejected the authenticated media request.");
+            stopProgressReporting(true);
+            return;
+        }
+        m_appliedRequestHeaders = m_sessionRequestHeaders;
     }
-    if (!setRequiredMpvProperty(handle, "tls-verify", "yes")) {
+    if (!setAsyncMpvProperty(handle, "tls-verify", "yes")) {
         m_mpvLifecycle.cancelFileLoad();
         m_errorText = QStringLiteral("libmpv could not enable secure certificate verification.");
         stopProgressReporting(true);
@@ -1852,7 +2001,7 @@ void PlayerController::finishPlaySession(
             }
             trustFile.close();
             const QByteArray encodedTrustPath = QFile::encodeName(trustPath);
-            if (!setRequiredMpvProperty(handle, "tls-ca-file", encodedTrustPath.constData())) {
+            if (!setAsyncMpvProperty(handle, "tls-ca-file", encodedTrustPath.constData())) {
                 m_mpvLifecycle.cancelFileLoad();
                 m_errorText = QStringLiteral("libmpv rejected the trusted server certificate.");
                 stopProgressReporting(true);
@@ -1865,7 +2014,7 @@ void PlayerController::finishPlaySession(
     const double streamStartSeconds = m_timeline.streamSeconds(startSeconds);
     if (streamStartSeconds >= 0.001) {
         const QByteArray startValue = QByteArray::number(streamStartSeconds, 'f', 3);
-        if (!setOption(handle, "start", startValue.constData())) {
+        if (!setAsyncMpvProperty(handle, "start", startValue.constData())) {
             m_mpvLifecycle.cancelFileLoad();
             m_errorText = QStringLiteral("libmpv rejected the resume position.");
             stopProgressReporting(true);

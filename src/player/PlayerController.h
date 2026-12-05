@@ -414,6 +414,7 @@ private:
         const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive);
     void finishPlaySession(
         const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, quint64 generation);
+    void completePlaySessionLoad(const PlaybackSession& session, const QList<QUrl>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
     void beginLocalEntry(qint64 entryId);
     bool loadLocalFiles(const QList<QUrl>& urls);
@@ -449,8 +450,27 @@ private:
     void destroyIdleMpv(const char *reason);
     mpv_handle *takeIdleMpvHandle();
     struct MpvPreparation;
+    struct PreparedMpvMetadata {
+        StreamingCacheTarget demuxerTarget;
+        int volume = 100;
+        bool muted = false;
+        bool volumeApplied = false;
+        bool muteApplied = false;
+        bool nightModeEnabled = false;
+        QByteArray audioSpdifCodecs;
+        bool toneMappingVisualization = false;
+        int audioDelayMs = 0;
+        int subtitleDelayMs = 0;
+        double playbackSpeed = 1.0;
+        SubtitlePreferences subtitlePreferences;
+        bool subtitlesEnabled = false;
+        bool hdrPlayback = false;
+        bool userConfig = false;
+        QVariantMap transportCapabilities;
+    };
     void prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
     static bool configureAndInitializeMpv(mpv_handle *handle, const MpvPreparation& preparation);
+    static QVariantMap parseTransportCapabilities(mpv_handle *handle);
     void observeMpvProperties(mpv_handle *handle);
     void configureTransportForLoad(QByteArrayList loadCommand);
     void submitTransportLoad(quint64 serial);
@@ -540,6 +560,8 @@ private:
     bool m_firstFramePresented = false;
     bool m_idleMpvNeedsVideoSurface = true;
     bool m_idleMpvEmbeddedVideo = false;
+    std::optional<PreparedMpvMetadata> m_idleMpvMetadata;
+    std::optional<PreparedMpvMetadata> m_adoptedMpvMetadata;
     std::shared_ptr<MpvPreparation> m_mpvPreparation;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
@@ -552,6 +574,7 @@ private:
     QVariantMap m_streamingPerformanceMetrics;
     QUrl m_networkOrigin;
     QByteArray m_sessionRequestHeaders;
+    QByteArray m_appliedRequestHeaders;
     QVariantMap m_sessionNetworkProfile;
     QSslCertificate m_sessionTrustCertificate;
     bool m_networkQueryPending = false;
