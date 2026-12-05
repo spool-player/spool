@@ -39,6 +39,7 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -179,6 +180,7 @@ namespace {
     constexpr uint64_t kDemuxerUsageReply = 0x6475000000000000ULL;
     constexpr uint64_t kColorDiagnosticReply = 0x636f000000000000ULL;
     constexpr uint64_t kFullscreenSetReply = 0x6673000000000000ULL;
+    constexpr uint64_t kQueuedSetReply = 0x7173000000000000ULL;
     constexpr uint64_t kFullscreenObservation = 0x666f000000000000ULL;
     constexpr uint64_t kOutputDiagnosticObservation = 0x6f64000000000000ULL;
     constexpr uint64_t kMpvReplyKindMask = 0xffff000000000000ULL;
@@ -238,7 +240,7 @@ namespace {
     bool setAsyncMpvProperty(mpv_handle *handle, const char *name, const char *value)
     {
         const char *raw = value;
-        const int error = mpv_set_property_async(handle, 0, name, MPV_FORMAT_STRING, &raw);
+        const int error = mpv_set_property_async(handle, kQueuedSetReply, name, MPV_FORMAT_STRING, &raw);
         if (error >= 0)
             return true;
         qWarning() << "player: failed to queue mpv property" << name << "=" << value << mpv_error_string(error);
@@ -247,7 +249,7 @@ namespace {
 
     bool setAsyncMpvDoubleProperty(mpv_handle *handle, const char *name, double value)
     {
-        const int error = mpv_set_property_async(handle, 0, name, MPV_FORMAT_DOUBLE, &value);
+        const int error = mpv_set_property_async(handle, kQueuedSetReply, name, MPV_FORMAT_DOUBLE, &value);
         if (error >= 0)
             return true;
         qWarning() << "player: failed to queue mpv double property" << name << "=" << value << mpv_error_string(error);
@@ -259,7 +261,8 @@ namespace {
         bool ok = true;
         for (const MpvOption& option : options) {
             const char *raw = option.value.constData();
-            const int error = mpv_set_property_async(handle, 0, option.name.constData(), MPV_FORMAT_STRING, &raw);
+            const int error
+                = mpv_set_property_async(handle, kQueuedSetReply, option.name.constData(), MPV_FORMAT_STRING, &raw);
             if (error < 0 && error != MPV_ERROR_OPTION_NOT_FOUND) {
                 qWarning() << "player: failed to queue mpv option" << option.name << "=" << option.value
                            << mpv_error_string(error);
@@ -411,6 +414,7 @@ struct PlayerController::MpvPreparation {
     bool hardwareDecoding = true;
     bool userConfig = false;
     PreparedMpvMetadata metadata;
+    std::shared_future<void> retiringCore;
     mpv_handle *handle = nullptr;
     qint64 elapsedMs = 0;
 
@@ -639,18 +643,20 @@ void PlayerController::teardownMpv(bool async)
     m_streamingMemoryTimer.stop();
     m_pendingTransportLoads.clear();
     m_previewSubtitlePreferences.reset();
-    // The deferred post-stop teardown must not stall the GUI thread; shutdown
-    // and the stale-core path before a new play() stay synchronous so the new
-    // pipeline never races the old core for media resources.
+    // Only shutdown destroys the core on the GUI thread. Elsewhere it is
+    // destroyed on a worker, and the next core's preparation waits there for
+    // it (m_retiringMpv), so a new pipeline never races the old core for
+    // media resources and the GUI thread never waits on a stalled core.
 #ifdef Q_OS_ANDROID
     // fd:// borrows QFile's descriptor. Keep it open until mpv has actually
     // finished destroying the stream, not merely dispatched destroyAsync().
     async = async && !m_contentPlaybackFile.isOpen();
 #endif
-    if (async)
-        m_mpvLifecycle.destroyAsync();
-    else
+    if (!async) {
         m_mpvLifecycle.destroy();
+    } else if (auto retirement = m_mpvLifecycle.destroyAsync(); retirement.valid()) {
+        m_retiringMpv = std::move(retirement);
+    }
 #ifdef Q_OS_ANDROID
     m_contentPlaybackFile.close();
 #endif
@@ -703,6 +709,7 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     auto preparation = std::make_shared<MpvPreparation>();
     preparation->platform = platformMpvOptionProfile();
     preparation->logLevel = m_mpvLogLevel;
+    preparation->retiringCore = m_retiringMpv;
     preparation->trustBundleDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (m_tlsTrust)
         preparation->rememberedCertificatePems = m_tlsTrust->rememberedCertificatePems();
@@ -732,8 +739,11 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     const bool nightMode = m_nightModeEnabled.load();
     const int volume = m_volume.load();
     const bool muted = m_muted.load();
-    const bool volumeApplied = m_volumeKnown || !preparation->userConfig;
-    const bool muteApplied = m_muteKnown || !preparation->userConfig;
+    // A user's mpv.conf is parsed during initialization and overrides
+    // anything set before it, so with user config the app's volume and mute
+    // are written after initialization instead (ensureMpv), as they win.
+    const bool volumeApplied = !preparation->userConfig;
+    const bool muteApplied = !preparation->userConfig;
 
     preparation->metadata = PreparedMpvMetadata {
         .demuxerTarget = cacheTarget,
@@ -786,6 +796,11 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         applicationOptions.push_back({ "osd-font", QByteArrayLiteral("IBM Plex Sans Var") });
         for (auto& option : applicationOptions)
             preparation->options.push_back(std::move(option));
+        // A core retired off the GUI thread may still hold the audio output or
+        // a hardware decoder; the next one starts once it is gone.
+        if (preparation->retiringCore.valid()
+            && preparation->retiringCore.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+            qWarning() << "player: previous mpv core still shutting down after 10 s; starting the next core";
         preparation->handle = mpv_create();
         if (preparation->handle && !configureAndInitializeMpv(preparation->handle, *preparation)) {
             mpv_terminate_destroy(std::exchange(preparation->handle, nullptr));
@@ -909,6 +924,8 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, const MpvPr
         "--input-vo-keyboard=no",
         "--input-cursor=no",
         "--terminal=no",
+        // A user's mpv.conf cannot lower certificate verification either.
+        "--tls-verify=yes",
     };
     char *embeddingArguments[std::size(embeddingOptions) + 5] {};
     size_t argumentCount = 0;
@@ -946,7 +963,7 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, const MpvPr
         embeddingArguments[argumentCount++] = oscOption;
     if (preparation.userConfig)
         qInfo() << "player: user mpv config enabled; embedding overrides vo, gpu-api, gpu-context,"
-                   " wid, force-window, idle, keep-open, input-vo-keyboard, input-cursor, terminal and osc";
+                   " wid, force-window, idle, keep-open, input-vo-keyboard, input-cursor, terminal, osc and tls-verify";
     initializeResult = mpv_initialize_opts(handle, embeddingArguments);
 #else
     initializeResult = mpv_initialize(handle);
@@ -1610,8 +1627,8 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         return false;
     }
 
-    const bool embeddedChanged
-        = std::exchange(m_embeddedVideoOutput, needsVideoSurface && embeddedVideo) != m_embeddedVideoOutput;
+    const bool embeddedVideoOutput = needsVideoSurface && embeddedVideo;
+    const bool embeddedChanged = std::exchange(m_embeddedVideoOutput, embeddedVideoOutput) != embeddedVideoOutput;
     m_activeUserMpvConfig = userConfig;
     m_appliedRequestHeaders.clear();
     const quint64 generation = ++m_mpvEventGeneration;
@@ -1704,8 +1721,8 @@ void PlayerController::playSession(
         return;
 
     if (m_mpvLifecycle.handle()) {
-        qInfo() << "player: tearing down stale mpv before play";
-        teardownMpv();
+        qInfo() << "player: retiring stale mpv before play";
+        teardownMpv(true);
         if (generation != m_playGeneration)
             return;
         if (m_mpvLifecycle.handle()) {
@@ -1976,6 +1993,8 @@ void PlayerController::completePlaySessionLoad(
         }
         m_appliedRequestHeaders = m_sessionRequestHeaders;
     }
+    // The core was prepared with tls-verify=yes, ahead of any user config.
+    // This re-asserts it against a user script that lowered it since.
     if (!setAsyncMpvProperty(handle, "tls-verify", "yes")) {
         m_mpvLifecycle.cancelFileLoad();
         m_errorText = QStringLiteral("libmpv could not enable secure certificate verification.");
@@ -3720,6 +3739,13 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     submitTransportLoad(serial);
                 }
             });
+            break;
+        }
+        if (event->reply_userdata == kQueuedSetReply) {
+            // A queued set reports failure only here. None of them can lower
+            // TLS verification: tls-verify=yes is fixed before initialization.
+            if (event->error < 0)
+                qWarning() << "player: queued mpv property update failed:" << mpv_error_string(event->error);
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) != kFullscreenSetReply)

@@ -87,6 +87,39 @@ struct PlayerControllerTestAccess {
         require(completedWithoutAdvance, "an unavailable time-pos reply preserves a clean EOF during a scrub");
     }
 
+    static QByteArray mpvProperty(const PlayerController& player, const char *name)
+    {
+        auto *handle = player.m_mpvLifecycle.handle();
+        char *value = handle ? mpv_get_property_string(handle, name) : nullptr;
+        const QByteArray result(value);
+        mpv_free(value);
+        return result;
+    }
+
+    static void runUserConfigPreparedTls(NativeAppWindow& window, const QString& configDirectory)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+        player.prepareMpvAsync(false, false);
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!player.m_idleMpvHandle && deadline.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        require(player.m_idleMpvHandle, "a user-config core prepares");
+        // Before any per-load write: a queued set that fails later must find
+        // verification already on, whatever the user's mpv.conf asked for.
+        char *verify = mpv_get_property_string(player.m_idleMpvHandle, "tls-verify");
+        const QByteArray value(verify);
+        mpv_free(verify);
+        require(value == "yes", "a prepared core verifies certificates even when mpv.conf turns it off");
+        player.destroyIdleMpv("test");
+    }
+
     static int64_t forwardCacheBytes(const PlayerController& player)
     {
         int64_t bytes = 0;
@@ -784,6 +817,89 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
 }
 #endif
 
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+void writeFixture(const QString& path, const QByteArray& contents)
+{
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(contents) == contents.size(),
+        "player fixture file writes");
+}
+
+void userConfigCannotOverrideAppVolumeOrVerification(const QString& directory, NativeAppWindow& window)
+{
+    // mpv.conf is parsed during initialization, after anything set on the
+    // handle before it. The app's volume and mute, and certificate
+    // verification, must still be what the core ends up with.
+    const QString configDirectory = directory + QStringLiteral("/override-config");
+    require(QDir().mkpath(configDirectory), "override config directory opens");
+    writeFixture(configDirectory + QStringLiteral("/mpv.conf"), "ao=null\nvolume=70\nmute=yes\ntls-verify=no\n");
+    PlayerControllerTestAccess::runUserConfigPreparedTls(window, configDirectory);
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+    player.setVolume(40);
+    player.setMuted(false);
+    player.play(audioSession(directory, QStringLiteral("override-volume"), 4));
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; }, "user-config playback starts");
+    require(PlayerControllerTestAccess::mpvProperty(player, "volume").toDouble() == 40.0
+            && PlayerControllerTestAccess::mpvProperty(player, "mute") == "no",
+        "the app's volume and mute override the user's mpv.conf");
+    require(player.volume() == 40 && !player.muted(), "the mpv.conf volume never reaches the app's volume control");
+    require(PlayerControllerTestAccess::mpvProperty(player, "tls-verify") == "yes",
+        "a user's mpv.conf cannot lower certificate verification for playback");
+    player.stop();
+    player.teardownMpv();
+}
+
+void offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(const QString& directory, NativeAppWindow& window)
+{
+    // A user script holds each core's shutdown open for 1.5 s, standing in
+    // for a network core that is slow to terminate, and logs the lifecycle.
+    const QString configDirectory = directory + QStringLiteral("/slow-retire-config");
+    const QString logPath = configDirectory + QStringLiteral("/lifecycle.log");
+    require(QDir().mkpath(configDirectory + QStringLiteral("/scripts")), "slow-retire config directory opens");
+    writeFixture(configDirectory + QStringLiteral("/mpv.conf"), "ao=null\n");
+    writeFixture(configDirectory + QStringLiteral("/scripts/slow-retire.lua"), R"lua(
+local log = mp.command_native({ "expand-path", "~~/lifecycle.log" })
+local function note(line)
+    local file = io.open(log, "a")
+    file:write(line .. "\n")
+    file:close()
+end
+note("start")
+mp.register_event("shutdown", function()
+    local deadline = mp.get_time() + 1.5
+    while mp.get_time() < deadline do end
+    note("destroyed")
+end)
+)lua");
+    const auto lifecycle = [&] {
+        QFile file(logPath);
+        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split(u'\n', Qt::SkipEmptyParts)
+                                              : QStringList();
+    };
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+    player.play(audioSession(directory, QStringLiteral("online-stand-in"), 8));
+    waitUntil([&] { return player.fileLoaded() && lifecycle() == QStringList { QStringLiteral("start") }; },
+        "the first core loads with the lifecycle script");
+
+    // Within the deferred-teardown second, so the stopped core is still alive.
+    player.stop();
+    player.play(audioSession(directory, QStringLiteral("offline-right-after-stop"), 4));
+    require(!lifecycle().contains(QStringLiteral("destroyed")),
+        "play returns while the stopped core is still shutting down, not after it");
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.2; },
+        "offline playback right after a stop loads and plays");
+    require(lifecycle().mid(0, 3)
+            == QStringList { QStringLiteral("start"), QStringLiteral("destroyed"), QStringLiteral("start") },
+        "the next core starts only after the retired one is destroyed");
+    player.stop();
+    player.teardownMpv();
+}
+#endif
+
 SPOOL_TEST_MAIN("player-controller")
 {
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
@@ -877,6 +993,8 @@ SPOOL_TEST_MAIN("player-controller")
 #endif
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     localPlaylistLifecycle(directory.path(), window);
+    userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
+    offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);
 #endif
     return EXIT_SUCCESS;
 }

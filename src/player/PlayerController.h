@@ -31,6 +31,7 @@
 
 #include <atomic>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -402,9 +403,9 @@ public:
     void prepareForShutdown();
 
     // Called from main on aboutToQuit so we tear down before the scene graph
-    // stops accepting render jobs. Safe to call repeatedly. Pass async only
-    // from the deferred post-stop path where blocking the GUI thread matters
-    // more than deterministic completion.
+    // stops accepting render jobs. Safe to call repeatedly. Pass async from
+    // playback paths: the core is then destroyed on a worker, and the next
+    // core's preparation waits for it there rather than on the GUI thread.
     void teardownMpv(bool async = false);
 
 private:
@@ -563,6 +564,8 @@ private:
     std::optional<PreparedMpvMetadata> m_idleMpvMetadata;
     std::optional<PreparedMpvMetadata> m_adoptedMpvMetadata;
     std::shared_ptr<MpvPreparation> m_mpvPreparation;
+    // The last core destroyed off the GUI thread; preparation waits for it.
+    std::shared_future<void> m_retiringMpv;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
     QTimer m_playerStatsTimer;

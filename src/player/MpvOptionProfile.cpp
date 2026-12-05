@@ -557,6 +557,9 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         options.push_back({ "vid", "no" });
         options.push_back({ "audio-display", "no" });
     }
+    // Verification never depends on a bundle: without one libcurl falls back
+    // to its own trust store, which fails closed for an unknown server.
+    options.push_back({ "tls-verify", "yes" });
     if (!certificateBundlePath.isEmpty())
         options.push_back({ "tls-ca-file", certificateBundlePath });
     if (!webOS) {
