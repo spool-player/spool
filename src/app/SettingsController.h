@@ -140,6 +140,10 @@ public:
     bool nightModeAvailable() const;
     QVariantList audioFilters() const;
     QStringList activeAudioFilterNames() const;
+    bool hasSavedAudioFilterProfile() const
+    {
+        return m_hasSavedAudioFilterProfile;
+    }
     Q_INVOKABLE void setNightModeEnabled(bool enabled);
     Q_INVOKABLE QString saveAudioFilter(const QString& id, const QVariantMap& definition);
     Q_INVOKABLE QString setAudioFilterEnabled(const QString& id, bool enabled);
@@ -226,6 +230,7 @@ private:
     QVariantMap m_values;
     QVariantMap m_serverOverrides;
     AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
+    bool m_hasSavedAudioFilterProfile = false;
     bool m_remoteControlTargetEnabled = true;
     bool m_toneMappingVisualizationEnabled = false;
     int m_maxStreamingHeight = 0;

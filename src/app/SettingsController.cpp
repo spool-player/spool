@@ -495,13 +495,14 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
                 = legacy == QLatin1String("true") || legacy == QLatin1String("1") || legacy == QLatin1String("yes");
             QString error;
             const auto profile = AudioFilters::decodeProfile(rawValue.toString(), error);
+            const bool migrate = rawValue.toString().isEmpty() && legacyEnabled;
+            m_hasSavedAudioFilterProfile = profile.has_value() || migrate;
             if (!profile) {
-                const QString encoded = rawValue.toString().isEmpty() && legacyEnabled
-                    ? AudioFilters::encodeProfile(AudioFilters::defaults(true))
-                    : defaultValue.toString();
+                const QString encoded
+                    = migrate ? AudioFilters::encodeProfile(AudioFilters::defaults(true)) : defaultValue.toString();
                 m_values.insert(key, encoded);
                 applySchemaValue(spec, encoded, false);
-                if (rawValue.toString().isEmpty() && legacyEnabled)
+                if (migrate)
                     m_database->saveSetting(key, encoded);
                 continue;
             }
@@ -681,6 +682,8 @@ QCoro::Task<void> SettingsController::applyValues(
             serialized.insert(storageKey, serializedSettingValue(spec, it.value()));
             if (spec.target == SettingTarget::AudioDelay)
                 m_audioOutputLoadGeneration.invalidate();
+            if (spec.target == SettingTarget::AudioFilters)
+                m_hasSavedAudioFilterProfile = true;
             m_values.insert(it.key(), it.value());
         }
     }

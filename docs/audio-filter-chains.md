@@ -49,15 +49,18 @@ profile is the conflict-resolution unit. Existing offline edits and account
 selection follow the Settings Sync controller's normal rules.
 
 Use an account-owned device snapshot for reinstall recovery with a hashed
-device identifier as its lookup key. The shared profile provides the fallback.
-Reinstall recovery requires reconnecting the same storage-capable account.
-Account credentials continue through the existing credential store.
+device identifier as its lookup key. A fresh install reads the snapshot and
+the shared profile and applies the newer stamped entry. Recovery requires
+reconnecting the same storage-capable account. Account credentials continue
+through the existing credential store.
 
 Use LGUDID through Luna on webOS, `ANDROID_ID` on Android, a private Keychain
 UUID on iOS and tvOS, and `QSysInfo::machineUniqueId` on desktop. Salt and hash
 the identifier in the platform boundary before returning it. Keep it out of
 logs and exports. When the platform supplies no identifier, local settings
 and ordinary account sync still work.
+webOS requires consent before accessing LGUDID. Enable device recovery in
+Playback settings on a fresh TV installation to allow the Luna lookup.
 
 ## Sharing and catalog
 

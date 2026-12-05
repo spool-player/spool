@@ -192,6 +192,8 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/PlatformProcess.h
     src/platform/PlatformSettingsPolicy.h
     src/platform/PlatformStartup.h
+    src/platform/DeviceIdentity.cpp
+    src/platform/DeviceIdentity.h
     src/platform/PlatformSystemProbes.h
     src/platform/PlatformStreamingMemory.cpp
     src/platform/ScreenSaverInhibitor.h

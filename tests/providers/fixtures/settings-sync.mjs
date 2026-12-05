@@ -2,6 +2,8 @@
 // mutations, delayed snapshots and competing-client writes share server state.
 export function createSource(config, sourceHost) {
     const clone = value => JSON.parse(JSON.stringify(value));
+    const settingsKey = '278fca80-aaf9-4d32-8458-388836790234';
+    const snapshots = {};
     let doc = config.document || {format: 1, entries: {}};
     let found = config.found !== false;
     let revision = 1;
@@ -42,16 +44,30 @@ export function createSource(config, sourceHost) {
             const blockedResponses = {};
             for (const operation of Object.keys(pendingResponses))
                 blockedResponses[operation] = pendingResponses[operation].length;
-            return {document: doc, native, writes, preferenceWrites, storageReads, preferenceReads, revision, blockedResponses};
+            return {document: doc, native, writes, preferenceWrites, storageReads, preferenceReads, revision, blockedResponses, snapshots};
         },
         dataInfo() { return {maxBytes: config.maxBytes || 65536, conditionalWrites: !!config.cas}; },
         dataRead(args, host) {
-            fail(); ++storageReads;
+            fail();
+            if (args.key !== settingsKey) {
+                const snapshot = snapshots[args.key];
+                return snapshot ? {found: true, value: clone(snapshot.value), revision: String(snapshot.revision)} : {found: false};
+            }
+            ++storageReads;
             const snapshot = found ? {found: true, value: clone(doc), revision: String(revision)} : {found: false};
             return respond('dataRead', host, options.readDelay || 0, snapshot);
         },
         dataWrite(args, host) {
             fail();
+            if (args.key !== settingsKey) {
+                const snapshot = snapshots[args.key];
+                if (config.cas && (snapshot ? args.expectedRevision !== String(snapshot.revision) : args.expectedRevision !== null))
+                    throw new Error('conflict');
+                if (!config.cas && args.expectedRevision !== undefined) throw new Error('unsupported_condition');
+                const next = {revision: snapshot ? snapshot.revision + 1 : 1, value: clone(args.value)};
+                snapshots[args.key] = next;
+                return config.cas ? {revision: String(next.revision)} : {};
+            }
             if (config.cas && options.conflictOnce) {
                 options.conflictOnce = false;
                 if (options.concurrentDocument) doc = clone(options.concurrentDocument);

@@ -11,6 +11,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <optional>
+
 namespace Spool {
 class SettingsController;
 class DatabaseManager;
@@ -34,7 +36,8 @@ class SettingsSyncController final : public QObject {
     Q_PROPERTY(QString accountChangeWarning READ accountChangeWarning NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
 public:
-    SettingsSyncController(SettingsController *, DatabaseManager *, ProviderRegistry *, QObject * = nullptr);
+    SettingsSyncController(SettingsController *, DatabaseManager *, ProviderRegistry *, QObject * = nullptr,
+        std::optional<QString> audioFilterSnapshotKey = std::nullopt);
     ~SettingsSyncController() override;
     QCoro::Task<void> loadLocalAsync();
     bool enabled() const
@@ -124,6 +127,9 @@ private:
     QCoro::Task<void> cycle(Token token);
     QCoro::Task<void> nativeCycle(Token token);
     QCoro::Task<void> storageCycle(Token token);
+    bool audioFilterSnapshotAllowed() const;
+    QCoro::Task<std::optional<SettingsSyncDocument::Entry>> syncAudioFilterSnapshot(
+        std::optional<SettingsSyncDocument::Entry> desired, qsizetype maximum, bool conditional, Token token);
     QCoro::Task<void> applyDeferred(QString key, Deferred value, Token token);
 
     SettingsController *m_settings;
@@ -159,6 +165,9 @@ private:
     bool m_nativeOffline = false;
     bool m_storageOffline = false;
     QSet<QString> m_editing;
+    std::optional<QString> m_audioFilterSnapshotKey;
+    std::optional<SettingsSyncDocument::Entry> m_audioFilterSnapshot;
+    bool m_audioFilterSnapshotObserved = false;
     QMap<QString, Deferred> m_deferred;
     QSet<QString> m_confirmed;
     QString m_lastConnectionState;

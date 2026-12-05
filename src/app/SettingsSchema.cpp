@@ -2,6 +2,7 @@
 #include "../player/AudioFilters.h"
 
 #include "../media/MediaTypes.h"
+#include "../platform/DeviceIdentity.h"
 #include "../platform/PlatformSettingsPolicy.h"
 
 #include <QLocale>
@@ -416,6 +417,10 @@ const QVector<SettingSpec>& settingSpecs()
                 "With this turned off, show a Skip credits button", false, SettingTarget::AutoSkipCredits),
             { AudioFilters::ProfileKey, "Playback", "Audio filters", "Edit and arrange your playback filters",
                 SettingType::Action, "", SettingTarget::AudioFilters, SettingNormalizer::String },
+            toggleSpec(DeviceIdentity::WebOSRecoveryKey, "Playback", "Recover audio filters on this TV",
+                "Allow Spool to use a hashed LG device ID to restore your filters from your sync account", false,
+                SettingTarget::External)
+                .onWebOS(),
             pageSpec("action/watchHistory", "Playback", "Watch history",
                 "Manage playback and resume points on this device", SettingType::Action),
             sliderSpec("playback/watchedThresholdPercent", "Playback", "Mark watched at",
@@ -800,9 +805,9 @@ const QVector<SettingSpec>& settingSpecs()
             QStringLiteral("theme/reducedMotion"), QStringLiteral("theme/technicalMetadata"),
             QStringLiteral("theme/railLabels"), QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
             QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
-            QStringLiteral("playback/autoSkipIntro"), QStringLiteral("playback/autoSkipCredits"),
-            QStringLiteral("playback/preferRemux"), QStringLiteral("subtitles/language"),
-            QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
+            QString::fromLatin1(AudioFilters::ProfileKey), QStringLiteral("playback/autoSkipIntro"),
+            QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
+            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
             QStringLiteral("subtitles/scalePercent"), QStringLiteral("subtitles/verticalPositionPercent"),
             QStringLiteral("subtitles/alwaysOverridePositionAndSize"), QStringLiteral("subtitles/allowInBlackBars"),
             QStringLiteral("subtitles/overrideTextColor"), QStringLiteral("subtitles/textColor"),
