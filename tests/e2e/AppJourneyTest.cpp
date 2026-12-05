@@ -1270,7 +1270,6 @@ public:
                                 insideV[idx] = 0;
                         }
                     }
-                    const int brightCeiling = positiveAccent ? 118 : 180;
                     for (int y = 0; y < height; ++y) {
                         const size_t row = size_t(y) * size_t(width);
                         auto *pixels = image.scanLine(y);
@@ -1282,7 +1281,7 @@ public:
                                 const int luma = lumas[idx];
                                 // Keep anti-aliased glyph edges on mid-bright accent buttons
                                 // (luma ~120) intact instead of clipping them to pure white.
-                                const int scaled = (luma - 20) * 255 / (brightCeiling - 20);
+                                const int scaled = (luma - 20) * 255 / (180 - 20);
                                 pixels[x] = uint8_t(std::clamp(scaled, 0, 255));
                             } else {
                                 pixels[x] = 255;
@@ -1533,7 +1532,7 @@ public:
                 "captured OCR image could not be normalized");
         }
         QStringList arguments { inputPath, "stdout", "-l", "eng", "--psm", QString::number(mode) };
-        if (adaptiveContrast || neutralAdaptive)
+        if (adaptiveContrast || neutralAdaptive || positiveAccent)
             arguments << "-c" << "thresholding_method=2";
         arguments << "tsv";
         const QByteArray tsv = runOcr(ocr, arguments, environment);
