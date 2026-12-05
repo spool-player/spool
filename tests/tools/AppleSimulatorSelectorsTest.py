@@ -58,7 +58,7 @@ class AppleSimulatorSelectors(unittest.TestCase):
         host = POLICY["host"]
         self.assertFalse(listed & host.keys(), "a source is either simulator or host")
         sources = {source for _, source in PAIR.findall(CMAKE)} | listed
-        sources |= {str(path.relative_to(ROOT)) for path in (ROOT / "tests/platform").glob("*.mm")}
+        sources |= {path.relative_to(ROOT).as_posix() for path in (ROOT / "tests/platform").glob("*.mm")}
         for source in sorted(sources):
             if APPLE_MOBILE.search((ROOT / source).read_text()):
                 with self.subTest(source):
