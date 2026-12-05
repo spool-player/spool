@@ -40,6 +40,8 @@ private:
     void reject(QIODevice *socket, const QString& id, const QString& code, const QString& message);
     QJsonObject state() const;
     QJsonObject focusState() const;
+    QJsonObject idleState() const;
+    void deliverPointer(const QString& action, const QPointF& local);
     QJsonObject items(const QJsonObject& args) const;
     void screenshot(QIODevice *socket, const QString& id, const QString& path);
     QString startCapture(const QJsonObject& args);

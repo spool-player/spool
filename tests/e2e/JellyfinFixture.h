@@ -33,6 +33,9 @@ public:
     int offlineSocketRequests = 0;
     int offlineProgressRequests = 0;
     int offlinePreferenceRequests = 0;
+    // Each authenticated request refused while new requests are unavailable:
+    // method, path and when it arrived. Never query strings or headers.
+    QStringList offlineRequests;
     int playbackNegotiations = 0;
     int mediaRequests = 0;
     qint64 mediaBytes = 0;
@@ -62,6 +65,10 @@ public:
     void setNewRequestsAvailable(bool available)
     {
         newRequestsAvailable = available;
+        if (available)
+            offlineClock.invalidate();
+        else
+            offlineClock.start();
     }
     qint64 mediaSize() const
     {
@@ -76,12 +83,14 @@ private:
     void accept();
     bool upgradeWebSocket(QTcpSocket *socket);
     void handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body);
+    void refuseOffline(QTcpSocket *socket, const QByteArray& method, const QString& path);
     QTcpServer server;
     QWebSocketServer webSockets;
     QByteArray media;
     QByteArray artwork;
     QMap<QString, QJsonObject> documents;
     bool newRequestsAvailable = true;
+    QElapsedTimer offlineClock;
     bool episodeDetailsHeld = false;
     bool libraryBrowseHeld = false;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingBrowse;
