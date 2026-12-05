@@ -7,6 +7,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QNetworkAccessManager>
@@ -20,6 +21,7 @@
 #include <sys/stat.h>
 #endif
 
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -847,12 +849,54 @@ SPOOL_TEST_MAIN("provider-store")
             const auto *module = registry.module(id);
             return module && module->bundled && module->manifest.version == bundledVersion;
         };
+        const auto updateAndWait = [&](const char *message) {
+            QEventLoop completion;
+            bool installed = false;
+            const qsizetype problemsBefore = problems.size();
+            QString lastBusy;
+            QObject::connect(&store, &ProviderStore::busyChanged, &completion, [&] {
+                const QString state = store.busy().value(id).toString();
+                if (!state.isEmpty())
+                    lastBusy = state;
+            });
+            QObject::connect(&store, &ProviderStore::installed, &completion, [&](const QString& installedId) {
+                if (installedId == id) {
+                    installed = true;
+                    completion.quit();
+                }
+            });
+            QObject::connect(&store, &ProviderStore::problem, &completion, &QEventLoop::quit);
+            store.update(id);
+            if (!installed && problems.size() == problemsBefore) {
+                // The staging worker syncs every file to disk before activation.
+                QTimer::singleShot(std::chrono::seconds(30), Qt::PreciseTimer, &completion, &QEventLoop::quit);
+                completion.exec();
+            }
+            if (!installed) {
+                QString stage = lastBusy.isEmpty() ? QStringLiteral("starting the update") : lastBusy;
+                if (lastBusy == QStringLiteral("installing")) {
+                    const auto *module = registry.module(id);
+                    const QDir providerDir(QDir(registry.installDirectory()).filePath(id));
+                    if (module && module->manifest.version == overrideVersion)
+                        stage = QStringLiteral("finishing the store update after registration");
+                    else if (providerDir.exists(overrideVersion))
+                        stage = QStringLiteral("registering the activated package");
+                    else if (!providerDir.entryList({ QStringLiteral(".staging-*") }, QDir::Dirs | QDir::Hidden)
+                                 .isEmpty())
+                        stage = QStringLiteral("staging files or activating the staged package");
+                    else
+                        stage = QStringLiteral("validating the archive or preparing staging");
+                }
+                const QString detail = problems.size() > problemsBefore ? problems.last() : QStringLiteral("timed out");
+                require(false, qPrintable(QStringLiteral("%1 (%2: %3)").arg(QLatin1String(message), stage, detail)));
+            }
+            require(store.busy().isEmpty(), "the completed official update clears the busy state");
+        };
         const auto installOverride = [&] {
             offer(overrideVersion);
             checked(store);
             require(listed(store.updates(), id), "the bundled provider can receive an official update");
-            store.update(id);
-            waitUntil([&] { return store.busy().isEmpty(); }, "the official override finishes installing");
+            updateAndWait("the official override finishes installing");
             require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
                 "the official override shadows the bundled copy");
         };
@@ -918,8 +962,7 @@ SPOOL_TEST_MAIN("provider-store")
         store.refresh();
         waitUntil([&] { return listed(store.official(), id, "updateAvailable"); },
             "refreshing the catalogue offers the repaired manual update");
-        store.update(id);
-        waitUntil([&] { return store.busy().isEmpty(); }, "the manual retry after refresh finishes installing");
+        updateAndWait("the manual retry after refresh finishes installing");
         require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
             "manual retry succeeds after staging failure and catalogue refresh");
     }
