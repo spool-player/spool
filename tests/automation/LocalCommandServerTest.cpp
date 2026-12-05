@@ -26,6 +26,7 @@
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <QNetworkProxy>
+#include <QQuickItem>
 #include <QSet>
 #include <QSettings>
 #include <QTcpSocket>
@@ -520,6 +521,124 @@ void testSearchAndPlayback(const Client& client, ProviderRegistry& registry, Sou
         "direct playback admits only explicit HTTP(S) URLs and absolute file paths");
 }
 
+// Identity lookup, activation and idle against a small real scene. A press
+// held past 1 ms is a press-and-hold here, so a click that let the event loop
+// turn between press and release would be read as a hold, not a click.
+void testSceneQueries(const Client& client, NativeAppWindow& window, const QTemporaryDir& temporary)
+{
+    const QString path = temporary.filePath(QStringLiteral("scene.qml"));
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly) && file.write(R"(import QtQuick
+Item {
+    id: root
+    width: 400; height: 300
+    property int clicks: 0
+    property int rightClicks: 0
+    property int holds: 0
+    component Card: Rectangle {
+        property var item: ({})
+        property string label: ""
+        width: 80; height: 40
+        Text { anchors.centerIn: parent; text: parent.label }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            pressAndHoldInterval: 1
+            onPressAndHold: root.holds++
+            onClicked: mouse => mouse.button === Qt.RightButton ? root.rightClicks++ : root.clicks++
+        }
+    }
+    Card { objectName: "card"; x: 10; y: 10; item: ({ id: "acct0001:movie" }); label: "Journey Film" }
+    Card { x: 110; y: 10; label: "Twin" }
+    Card { x: 210; y: 10; label: "Twin" }
+    Card { x: 10; y: 60; label: "Hidden"; visible: false }
+    Card { x: 110; y: 60; label: "Faded"; opacity: 0 }
+    Item {
+        x: 10; y: 110; width: 100; height: 40; clip: true
+        Card { x: 150; label: "Clipped" }
+    }
+    Item {
+        objectName: "otherRow"; x: 210; y: 110; width: 100; height: 40
+        Card { label: "S01:E01 · Journey Episode" }
+    }
+    Item {
+        objectName: "shellRouteStack"
+        property bool ready: true
+        property var pendingLoader: null
+        property var uiTransitionToken: 0
+        property Item activeItem: Item { objectName: "page"; property bool contentReady: true }
+    }
+})") > 0,
+        "scene fixture is written");
+    file.close();
+    window.resize(400, 300);
+    window.setSource(QUrl::fromLocalFile(path));
+    QObject *scene = window.rootObject();
+    require(scene && window.status() == QQuickView::Ready, "scene fixture loads");
+
+    const auto find = [&](QJsonObject args) { return client.result("find", args); };
+    const auto movie = find({ { "itemId", "acct0001:movie" } });
+    require(
+        movie["count"] == 1 && movie["inView"] == 1 && movie["matches"].toArray()[0].toObject()["objectName"] == "card",
+        "find resolves a card by its scoped model id");
+    require(find({ { "label", "Journey Film" } })["count"] == 1,
+        "a control and its own caption are one match, outermost first");
+    require(find({ { "label", "Journey Epis" } })["count"] == 0
+            && find({ { "label", "Journey Episode" }, { "contains", true }, { "within", "otherRow" } })["count"] == 1
+            && find({ { "label", "Journey Film" }, { "within", "otherRow" } })["count"] == 0,
+        "labels match exactly unless a substring is asked for, and within limits the subtree");
+    for (const QString& label : { QStringLiteral("Hidden"), QStringLiteral("Faded"), QStringLiteral("Clipped") }) {
+        const auto found = find({ { "label", label } });
+        require(
+            found["count"] == 1 && found["inView"] == 0, "hidden, transparent and clipped controls are not in view");
+        require(errorCode(client.command("activate", { { "label", label } })) == "not_found",
+            "activation refuses a control nobody could click");
+    }
+    require(errorCode(client.command("activate", { { "label", "Twin" } })) == "ambiguous",
+        "activation refuses an ambiguous label instead of picking one");
+    require(errorCode(client.command("find", {})) == "invalid_argument"
+            && errorCode(client.command("activate", { { "label", "Journey Film" }, { "button", "middle" } }))
+                == "invalid_argument",
+        "find needs a selector and activation a known button");
+
+    const auto activated = client.result("activate", { { "itemId", "acct0001:movie" } });
+    require(activated["activated"].toObject()["objectName"] == "card" && activated["state"].isObject(),
+        "activation reports its target and the resulting state");
+    require(scene->property("clicks").toInt() == 1 && scene->property("holds").toInt() == 0,
+        "activation is one click, delivered before any press-and-hold timer can run");
+    client.result("activate", { { "label", "Journey Film" }, { "button", "right" } });
+    require(scene->property("rightClicks").toInt() == 1 && scene->property("holds").toInt() == 0,
+        "activation can deliver the secondary button");
+    // Control: the same press held across event-loop turns is a hold.
+    const QJsonObject centre { { "x", 50 }, { "y", 30 } };
+    auto press = centre;
+    press.insert("action", "press");
+    client.result("pointer", press);
+    waitUntil([&] { return scene->property("holds").toInt() == 1; }, "a held press becomes press-and-hold");
+    auto release = centre;
+    release.insert("action", "release");
+    client.result("pointer", release);
+    require(scene->property("clicks").toInt() == 1, "a press-and-hold does not also click");
+
+    auto *routes = scene->findChild<QObject *>(QStringLiteral("shellRouteStack"));
+    auto *page = scene->findChild<QObject *>(QStringLiteral("page"));
+    require(routes && page, "route fixture is reachable");
+    const auto idle = client.result("idle");
+    require(idle["idle"].toBool() && idle["pending"].toArray().isEmpty(), "a settled scene is idle");
+    page->setProperty("contentReady", false);
+    routes->setProperty("uiTransitionToken", 7);
+    routes->setProperty("pendingLoader", QVariant::fromValue<QObject *>(page));
+    const auto busy = client.result("idle")["pending"].toArray();
+    require(busy.contains(QJsonValue("page-content")) && busy.contains(QJsonValue("route-transition"))
+            && busy.contains(QJsonValue("route-loading")) && !client.result("idle")["idle"].toBool(),
+        "idle names each unsettled route stage");
+    page->setProperty("contentReady", true);
+    routes->setProperty("uiTransitionToken", 0);
+    routes->setProperty("pendingLoader", QVariant());
+    require(client.result("idle")["idle"].toBool(), "idle returns once the route settles");
+    window.setSource({});
+}
+
 void stopWithPartialClient(LocalCommandServer& server, const Client& client, const QString& descriptorPath)
 {
     auto peer = client.socket();
@@ -643,6 +762,7 @@ SPOOL_TEST_MAIN("local-command-server")
     testFraming(tcp);
     QCoro::waitFor(registry.restore());
     testSearchAndPlayback(tcp, registry, sources, application, router, player, temporary);
+    testSceneQueries(tcp, window, temporary);
     stopWithPartialClient(server, tcp, descriptorPath);
     {
         LocalCommandServer temporaryServer(&application, &router, &window, nullptr, &sources);

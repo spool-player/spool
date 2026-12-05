@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -47,6 +48,11 @@ QJsonObject help()
                         QStringLiteral("preview SECONDS (actual timeline hover; key up first if controls are hidden)"),
                         QStringLiteral("qualities | quality INDEX"), QStringLiteral("screenshot FILE.png"),
                         QStringLiteral("pointer move|click|press|release|right-click X Y (window logical coordinates)"),
+                        QStringLiteral("find|activate [--object NAME] [--item QUALIFIED_ID] [--label TEXT] "
+                                       "[--contains] [--within NAME] [--right] (locate, or click, a control by "
+                                       "identity; activation needs exactly one shown, unclipped match)"),
+                        QStringLiteral("idle (pending route loads/transitions, page readiness, incubation, "
+                                       "loaders, app busy)"),
                         QStringLiteral("text TEXT | text --stdin (commit to the focused editable field; no echo)"),
                         QStringLiteral(
                             "downloads list | options ITEM_ID | start ITEM_ID INDEX | cancel|retry|remove|play JOB_ID"),
@@ -327,6 +333,27 @@ int main(int argc, char **argv)
                 return error(QStringLiteral("played and favorite take true or false"));
             }
         }
+    } else if (command == QStringLiteral("find") || command == QStringLiteral("activate")) {
+        const QHash<QString, QString> keys { { QStringLiteral("--object"), QStringLiteral("objectName") },
+            { QStringLiteral("--item"), QStringLiteral("itemId") },
+            { QStringLiteral("--label"), QStringLiteral("label") },
+            { QStringLiteral("--within"), QStringLiteral("within") } };
+        while (!arguments.isEmpty()) {
+            const QString option = arguments.takeFirst();
+            if (option == QStringLiteral("--contains")) {
+                args.insert(QStringLiteral("contains"), true);
+            } else if (option == QStringLiteral("--right") && command == QStringLiteral("activate")) {
+                args.insert(QStringLiteral("button"), QStringLiteral("right"));
+            } else if (keys.contains(option) && !arguments.isEmpty() && !arguments.first().isEmpty()) {
+                args.insert(keys.value(option), arguments.takeFirst());
+            } else {
+                return error(QStringLiteral("Usage: find|activate [--object NAME] [--item ID] [--label TEXT] "
+                                            "[--contains] [--within NAME] [--right]"));
+            }
+        }
+        if (!args.contains(QStringLiteral("objectName")) && !args.contains(QStringLiteral("itemId"))
+            && !args.contains(QStringLiteral("label")))
+            return error(QStringLiteral("Select by --object, --item or --label"));
     } else if (command == QStringLiteral("capture")) {
         const QString action = arguments.isEmpty() ? QString() : arguments.takeFirst();
         if (action == QStringLiteral("start") && count(1, 3)) {
@@ -369,7 +396,8 @@ int main(int argc, char **argv)
         }
     } else if (!QStringList { QStringLiteral("instances"), QStringLiteral("status"), QStringLiteral("state"),
                    QStringLiteral("home"), QStringLiteral("back"), QStringLiteral("load-more"), QStringLiteral("pause"),
-                   QStringLiteral("resume"), QStringLiteral("stop"), QStringLiteral("qualities") }
+                   QStringLiteral("resume"), QStringLiteral("stop"), QStringLiteral("qualities"),
+                   QStringLiteral("idle") }
                    .contains(command)
         || !arguments.isEmpty()) {
         return error(QStringLiteral("Unknown command or extra arguments; see spoolet help"));
