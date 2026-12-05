@@ -49,25 +49,63 @@ if [[ "${CI:-}" == true ]]; then
   # window metadata.
   create_dmg_args+=(--skip-jenkins)
 fi
-# create-dmg reports failure when Finder still holds the scratch image at
-# detach time -- "couldn't unmount: Resource busy" -- which happens after the
-# image itself is finished, and ejects a moment later anyway. --skip-jenkins
-# above narrows the window without closing it. Rather than trust the exit code
-# either way, ask whether there is a valid image: a detach race then costs a
-# warning, and a real packaging failure still fails.
-set +e
-create-dmg "${create_dmg_args[@]}" "$DMG_PATH" "$APP_BUNDLE"
-create_dmg_status=$?
-set -e
-if (( create_dmg_status != 0 )); then
+# Match the backing image path in hdiutil info before selecting its whole disk.
+clean_scratch_image() {
+  local scratch_image="$1" device
+  if ! device="$(hdiutil info | SPOOL_SCRATCH_IMAGE="$scratch_image" awk '
+    /^image-path[[:space:]]*:/ {
+      sub(/^image-path[[:space:]]*:[[:space:]]*/, "")
+      matches = ($0 == ENVIRON["SPOOL_SCRATCH_IMAGE"])
+    }
+    matches && !found && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; found = 1 }
+  ')"; then
+    echo "warning: could not inspect disk image mounts" >&2
+    return 0
+  fi
+  if [[ -n "$device" ]] && ! hdiutil detach "$device" -force >&2; then
+    printf 'warning: could not detach scratch image %s\n' "$scratch_image" >&2
+    return 0
+  fi
+  rm -f "$scratch_image"
+}
+
+artifact_path="$(cd "$ARTIFACT_DIR" && pwd -P)/${DMG_PATH##*/}"
+create_dmg_log="$(mktemp "${TMPDIR:-/tmp}/spool-create-dmg.XXXXXXXX")"
+trap 'rm -f "$create_dmg_log"' EXIT
+max_attempts=3
+for (( attempt = 1; attempt <= max_attempts; attempt++ )); do
+  # create-dmg names its writable image rw.<pid>.<output filename>.
+  create-dmg "${create_dmg_args[@]}" "$artifact_path" "$APP_BUNDLE" >"$create_dmg_log" 2>&1 &
+  create_dmg_pid=$!
+  create_dmg_status=0
+  wait "$create_dmg_pid" || create_dmg_status=$?
+  cat "$create_dmg_log" >&2
+  if (( create_dmg_status == 0 )); then
+    break
+  fi
+
+  # A late detach failure can still leave a valid image.
   if [[ -f "$DMG_PATH" ]] && hdiutil verify "$DMG_PATH" >/dev/null 2>&1; then
     printf 'warning: create-dmg exited %d but the image verifies; continuing\n' \
       "$create_dmg_status" >&2
-  else
+    break
+  fi
+
+  if (( attempt == max_attempts )) || ! {
+    grep -qxF 'hdiutil: create failed - Resource busy' "$create_dmg_log" ||
+      { [[ ! -e "$DMG_PATH" ]] && grep -qE '^hdiutil: .*Resource busy$' "$create_dmg_log"; }
+  }; then
     printf 'error: create-dmg failed with %d and produced no valid image\n' \
       "$create_dmg_status" >&2
     exit "$create_dmg_status"
   fi
-fi
+
+  delay=$((attempt * 2))
+  printf 'warning: hdiutil reported Resource busy; retrying create-dmg in %ds (attempt %d/%d)\n' \
+    "$delay" "$((attempt + 1))" "$max_attempts" >&2
+  clean_scratch_image "${artifact_path%/*}/rw.${create_dmg_pid}.${artifact_path##*/}"
+  rm -f "$DMG_PATH"
+  sleep "$delay"
+done
 
 printf '%s\n' "$DMG_PATH"
