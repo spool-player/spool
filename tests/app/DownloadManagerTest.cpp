@@ -8,7 +8,6 @@
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -714,47 +713,64 @@ export function createSource(config, sourceHost) {
         const MovieItem details = QCoro::waitFor(second.fetchItemDetails(SourceHub::rawId(offline)));
         require(details.resumeTicks == 5000000, "offline progress survives a local provider restart");
 
-        const QString ledgerJsonPath = QDir(root.filePath("ledger")).filePath("downloads.json");
-        const QString expectedCanonical = QFileInfo(completedPath).canonicalFilePath();
-        waitUntil(
-            [&] {
-                const auto rows = QJsonDocument::fromJson(readFile(ledgerJsonPath)).object().value("jobs").toArray();
-                for (const QJsonValue& value : rows) {
-                    const auto row = value.toObject();
-                    if (row.value("id").toString() == completedId)
-                        return row.value("canonicalPath").toString() == expectedCanonical;
-                }
-                return false;
-            },
-            "completed download persists resolved canonicalPath in ledger");
-
-        const QString cachedLedgerDir = root.filePath("cached-canonical-ledger");
-        QDir().mkpath(cachedLedgerDir);
-        const QString syntheticCanonical = root.filePath("virtual-cached-storage/offline-movie.mp4");
+#if !defined(Q_OS_WIN)
         {
-            auto manifest = QJsonDocument::fromJson(readFile(ledgerJsonPath)).object();
-            auto rows = manifest.value("jobs").toArray();
-            for (qsizetype index = 0; index < rows.size(); ++index) {
-                auto row = rows[index].toObject();
-                if (row.value("id").toString() == completedId) {
-                    row.insert("canonicalPath", syntheticCanonical);
-                    rows[index] = row;
-                }
+            // A symlinked downloads folder re-pointed at another drive changes
+            // the canonical path LocalProvider keys items by, while the stored
+            // path still opens. Each launch must follow the current target.
+            const QString fileName = QFileInfo(completedPath).fileName();
+            const QString firstTarget = root.filePath("relinked-a");
+            const QString secondTarget = root.filePath("relinked-b");
+            const QString link = root.filePath("relinked-downloads");
+            const QString relinkedLedger = root.filePath("relinked-ledger");
+            require(QDir().mkpath(firstTarget) && QDir().mkpath(secondTarget) && QDir().mkpath(relinkedLedger)
+                    && QFile::copy(completedPath, QDir(firstTarget).filePath(fileName))
+                    && QFile::copy(completedPath, QDir(secondTarget).filePath(fileName))
+                    && QFile::link(firstTarget, link),
+                "relinked download fixture writes");
+            auto manifest
+                = QJsonDocument::fromJson(readFile(QDir(root.filePath("ledger")).filePath("downloads.json"))).object();
+            QJsonArray rows;
+            for (const QJsonValue& value : manifest.value("jobs").toArray()) {
+                auto row = value.toObject();
+                if (row.value("id").toString() != completedId)
+                    continue;
+                row.insert("path", QDir(link).filePath(fileName));
+                rows.push_back(row);
             }
             manifest.insert("jobs", rows);
-            QFile cachedFile(QDir(cachedLedgerDir).filePath("downloads.json"));
-            require(cachedFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
-                    && cachedFile.write(QJsonDocument(manifest).toJson()) > 0,
-                "cached canonicalPath ledger fixture writes");
+            QFile ledgerFile(QDir(relinkedLedger).filePath("downloads.json"));
+            require(ledgerFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                    && ledgerFile.write(QJsonDocument(manifest).toJson()) > 0,
+                "relinked download ledger writes");
+            ledgerFile.close();
+            const auto playableOffline = [&](DownloadManager& manager) {
+                const QString offline = manager.offlineItemId(completedId);
+                LocalProvider local(
+                    "spool-downloads", {}, nullptr, manager.libraryFiles(), root.filePath("relinked-state"));
+                local.scan();
+                try {
+                    return QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(offline))).title == "Offline movie";
+                } catch (const std::exception&) {
+                    return false;
+                }
+            };
+            {
+                DownloadManager first(&hub, relinkedLedger);
+                require(playableOffline(first), "offline id resolves through the symlinked folder");
+                // Anything the first launch records must not pin its target.
+                first.setDestination(QUrl::fromLocalFile(destination));
+            }
+            require(QFile::remove(link) && QFile::link(secondTarget, link), "download folder link moves");
+            DownloadManager second(&hub, relinkedLedger);
+            // Let the launch's background resolve land before the play.
+            QElapsedTimer settle;
+            settle.start();
+            while (settle.elapsed() < 200)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            require(playableOffline(second), "a later launch keys offline media by the folder's current target");
         }
-        {
-            DownloadManager cached(&hub, cachedLedgerDir);
-            const QString expectedCachedId = SourceHub::scoped(QStringLiteral("spool-downloads"),
-                QString::fromLatin1(
-                    QCryptographicHash::hash(syntheticCanonical.toUtf8(), QCryptographicHash::Sha256).toHex()));
-            require(cached.offlineItemId(completedId) == expectedCachedId,
-                "offlineItemId serves persisted canonicalPath without synchronous filesystem canonicalization");
-        }
+#endif
 
         restarted.remove(completedId);
         require(!QFileInfo::exists(completedPath) && restarted.libraryFiles().isEmpty(),
