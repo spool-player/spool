@@ -890,7 +890,16 @@ enum class TextSurface {
     PlayerRepeatDetail,
     PlayerSleepDetail
 };
-enum class TextPreprocess { Original, Neutral, Inverse, SmoothInverse, NeutralAdaptive, Positive, Adaptive };
+enum class TextPreprocess {
+    Original,
+    Neutral,
+    Inverse,
+    SmoothInverse,
+    NeutralAdaptive,
+    Positive,
+    PositiveAccent,
+    Adaptive
+};
 struct Words {
     QString text;
     QList<qsizetype> starts;
@@ -1149,13 +1158,15 @@ public:
         const bool smoothInverse = preprocess == TextPreprocess::SmoothInverse;
         const bool neutralAdaptive = preprocess == TextPreprocess::NeutralAdaptive;
         const bool positiveContrast = preprocess == TextPreprocess::Positive;
+        const bool positiveAccent = preprocess == TextPreprocess::PositiveAccent;
         const bool adaptiveContrast = preprocess == TextPreprocess::Adaptive;
-        const bool needsPreprocess
-            = neutralText || highContrast || smoothInverse || neutralAdaptive || positiveContrast || adaptiveContrast;
+        const bool needsPreprocess = neutralText || highContrast || smoothInverse || neutralAdaptive || positiveContrast
+            || positiveAccent || adaptiveContrast;
         const int linePadding = mode == 7 && smoothInverse ? 16 : 0;
-        int scale = mode == 7                                                                       ? 4
-            : mode == 6 || smoothInverse || neutralAdaptive || positiveContrast || adaptiveContrast ? 2
-                                                                                                    : 1;
+        int scale = mode == 7 ? 4
+            : mode == 6 || smoothInverse || neutralAdaptive || positiveContrast || positiveAccent || adaptiveContrast
+            ? 2
+            : 1;
         QImage image(imagePath);
         require(!image.isNull(), "captured OCR image could not be read");
         qreal sourceScale = 1.0;
@@ -1195,7 +1206,7 @@ public:
                     }
                 }
             }
-            if (positiveContrast || adaptiveContrast) {
+            if (positiveContrast || positiveAccent || adaptiveContrast) {
                 // Preserve standard BT.601 luma for adaptive thresholding, or
                 // isolate dark captions inside bright/coloured controls onto a
                 // clean white canvas so dark-theme backgrounds cannot invert OCR.
@@ -1259,16 +1270,19 @@ public:
                                 insideV[idx] = 0;
                         }
                     }
+                    const int brightCeiling = positiveAccent ? 118 : 180;
                     for (int y = 0; y < height; ++y) {
                         const size_t row = size_t(y) * size_t(width);
                         auto *pixels = image.scanLine(y);
                         for (int x = 0; x < width; ++x) {
                             const size_t idx = row + size_t(x);
-                            if (insideH[idx] || insideV[idx]) {
+                            const bool enclosed
+                                = positiveAccent ? (insideH[idx] && insideV[idx]) : (insideH[idx] || insideV[idx]);
+                            if (enclosed) {
                                 const int luma = lumas[idx];
                                 // Keep anti-aliased glyph edges on mid-bright accent buttons
                                 // (luma ~120) intact instead of clipping them to pure white.
-                                const int scaled = (luma - 20) * 255 / (180 - 20);
+                                const int scaled = (luma - 20) * 255 / (brightCeiling - 20);
                                 pixels[x] = uint8_t(std::clamp(scaled, 0, 255));
                             } else {
                                 pixels[x] = 255;
@@ -1402,6 +1416,7 @@ public:
                 }
             }
             inputPath += adaptiveContrast ? QStringLiteral(".ocr-adaptive.png")
+                : positiveAccent          ? QStringLiteral(".ocr-positive-accent.png")
                 : positiveContrast        ? QStringLiteral(".ocr-positive.png")
                 : neutralAdaptive         ? QStringLiteral(".ocr-neutral-adaptive.png")
                 : smoothInverse           ? QStringLiteral(".ocr-smooth-inverse.png")
@@ -1496,7 +1511,7 @@ public:
                 return upscaled;
             };
             QSaveFile file(inputPath);
-            QImage output = (smoothInverse || neutralAdaptive || positiveContrast)
+            QImage output = (smoothInverse || neutralAdaptive || positiveContrast || positiveAccent)
                 ? (scale == 4          ? catmullUpscale4x(image)
                           : scale == 2 ? catmullUpscale2x(image)
                                        : image)
@@ -1710,6 +1725,10 @@ public:
                         candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::Adaptive));
                     if (candidate.isEmpty())
                         candidate = locate(words(imagePath, 3, region.topLeft(), TextPreprocess::Adaptive));
+                    if (candidate.isEmpty())
+                        candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::PositiveAccent));
+                    if (candidate.isEmpty())
+                        candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::PositiveAccent));
                     if (!candidate.isEmpty()) {
                         if (surface != TextSurface::LibraryRow
                             || (!previous.isEmpty() && (candidate.center() - previous.center()).manhattanLength() <= 2
