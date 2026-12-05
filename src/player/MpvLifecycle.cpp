@@ -59,13 +59,13 @@ void MpvLifecycle::destroy(BeforeDestroy beforeDestroy)
     m_pendingFileLoads = 0;
 }
 
-void MpvLifecycle::destroyAsync(BeforeDestroy beforeDestroy)
+std::shared_future<void> MpvLifecycle::destroyAsync(BeforeDestroy beforeDestroy)
 {
     mpv_handle *handle = m_handle.exchange(nullptr);
     if (!handle) {
         if (m_eventThread.joinable())
             m_eventThread.join();
-        return;
+        return {};
     }
 
     if (beforeDestroy)
@@ -80,11 +80,15 @@ void MpvLifecycle::destroyAsync(BeforeDestroy beforeDestroy)
     m_pendingFileLoads = 0;
 
     // The event handler can no longer run; only the handle outlives this object.
-    std::thread([handle]() {
+    std::promise<void> destroyed;
+    std::shared_future<void> retirement = destroyed.get_future().share();
+    std::thread([handle, destroyed = std::move(destroyed)]() mutable {
         qInfo() << "player: calling mpv_terminate_destroy (async)";
         mpv_terminate_destroy(handle);
         qInfo() << "player: mpv_terminate_destroy returned";
+        destroyed.set_value();
     }).detach();
+    return retirement;
 }
 
 void MpvLifecycle::beginFileLoad()

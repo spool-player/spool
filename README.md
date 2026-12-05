@@ -254,7 +254,11 @@ for when changes take effect.
 `items resume`, `items next-up`, and `load-more` expose the existing loaded
 models; browsing and playback requests are asynchronous, so poll `status`
 (`initialized`, `busy`, `homeLoading`, `browseLoading`, `playback.loaded`) before
-acting on their results. `qualities` reads the actual application's current
+acting on their results. `status` also reports how many libraries Home has,
+`libraryRetries` (consecutive library listings that missed an account, which
+the app keeps retrying) and `accounts` (each account's module, connection
+state, and whether it is enabled and browsed; never names or addresses).
+`qualities` reads the actual application's current
 options, including selected Auto/Original/fixed ceilings, rather than a separate
 CLI ladder. `quality INDEX` selects one of those options using the real playback
 API; subsequent stream negotiation can take time.

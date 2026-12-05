@@ -1413,6 +1413,22 @@ QVariantMap SourceHub::speedTestStatus() const
     return { { QStringLiteral("pausedForPlayback"), m_playbackActive }, { QStringLiteral("accounts"), accounts } };
 }
 
+QVariantList SourceHub::accountStatus() const
+{
+    QSet<QString> browsed;
+    for (Provider *provider : sources())
+        browsed.insert(provider->id());
+    QVariantList accounts;
+    for (const QVariant& value : m_registry->accounts()) {
+        const QVariantMap account = value.toMap();
+        accounts.append(QVariantMap { { QStringLiteral("moduleId"), account.value(QStringLiteral("moduleId")) },
+            { QStringLiteral("connectionState"), account.value(QStringLiteral("connectionState")) },
+            { QStringLiteral("enabled"), account.value(QStringLiteral("enabled")) },
+            { QStringLiteral("browsed"), browsed.contains(account.value(QStringLiteral("id")).toString()) } });
+    }
+    return accounts;
+}
+
 QString SourceHub::autoDescription() const
 {
     const auto entry = m_entries.constFind(prefixOf(m_playbackAccount));
@@ -1652,21 +1668,28 @@ QCoro::Task<PersonCredits> SourceHub::fetchItemsByPerson(QString personId, int m
 
 QCoro::Task<std::vector<LibraryItem>> SourceHub::fetchLibraries()
 {
+    co_return (co_await fetchLibraryListing()).libraries;
+}
+
+QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing()
+{
     std::vector<std::pair<QString, QCoro::Task<std::vector<LibraryItem>>>> pending;
     for (Provider *provider : sources())
         pending.emplace_back(provider->id(), provider->catalog()->fetchLibraries());
-    std::vector<LibraryItem> libraries;
+    LibraryListing listing;
     for (auto& [accountId, task] : pending) {
         try {
             for (LibraryItem library : co_await std::move(task)) {
                 library.id = scoped(accountId, library.id);
-                libraries.push_back(std::move(library));
+                listing.libraries.push_back(std::move(library));
             }
         } catch (const std::exception&) {
+            // One unreachable server must not hide the others' libraries.
             qWarning() << "hub: libraries unavailable from one account";
+            listing.unavailableAccounts.append(accountId);
         }
     }
-    co_return libraries;
+    co_return listing;
 }
 
 QCoro::Task<QVariantMap> SourceHub::fetchLibraryFilterOptions(QString libraryId, QString collectionType)

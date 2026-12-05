@@ -710,8 +710,68 @@ export function createSource(config, sourceHost) {
         }
         LocalProvider second("spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
         second.scan();
-        const auto details = QCoro::waitFor(second.fetchItemDetails(SourceHub::rawId(offline)));
+        const MovieItem details = QCoro::waitFor(second.fetchItemDetails(SourceHub::rawId(offline)));
         require(details.resumeTicks == 5000000, "offline progress survives a local provider restart");
+
+#if !defined(Q_OS_WIN)
+        {
+            // A symlinked downloads folder re-pointed at another drive changes
+            // the canonical path LocalProvider keys items by, while the stored
+            // path still opens. Each launch must follow the current target.
+            const QString fileName = QFileInfo(completedPath).fileName();
+            const QString firstTarget = root.filePath("relinked-a");
+            const QString secondTarget = root.filePath("relinked-b");
+            const QString link = root.filePath("relinked-downloads");
+            const QString relinkedLedger = root.filePath("relinked-ledger");
+            require(QDir().mkpath(firstTarget) && QDir().mkpath(secondTarget) && QDir().mkpath(relinkedLedger)
+                    && QFile::copy(completedPath, QDir(firstTarget).filePath(fileName))
+                    && QFile::copy(completedPath, QDir(secondTarget).filePath(fileName))
+                    && QFile::link(firstTarget, link),
+                "relinked download fixture writes");
+            auto manifest
+                = QJsonDocument::fromJson(readFile(QDir(root.filePath("ledger")).filePath("downloads.json"))).object();
+            QJsonArray rows;
+            for (const QJsonValue& value : manifest.value("jobs").toArray()) {
+                auto row = value.toObject();
+                if (row.value("id").toString() != completedId)
+                    continue;
+                row.insert("path", QDir(link).filePath(fileName));
+                rows.push_back(row);
+            }
+            manifest.insert("jobs", rows);
+            QFile ledgerFile(QDir(relinkedLedger).filePath("downloads.json"));
+            require(ledgerFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                    && ledgerFile.write(QJsonDocument(manifest).toJson()) > 0,
+                "relinked download ledger writes");
+            ledgerFile.close();
+            const auto playableOffline = [&](DownloadManager& manager) {
+                const QString offline = manager.offlineItemId(completedId);
+                LocalProvider local(
+                    "spool-downloads", {}, nullptr, manager.libraryFiles(), root.filePath("relinked-state"));
+                local.scan();
+                try {
+                    return QCoro::waitFor(local.fetchItemDetails(SourceHub::rawId(offline))).title == "Offline movie";
+                } catch (const std::exception&) {
+                    return false;
+                }
+            };
+            {
+                DownloadManager first(&hub, relinkedLedger);
+                require(playableOffline(first), "offline id resolves through the symlinked folder");
+                // Anything the first launch records must not pin its target.
+                first.setDestination(QUrl::fromLocalFile(destination));
+            }
+            require(QFile::remove(link) && QFile::link(secondTarget, link), "download folder link moves");
+            DownloadManager second(&hub, relinkedLedger);
+            // Let the launch's background resolve land before the play.
+            QElapsedTimer settle;
+            settle.start();
+            while (settle.elapsed() < 200)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            require(playableOffline(second), "a later launch keys offline media by the folder's current target");
+        }
+#endif
+
         restarted.remove(completedId);
         require(!QFileInfo::exists(completedPath) && restarted.libraryFiles().isEmpty(),
             "remove deletes downloaded media and offline inventory");

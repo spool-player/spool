@@ -920,6 +920,7 @@ void MpvVideoItem::setMpvHandle(mpv_handle *handle)
     Q_ASSERT(handle);
     {
         QMutexLocker locker(&m_handleMutex);
+        ++m_attachSerial;
         m_pendingHandle = handle;
         m_pendingRenderBackend = m_renderBackend;
         m_handleDirty = true;
@@ -946,6 +947,107 @@ void MpvVideoItem::setRenderBackend(const QByteArray& backend)
     m_renderBackend = backend;
 }
 
+void MpvVideoItem::logRenderContextTimeout(int timeoutMs, bool handedOff) const
+{
+    // The handoff runs on the render thread, so it only happens once the
+    // scene graph draws this item. Report what kept it from being drawn.
+    qWarning() << "player: render context handoff did not complete within" << timeoutMs << "ms handedOff=" << handedOff
+               << "visible=" << isVisible() << "size=" << width() << "x" << height()
+               << "window=" << (window() != nullptr) << "windowExposed=" << (window() && window()->isExposed());
+}
+
+void MpvVideoItem::whenRenderContextReady(QObject *context, int timeoutMs, std::function<void(bool)> callback)
+{
+    if (!callback)
+        return;
+    std::shared_ptr<std::atomic_bool> completed;
+    quint64 serial = 0;
+    {
+        QMutexLocker locker(&m_handleMutex);
+        completed = m_attachCompleted;
+        serial = m_attachSerial;
+    }
+    if (!completed || completed->load()) {
+        callback(m_renderCtxAtomic.load() != nullptr);
+        return;
+    }
+
+    struct WaitState {
+        std::shared_ptr<std::atomic_bool> completed;
+        quint64 serial = 0;
+        int timeoutMs = 0;
+        QPointer<QObject> context;
+        bool hasContext = false;
+        std::function<void(bool)> callback;
+        bool settled = false;
+        QMetaObject::Connection handoffConnection;
+        QMetaObject::Connection timeoutConnection;
+        QMetaObject::Connection destroyedConnection;
+        QPointer<QTimer> timer;
+    };
+    auto state = std::make_shared<WaitState>();
+    state->completed = std::move(completed);
+    state->serial = serial;
+    state->timeoutMs = timeoutMs;
+    state->context = context;
+    state->hasContext = context != nullptr;
+    state->callback = std::move(callback);
+    auto *timer = new QTimer(this);
+    timer->setSingleShot(true);
+    state->timer = timer;
+
+    const auto finish = [this, state](bool timedOut) {
+        if (state->settled)
+            return;
+        state->settled = true;
+        QObject::disconnect(state->handoffConnection);
+        QObject::disconnect(state->timeoutConnection);
+        QObject::disconnect(state->destroyedConnection);
+        if (state->timer) {
+            state->timer->stop();
+            state->timer->deleteLater();
+        }
+        if (state->hasContext && !state->context)
+            return;
+        quint64 currentSerial = 0;
+        {
+            QMutexLocker locker(&m_handleMutex);
+            currentSerial = m_attachSerial;
+        }
+        const bool handedOff = state->completed->load();
+        const bool ready = currentSerial == state->serial && handedOff && m_renderCtxAtomic.load() != nullptr;
+        if (!ready && (timedOut || currentSerial == state->serial))
+            logRenderContextTimeout(state->timeoutMs, handedOff);
+        state->callback(ready);
+    };
+
+    state->handoffConnection = connect(this, &MpvVideoItem::renderContextHandoffCompleted, this, [this, state, finish] {
+        quint64 currentSerial = 0;
+        {
+            QMutexLocker locker(&m_handleMutex);
+            currentSerial = m_attachSerial;
+        }
+        if (state->completed->load() || currentSerial != state->serial)
+            finish(false);
+    });
+    state->timeoutConnection = connect(timer, &QTimer::timeout, this, [finish] { finish(true); });
+    if (context) {
+        state->destroyedConnection = connect(context, &QObject::destroyed, this, [state] {
+            if (state->settled)
+                return;
+            state->settled = true;
+            QObject::disconnect(state->handoffConnection);
+            QObject::disconnect(state->timeoutConnection);
+            QObject::disconnect(state->destroyedConnection);
+            if (state->timer) {
+                state->timer->stop();
+                state->timer->deleteLater();
+            }
+        });
+    }
+    timer->start(timeoutMs);
+}
+
 bool MpvVideoItem::waitForRenderContext(int timeoutMs)
 {
     std::shared_ptr<std::atomic_bool> completed;
@@ -968,14 +1070,8 @@ bool MpvVideoItem::waitForRenderContext(int timeoutMs)
     if (!completed->load())
         waitLoop.exec(QEventLoop::ExcludeUserInputEvents);
     const bool ready = completed->load() && m_renderCtxAtomic.load() != nullptr;
-    if (!ready) {
-        // The handoff runs on the render thread, so it only happens once the
-        // scene graph draws this item. Report what kept it from being drawn.
-        qWarning() << "player: render context handoff did not complete within" << timeoutMs
-                   << "ms handedOff=" << completed->load() << "visible=" << isVisible() << "size=" << width() << "x"
-                   << height() << "window=" << (window() != nullptr)
-                   << "windowExposed=" << (window() && window()->isExposed());
-    }
+    if (!ready)
+        logRenderContextTimeout(timeoutMs, completed->load());
     return ready;
 }
 
@@ -985,6 +1081,7 @@ bool MpvVideoItem::releaseMpvHandle(int timeoutMs)
     QEventLoop releaseLoop;
     {
         QMutexLocker locker(&m_handleMutex);
+        ++m_attachSerial;
         // A nested teardown can arrive while the render thread is freeing
         // the context. The null context pointer alone cannot acknowledge it.
         if (!m_releaseCompleted) {
