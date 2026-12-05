@@ -264,6 +264,7 @@ apply_local_patches() {
   apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-webos-wayland-no-opengl-forward-decl.patch"
   apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-webos-qplatformwindow-private-moc.patch"
   apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-webos-mt-tool-palm.patch"
+  apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-regex-nametable-type.patch"
   apply_patch_if_needed "$QTDECLARATIVE_SRC" \
     "$PATCH_DIR/qtdeclarative-$QT_SERIES-qmlimportscanner-exclude-subtrees.patch"
   apply_patch_if_needed "$QTWAYLAND_SRC" "$PATCH_DIR/qtwayland-$QT_SERIES-webos-wayland-version.patch"
@@ -628,6 +629,9 @@ target_qtbase_up_to_date() {
   [[ -d "$TARGET_STAGING/lib/cmake/Qt6WaylandClient" ]] || return 1
   grep -aqF 'SPOOL_QT_NO_CURSOR_SURFACE' \
     "$TARGET_STAGING/$(target_lib_marker Qt6WaylandClient)" || return 1
+  # A revised qtbase patch must reach the static libraries, not just the source.
+  [[ "$(cat "$TARGET_STAGING/.spool-qtbase-patches-sha256" 2>/dev/null)" == "$(qt_module_patch_hash qtbase)" ]] \
+    || return 1
   return 0
 }
 
@@ -648,6 +652,7 @@ build_target_qtbase() {
   printf '1\n' >"$TARGET_STAGING/.spool-private-tls-v1"
   prune_completed_build_dir "$TARGET_BUILD_ROOT/qtbase"
   printf '1\n' >"$TARGET_STAGING/.spool-no-testlib-v1"
+  qt_module_patch_hash qtbase >"$TARGET_STAGING/.spool-qtbase-patches-sha256"
 }
 
 configure_target_module() {
