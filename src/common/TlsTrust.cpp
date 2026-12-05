@@ -93,11 +93,11 @@ QString writeTrustBundle(const QString& directory, const QList<QByteArray>& reme
     static QMutex bundleMutex;
     static QString cachedPath;
     static QByteArray cachedDigest;
-    {
-        QMutexLocker locker(&bundleMutex);
-        if (cachedPath == path && cachedDigest == digest && QFileInfo::exists(path))
-            return path;
-    }
+    // Held across the write: preparation workers can overlap, and the cache
+    // must name the digest of the bundle that is actually on disk.
+    QMutexLocker locker(&bundleMutex);
+    if (cachedPath == path && cachedDigest == digest && QFileInfo::exists(path))
+        return path;
 
     if (!QDir().mkpath(directory))
         return {};
@@ -112,11 +112,8 @@ QString writeTrustBundle(const QString& directory, const QList<QByteArray>& reme
     if (!file.commit())
         return {};
     QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    {
-        QMutexLocker locker(&bundleMutex);
-        cachedPath = path;
-        cachedDigest = digest;
-    }
+    cachedPath = path;
+    cachedDigest = digest;
     return path;
 }
 
