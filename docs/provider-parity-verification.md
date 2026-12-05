@@ -119,7 +119,14 @@ rendering. It does not open a desktop window or contact a real media server.
 ## Real application journey coverage
 
 `app-journey` launches the built Spool product and drives its existing `spoolet`
-interface, rendered labels and normal pointer/remote input. The shipped Jellyfin
+interface with normal pointer/remote input. It finds controls by identity
+(`spoolet find|activate --object/--item/--label`), clicks them through the
+window's pointer path with press and release in one event-loop turn, waits on
+`spoolet idle` rather than fixed sleeps, and asserts the resulting route and
+item ID. OCR and pixel checks remain only where rendering is the point: the
+first screen, a details heading, poster artwork and decoded video. iOS and tvOS
+run a smoke journey (launch, sign-in, details, playback, Back);
+`SPOOL_E2E_JOURNEY=smoke|full` overrides the platform default. The shipped Jellyfin
 provider talks to a private authenticated loopback server; the fixture supplies
 protocol responses and records requests, not navigation or playback decisions.
 The journey extends login, settings, download/offline playback and stale-progress

@@ -682,15 +682,6 @@ private:
     QDateTime launchTime;
     qint64 deviceLaunchEpoch = 0;
 };
-enum class TextSurface {
-    Window,
-    LibraryRow,
-    RelatedCard,
-    DetailPrimaryCaption,
-    PlayerOptions,
-    PlayerRepeatDetail,
-    PlayerSleepDetail
-};
 enum class TextPreprocess { Original, Neutral, Inverse, SmoothInverse, NeutralAdaptive, Positive, Adaptive };
 struct Words {
     QString text;
@@ -712,6 +703,55 @@ struct Words {
         return result;
     }
 };
+// A control named by identity rather than by pixels: its objectName, the
+// scoped model ID its card shows, or its exact label (accessible name, or a
+// control's text/label), optionally inside a named subtree.
+struct Target {
+    QString objectName;
+    QString itemId;
+    QString label;
+    QString within;
+    bool contains = false;
+
+    QStringList args() const
+    {
+        QStringList result;
+        for (const auto& [option, value] : { std::pair { "--object", objectName }, std::pair { "--item", itemId },
+                 std::pair { "--label", label }, std::pair { "--within", within } }) {
+            if (!value.isEmpty())
+                result << QString::fromLatin1(option) << value;
+        }
+        if (contains)
+            result << "--contains";
+        return result;
+    }
+    // Names only what the test chose; never a scoped ID or server value.
+    QString describe() const
+    {
+        QString text = !label.isEmpty() ? '"' + label + '"' : !objectName.isEmpty() ? objectName : "card";
+        if (!itemId.isEmpty() && !label.isEmpty())
+            text += " card";
+        return within.isEmpty() ? text : text + " in " + within;
+    }
+};
+Target byLabel(const QString& label, const QString& within = {})
+{
+    return { {}, {}, label, within };
+}
+Target byObject(const QString& objectName, const QString& label = {})
+{
+    return { objectName, {}, label };
+}
+Target byItem(const QString& itemId, const QString& within = {})
+{
+    return { {}, itemId, {}, within };
+}
+// Slow simulators and emulated GPUs stall for seconds at a time. These are
+// deadlines for conditions that are polled, never sleeps: a fast runner
+// moves on as soon as the condition holds, and a hang still fails.
+constexpr int AwaitTimeoutMs = 60000;
+constexpr int SettleTimeoutMs = 120000;
+
 class Journey final {
 public:
     Journey(QString control, QProcessEnvironment environment, const QString& directory)
@@ -899,7 +939,7 @@ public:
                 const auto window = state(true)["window"].toObject();
                 if (!window["exposed"].toBool() || window["width"].toInt() <= 0 || window["height"].toInt() <= 0)
                     return false;
-                for (const QString& previous : { screenshotPath, libraryTextPath() })
+                for (const QString& previous : { screenshotPath })
                     require(!QFileInfo::exists(previous) || QFile::remove(previous),
                         "previous host screenshot could not be removed");
                 if (device)
@@ -1348,15 +1388,11 @@ public:
         }
         return lines;
     }
-    QRect label(
-        const QString& text, bool scroll = false, TextSurface surface = TextSurface::Window, bool exactLine = false)
+    // OCR of the whole rendered frame. Navigation never depends on it: it is
+    // kept only where the point is that text actually reaches the screen.
+    void label(const QString& text)
     {
-        QRect found;
-        QRect previous;
         QString lastObserved;
-        const bool primaryCaption = surface == TextSurface::DetailPrimaryCaption;
-        const bool singleLine
-            = primaryCaption || surface == TextSurface::PlayerRepeatDetail || surface == TextSurface::PlayerSleepDetail;
         const std::string failure = "expected user-visible label was not rendered: " + text.toStdString();
         const auto summarize = [](const QList<Words>& lines) {
             QString summary;
@@ -1386,17 +1422,7 @@ public:
             for (const auto& line : lines) {
                 if (line.text.compare(text, Qt::CaseInsensitive) == 0)
                     return line.phraseBounds(text);
-                if (!exactLine)
-                    continue;
-                // Sparse OCR can include punctuation from a neighboring checkbox.
-                const auto alphanumeric = [](QChar character) { return character.isLetterOrNumber(); };
-                const auto start = std::find_if(line.text.cbegin(), line.text.cend(), alphanumeric);
-                const auto end = std::find_if(line.text.crbegin(), line.text.crend(), alphanumeric).base();
-                if (start < end && QStringView(&*start, end - start).compare(text, Qt::CaseInsensitive) == 0)
-                    return line.phraseBounds(text);
             }
-            if (exactLine)
-                return QRect {};
             for (const auto& line : lines) {
                 const QRect bounds = line.phraseBounds(text);
                 if (!bounds.isEmpty())
@@ -1432,75 +1458,34 @@ public:
         try {
             await(
                 [&] {
-                    const QImage frame = capture();
-                    QString imagePath = screenshotPath;
-                    QRect region;
-                    if (surface != TextSurface::Window) {
-                        const QString key = surface == TextSurface::LibraryRow ? QStringLiteral("libraryRow")
-                            : surface == TextSurface::RelatedCard              ? QStringLiteral("relatedCard")
-                            : primaryCaption                                   ? QStringLiteral("detailPrimaryCaption")
-                            : surface == TextSurface::PlayerRepeatDetail       ? QStringLiteral("playerRepeatDetail")
-                            : surface == TextSurface::PlayerSleepDetail        ? QStringLiteral("playerSleepDetail")
-                                                                               : QStringLiteral("playerOptions");
-                        const auto row = capturedState["visual"].toObject()[key].toObject();
-                        const double ratio = capturedState["window"].toObject()["devicePixelRatio"].toDouble(1);
-                        region = QRectF(row["x"].toDouble() * ratio, row["y"].toDouble() * ratio,
-                            row["width"].toDouble() * ratio, row["height"].toDouble() * ratio)
-                                     .toAlignedRect()
-                                     .intersected(frame.rect());
-                        if (region.isEmpty()) {
-                            if (scroll)
-                                command({ "key", "down" });
-                            return false;
-                        }
-                        if (singleLine)
-                            region = region.adjusted(-3, 0, 4, 0).intersected(frame.rect());
-                        imagePath = surface == TextSurface::LibraryRow
-                            ? libraryTextPath()
-                            : screenshotPath + QStringLiteral(".caption.png");
-                        QSaveFile file(imagePath);
-                        require(file.open(QIODevice::WriteOnly)
-                                && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
-                                && frame.copy(region).save(&file, "PNG") && file.commit(),
-                            "actual rendered region could not be read for caption navigation");
-                    }
-                    if (singleLine) {
-                        const auto preprocess
-                            = primaryCaption ? TextPreprocess::Positive : TextPreprocess::SmoothInverse;
-                        const auto lines = words(imagePath, 7, region.topLeft(), preprocess);
-                        lastObserved = summarize(lines);
-                        found = locate(lines);
-                        if (found.isEmpty())
-                            found = locate(words(imagePath, 7, region.topLeft()));
-                        return !found.isEmpty();
-                    }
-                    const QList<Words> primaryLines
-                        = words(imagePath, surface == TextSurface::Window ? 11 : 6, region.topLeft());
+                    capture();
+                    const QString imagePath = screenshotPath;
+                    const QPoint origin;
+                    const QList<Words> primaryLines = words(imagePath, 11, origin);
                     lastObserved = summarize(primaryLines);
                     QRect candidate = locate(primaryLines);
                     // Sparse-page segmentation can omit text touching a focus outline.
                     // Read the same real frame as a text block rather than accepting a
                     // larger heading's unrelated hit region or manufacturing a label.
-                    if (candidate.isEmpty() && surface == TextSurface::Window)
+                    if (candidate.isEmpty())
                         candidate = locate(words(imagePath, 6));
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::Neutral));
+                        candidate = locate(words(imagePath, 6, origin, TextPreprocess::Neutral));
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::Inverse));
+                        candidate = locate(words(imagePath, 6, origin, TextPreprocess::Inverse));
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::SmoothInverse));
+                        candidate = locate(words(imagePath, 11, origin, TextPreprocess::SmoothInverse));
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::SmoothInverse));
+                        candidate = locate(words(imagePath, 6, origin, TextPreprocess::SmoothInverse));
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::NeutralAdaptive));
+                        candidate = locate(words(imagePath, 11, origin, TextPreprocess::NeutralAdaptive));
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::NeutralAdaptive));
+                        candidate = locate(words(imagePath, 6, origin, TextPreprocess::NeutralAdaptive));
                     if (candidate.isEmpty()) {
-                        const QList<Words> positiveLines
-                            = words(imagePath, 11, region.topLeft(), TextPreprocess::Positive);
+                        const QList<Words> positiveLines = words(imagePath, 11, origin, TextPreprocess::Positive);
                         candidate = locate(positiveLines);
                         if (candidate.isEmpty())
-                            candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::Positive));
+                            candidate = locate(words(imagePath, 6, origin, TextPreprocess::Positive));
                         if (candidate.isEmpty() && lastObserved.isEmpty())
                             // Dark-on-light isolation turns a dark theme's
                             // light glyphs into noise. Report it only when the
@@ -1508,75 +1493,40 @@ public:
                             lastObserved = QStringLiteral("pos: ") + summarize(positiveLines);
                     }
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::Adaptive));
+                        candidate = locate(words(imagePath, 11, origin, TextPreprocess::Adaptive));
                     if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 3, region.topLeft(), TextPreprocess::Adaptive));
-                    if (!candidate.isEmpty()) {
-                        if (surface != TextSurface::LibraryRow
-                            || (!previous.isEmpty() && (candidate.center() - previous.center()).manhattanLength() <= 2
-                                && std::abs(candidate.width() - previous.width()) <= 2
-                                && std::abs(candidate.height() - previous.height()) <= 2)) {
-                            found = candidate;
-                            return true;
-                        }
-                        previous = candidate;
-                        return false;
-                    }
-                    previous = {};
-                    if (scroll)
-                        command({ "key", "down" });
-                    return false;
+                        candidate = locate(words(imagePath, 3, origin, TextPreprocess::Adaptive));
+                    return !candidate.isEmpty();
                 },
-                failure.c_str(), scroll ? 90000 : 30000);
+                failure.c_str());
         } catch (const std::runtime_error& error) {
             if (!lastObserved.isEmpty())
                 throw std::runtime_error(std::string(error.what()) + " (observed: " + lastObserved.toStdString() + ")");
             throw;
         }
-        return found;
-    }
-    void click(const QString& text, bool scroll = false, bool right = false, TextSurface surface = TextSurface::Window)
-    {
-        tap(label(text, scroll, surface), right);
-    }
-    void clickExactLabel(const QString& text)
-    {
-        tap(label(text, false, TextSurface::Window, true));
     }
     void openLibrary(const QString& title)
     {
-        tap(label(title, false, TextSurface::LibraryRow));
-        await(
-            [&] {
-                const auto current = state();
-                return current["route"] == "libraryGrid" && !current["browseLoading"].toBool();
-            },
-            "actual library-card activation did not navigate to its browse page");
+        activate(byLabel(title, "libraryMediaRow"));
+        awaitRoute("libraryGrid", "actual library-card activation did not navigate to its browse page");
+        await([&] { return !state()["browseLoading"].toBool(); }, "the opened library did not finish browsing");
     }
     void openLibraryFilters()
     {
         // Compact libraries render this control as an icon without a text label.
-        QRect button;
-        await(
-            [&] {
-                button = visualBounds(state(), QStringLiteral("libraryFilterButton"));
-                return !button.isEmpty();
-            },
-            "the library filter button was not visible");
-        tap(button);
+        activate(byObject("libraryFilterButton"));
     }
     void openPlaybackSettings()
     {
         if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1") {
             // Use the real on-screen gear after revealing the controls.
-            QRect button;
             await(
                 [&] {
-                    button = visualBounds(command({ "key", "up" }), QStringLiteral("playerSettings"));
-                    return !button.isEmpty();
+                    command({ "key", "up" });
+                    return find(byObject("playerSettingsButton"))["inView"].toInt() == 1;
                 },
                 "Android TV transport controls did not reveal the Playback settings button");
-            tap(button);
+            activate(byObject("playerSettingsButton"));
             return;
         }
         // Up saturates at Back, Down reaches the timeline and the actions,
@@ -1609,7 +1559,7 @@ public:
         await([&] { return !state()["visual"].toObject().contains("playerOptions"); },
             "Android TV remote did not accept the focused repeat option");
         openPlaybackSettings();
-        label("Current item", false, TextSurface::PlayerRepeatDetail);
+        expect(byObject("playerRepeatDetail", "Current item"));
         device->androidTvRemoteKey("KEYCODE_BACK");
         await([&] { return !state()["visual"].toObject().contains("playerOptions"); },
             "Android TV remote did not dismiss playback settings");
@@ -1687,7 +1637,108 @@ public:
                     .toStdString());
         }
     }
-    void await(const std::function<bool()>& predicate, const char *message, int timeout = 30000)
+    // The app is idle when no route is loading or transitioning, its page
+    // reports its content ready, and no component is still incubating. Two
+    // idle reads in a row, so a transition about to start is not missed.
+    void settle(const QString& context, int timeout = SettleTimeoutMs)
+    {
+        QString pending;
+        int idleReads = 0;
+        QElapsedTimer clock;
+        clock.start();
+        do {
+            ensureRunning();
+            const auto idle = command({ "idle" }, {}, true, {}, nullptr, true);
+            if (idle.isEmpty()) {
+                idleReads = 0;
+                pending = QStringLiteral("control-timeout");
+            } else if (idle["idle"].toBool()) {
+                if (++idleReads >= 2)
+                    return;
+            } else {
+                idleReads = 0;
+                QStringList names;
+                for (const auto& value : idle["pending"].toArray())
+                    names << value.toString();
+                pending = names.join(',') + " on " + idle["route"].toString();
+            }
+            turn(idleReads > 0 ? 50 : 100);
+        } while (clock.elapsed() < timeout);
+        throw std::runtime_error(QStringLiteral("app did not settle %1 within %2 s; still pending: %3")
+                .arg(context)
+                .arg(timeout / 1000)
+                .arg(pending)
+                .toStdString());
+    }
+    QJsonObject find(const Target& target)
+    {
+        return command(QStringList { "find" } + target.args());
+    }
+    // Waits until the control is shown and unclipped. With scroll, moves
+    // down the page the way a remote does until it is.
+    QJsonObject expect(const Target& target, bool scroll = false, int needed = 0)
+    {
+        QJsonObject found;
+        int count = 0;
+        int inView = 0;
+        settle("before looking for " + target.describe());
+        try {
+            await(
+                [&] {
+                    found = find(target);
+                    count = found["count"].toInt();
+                    inView = found["inView"].toInt();
+                    if (needed > 0 ? inView == needed : inView > 0)
+                        return true;
+                    if (scroll && inView == 0)
+                        command({ "key", "down" });
+                    return false;
+                },
+                "expected control was not shown", scroll ? SettleTimeoutMs : AwaitTimeoutMs);
+        } catch (const std::exception& error) {
+            throw std::runtime_error(QStringLiteral("%1: %2 (matches=%3, in_view=%4, route=%5)")
+                    .arg(QString::fromUtf8(error.what()))
+                    .arg(target.describe())
+                    .arg(count)
+                    .arg(inView)
+                    .arg(found["idle"].toObject()["route"].toString())
+                    .toStdString());
+        }
+        return found;
+    }
+    // Clicks the one matching control through the window's real pointer path
+    // and returns the state the click produced. Press and release arrive in
+    // one event-loop turn, so a stalled UI thread cannot turn it into a hold.
+    QJsonObject activate(const Target& target, bool scroll = false, bool right = false)
+    {
+        expect(target, scroll, 1);
+        QStringList args = QStringList { "activate" } + target.args();
+        if (right)
+            args << "--right";
+        return command(args)["state"].toObject();
+    }
+    QJsonObject awaitRoute(const QString& route, const char *message, const QString& itemId = {})
+    {
+        QJsonObject current;
+        try {
+            await(
+                [&] {
+                    current = state();
+                    return current["route"] == route && (itemId.isEmpty() || current["routeItemId"] == itemId);
+                },
+                message);
+            settle("on " + route);
+        } catch (const std::exception& error) {
+            throw std::runtime_error(QStringLiteral("%1 (route=%2, expected=%3, item_matches=%4)")
+                    .arg(QString::fromUtf8(error.what()))
+                    .arg(current["route"].toString())
+                    .arg(route)
+                    .arg(itemId.isEmpty() || current["routeItemId"] == itemId)
+                    .toStdString());
+        }
+        return current;
+    }
+    void await(const std::function<bool()>& predicate, const char *message, int timeout = AwaitTimeoutMs)
     {
         QElapsedTimer clock;
         clock.start();
@@ -1710,35 +1761,6 @@ private:
     {
         return device ? device->blockedProcessSample()
                       : sampleBlockedProcess(app.processId(), QFileInfo(screenshotPath).absolutePath(), environment);
-    }
-    static QRect visualBounds(const QJsonObject& observed, const QString& key)
-    {
-        const auto bounds = observed["visual"].toObject()[key].toObject();
-        const double ratio = observed["window"].toObject()["devicePixelRatio"].toDouble(1);
-        return QRectF(bounds["x"].toDouble() * ratio, bounds["y"].toDouble() * ratio,
-            bounds["width"].toDouble() * ratio, bounds["height"].toDouble() * ratio)
-            .toAlignedRect();
-    }
-    QString libraryTextPath() const
-    {
-        return QFileInfo(screenshotPath).dir().filePath("library-text.png");
-    }
-    void tap(const QRect& bounds, bool right = false)
-    {
-        const auto window = state()["window"].toObject();
-        const double ratio = window["devicePixelRatio"].toDouble(1);
-        const QString x = QString::number(bounds.center().x() / ratio);
-        const QString y = QString::number(bounds.center().y() / ratio);
-        if (right) {
-            command({ "pointer", "right-click", x, y });
-        } else {
-            command({ "pointer", "move", x, y });
-            turn(50);
-            command({ "pointer", "press", x, y });
-            turn(50);
-            command({ "pointer", "release", x, y });
-        }
-        turn(200);
     }
     void ensureRunning() const
     {
@@ -1896,6 +1918,13 @@ SPOOL_TEST_MAIN("app-journey")
 #ifdef SPOOL_DEVICE_JOURNEY_ONLY
         require(!deviceKind.isEmpty(), "device journey controller requires an isolated device");
 #endif
+        // Apple simulators run a short smoke journey: launch, sign-in, details,
+        // playback and Back exercise their input and rendering without the long
+        // flows, which the fast Linux and macOS runners cover in full.
+        const QString journeyKind = qEnvironmentVariable("SPOOL_E2E_JOURNEY");
+        require(journeyKind.isEmpty() || journeyKind == "smoke" || journeyKind == "full",
+            "SPOOL_E2E_JOURNEY must be smoke or full");
+        const bool smoke = journeyKind.isEmpty() ? deviceKind == "ios" || deviceKind == "tvos" : journeyKind == "smoke";
         if (deviceKind.isEmpty()) {
             require(qEnvironmentVariable("SPOOL_E2E_ISOLATED_DISPLAY") == "1",
                 "app-journey refuses a user desktop: driver must supply an isolated GPU display");
@@ -1974,11 +2003,11 @@ SPOOL_TEST_MAIN("app-journey")
             "journey renderer profile was not applied");
         const bool television
             = deviceKind == "tvos" || (deviceKind == "android" && qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1");
-        journey.click("Jellyfin", true);
-        journey.label("Choose a server");
+        journey.activate(byLabel("Jellyfin"), true);
+        journey.expect(byLabel("Choose a server"));
         journey.text(fixture.origin(), television);
         journey.command({ "key", "ok" });
-        journey.label("Username");
+        journey.expect(byLabel("Username"));
         journey.text("journey", television);
         journey.command({ "key", "ok" });
         journey.text("incorrect-password", television);
@@ -1998,21 +2027,23 @@ SPOOL_TEST_MAIN("app-journey")
                     .arg(fixture.unexpected.size())
                     .toStdString());
         }
-        journey.label("Wrong username or password");
+        journey.expect(byLabel("Wrong username or password"));
         journey.text("journey-password", television);
         journey.command({ "key", "ok" });
         journey.await([&] { return fixture.successfulLogins == 1 && fixture.authenticatedViews > 0; },
             "login did not activate an authenticated provider library");
         // A sign-in opens straight into Home: no profile or startup question.
-        journey.await([&] { return journey.state()["route"] == "home"; },
-            "a finished sign-in did not open the actual Home route by itself");
+        journey.awaitRoute("home", "a finished sign-in did not open the actual Home route by itself");
         journey.openLibrary("Journey Library");
         journey.await([&] { return fixture.authenticatedBrowse > 0 && !journey.state()["browseLoading"].toBool(); },
             "browse did not request the selected library");
-        journey.label("Journey Film");
-        journey.await([&] { return posterVisible(journey.capture()); },
-            "browse title is present but independent fixture artwork is not rendered");
-        const auto rows = journey.command({ "items", "browse" })["items"].toArray();
+        QJsonArray rows;
+        journey.await(
+            [&] {
+                rows = journey.command({ "items", "browse" })["items"].toArray();
+                return rows.size() == 2;
+            },
+            "initial cached library must contain the immutable Movie and Episode");
         require(rows.size() == 2, "initial cached library must contain the immutable Movie and Episode");
         const auto movieRow = std::find_if(rows.cbegin(), rows.cend(),
             [](const QJsonValue& row) { return row.toObject()["id"].toString().endsWith(":journey-movie"); });
@@ -2025,8 +2056,47 @@ SPOOL_TEST_MAIN("app-journey")
                 && (*episodeRow).toObject()["type"] == "Episode" && (*episodeRow).toObject()["playable"].toBool(),
             "initial browse cache did not expose the distinct playable Episode");
         const QString itemId = (*movieRow).toObject()["id"].toString();
-        require(itemId != "journey-movie" && (*episodeRow).toObject()["id"].toString() != "journey-episode",
-            "provider items lost account scoping");
+        const QString episodeId = (*episodeRow).toObject()["id"].toString();
+        require(itemId != "journey-movie" && episodeId != "journey-episode", "provider items lost account scoping");
+        // Rendering proof: the card is laid out in view and its artwork reaches the framebuffer.
+        journey.expect(byItem(itemId, "libraryResultsGrid"));
+        journey.await([&] { return posterVisible(journey.capture()); },
+            "browse card is shown but independent fixture artwork is not rendered");
+        if (smoke) {
+            fixturePhase = QStringLiteral("smoke-details");
+            journey.activate(byItem(itemId, "libraryResultsGrid"));
+            journey.awaitRoute("itemDetails", "activating the movie card did not open its details", itemId);
+            fixturePhase = QStringLiteral("smoke-playback");
+            const int negotiationsBeforeSmoke = fixture.playbackNegotiations;
+            journey.activate(byObject("detailPrimaryCaption", "Play"));
+            journey.await(
+                [&] {
+                    const auto playback = journey.state(true)["playback"].toObject();
+                    require(!playback["failed"].toBool(), "smoke playback failed");
+                    return fixture.playbackNegotiations > negotiationsBeforeSmoke && playback["loaded"].toBool()
+                        && playback["ready"].toBool();
+                },
+                "Play on the details page did not negotiate and load real provider media");
+            journey.await(
+                [&] {
+                    const auto frame = journey.capture(true);
+                    return frameHasBands(frame, 0) || frameHasBands(frame, 1);
+                },
+                "smoke playback did not render decoded video");
+            fixturePhase = QStringLiteral("smoke-back");
+            journey.command({ "key", "back" });
+            journey.awaitRoute("itemDetails", "Back from playback did not return to the movie details", itemId);
+            journey.command({ "stop" });
+            journey.await([&] { return !journey.state()["playback"].toObject()["active"].toBool(); },
+                "smoke playback did not stop");
+            journey.command({ "key", "back" });
+            journey.awaitRoute("libraryGrid", "Back from details did not return to the library");
+            require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
+            fixturePhase = QStringLiteral("complete");
+            std::cout << "app-journey: smoke launch/sign-in/details/playback/back journey completed on "
+                      << (deviceKind.isEmpty() ? std::string("desktop") : deviceKind.toStdString()) << '\n';
+            return 0;
+        }
 
         const auto libraryRows = journey.command({ "items", "libraries" })["items"].toArray();
         const auto selectedLibrary = std::find_if(libraryRows.cbegin(), libraryRows.cend(),
@@ -2055,8 +2125,8 @@ SPOOL_TEST_MAIN("app-journey")
         fixturePhase = QStringLiteral("filter-empty-recovery");
         const int filtersBefore = fixture.playedFilterRequests;
         journey.openLibraryFilters();
-        journey.click("Watched state");
-        journey.clickExactLabel("Watched");
+        journey.activate(byLabel("Watched state", "libraryFilterMenu"));
+        journey.activate(byLabel("Watched", "libraryFilterMenu"));
         journey.await(
             [&] {
                 return fixture.playedFilterRequests > filtersBefore && !journey.state()["browseLoading"].toBool()
@@ -2064,7 +2134,7 @@ SPOOL_TEST_MAIN("app-journey")
             },
             "Watched filter did not reach the provider and replace the library with its empty result");
         require(journey.state()["route"] == "libraryGrid", "empty filtering abandoned the library route");
-        journey.click("Clear all filters");
+        journey.activate(byLabel("Clear all filters", "libraryFilterMenu"));
         journey.await(
             [&] {
                 return !journey.state()["browseLoading"].toBool()
@@ -2076,42 +2146,39 @@ SPOOL_TEST_MAIN("app-journey")
         // No pointer refocus or explicit `open`: a remote must be able to use
         // the grid immediately after its empty model was replaced.
         journey.command({ "key", "ok" });
-        journey.await([&] { return journey.state()["route"] == "itemDetails"; },
-            "remote activation after filter reset remained stranded in the dismissed menu");
+        journey.awaitRoute(
+            "itemDetails", "remote activation after filter reset remained stranded in the dismissed menu", itemId);
+        // One rendering check of a details heading: the title reaches the framebuffer.
         journey.label("Journey Film");
 
         fixturePhase = QStringLiteral("nested-details-return");
         const int nestedDetailsBefore = fixture.episodeDetailResponses;
-        journey.label("More Like This", true);
-        journey.click("Journey Series", true, false, TextSurface::RelatedCard);
+        journey.activate(byItem(episodeId, "detailSimilarRow"), true);
+        journey.awaitRoute("itemDetails", "related-item activation did not open the selected episode", episodeId);
         journey.await([&] { return fixture.episodeDetailResponses > nestedDetailsBefore; },
             "related-item activation did not fetch the selected episode through the real provider");
-        journey.label("Journey Episode");
         journey.command({ "key", "back" });
-        require(journey.state()["route"] == "itemDetails", "Back from related details skipped the parent details");
+        journey.awaitRoute("itemDetails", "Back from related details skipped the parent details", itemId);
         // Return to the parent heading through ordinary remote navigation;
         // its identity must not still be bound to the child details/model.
         for (int step = 0; step < 6; ++step)
             journey.command({ "key", "up" });
-        journey.label("Journey Film");
+        journey.expect(byLabel("Journey Film", "shellRouteStack"));
         journey.command({ "key", "back" });
-        journey.await([&] { return journey.state()["route"] == "libraryGrid"; },
-            "second Back did not return from retained parent details to the originating library");
+        journey.awaitRoute(
+            "libraryGrid", "second Back did not return from retained parent details to the originating library");
         journey.command({ "key", "ok" });
-        journey.await([&] { return journey.state()["route"] == "itemDetails"; },
-            "returning from nested details lost the library's remote selection");
-        journey.label("Journey Film");
+        journey.awaitRoute("itemDetails", "returning from nested details lost the library's remote selection", itemId);
         journey.command({ "key", "back" });
-        journey.await([&] { return journey.state()["route"] == "libraryGrid"; },
-            "reopened movie did not return to the library before downloading");
+        journey.awaitRoute("libraryGrid", "reopened movie did not return to the library before downloading");
 
         // Open and operate the real item-menu/download dialog; list is only an observer.
         fixturePhase = QStringLiteral("movie-download");
-        journey.click("Journey Film", false, true);
-        journey.click("Download");
+        journey.activate(byItem(itemId, "libraryResultsGrid"), false, true);
+        journey.activate(byLabel("Download…"));
         // Pointer hover can move the chooser's selection as it opens. Activate
-        // the actual rendered Original row, never an assumed initial focus.
-        journey.click("Original");
+        // the actual Original row, never an assumed initial focus.
+        journey.activate(byLabel("Original", "downloadsList"));
         QString jobId;
         journey.await(
             [&] {
@@ -2147,19 +2214,19 @@ SPOOL_TEST_MAIN("app-journey")
             "download did not finish with the exact independent server byte count", 60000);
         require(
             !jobId.isEmpty() && fixture.mediaBytes >= fixture.mediaSize(), "download never fetched the fixture media");
-        journey.label("Downloaded");
+        journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
         journey.command({ "key", "back" });
 
         journey.command({ "navigate", "settings" });
-        journey.label("Appearance");
-        journey.click("Search settings", true);
+        journey.awaitRoute("settings", "settings did not open");
+        journey.activate(byLabel("Search settings"), true);
         journey.text("playback/seekPreviews");
         journey.command({ "key", "ok" });
-        journey.click("Seek previews", true);
+        journey.activate(byLabel("Seek previews", "shellRouteStack"), true);
         const bool originalPreview = journey.command({ "settings", "get", "playback/seekPreviews" })["values"]
                                          .toObject()["playback/seekPreviews"]
                                          .toBool();
-        journey.click("Seek previews", true);
+        journey.activate(byLabel("Seek previews", "shellRouteStack"), true);
         journey.await(
             [&] {
                 return journey.command({ "settings", "get", "playback/seekPreviews" })["values"]
@@ -2170,7 +2237,7 @@ SPOOL_TEST_MAIN("app-journey")
             "settings UI toggle did not commit its public value");
         journey.command({ "key", "back" });
         journey.command({ "key", "back" });
-        journey.label("Appearance");
+        journey.expect(byLabel("Appearance", "shellRouteStack"));
         // Disable settings sync before checking that offline playback sends
         // no authenticated traffic.
         journey.command({ "settings", "set", "settingsSync/enabled", "false" });
@@ -2182,13 +2249,15 @@ SPOOL_TEST_MAIN("app-journey")
             },
             "settings sync did not turn off");
         journey.command({ "navigate", "settingsSync" });
-        journey.label("Turn on sync");
+        journey.awaitRoute("settingsSync", "settings sync did not open");
+        journey.expect(byLabel("Turn on sync"));
         journey.command({ "key", "back" });
-        journey.label("Appearance");
-        journey.click("Downloads", true);
-        journey.click("Play saved files offline", true);
-        journey.label("Journey Film");
-        journey.label("Downloaded");
+        journey.awaitRoute("settings", "Back from settings sync did not return to settings");
+        journey.activate(byLabel("Downloads", "shellRouteStack"), true);
+        // The Downloads action row: its summary says what it opens.
+        journey.activate({ {}, {}, "downloads · Play saved files offline", "shellRouteStack", true }, true);
+        journey.expect(byLabel("Journey Film", "downloadsList"));
+        journey.expect({ {}, {}, "Downloaded", "downloadsList", true });
         QString savedItemId;
         journey.await(
             [&] {
@@ -2210,6 +2279,22 @@ SPOOL_TEST_MAIN("app-journey")
                 return false;
             },
             "download never appeared in the local catalogue");
+        // The app measures each account's connection speed once, in the
+        // background, after 5 s without playback or foreground loading. The
+        // journey is never that quiet, so that probe is still owed here, and a
+        // slow host reaches its 5 s inside the offline window: an
+        // authenticated /Playback/BitrateTest that saved-media playback never
+        // asked for. Run it now, while the server answers.
+        journey.command({ "speed-test" });
+        journey.await(
+            [&] {
+                const auto accounts = journey.command({ "speed-test", "status" })["accounts"].toArray();
+                return !accounts.isEmpty()
+                    && std::all_of(accounts.cbegin(), accounts.cend(), [](const QJsonValue& account) {
+                           return !account["pending"].toBool() && !account["running"].toBool();
+                       });
+            },
+            "the owed connection-speed probe did not finish before the server went offline");
         fixturePhase = QStringLiteral("movie-offline");
         // Every new authenticated request is unavailable, including playback
         // negotiation, metadata and media. The pre-existing idle event socket
@@ -2220,7 +2305,7 @@ SPOOL_TEST_MAIN("app-journey")
         const int remoteRequests = fixture.mediaRequests;
         // Select the actual completed row, which focuses its Play offline action;
         // activate that focused button through the normal keyboard/remote path.
-        journey.click("Journey Film");
+        journey.activate(byLabel("Journey Film", "downloadsList"));
         journey.await([&] { return journey.state()["focus"].toObject()["named"] == "downloadsPlayOffline"; },
             "the completed download did not focus its Play offline button");
         const auto offlineInput = journey.command({ "key", "ok" });
@@ -2321,11 +2406,12 @@ SPOOL_TEST_MAIN("app-journey")
         if (offlineRequests != 0) {
             throw std::runtime_error(
                 QStringLiteral("saved-media playback contacted an unavailable authenticated provider endpoint "
-                               "(total=%1, eventReconnect=%2, progress=%3, preferences=%4)")
+                               "(total=%1, eventReconnect=%2, progress=%3, preferences=%4): %5")
                     .arg(offlineRequests)
                     .arg(fixture.offlineSocketRequests)
                     .arg(fixture.offlineProgressRequests)
                     .arg(fixture.offlinePreferenceRequests)
+                    .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
                     .toStdString());
         }
 
@@ -2341,7 +2427,8 @@ SPOOL_TEST_MAIN("app-journey")
         const qsizetype reportsBeforeOnline = fixture.reports.size();
         journey.command({ "home" });
         journey.openLibrary("Journey Library");
-        journey.click("Journey Series");
+        journey.activate(byItem(episodeId, "libraryResultsGrid"));
+        journey.awaitRoute("itemDetails", "activating the episode card did not open its details", episodeId);
         journey.command({ "key", "ok" });
         journey.await(
             [&] {
@@ -2419,20 +2506,21 @@ SPOOL_TEST_MAIN("app-journey")
         }
         // Read the rendered caption without the accent button's focus outline
         // or the neighboring Start from beginning action in the OCR region.
-        journey.label("Resume", false, TextSurface::DetailPrimaryCaption);
+        journey.expect(byObject("detailPrimaryCaption", "Resume"));
 
         const auto resumeEpisode = [&](qint64 expectedTicks) {
             fixturePhase = QStringLiteral("episode-resume");
             journey.command({ "home" });
             journey.openLibrary("Journey Library");
             const int responsesBeforeReopen = fixture.episodeDetailResponses;
-            journey.click("Journey Series");
+            journey.activate(byItem(episodeId, "libraryResultsGrid"));
+            journey.awaitRoute("itemDetails", "reopening the episode card did not open its details", episodeId);
             journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeReopen; },
                 "reopened episode details did not fetch stale provider UserData");
             const int episodesBeforeResume = fixture.episodeRequests;
             const int negotiationsBeforeResume = fixture.playbackNegotiations;
             const qsizetype reportsBeforeResume = fixture.reports.size();
-            journey.click("Resume", false, false, TextSurface::DetailPrimaryCaption);
+            journey.activate(byObject("detailPrimaryCaption", "Resume"));
             bool loaded = false;
             try {
                 journey.await(
@@ -2608,11 +2696,11 @@ SPOOL_TEST_MAIN("app-journey")
                 return playback["active"].isBool() && !playback["active"].toBool();
             },
             "remote episode did not stop before explicit restart");
-        journey.label("Start from beginning");
+        journey.expect(byLabel("Start from beginning"), true);
         const qsizetype reportsBeforeRestart = fixture.reports.size();
         fixturePhase = QStringLiteral("episode-restart");
         const int negotiationsBeforeRestart = fixture.playbackNegotiations;
-        journey.click("Start from beginning", true);
+        journey.activate(byLabel("Start from beginning"), true);
         awaitLoaded("explicit episode restart did not load", negotiationsBeforeRestart);
         journey.pauseForObservation("explicit episode restart did not pause before observing the beginning");
         journey.await(
@@ -2649,12 +2737,12 @@ SPOOL_TEST_MAIN("app-journey")
         // QML -> application queue -> mpv -> production provider reporting.
         fixturePhase = QStringLiteral("repeat-current-eof");
         journey.openPlaybackSettings();
-        journey.click("Repeat", false, false, TextSurface::PlayerOptions);
+        journey.activate(byLabel("Repeat", "playerOptionMenu"));
         if (qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1") {
-            journey.label("Repeat current item", false, TextSurface::PlayerOptions);
+            journey.expect(byLabel("Repeat current item", "playerOptionMenu"));
             journey.selectAndroidTvRepeatCurrent();
         } else {
-            journey.click("Repeat current item", false, false, TextSurface::PlayerOptions);
+            journey.activate(byLabel("Repeat current item", "playerOptionMenu"));
         }
         const qsizetype reportsBeforeRepeat = fixture.reports.size();
         const int negotiationsBeforeRepeat = fixture.playbackNegotiations;
@@ -2703,16 +2791,16 @@ SPOOL_TEST_MAIN("app-journey")
         // merely clearing the repeat setting would make this a false positive.
         fixturePhase = QStringLiteral("sleep-after-current-eof");
         journey.openPlaybackSettings();
-        journey.label("Current item", false, TextSurface::PlayerRepeatDetail);
-        journey.click("Sleep timer", false, false, TextSurface::PlayerOptions);
-        journey.click("15 minutes", false, false, TextSurface::PlayerOptions);
+        journey.expect(byObject("playerRepeatDetail", "Current item"));
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"));
+        journey.activate(byLabel("15 minutes", "playerOptionMenu"));
         journey.openPlaybackSettings();
-        journey.label("remaining", false, TextSurface::PlayerSleepDetail);
-        journey.click("Sleep timer", false, false, TextSurface::PlayerOptions);
-        journey.click("After current item", false, false, TextSurface::PlayerOptions);
+        journey.expect({ "playerSleepDetail", {}, "remaining", {}, true });
+        journey.activate(byLabel("Sleep timer", "playerOptionMenu"));
+        journey.activate(byLabel("After current item", "playerOptionMenu"));
         journey.openPlaybackSettings();
-        journey.label("After current item", false, TextSurface::PlayerSleepDetail);
-        journey.label("Current item", false, TextSurface::PlayerRepeatDetail);
+        journey.expect(byObject("playerSleepDetail", "After current item"));
+        journey.expect(byObject("playerRepeatDetail", "Current item"));
         journey.command({ "key", "back" });
         journey.command({ "seek", "88" });
         journey.await([&] { return journey.state()["playback"].toObject()["position"].toDouble() > 87.5; },
