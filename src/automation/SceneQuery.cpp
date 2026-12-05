@@ -6,6 +6,7 @@
 #include <QQmlIncubationController>
 #include <QQuickItem>
 #include <QQuickView>
+#include <QSet>
 #include <QVariantMap>
 #if QT_CONFIG(accessibility)
 #include <QAccessible>
@@ -59,9 +60,22 @@ namespace {
             && (selector.contains ? candidate.contains(selector.label) : candidate == selector.label);
     }
 
-    bool hasLabel(QQuickItem *item, const Selector& selector)
+    // Echo mode other than TextInput.Normal (0): Password, PasswordEchoOnEdit
+    // or NoEcho. A value that does not read as a number counts as secret.
+    bool secret(const QQuickItem *item)
+    {
+        const QVariant mode = plain(item->property("echoMode"));
+        bool number = false;
+        return mode.isValid() && (mode.toInt(&number) != 0 || !number);
+    }
+
+    // `secretText` skips the `text` property: the label and accessible name
+    // say what a field is for, `text` may be what was typed into it.
+    bool hasLabel(QQuickItem *item, const Selector& selector, bool secretText)
     {
         for (const char *property : { "text", "label" }) {
+            if (secretText && qstrcmp(property, "text") == 0)
+                continue;
             const QVariant value = item->property(property);
             if (value.metaType() == QMetaType::fromType<QString>() && labelMatches(value.toString(), selector))
                 return true;
@@ -73,11 +87,11 @@ namespace {
         return false;
     }
 
-    bool matches(QQuickItem *item, const Selector& selector)
+    bool matches(QQuickItem *item, const Selector& selector, bool secretText)
     {
         return (selector.objectName.isEmpty() || item->objectName() == selector.objectName)
             && (selector.itemId.isEmpty() || modelId(item) == selector.itemId)
-            && (selector.label.isEmpty() || hasLabel(item, selector));
+            && (selector.label.isEmpty() || hasLabel(item, selector, secretText));
     }
 
     bool shown(const QQuickItem *item)
@@ -114,6 +128,26 @@ namespace {
         };
         step(step, root, false);
     }
+
+    // Items whose `text` may hold a secret: every secret input, everything
+    // inside one (TextFieldRow's field shows its text once revealed, while the
+    // row stays secret), and everything around one (a wrapper's `text` may
+    // alias the input's, as TextFieldRow's does).
+    QSet<const QQuickItem *> secretTextItems(QQuickItem *root)
+    {
+        QSet<const QQuickItem *> items;
+        walk(root, [&items](QQuickItem *item, bool inside) {
+            if (secret(item)) {
+                for (const QQuickItem *at = item; at; at = at->parentItem())
+                    items.insert(at);
+                return true;
+            }
+            if (inside)
+                items.insert(item);
+            return inside;
+        });
+        return items;
+    }
 }
 
 Selector Selector::fromJson(const QJsonObject& args)
@@ -134,9 +168,11 @@ QList<Match> find(QQuickView *window, const Selector& selector)
     if (!window || !window->contentItem() || selector.empty())
         return result;
     const QRectF bounds(0, 0, window->width(), window->height());
+    const QSet<const QQuickItem *> secretText
+        = selector.label.isEmpty() ? QSet<const QQuickItem *>() : secretTextItems(window->contentItem());
     walk(window->contentItem(), [&](QQuickItem *item, bool scoped) {
         scoped = scoped || selector.within.isEmpty() || item->objectName() == selector.within;
-        if (!scoped || !matches(item, selector))
+        if (!scoped || !matches(item, selector, secretText.contains(item)))
             return scoped;
         for (const Match& outer : std::as_const(result)) {
             if (outer.item->isAncestorOf(item))

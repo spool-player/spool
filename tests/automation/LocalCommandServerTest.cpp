@@ -561,6 +561,23 @@ Item {
         objectName: "otherRow"; x: 210; y: 110; width: 100; height: 40
         Card { label: "S01:E01 · Journey Episode" }
     }
+    TextInput {
+        objectName: "bareSecret"; x: 10; y: 160; width: 80; height: 20
+        echoMode: TextInput.Password; text: "Swordfish-42"
+    }
+    Item {
+        objectName: "aliasedSecret"; x: 110; y: 160; width: 80; height: 20
+        property alias text: aliased.text
+        property string label: "Password"
+        TextInput { id: aliased; anchors.fill: parent; echoMode: TextInput.NoEcho; text: "Swordfish-42" }
+    }
+    Item {
+        objectName: "revealedSecret"; x: 210; y: 160; width: 80; height: 20
+        property int echoMode: TextInput.PasswordEchoOnEdit
+        property alias text: revealed.text
+        TextInput { id: revealed; anchors.fill: parent; text: "Swordfish-42" }
+    }
+    TextInput { x: 310; y: 160; width: 80; height: 20; text: "Plain entry" }
     Item {
         objectName: "shellRouteStack"
         property bool ready: true
@@ -636,6 +653,25 @@ Item {
     routes->setProperty("pendingLoader", QVariant());
     require(client.result("idle")["idle"].toBool(),
         "idle returns once the route closes its transition, as RouteStack's watchdog does for a stuck page");
+
+    // A password is never a label: not a bare field's, not a wrapper's that
+    // aliases one (TextFieldRow), not a revealed field's in a secret row.
+    const QJsonObject exact { { "label", "Swordfish-42" } };
+    const QJsonObject partial { { "label", "Swordfish" }, { "contains", true } };
+    const QList<QJsonObject> replies { client.command("find", exact), client.command("find", partial),
+        client.command("activate", exact), client.command("activate", partial),
+        client.command("find", { { "objectName", "revealedSecret" } }),
+        client.command("activate", { { "objectName", "bareSecret" } }), client.command("state"),
+        client.command("idle") };
+    require(replies[0]["result"].toObject()["count"] == 0 && replies[1]["result"].toObject()["count"] == 0
+            && errorCode(replies[2]) == "not_found" && errorCode(replies[3]) == "not_found",
+        "secret text matches no control, exactly or as a substring");
+    require(replies[4]["result"].toObject()["count"] == 1 && replies[5]["ok"].toBool()
+            && find({ { "label", "Password" } })["matches"].toArray()[0].toObject()["objectName"] == "aliasedSecret"
+            && find({ { "label", "Plain entry" } })["count"] == 1,
+        "secret fields still answer to their names and labels, and plain text still matches");
+    for (const QJsonObject& reply : replies)
+        require(!QJsonDocument(reply).toJson().contains("Swordfish"), "no reply carries secret text");
     window.setSource({});
 }
 

@@ -14,6 +14,9 @@ namespace Spool::SceneQuery {
 // Finds controls in the live scene by a stable identity instead of pixels:
 // an objectName, the scoped model ID a media card shows, or an exact label
 // (accessible name, or a control's text/label property). Automation only.
+// The text of a secret input (an echoMode other than TextInput.Normal) is
+// never matched, nor that of anything wrapping or inside one: such controls
+// answer to their objectName, label property or accessible name.
 struct Selector {
     QString objectName;
     QString itemId;
