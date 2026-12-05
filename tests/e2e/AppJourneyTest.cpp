@@ -142,17 +142,30 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
 #if defined(Q_OS_MACOS)
     const QString path = directory + "/blocked-process.sample";
     QFile file(path);
-    if (pid <= 0 || !file.open(QIODevice::WriteOnly)
-        || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-        return QStringLiteral("unavailable");
+    if (pid <= 0)
+        return QStringLiteral("unavailable.no-process");
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return QStringLiteral("unavailable.no-report-file");
     file.close();
-    try {
-        // Symbolicating a simulator process on a loaded runner can take
-        // longer than the one-second sample itself.
-        run("/usr/bin/sample", { QString::number(pid), "1", "10", "-file", path }, environment, {}, 30000);
-    } catch (const std::exception&) {
+    // The one-second sample is taken at once, while the stall is still in
+    // progress; symbolicating it afterwards is the slow part, and a 30 s
+    // budget lost the report on a runner at load 500. This runs only after a
+    // failure, well inside the controller's 600 s deadline.
+    QProcess sampler;
+    sampler.setProcessEnvironment(environment);
+    sampler.setStandardOutputFile(QProcess::nullDevice());
+    sampler.setStandardErrorFile(QProcess::nullDevice());
+    sampler.start("/usr/bin/sample", { QString::number(pid), "1", "10", "-file", path });
+    QString failure;
+    if (!sampler.waitForStarted(5000))
+        failure = QStringLiteral("unavailable.sampler-not-started");
+    else if (!finish(sampler, 150000))
+        failure = QStringLiteral("unavailable.sampler-deadline-150s");
+    else if (sampler.exitStatus() != QProcess::NormalExit || sampler.exitCode() != 0)
+        failure = QStringLiteral("unavailable.sampler-exit-%1").arg(sampler.exitCode());
+    if (!failure.isEmpty()) {
         QFile::remove(path);
-        return QStringLiteral("unavailable");
+        return failure;
     }
     struct Thread {
         QString name;
@@ -238,12 +251,12 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
             symbols += entries;
         }
     }
-    return symbols.isEmpty() ? QStringLiteral("unavailable") : symbols.join(',');
+    return symbols.isEmpty() ? QStringLiteral("unavailable.no-frames") : symbols.join(',');
 #else
     Q_UNUSED(pid);
     Q_UNUSED(directory);
     Q_UNUSED(environment);
-    return QStringLiteral("unavailable");
+    return QStringLiteral("unavailable.no-sampler");
 #endif
 }
 class DeviceSession final {
@@ -2028,6 +2041,10 @@ SPOOL_TEST_MAIN("app-journey")
                     .toStdString());
         }
         journey.expect(byLabel("Wrong username or password"));
+        // Go on iOS's keyboard dismisses it, and Qt's plugin drops the field's
+        // focus with it. A person taps the field to type again.
+        if (deviceKind == "ios")
+            journey.activate(byObject("signInPassword"));
         journey.text("journey-password", television);
         journey.command({ "key", "ok" });
         journey.await([&] { return fixture.successfulLogins == 1 && fixture.authenticatedViews > 0; },

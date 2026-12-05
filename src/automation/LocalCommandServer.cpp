@@ -9,6 +9,9 @@
 #include "common/AsyncTask.h"
 #include "platform/NativeAppWindow.h"
 #include "provider/SourceHub.h"
+#ifdef Q_OS_IOS
+#include "platform/ios/IOSKeyboardInput.h"
+#endif
 #include <QRegularExpression>
 
 #include <QCoreApplication>
@@ -121,6 +124,32 @@ namespace {
                 tcp->disconnectFromHost();
         }
     }
+
+    // The object keyboard input would reach, if it is an editable field.
+    QObject *editableFocus(QWindow *window)
+    {
+        QObject *focus = window->focusObject();
+        if (!focus)
+            return nullptr;
+        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
+        QCoreApplication::sendEvent(focus, &query);
+        return query.value(Qt::ImEnabled).toBool() && !query.value(Qt::ImReadOnly).toBool() ? focus : nullptr;
+    }
+
+#ifdef Q_OS_IOS
+    // Sees whether a commit typed through UIKit reached the field.
+    class InputMethodWitness final : public QObject {
+    public:
+        bool delivered = false;
+
+    protected:
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            delivered = delivered || event->type() == QEvent::InputMethod;
+            return false;
+        }
+    };
+#endif
 }
 
 LocalCommandServer::LocalCommandServer(AppController *app, RouterController *router, NativeAppWindow *window,
@@ -862,21 +891,35 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Text must be a string of at most 4096 characters"));
             return;
         }
-        QObject *focus = m_window->focusObject();
+        QObject *focus = editableFocus(m_window);
         if (!focus) {
             reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
             return;
         }
-        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
-        QCoreApplication::sendEvent(focus, &query);
-        if (!query.value(Qt::ImEnabled).toBool() || query.value(Qt::ImReadOnly).toBool()) {
-            reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
+#ifdef Q_OS_IOS
+        // A commit sent straight to the field is an outside edit to Qt's
+        // plugin, which tells UIKit, and UIKit then waits on the main thread
+        // for its keyboard queue: it held a loaded simulator past the client
+        // deadline. The keyboard's own text comes through the first responder,
+        // which UIKit is not told about. Type there, as the keyboard does.
+        InputMethodWitness witness;
+        const QPointer<QObject> field(focus);
+        focus->installEventFilter(&witness);
+        const bool typed = typeThroughIOSKeyboard(value.toString());
+        if (field)
+            field->removeEventFilter(&witness);
+        if (!typed) {
+            reject(socket, id, QStringLiteral("no_text_focus"),
+                QStringLiteral("The focused field has no keyboard attached"));
             return;
         }
+        done({ { QStringLiteral("accepted"), witness.delivered } });
+#else
         QInputMethodEvent commit;
         commit.setCommitString(value.toString());
         QCoreApplication::sendEvent(focus, &commit);
         done({ { QStringLiteral("accepted"), commit.isAccepted() } });
+#endif
     } else if (command == QStringLiteral("preview")) {
         const double seconds = args.value(QStringLiteral("seconds")).toDouble(-1);
         const double duration = m_app->player()->durationSeconds();
@@ -1210,6 +1253,17 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             return;
         }
         m_window->bringToFront();
+#ifdef Q_OS_IOS
+        // Return in a field being edited comes from UIKit's keyboard, which
+        // types it as a newline through the first responder. A key event
+        // sent straight to the window makes the field's Return commit report
+        // an outside edit, with the same wait as text above.
+        if (name == QStringLiteral("select") && editableFocus(m_window)
+            && typeThroughIOSKeyboard(QStringLiteral("\n"))) {
+            done(state());
+            return;
+        }
+#endif
         // The actual app window is the target even if the WM denies activation to a background CLI.
         const QHash<QString, int> keys { { QStringLiteral("up"), Qt::Key_Up }, { QStringLiteral("down"), Qt::Key_Down },
             { QStringLiteral("left"), Qt::Key_Left }, { QStringLiteral("right"), Qt::Key_Right },
