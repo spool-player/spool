@@ -1,4 +1,5 @@
 #include "DownloadManager.h"
+#include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
 #include "../common/TlsTrust.h"
 #include "../platform/AndroidDownloadStorage.h"
@@ -37,6 +38,12 @@ struct DownloadManager::Job {
     QVariantMap option;
     QVariantMap metadata;
     QString path;
+    // The canonical form LocalProvider keys this file by, and the `path` it
+    // was resolved from. It lives in memory only: a junction, symlink or
+    // case-only rename can change it between launches, so every launch
+    // resolves it again off the GUI thread.
+    mutable QString canonicalPath;
+    mutable QString canonicalSource;
     QString temporary;
     QString state = QStringLiteral("queued");
     QString error;
@@ -793,6 +800,7 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         return;
     const QString state = job->state;
     if (state == QStringLiteral("complete")) {
+        resolveCanonicalPathsAsync({ job });
         emit libraryChanged();
         if (guard)
             emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title));
@@ -918,15 +926,61 @@ void DownloadManager::clearFinished()
             return;
     }
 }
+namespace {
+    QString canonicalOfflinePath(const QString& path)
+    {
+        return path.startsWith(QStringLiteral("content://")) ? path : QFileInfo(path).canonicalFilePath();
+    }
+}
+
+void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs)
+{
+    QList<std::weak_ptr<Job>> targets;
+    QStringList paths;
+    for (const auto& job : jobs) {
+        if (!job || job->path.isEmpty())
+            continue;
+        targets.push_back(job);
+        paths.push_back(job->path);
+    }
+    if (paths.isEmpty())
+        return;
+    Async::runScoped(
+        this, Async::deferred(Async::background([paths]() {
+            QStringList resolved;
+            resolved.reserve(paths.size());
+            for (const QString& path : paths)
+                resolved.push_back(canonicalOfflinePath(path));
+            return resolved;
+        })),
+        [targets, paths](const QStringList& resolved) {
+            for (qsizetype index = 0; index < targets.size() && index < resolved.size(); ++index) {
+                const auto job = targets[index].lock();
+                // A job moved to another path since belongs to a newer resolve.
+                if (!job || job->path != paths[index] || resolved[index].isEmpty())
+                    continue;
+                job->canonicalSource = paths[index];
+                job->canonicalPath = resolved[index];
+            }
+        },
+        [](const std::exception_ptr&) {}, "resolve offline canonical paths");
+}
+
 QString DownloadManager::offlineItemId(const QString& id) const
 {
     const auto job = m_jobs.value(id);
     if (!job || job->state != QStringLiteral("complete"))
         return {};
-    const QString canonical
-        = job->path.startsWith(QStringLiteral("content://")) ? job->path : QFileInfo(job->path).canonicalFilePath();
-    if (canonical.isEmpty())
-        return {};
+    // Normally resolved at completion or launch; this covers a play that
+    // arrives before that resolve lands, or after the job's path changed.
+    if (job->canonicalSource != job->path || job->canonicalPath.isEmpty()) {
+        const QString canonical = canonicalOfflinePath(job->path);
+        if (canonical.isEmpty())
+            return {};
+        job->canonicalSource = job->path;
+        job->canonicalPath = canonical;
+    }
+    const QString& canonical = job->canonicalPath;
     return SourceHub::scoped(QStringLiteral("spool-downloads"),
         QString::fromLatin1(QCryptographicHash::hash(canonical.toUtf8(), QCryptographicHash::Sha256).toHex()));
 }
@@ -1012,6 +1066,7 @@ void DownloadManager::restore()
     if (!savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
         m_destination = savedDestination;
+    QList<std::shared_ptr<Job>> complete;
     for (const auto& value : root.value(QStringLiteral("jobs")).toArray()) {
         const auto row = value.toObject();
         auto job = std::make_shared<Job>();
@@ -1050,9 +1105,12 @@ void DownloadManager::restore()
             job->state = QStringLiteral("paused");
             job->error.clear();
         }
+        if (job->state == QStringLiteral("complete"))
+            complete.push_back(job);
         m_jobs.insert(job->id, job);
         m_order.push_back(job->id);
     }
+    resolveCanonicalPathsAsync(complete);
 }
 } // namespace Spool
 

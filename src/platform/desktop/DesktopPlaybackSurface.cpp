@@ -60,15 +60,25 @@ bool attachPlatformMpvSurface(mpv_handle *handle, bool needsVideoSurface, bool, 
     return true;
 }
 
-bool waitForPlatformMpvSurfaceReady(bool needsVideoSurface, bool, QString& errorMessage)
+void whenPlatformMpvSurfaceReady(bool needsVideoSurface, bool, QObject *context,
+    std::function<void(bool ready, const QString& errorMessage)> callback)
 {
-    if (!needsVideoSurface)
-        return true;
+    if (!callback)
+        return;
+    if (!needsVideoSurface) {
+        callback(true, {});
+        return;
+    }
     auto *videoItem = MpvVideoItem::instance();
-    if (videoItem && videoItem->waitForRenderContext())
-        return true;
-    errorMessage = QStringLiteral("The video renderer did not become ready. Return to the library and try again.");
-    return false;
+    const QString unavailable
+        = QStringLiteral("The video renderer did not become ready. Return to the library and try again.");
+    if (!videoItem) {
+        callback(false, unavailable);
+        return;
+    }
+    videoItem->whenRenderContextReady(context, 5000, [callback = std::move(callback), unavailable](bool ready) {
+        callback(ready, ready ? QString() : unavailable);
+    });
 }
 
 bool releasePlatformMpvSurface(bool)

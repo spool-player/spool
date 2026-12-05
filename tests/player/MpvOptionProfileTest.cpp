@@ -249,6 +249,18 @@ SPOOL_TEST_MAIN("mpv-option-profile")
                     "tls-ca-file")
                     .isEmpty(),
             "an unresolved certificate bundle must leave curl's own default alone");
+        // A failed or empty trust bundle changes which roots are trusted,
+        // never whether certificates are verified at all.
+        for (const auto platform : { MpvOptionProfile::Platform::Desktop, MpvOptionProfile::Platform::Android,
+                 MpvOptionProfile::Platform::WebOS }) {
+            for (const QByteArray& bundlePath : { QFile::encodeName(bundle), QByteArray() }) {
+                require(valueFor(MpvOptionProfile::applicationOptions(platform, true, QStringLiteral("auto"), {}, {},
+                                     QByteArrayLiteral("64M"), QByteArrayLiteral("32M"), false, {}, bundlePath),
+                            "tls-verify")
+                        == "yes",
+                    "every prepared core verifies certificates, with or without a trust bundle");
+            }
+        }
     }
 
     const auto desktopNetwork = MpvOptionProfile::networkProfile(MpvOptionProfile::Platform::Desktop);
