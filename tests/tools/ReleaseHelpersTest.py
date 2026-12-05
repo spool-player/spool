@@ -61,6 +61,115 @@ class ReleaseHelpersTest(unittest.TestCase):
     def version_check(self, *args):
         return self.run_command(["bash", self.root / "tools/check-version-sync.sh", *args])
 
+    def package_dmg(self, scenario):
+        self.copy("tools/package-macos-dmg.sh")
+        self.copy("tools/lib/build-common.sh")
+        self.write("VERSION", "0.1.2\n")
+        app = self.root / "Spool.app"
+        app.mkdir()
+        self.dmg = self.root / "dist/Spool-0.1.2-macOS-arm64.dmg"
+        self.env.update(SPOOL_SHELL="1", APP_BUNDLE=str(app), APP_ARCH="arm64",
+                        ARTIFACT_DIR=str(self.dmg.parent), DMG_SCENARIO=scenario,
+                        PATH=str(self.root / "bin") + os.pathsep + self.env["PATH"])
+        self.write("bin/create-dmg", """#!/usr/bin/env bash
+set -eu
+dmg="${@: -2:1}"
+echo create >> calls
+case "$DMG_SCENARIO" in
+  busy-then-success|detach-then-success)
+    if [[ -f scratch ]]; then
+      [[ ! -e "$(cat scratch)" && ! -e mounted ]] || exit 99
+      touch "$dmg"
+      exit 0
+    fi
+    ;;
+  unrelated)
+    echo 'hdiutil: create failed - Permission denied' >&2
+    exit 7
+    ;;
+  verifies)
+    touch "$dmg"
+    echo 'hdiutil: detach failed - Resource busy' >&2
+    exit 16
+    ;;
+  invalid)
+    echo incomplete > "$dmg"
+    echo 'hdiutil: detach failed - Resource busy' >&2
+    exit 16
+    ;;
+esac
+image="${dmg%/*}/rw.$$.${dmg##*/}"
+printf '%s\\n' "$image" > scratch
+touch "$image" mounted
+if [[ "$DMG_SCENARIO" == detach-then-success ]]; then
+  echo 'hdiutil: detach failed - Resource busy' >&2
+else
+  echo 'hdiutil: create failed - Resource busy' >&2
+fi
+exit 1
+""").chmod(0o755)
+        self.write("bin/hdiutil", """#!/usr/bin/env bash
+set -eu
+case "$1" in
+  info)
+    printf 'image-path      : %s\\n/dev/disk42\\tGUID_partition_scheme\\n' "$(cat scratch)"
+    printf '/dev/disk42s1\\tApple_HFS\\t/Volumes/Spool\\n'
+    printf 'image-path      : /unrelated/Spool.dmg\\n/dev/disk43\\tGUID_partition_scheme\\n'
+    ;;
+  detach)
+    printf 'detach %s %s\\n' "$2" "$3" >> calls
+    [[ "$2" == /dev/disk42 && "$3" == -force ]] || exit 99
+    rm mounted
+    ;;
+  verify)
+    [[ -f "$2" && ! -s "$2" ]]
+    ;;
+  *) exit 99 ;;
+esac
+""").chmod(0o755)
+        self.write("bin/sleep", "#!/usr/bin/env bash\nprintf 'sleep %s\\n' \"$1\" >> calls\n").chmod(0o755)
+        result = self.run_command(["bash", self.root / "tools/package-macos-dmg.sh"])
+        return result, (self.root / "calls").read_text().splitlines()
+
+    def test_dmg_retries_busy_creation_after_cleaning_up(self):
+        result, calls = self.package_dmg("busy-then-success")
+        self.assert_ok(result)
+        self.assertEqual(calls, ["create", "detach /dev/disk42 -force", "sleep 2", "create"])
+        self.assertIn("attempt 2/3", result.stderr)
+        self.assertTrue(self.dmg.is_file())
+
+    def test_dmg_retries_busy_detach_when_image_is_missing(self):
+        result, calls = self.package_dmg("detach-then-success")
+        self.assert_ok(result)
+        self.assertEqual(calls, ["create", "detach /dev/disk42 -force", "sleep 2", "create"])
+
+    def test_dmg_gives_up_after_three_busy_attempts(self):
+        result, calls = self.package_dmg("always-busy")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(calls, ["create", "detach /dev/disk42 -force", "sleep 2",
+                                 "create", "detach /dev/disk42 -force", "sleep 4", "create"])
+        self.assertIn("produced no valid image", result.stderr)
+        self.assertFalse(self.dmg.exists())
+
+    def test_dmg_fails_immediately_for_other_errors(self):
+        result, calls = self.package_dmg("unrelated")
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(calls, ["create"])
+        self.assertIn("Permission denied", result.stderr)
+
+    def test_dmg_keeps_verifiable_image_after_nonzero_exit(self):
+        result, calls = self.package_dmg("verifies")
+        self.assert_ok(result)
+        self.assertEqual(calls, ["create"])
+        self.assertIn("the image verifies", result.stderr)
+        self.assertTrue(self.dmg.is_file())
+
+    def test_dmg_fails_immediately_after_busy_detach_with_invalid_image(self):
+        result, calls = self.package_dmg("invalid")
+        self.assertEqual(result.returncode, 16)
+        self.assertEqual(calls, ["create"])
+        self.assertIn("produced no valid image", result.stderr)
+
     def test_version_sync_accepts_history_and_checks_only_release_tags(self):
         self.version_tree()
         for args in ((), ("--tag", "refs/tags/v0.1.2"), ("--tag", "preview")):
