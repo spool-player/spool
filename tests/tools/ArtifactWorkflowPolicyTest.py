@@ -2,7 +2,11 @@
 import json
 import re
 from pathlib import Path
+import os
 import runpy
+import subprocess
+import sys
+import textwrap
 import unittest
 
 ROOT = Path(__file__).parents[2]
@@ -23,6 +27,21 @@ def expressions(workflow, key):
     return re.findall(rf"^\s*{re.escape(key)}: \$\{{\{{ (.*?) \}}\}}$", text, re.MULTILINE)
 
 
+CONCURRENCY_NAMES = {"github.event_name": "event", "github.workflow": "workflow", "github.ref": "ref",
+                     "github.sha": "sha", "inputs.cache_only": "cache_only"}
+
+
+def concurrency_group(workflow, event, ref, sha):
+    group = re.search(r"^  group: (.*)$", (WORKFLOWS / workflow).read_text(), re.MULTILINE).group(1)
+    values = {"event": event, "workflow": "build artifacts", "ref": ref, "sha": sha, "cache_only": False}
+    return re.sub(r"\$\{\{ (.*?) \}\}", lambda match: str(evaluate(
+        match.group(1), CONCURRENCY_NAMES, format=lambda template, *args: template.format(*args), **values)), group)
+
+
+GITHUB_FUNCTIONS = {"contains": lambda values, value: value in values, "fromJSON": json.loads,
+                    "format": lambda template, *args: template.format(*args)}
+
+
 class ArtifactAdmission(unittest.TestCase):
     def test_checked_in_toolchain_job_predicate(self):
         workflow = (Path(__file__).parents[2] / ".github/workflows/build-artifacts.yml").read_text()
@@ -34,7 +53,8 @@ class ArtifactAdmission(unittest.TestCase):
         cases = [("push", "v0.10.2", True, True), ("pull_request", "topic", False, True),
                  ("push", "master", False, True), ("push", "release/0.10.2", False, True),
                  ("push", "topic", False, False), ("push", "v0.10.2", False, False),
-                 ("workflow_dispatch", "topic", False, True), ("workflow_dispatch", "topic", True, True)]
+                 ("workflow_dispatch", "topic", False, True), ("workflow_dispatch", "topic", True, True),
+                 ("merge_group", "gh-readonly-queue/master/pr-7-a1", False, True)]
         for event, ref, release, expected in cases:
             with self.subTest(event=event, ref=ref, release=release):
                 actual = eval(expression, {"__builtins__": {}},
@@ -44,35 +64,31 @@ class ArtifactAdmission(unittest.TestCase):
 
 
 class AppleRunnerShare(unittest.TestCase):
-    EVENTS = ("pull_request", "push", "workflow_dispatch", "schedule")
+    EVENTS = ("pull_request", "push", "workflow_dispatch", "schedule", "merge_group")
 
     def test_pull_requests_take_one_apple_runner_per_platform(self):
         for workflow in ("ios-review.yml", "tvos.yml"):
             (cap,) = expressions(workflow, "max-parallel")
             for event in self.EVENTS:
                 with self.subTest(workflow=workflow, event=event):
-                    # Both legs of master, tag and dispatch runs start together.
+                    # Both legs of master, tag, dispatch and merge-queue runs start
+                    # together: the queue waits on them inside its check timeout.
                     self.assertEqual(evaluate(cap, {"github.event_name": "event"}, event=event),
                                      1 if event == "pull_request" else 2)
 
     def test_only_a_newer_pull_request_head_cancels_tvos(self):
-        text = (WORKFLOWS / "tvos.yml").read_text()
-        group = re.search(r"^  group: (.*)$", text, re.MULTILINE).group(1)
         (cancel,) = expressions("tvos.yml", "cancel-in-progress")
-        names = {"github.event_name": "event", "github.workflow": "workflow", "github.ref": "ref",
-                 "github.sha": "sha"}
 
         def concurrency(event, ref, sha):
-            values = {"event": event, "workflow": "build artifacts", "ref": ref, "sha": sha}
-            rendered = re.sub(r"\$\{\{ (.*?) \}\}", lambda match: str(evaluate(
-                match.group(1), names, format=lambda template, *args: template.format(*args), **values)), group)
-            return rendered, evaluate(cancel, names, **values)
+            return (concurrency_group("tvos.yml", event, ref, sha),
+                    evaluate(cancel, CONCURRENCY_NAMES, event=event))
 
         pr = [concurrency("pull_request", "refs/pull/7/merge", sha) for sha in ("a1", "b2")]
         self.assertEqual(pr[0], pr[1])
         self.assertTrue(pr[0][1])
         for event, ref in (("push", "refs/heads/master"), ("push", "refs/tags/v1.0.0"),
-                           ("workflow_dispatch", "refs/heads/master")):
+                           ("workflow_dispatch", "refs/heads/master"),
+                           ("merge_group", "refs/heads/gh-readonly-queue/master/pr-7-a1")):
             with self.subTest(event=event, ref=ref):
                 first, second = (concurrency(event, ref, sha) for sha in ("a1", "b2"))
                 self.assertNotEqual(first[0], second[0])
@@ -136,10 +152,11 @@ class InfrastructureRetry(unittest.TestCase):
         functions = {"contains": lambda values, value: value in values, "fromJSON": json.loads}
         base = {"conclusion": "failure", "attempt": 1, "head": "spool-player/spool", "event": "pull_request",
                 "repository": "spool-player/spool"}
+        # A failed merge-queue run has already dropped its entry; nothing it reruns can land.
         for change, expected in (({}, True), ({"conclusion": "cancelled"}, True), ({"event": "push"}, True),
                                  ({"attempt": 2}, False), ({"conclusion": "success"}, False),
                                  ({"head": "fork/spool"}, False), ({"event": "schedule"}, False),
-                                 ({"event": "workflow_dispatch"}, False)):
+                                 ({"event": "workflow_dispatch"}, False), ({"event": "merge_group"}, False)):
             with self.subTest(change=change):
                 self.assertEqual(evaluate(condition, names, **functions, **dict(base, **change)), expected)
 
@@ -148,6 +165,93 @@ class InfrastructureRetry(unittest.TestCase):
         text = (WORKFLOWS / "retry-infrastructure.yml").read_text()
         documented = set(re.findall(r"^#   ([a-z0-9-]+) {2,}\S", text, re.MULTILINE))
         self.assertEqual(documented, set(classifier["LOG_SIGNATURES"]) | set(classifier["ANNOTATION_SIGNATURES"]))
+
+
+class MergeQueue(unittest.TestCase):
+    TEXT = (WORKFLOWS / "build-artifacts.yml").read_text()
+    TRIGGERS = TEXT.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    GATE = TEXT.split("\n  ci-gate:\n", 1)[1]
+    JOB = re.compile(r"^  ([a-z0-9-]+):$", re.MULTILINE)
+
+    def trigger(self, event):
+        return re.search(rf"^  {event}:\n((?:    .*\n|\s*#.*\n)*)", self.TRIGGERS, re.MULTILINE).group(1)
+
+    def test_every_pull_request_and_queue_candidate_runs_the_build(self):
+        self.assertEqual(self.trigger("merge_group").split(), ["types:", "[checks_requested]"])
+        # A path filter would leave a documentation pull request without the
+        # required check, so it could never enter the queue.
+        self.assertNotIn("paths", self.trigger("pull_request"))
+        # The queue's own branches are merge groups, not a second push build.
+        self.assertIn('- "!gh-readonly-queue/**"', self.trigger("push"))
+
+    def test_queue_runs_share_no_concurrency_group(self):
+        def group(event, ref, sha):
+            return concurrency_group("build-artifacts.yml", event, ref, sha)
+
+        queue = [group("merge_group", f"refs/heads/gh-readonly-queue/master/pr-{pr}-{base}", sha)
+                 for pr, base, sha in ((7, "a1", "c3"), (8, "c3", "d4"), (7, "d4", "e5"))]
+        pull_requests = {group("pull_request", f"refs/pull/{pr}/merge", "f6") for pr in (7, 8)}
+        self.assertEqual(len(set(queue)), len(queue))
+        self.assertFalse(set(queue) & pull_requests)
+        self.assertFalse(set(queue) & {group("push", "refs/heads/master", sha) for sha in ("c3", "d4", "e5")})
+
+    def test_merge_groups_restore_caches_without_writing_or_publishing(self):
+        names = {"github.event.pull_request.head.repo.full_name": "head", "github.event_name": "event",
+                 "github.repository": "repository", "inputs.cache_only": "cache_only",
+                 "inputs.release": "release"}
+        base = {"head": None, "repository": "spool-player/spool", "cache_only": False, "release": False}
+        writes = [("build-artifacts.yml", expression) for expression in
+                  expressions("build-artifacts.yml", "SPOOL_CACHE_WRITE")]
+        writes += [(workflow, expression) for workflow in ("ios-review.yml", "tvos.yml")
+                   for expression in expressions(workflow, "SPOOL_CACHE_WRITE")]
+        self.assertEqual(len(writes), 3)
+        (trusted,) = expressions("build-artifacts.yml", "SPOOL_TRUSTED_BUILD")
+        for workflow, expression in writes:
+            for event, head, expected in (("merge_group", None, False), ("push", None, True),
+                                          ("pull_request", "spool-player/spool", True),
+                                          ("pull_request", "fork/spool", False)):
+                with self.subTest(workflow=workflow, event=event, head=head):
+                    self.assertEqual(bool(evaluate(expression, names, **dict(base, event=event, head=head))),
+                                     expected)
+        for event, expected in (("merge_group", False), ("pull_request", False), ("push", True)):
+            with self.subTest(trusted=event):
+                self.assertEqual(bool(evaluate(trusted, names, **dict(base, event=event))), expected)
+
+    def test_gate_needs_every_build_and_test_job(self):
+        jobs = set(self.JOB.findall(self.TEXT.split("\njobs:\n", 1)[1])) - {"ci-gate"}
+        needs = re.search(r"^    needs: \[(.*)\]$", self.GATE, re.MULTILINE).group(1)
+        self.assertEqual({job.strip() for job in needs.split(",")}, jobs)
+        self.assertIsNone(self.JOB.search(self.GATE), "ci-gate must be the last job")
+        # A skipped required check passes, so neither the gate nor its step may skip.
+        self.assertRegex(self.GATE, r"\n    if: always\(\)\n")
+        self.assertRegex(self.GATE, r"\n        if: always\(\)\n")
+
+    def test_only_pull_request_and_queue_runs_report_the_required_check(self):
+        (name,) = re.findall(r"^    name: \$\{\{ (.*) \}\}$", self.GATE, re.MULTILINE)
+        (require_all,) = expressions("build-artifacts.yml", "REQUIRE_ALL")
+        for event in ("pull_request", "merge_group", "push", "workflow_dispatch", "schedule"):
+            with self.subTest(event=event):
+                queued = event in ("pull_request", "merge_group")
+                self.assertEqual(evaluate(name, {"github.event_name": "event"}, event=event,
+                                          **GITHUB_FUNCTIONS) == "ci-gate", queued)
+                self.assertEqual(evaluate(require_all, {"github.event_name": "event"}, event=event,
+                                          **GITHUB_FUNCTIONS), queued)
+
+    def test_gate_fails_unless_each_job_succeeded_or_skipped_by_design(self):
+        script = textwrap.dedent(re.search(r"<<'PY'\n(.*?)\n *PY\n", self.GATE, re.DOTALL).group(1))
+
+        def gate(require_all, **results):
+            needs = json.dumps({job: {"result": result, "outputs": {}} for job, result in results.items()})
+            env = dict(os.environ, NEEDS=needs, REQUIRE_ALL="true" if require_all else "false")
+            return subprocess.run([sys.executable, "-I", "-c", script], env=env, capture_output=True,
+                                  text=True, timeout=10).returncode == 0
+
+        for require_all in (True, False):
+            with self.subTest(require_all=require_all):
+                self.assertTrue(gate(require_all, lint="success", ios="success"))
+                self.assertEqual(gate(require_all, lint="success", ios="skipped"), not require_all)
+                for result in ("failure", "cancelled"):
+                    self.assertFalse(gate(require_all, lint="success", ios=result))
 
 
 if __name__ == "__main__":
