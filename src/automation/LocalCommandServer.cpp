@@ -8,6 +8,9 @@
 #include "common/AsyncTask.h"
 #include "platform/NativeAppWindow.h"
 #include "provider/SourceHub.h"
+#if defined(SPOOL_APPLE_MOBILE)
+#include "platform/apple/AppleMobileRuntime.h"
+#endif
 #include <QRegularExpression>
 
 #include <QCoreApplication>
@@ -106,6 +109,33 @@ namespace {
             { QStringLiteral("title"), item.title }, { QStringLiteral("type"), item.itemType },
             { QStringLiteral("playable"), item.isPlayable() }, { QStringLiteral("sources"), sources } };
     }
+    // An editable field holds input-method focus: where text can be typed.
+    bool editableTextFocus(QObject *focus)
+    {
+        if (!focus)
+            return false;
+        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
+        QCoreApplication::sendEvent(focus, &query);
+        return query.value(Qt::ImEnabled).toBool() && !query.value(Qt::ImReadOnly).toBool();
+    }
+
+    // iOS never hands an editable field typed text, Return or Space as Qt
+    // events: UIKit calls the text responder's insertText:, and Qt treats the
+    // edits made inside that call as the keyboard's own. An edit from anywhere
+    // else is news to UIKit, which then blocks the main thread on its keyboard
+    // task queue (for 10 s and more on a simulator). Type the keyboard's way.
+    // False where the platform has no such path, or no field is first responder.
+    bool typeAsKeyboard(QObject *focus, const QString& text)
+    {
+#if defined(Q_OS_IOS)
+        return editableTextFocus(focus) && appleKeyboardInsertText(text);
+#else
+        Q_UNUSED(focus)
+        Q_UNUSED(text)
+        return false;
+#endif
+    }
+
     void closeSocket(QIODevice *socket, bool abort)
     {
         if (auto *local = qobject_cast<QLocalSocket *>(socket)) {
@@ -821,14 +851,12 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             return;
         }
         QObject *focus = m_window->focusObject();
-        if (!focus) {
+        if (!editableTextFocus(focus)) {
             reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
             return;
         }
-        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
-        QCoreApplication::sendEvent(focus, &query);
-        if (!query.value(Qt::ImEnabled).toBool() || query.value(Qt::ImReadOnly).toBool()) {
-            reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
+        if (typeAsKeyboard(focus, value.toString())) {
+            done({ { QStringLiteral("accepted"), true } });
             return;
         }
         QInputMethodEvent commit;
@@ -1152,10 +1180,15 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             { QStringLiteral("space"), Qt::Key_Space }, { QStringLiteral("home"), Qt::Key_Home },
             { QStringLiteral("end"), Qt::Key_End }, { QStringLiteral("pageup"), Qt::Key_PageUp },
             { QStringLiteral("pagedown"), Qt::Key_PageDown } };
-        QKeyEvent press(QEvent::KeyPress, keys.value(name), Qt::NoModifier);
-        QKeyEvent release(QEvent::KeyRelease, keys.value(name), Qt::NoModifier);
-        QCoreApplication::sendEvent(m_window, &press);
-        QCoreApplication::sendEvent(m_window, &release);
+        const QString typed = name == QStringLiteral("select") ? QStringLiteral("\n")
+            : name == QStringLiteral("space")                  ? QStringLiteral(" ")
+                                                               : QString();
+        if (typed.isEmpty() || !typeAsKeyboard(m_window->focusObject(), typed)) {
+            QKeyEvent press(QEvent::KeyPress, keys.value(name), Qt::NoModifier);
+            QKeyEvent release(QEvent::KeyRelease, keys.value(name), Qt::NoModifier);
+            QCoreApplication::sendEvent(m_window, &press);
+            QCoreApplication::sendEvent(m_window, &release);
+        }
         done(state());
     } else if (command == QStringLiteral("play")) {
         QString itemId = args.value(QStringLiteral("id")).toString();

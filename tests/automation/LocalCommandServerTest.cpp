@@ -24,8 +24,10 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLocalSocket>
 #include <QNetworkProxy>
+#include <QQuickWindow>
 #include <QSet>
 #include <QSettings>
 #include <QTcpSocket>
@@ -520,6 +522,51 @@ void testSearchAndPlayback(const Client& client, ProviderRegistry& registry, Sou
         "direct playback admits only explicit HTTP(S) URLs and absolute file paths");
 }
 
+// The key reply is the state after the key took effect; callers read it.
+// Stand in for a page whose Return handler navigates and then waits in a
+// nested event loop, as the renderer handoff does when playback starts.
+void testNavigationKey(const Client& client, NativeAppWindow& window, RouterController& router)
+{
+    // Navigate somewhere the reply cannot already report.
+    const QString before = router.route();
+    const QString target = before == "itemDetails" ? QStringLiteral("personDetails") : QStringLiteral("itemDetails");
+    class NavigatingPage final : public QObject {
+    public:
+        NavigatingPage(RouterController& router, QString target)
+            : m_router(router)
+            , m_target(std::move(target))
+        {
+        }
+        int presses = 0;
+
+    protected:
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            if (event->type() != QEvent::KeyPress || static_cast<QKeyEvent *>(event)->key() != Qt::Key_Return)
+                return false;
+            ++presses;
+            m_router.push(m_target);
+            QEventLoop handoff;
+            QTimer::singleShot(50, &handoff, &QEventLoop::quit);
+            handoff.exec(QEventLoop::ExcludeUserInputEvents);
+            return true;
+        }
+
+    private:
+        RouterController& m_router;
+        QString m_target;
+    } page(router, target);
+    window.installEventFilter(&page);
+    const auto reply = client.result("key", { { "name", "ok" } });
+    window.removeEventFilter(&page);
+    // Keys raise the app window by design; keep the rest of the suite unexposed.
+    window.hide();
+    require(page.presses == 1 && router.route() == target, "ok reaches the window once as Return");
+    require(reply["route"] == target && reply["canBack"].toBool(),
+        "the key reply carries the route its handler navigated to");
+    require(client.command("status")["ok"].toBool(), "the listener serves the next command after a navigating key");
+}
+
 void stopWithPartialClient(LocalCommandServer& server, const Client& client, const QString& descriptorPath)
 {
     auto peer = client.socket();
@@ -566,6 +613,8 @@ SPOOL_TEST_MAIN("local-command-server")
     // Real dispatch needs an unshown QQuickView, never the developer's display.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
+    // A key command raises the window; draw it without a GPU on every host.
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
     std::setlocale(LC_NUMERIC, "C");
     QTemporaryDir temporary;
     require(temporary.isValid(), "private command-server fixture root");
@@ -620,6 +669,7 @@ SPOOL_TEST_MAIN("local-command-server")
         initialize.exec();
     require(application.initialized(), "real application initializes without providers or playback");
     testRouting(client, application, router);
+    testNavigationKey(client, window, router);
     testSettings(client, database);
     testFraming(client);
     const auto oldToken = client.descriptor["token"];
@@ -641,6 +691,7 @@ SPOOL_TEST_MAIN("local-command-server")
     retired["token"] = oldToken;
     require(errorCode(tcp.request(retired)) == "unauthorized", "retired capability cannot dispatch after restart");
     testFraming(tcp);
+    testNavigationKey(tcp, window, router);
     QCoro::waitFor(registry.restore());
     testSearchAndPlayback(tcp, registry, sources, application, router, player, temporary);
     stopWithPartialClient(server, tcp, descriptorPath);

@@ -1129,6 +1129,20 @@ class TestSimulatorCrashReport(unittest.TestCase):
             "status=failed", "exitCode=1", pause,
         ])
 
+    def test_spoolet_failure_export_keeps_product_liveness_and_sampler_reason(self):
+        private = self.report.parent / "private"
+        private.mkdir()
+        (private / "host-controller-private.log").write_text(
+            "app-journey-stack: unavailable.process-exited\n"
+            "app-journey: production spoolet rejected key (exit=1, code=closed, elapsed_ms=227, "
+            "timeout_origin=unknown, product=exited) exposed=1 width=/private/path\n")
+        destination = self.report.parent / "public"
+        self.adapter["export_attempt"](private, destination, {"status": "failed", "exitCode": 1})
+        self.assertEqual((destination / "attempt.log").read_text().splitlines(), [
+            "status=failed", "exitCode=1", "app-journey-stack: unavailable.process-exited",
+            "spoolet command=key exitCode=1 code=closed elapsed_ms=227 timeoutOrigin=unknown product=exited",
+        ])
+
 
 class TestAndroidSelectorCrashReport(unittest.TestCase):
     @classmethod
