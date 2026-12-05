@@ -67,10 +67,15 @@ SPOOL_TEST_MAIN("stremio-addon-provider")
     setup->complete(configured);
     QElapsedTimer startup;
     startup.start();
-    while ((!hub.source(accountId) || !hub.source(accountId)->ready()) && startup.elapsed() < 10000) {
+    // Only bounds a hang: starting the account runs the add-on's provider
+    // script, which is slowest on loaded CI runners.
+    while ((!hub.source(accountId) || !hub.source(accountId)->ready()) && startup.elapsed() < 60000) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         QThread::msleep(2);
     }
+    if (accountId.isEmpty() || !hub.source(accountId) || !hub.source(accountId)->ready())
+        std::cerr << "add-on account " << (accountId.isEmpty() ? "was never added" : "never became ready") << " after "
+                  << startup.elapsed() << " ms\n";
     require(!accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(),
         "start the configured add-on account");
 
