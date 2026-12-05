@@ -14,9 +14,11 @@
 #include "LocalizationManager.h"
 #include "SettingsSchema.h"
 #include "SettingsSyncController.h"
-#include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#if QT_CONFIG(clipboard)
+#include <QClipboard>
+#endif
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -1127,11 +1129,25 @@ QString SettingsController::audioFilterShareCode(const QString& id) const
     return index < 0 ? QString() : AudioFilterSharing::shareCode(m_audioFilters[index]);
 }
 
-void SettingsController::copyAudioFilterCode(const QString& id, bool asLink) const
+bool SettingsController::audioFilterClipboardAvailable() const
 {
+    return QT_CONFIG(clipboard);
+}
+
+bool SettingsController::copyAudioFilterCode(const QString& id, bool asLink) const
+{
+#if QT_CONFIG(clipboard)
     const auto code = audioFilterShareCode(id);
-    if (!code.isEmpty())
-        QGuiApplication::clipboard()->setText(asLink ? QStringLiteral("spool://audio-filter/") + code : code);
+    auto *clipboard = QGuiApplication::clipboard();
+    if (!clipboard || code.isEmpty())
+        return false;
+    clipboard->setText(asLink ? QStringLiteral("spool://audio-filter/") + code : code);
+    return true;
+#else
+    Q_UNUSED(id);
+    Q_UNUSED(asLink);
+    return false;
+#endif
 }
 
 void SettingsController::browseAudioFilterCatalog(const QString& url)

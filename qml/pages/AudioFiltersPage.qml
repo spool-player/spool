@@ -494,11 +494,11 @@ FocusScope {
             }
             ActionButton {
                 id: copyCodeButton
-                visible: root.shareMode === "share"
+                visible: root.shareMode === "share" && root.settingsController.audioFilterClipboardAvailable
                 text: qsTr("Copy share code")
                 onClicked: {
-                    root.settingsController.copyAudioFilterCode(root.selectedId, false)
-                    root.shareStatus = qsTr("Share code copied")
+                    if (root.settingsController.copyAudioFilterCode(root.selectedId, false))
+                        root.shareStatus = qsTr("Share code copied")
                 }
             }
             ActionButton {
@@ -506,13 +506,13 @@ FocusScope {
                 visible: copyCodeButton.visible
                 text: qsTr("Copy share link")
                 onClicked: {
-                    root.settingsController.copyAudioFilterCode(root.selectedId, true)
-                    root.shareStatus = qsTr("Share link copied")
+                    if (root.settingsController.copyAudioFilterCode(root.selectedId, true))
+                        root.shareStatus = qsTr("Share link copied")
                 }
             }
             ActionButton {
                 id: exportButton
-                visible: copyCodeButton.visible && root.fileDialogsAvailable
+                visible: root.shareMode === "share" && root.fileDialogsAvailable
                 text: qsTr("Export filter file")
                 onClicked: exportFileDialog.open()
             }

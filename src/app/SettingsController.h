@@ -34,6 +34,7 @@ class SettingsController final : public QObject {
     Q_PROPERTY(bool nightModeAvailable READ nightModeAvailable NOTIFY audioFiltersChanged)
     Q_PROPERTY(QVariantList audioFilters READ audioFilters NOTIFY audioFiltersChanged)
     Q_PROPERTY(QStringList activeAudioFilterNames READ activeAudioFilterNames NOTIFY audioFiltersChanged)
+    Q_PROPERTY(bool audioFilterClipboardAvailable READ audioFilterClipboardAvailable CONSTANT)
     Q_PROPERTY(QVariantList audioFilterCatalog READ audioFilterCatalog NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(bool audioFilterCatalogLoading READ audioFilterCatalogLoading NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(QString audioFilterCatalogError READ audioFilterCatalogError NOTIFY audioFilterCatalogChanged)
@@ -158,7 +159,8 @@ public:
     Q_INVOKABLE QString importAudioFilterFile(const QUrl& url);
     Q_INVOKABLE QString exportAudioFilterFile(const QString& id, const QUrl& url) const;
     Q_INVOKABLE QString audioFilterShareCode(const QString& id) const;
-    Q_INVOKABLE void copyAudioFilterCode(const QString& id, bool asLink) const;
+    bool audioFilterClipboardAvailable() const;
+    Q_INVOKABLE bool copyAudioFilterCode(const QString& id, bool asLink) const;
     Q_INVOKABLE void browseAudioFilterCatalog(const QString& url);
     QVariantList audioFilterCatalog() const
     {
