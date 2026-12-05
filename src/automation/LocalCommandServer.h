@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QTcpServer>
 #include <QTimer>
+#include <functional>
 #include <memory>
 
 class QIODevice;
@@ -42,6 +43,9 @@ private:
     QJsonObject focusState() const;
     QJsonObject idleState() const;
     void deliverPointer(const QString& action, const QPointF& local);
+#ifdef Q_OS_IOS
+    void typeOnIOS(QIODevice *socket, const QString& id, const QString& text, std::function<void(bool keyboard)> typed);
+#endif
     QJsonObject items(const QJsonObject& args) const;
     void screenshot(QIODevice *socket, const QString& id, const QString& path);
     QString startCapture(const QJsonObject& args);
