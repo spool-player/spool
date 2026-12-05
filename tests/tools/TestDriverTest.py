@@ -625,6 +625,7 @@ class TestBatchedSelectors(unittest.TestCase):
         device = object.__new__(self.adapter["TvOS"])
         device.bundle, device.device, device.executable = "com.sachk.spool.tests", "DEVICE", "spool-tests"
         device.container, device.app_path = self.root, str(self.root / "app")
+        device.credentials = self.root / "tmp" / "tvos-credentials-result.json"
         device.binary_identities, device.launches = [], 0
 
         def launch(bundle, executable, arguments, timeout, *, observed, progress, env):
@@ -752,7 +753,26 @@ class TestBatchedSelectors(unittest.TestCase):
         outcome, _ = self.device(invalid).run_batch(["a", "b"], 180)["a"]
         self.assertIsInstance(outcome, RuntimeError)
 
-    def run_phase(self, launches, names=("a", "b", "c"), stages=()):
+    def test_the_keychain_consumer_reports_through_its_own_receipt_inside_a_batch(self):
+        name = "tvos-credentials"
+        fresh = {"case": name, "saved": True, "loaded": True, "removed": True, "writable": True}
+        cases = (("round trip", lambda nonce: dict(fresh, nonce=nonce), "passed"),
+                 ("keychain refused", lambda nonce: dict(fresh, nonce=nonce, saved=False), "failed"),
+                 ("stale receipt", lambda nonce: dict(fresh, nonce="0" * 32), "RuntimeError"),
+                 ("no receipt", None, "FileNotFoundError"))
+        for label, nested, expected in cases:
+            with self.subTest(label):
+                def script(directory, nonce, names):
+                    self.write(directory, nonce, name, "passed")
+                    if nested is not None:
+                        (self.root / "tmp" / f"{name}-result.json").write_text(json.dumps(nested(nonce)))
+                # A receipt left by an earlier launch never counts for this one.
+                (self.root / "tmp" / f"{name}-result.json").write_text(json.dumps(dict(fresh, nonce="1" * 32)))
+                outcome, _ = self.device(script).run_batch([name], 180)[name]
+                self.assertEqual(outcome["status"] if isinstance(outcome, dict) else type(outcome).__name__,
+                                 expected)
+
+    def run_phase(self, launches, names=("a", "b", "c"), stages=(), selectors=None):
         """Run the traditional phase loop against scripted batch launches; a
         selector that ends a launch leaves `stages` and no crash evidence."""
         adapter = self.adapter
@@ -805,7 +825,8 @@ class TestBatchedSelectors(unittest.TestCase):
                                               "stages": [{"stage": stage} for stage in stages]})
 
         Device.receipt = str(self.root / "receipt.json")
-        args = SimpleNamespace(platform="ios", phase="traditional", timeout=180, cleanup_regression=None)
+        args = SimpleNamespace(platform="ios", phase="traditional", timeout=180, cleanup_regression=None,
+                               selectors=selectors)
         results = {}
         with (patch.dict(adapter["run_phase"].__globals__, {"TvOS": Device, "diagnostics": Mock()}),
               patch.dict(os.environ, {"SPOOL_TVOS_DEVICE": "DEVICE"}),
@@ -850,6 +871,20 @@ class TestBatchedSelectors(unittest.TestCase):
         self.assertNotIn("traditional/a: infrastructure", log)
         self.assertNotIn("retrying", log)
         self.assertNotIn("startupKilled", results["a"])
+
+    def test_a_known_selector_list_runs_in_one_launch_without_listing(self):
+        listed = self.root / "selectors.txt"
+        listed.write_text("a\nb\nc\n")
+        code, results, batches, summary, _ = self.run_phase(
+            [{name: self.passed(name) for name in "abc"}], selectors=listed)
+        self.assertEqual(code, 0)
+        self.assertEqual(batches, [["a", "b", "c"]])
+        self.assertEqual(summary["appLaunches"], 1)
+        for invalid in ("", "a\na\n", "a b/c\n"):
+            with self.subTest(invalid=invalid):
+                listed.write_text(invalid)
+                with self.assertRaisesRegex(RuntimeError, "selector list"):
+                    self.run_phase([], selectors=listed)
 
     def test_assertions_never_retry_and_the_batch_continues(self):
         failed = {"format": 1, "selector": "b", "status": "failed", "exitCode": 1, "returned": True}

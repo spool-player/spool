@@ -1,0 +1,38 @@
+{
+  "about": "Where each traditional spool-tests selector that touches Apple mobile code runs. Simulator selectors are the only sources built into the iOS/tvOS spool-tests bundle, run in one launch; every other selector runs on the macOS host in the macOS DMG jobs. tests/tools/AppleSimulatorSelectorsTest.py fails when a test that mentions Apple mobile code is in neither list.",
+  "simulator": [
+    {"name": "apple-media-controls", "source": "tests/platform/AppleMediaControlsTest.mm", "platforms": ["ios", "tvos"],
+     "reaches": "AppleSystemMediaControls: MPNowPlayingInfoCenter and MPRemoteCommandCenter under UIKit"},
+    {"name": "player-controller", "source": "tests/player/PlayerControllerTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "mobile-only selector: the AVAudioSession playback owner and its stop path"},
+    {"name": "platform-paths", "source": "tests/platform/PlatformPathsTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "AppleMobilePaths sandbox data, cache and download roots"},
+    {"name": "screensaver-inhibitor", "source": "tests/platform/ScreenSaverInhibitorTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "AppleMobilePlatform idle-timer backend (the host build substitutes a stub)"},
+    {"name": "settings-schema", "source": "tests/app/SettingsSchemaTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "Apple mobile defaults from AppleMobilePlatform"},
+    {"name": "settings-controller", "source": "tests/app/SettingsControllerTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "platformCapabilities() from AppleMobilePlatform"},
+    {"name": "mpv-option-profile", "source": "tests/player/MpvOptionProfileTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "Apple mobile mpv decoder, output and audio options"},
+    {"name": "script-runtime-network", "source": "tests/providers/ScriptRuntimeNetworkTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "provider LAN discovery unavailable on Apple mobile"},
+    {"name": "database-manager", "source": "tests/cache/DatabaseManagerTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "CredentialStore on the Keychain (AppleCredentialStore)"},
+    {"name": "provider-registry", "source": "tests/providers/ProviderRegistryTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "CredentialStore on the Keychain (AppleCredentialStore)"},
+    {"name": "provider-activation", "source": "tests/providers/ProviderActivationTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "CredentialStore on the Keychain (AppleCredentialStore)"},
+    {"name": "provider-ui-context", "source": "tests/providers/ProviderUiContextTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "CredentialStore on the Keychain (AppleCredentialStore)"},
+    {"name": "tvos-credentials", "source": "tests/platform/TvOSRuntimeSmoke.mm", "platforms": ["tvos"],
+     "reaches": "Keychain round trip and sandbox persistence in a fresh tvOS process"}
+  ],
+  "host": {
+    "tests/app/GroupPlaybackControllerTest.cpp": "only skips a host-only case on mobile",
+    "tests/app/TrickplayTest.cpp": "only skips a host-only case on mobile",
+    "tests/platform/NativeAppWindowInputTest.cpp": "only skips desktop window input on mobile",
+    "tests/providers/ArtworkAuthenticationTest.cpp": "only skips a host-only case on mobile",
+    "tests/providers/ProviderQmlCacheTest.cpp": "only skips a host-only case on mobile"
+  }
+}
