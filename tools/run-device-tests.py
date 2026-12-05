@@ -939,6 +939,15 @@ def receipt(device, arguments, timeout, selector=None, output=None):
     return report
 
 
+ANDROID_JOURNEY_LOG = "app-journey-logcat.txt"
+ANDROID_STARTUP_LINE = re.compile(
+    r"(?:\[\s*\d+ ms\] )?\bstartup: (?:exec_to_main_ms=\d+ static_init_ms=\d+\.\d+|"
+    r"constructing QGuiApplication|QGuiApplication constructed|restoring saved provider accounts|"
+    r"(?:prepareForUiSurface completed in|QML source loaded in|first event-loop turn at|"
+    r"entering event loop at|first frame (?:begin|sync_begin|sync_end|render_begin|render_end|swapped|end) at) "
+    r"\d+ ms)$")
+
+
 class JourneyOwner:
     """Adapter-owned resources; the disposable host controller never owns cleanup."""
 
@@ -963,6 +972,7 @@ class JourneyOwner:
         self.mappings = []
         self.app_path = None
         self.artifact_failure = False
+        self.failure_captured = False
         if platform in ("tvos", "ios"):
             simulator = Simulator(self.device, platform, self.tool)
             self.app_path = str(simulator.container(self.bundle, "app"))
@@ -1077,12 +1087,87 @@ class JourneyOwner:
         self.pending_launch = None
         self.persist()
 
-    def cleanup(self):
+    def capture_android_failure(self, pid, process_alive):
+        # Capture the live screen before issuing any other diagnostics or stopping
+        # the app. Failures of individual adb commands cannot prevent cleanup.
+        try:
+            shot = subprocess.run([self.tool, "-s", self.device, "exec-out", "screencap", "-p"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4)
+            if shot.returncode == 0 and shot.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+                (self.directory / "app-journey-product-failure.png").write_bytes(shot.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+        def capture(*arguments):
+            try:
+                result = self.call(*arguments, check=False, timeout=4)
+                if result.returncode == 0:
+                    return result.stdout.splitlines()
+            except (OSError, subprocess.SubprocessError, UnicodeError):
+                pass
+            return []
+
+        logs = {"logcat tail": capture("logcat", "-d", "-v", "threadtime", "-t", "250")}
+        startup = []
+        threads = []
+        if pid is not None:
+            logs[f"logcat pid {pid}"] = capture("logcat", "-d", "-v", "threadtime", f"--pid={pid}")[-250:]
+            startup = capture("shell", "-T", "run-as", self.bundle, "grep", "-F", shlex.quote("startup: "),
+                              "files/logs/spool.log")
+        if process_alive:
+            script = (f'for t in /proc/{pid}/task/*; do [ -r "$t/comm" ] || continue; '
+                      'printf "%s\\t%s\\t%s\\n" "${t##*/}" "$(cat "$t/comm")" "$(cat "$t/wchan")"; done')
+            threads = capture("shell", "-T", "run-as", self.bundle, "sh", "-c", shlex.quote(script))
+
+        activity = capture("shell", "-T", "dumpsys", "activity", "top")
+        windows = capture("shell", "-T", "dumpsys", "window")
+        # Retain raw Android diagnostics locally. The upload contains only
+        # structured log metadata, known startup lines, and window/thread state.
+        with (self.directory / "android-diagnostics-private.log").open("w", encoding="utf-8") as private:
+            for heading, lines in (*logs.items(), ("dumpsys window", windows)):
+                private.write(f"[{heading}]\n" + "\n".join(lines) + "\n")
+
+        component = r"[\w.$]+/[\w.$]+"
+        safe = {heading: [] for heading in logs}
+        for heading, lines in logs.items():
+            for line in lines:
+                entry = re.fullmatch(r"(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\s+\d+\s+\d+ "
+                                     r"[VDIWEFS] [\w.$-]+)\s*: (.*)", line)
+                if entry:
+                    breadcrumb = ANDROID_STARTUP_LINE.search(entry[2]) if entry[1].endswith(" Spool") else None
+                    safe[heading].append(entry[1] + (": " + breadcrumb[0] if breadcrumb else ""))
+        safe["activity classes"] = [match[1] + match[2] if match[2].startswith(".") else match[2]
+                                    for line in activity
+                                    if (match := re.match(r"\s*ACTIVITY ([\w.$]+)/([\w.$]+)\s", line))]
+        safe["dumpsys window"] = []
+        for line in windows:
+            match = re.match(rf"\s*(Window #\d+|mCurrentFocus|mFocusedApp).*?\bu\d+ "
+                             rf"((?:Splash Screen )?{component}|Splash Screen [\w.$]+)[\s}}]", line)
+            if match:
+                safe["dumpsys window"].append(f"{match[1]} {match[2]}")
+            fields = re.findall(r"\b(?:mHasSurface=(?:true|false)|mViewVisibility=0x[0-9a-f]+)", line)
+            if fields:
+                safe["dumpsys window"].append(" ".join(fields))
+        safe["spool.log startup"] = [match[0] for line in startup if (match := ANDROID_STARTUP_LINE.search(line))][-100:]
+        safe["thread wchan"] = [line for line in threads
+                               if re.fullmatch(r"\d+\t[\w.:() -]{1,15}\t[\w.]+", line)]
+        (self.directory / ANDROID_JOURNEY_LOG).write_text(
+            "\n".join(f"[{heading}]\n" + ("\n".join(lines) or "unavailable") for heading, lines in safe.items()) + "\n",
+            encoding="utf-8")
+
+    def cleanup(self, failed=False):
         errors = ["artifact-retain"] if self.artifact_failure else []
         pid = self.process["pid"] if self.process else None
         try:
             self.recover_launch()
             pid = self.process["pid"] if self.process else None
+            if failed and self.platform == "android" and not self.failure_captured:
+                self.failure_captured = True
+                try:
+                    process_alive = pid is not None and self.identity(pid) == self.process["birth"]
+                    self.capture_android_failure(pid, process_alive)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    pass  # Diagnostic I/O must not prevent retiring the process or mappings.
             self.stop_product()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             errors.append("product-stop")
@@ -1199,7 +1284,7 @@ class JourneyOwner:
                             stream.write(ledger.stdout)
             except (KeyError, OSError, RuntimeError):
                 self.artifact_failure = True
-            result = self.cleanup()
+            result = self.cleanup(failed=value.get("failed") is True)
             if result["errors"]:
                 raise RuntimeError("adapter could not retire every journey resource")
             return result
@@ -1411,7 +1496,7 @@ def app_journey(platform, output, timeout, regression=None):
         service.shutdown()
         thread.join()
         service.server_close()
-        cleanup = owner.cleanup()
+        cleanup = owner.cleanup(failed=active_error is not None or process.returncode != 0)
         if active_error is not None:
             active_error.cleanup = cleanup
         if log is not None:
@@ -1538,6 +1623,9 @@ def cleanup_regression(platform, device, output, timeout, mode):
         if (not cleanup["productGone"] or not cleanup["ownedMappingsGone"] or cleanup["errors"] or
                 type(cleanup["pid"]) is not int or cleanup["pid"] <= 0):
             raise RuntimeError("host failure left owned production resources alive")
+        if platform == "android" and not all((output / name).is_file()
+                                             for name in (ANDROID_JOURNEY_LOG, "app-journey-product-failure.png")):
+            raise RuntimeError("Android cleanup did not retain the pre-stop launch diagnostics")
         # An independently installed native consumer must still launch and
         # publish its actual nonce-correlated public result after cleanup.
         receipt(device, ["--list"], timeout)
@@ -1602,6 +1690,9 @@ def export_attempt(private, destination, result):
     if diagnostic_receipt.is_file() and not diagnostic_receipt.is_symlink():
         write_journal(destination / NATIVE_DIAGNOSTIC_NAME,
                       safe_native_diagnostic(json.loads(diagnostic_receipt.read_text())))
+    journey_log = private / ANDROID_JOURNEY_LOG
+    if journey_log.is_file() and not journey_log.is_symlink():
+        shutil.copyfile(journey_log, destination / ANDROID_JOURNEY_LOG)
     # Only named screenshots at the journey's top level. Never traverse app
     # data roots, registry descriptors, OCR text or raw product/controller logs.
     images = list(private.glob("*-failure.png"))
@@ -1687,7 +1778,7 @@ def export_attempt(private, destination, result):
                         print("app-journey: " + reason, flush=True)
     (destination / "attempt.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
     allowed = {"native-result.json", "controller-result.json", "attempt.log", "frame.png", "library-text.png",
-               "mobile-default-startup.png", "mobile-crash-evidence.json", NATIVE_DIAGNOSTIC_NAME}
+               "mobile-default-startup.png", "mobile-crash-evidence.json", NATIVE_DIAGNOSTIC_NAME, ANDROID_JOURNEY_LOG}
     files = [path for path in destination.rglob("*") if path.is_file()]
     if any(path.is_symlink() or (path.name not in allowed and not path.name.endswith("-failure.png"))
            for path in files):
@@ -1888,10 +1979,11 @@ def run_phase(args, output, state_path, results):
                     print(f"{args.phase}/{name}: {kill}", flush=True)
                 if result.get("controlPlaneTimeout"):
                     print(f"{args.phase}/{name}: {CONTROL_PLANE_TIMEOUT}", flush=True)
-                try:
-                    device.capture(attempt_directory, name)
-                except (OSError, subprocess.SubprocessError):
-                    print(f"{name}: failure capture unavailable", flush=True)
+                if not (isinstance(device, Android) and name.startswith("app-journey")):
+                    try:
+                        device.capture(attempt_directory, name)
+                    except (OSError, subprocess.SubprocessError):
+                        print(f"{name}: failure capture unavailable", flush=True)
                 if isinstance(device, TvOS) and captures < DIAGNOSTIC_CAPTURES:
                     captures += 1
                     # The pid of the launch this selector ended names how it ended.
