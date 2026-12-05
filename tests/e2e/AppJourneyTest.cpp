@@ -564,6 +564,10 @@ public:
     }
     QString blockedProcessSample() const
     {
+        // An Android PID names a process on the device; on this host it would
+        // be some unrelated process. Simulator PIDs are host-local.
+        if (kind == "android")
+            return QStringLiteral("unavailable");
         return sampleBlockedProcess(processPid, QFileInfo(hostDescriptor).absolutePath(), environment);
     }
     QString screenshotPath() const
