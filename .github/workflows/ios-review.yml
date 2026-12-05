@@ -155,7 +155,7 @@ jobs:
         run: bash tools/apple/smoke-ios.sh "$APPLE_BUILD/install/Spool.app"
       - name: Report runner memory
         if: ${{ !inputs.cache_only && always() }}
-        run: python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv"
+        run: python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv" build/ios/smoke/simulator-boot.json
       - name: Report iOS release simulator test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.ios-test-host.outcome == 'failure' || steps.ios-tests.outcome == 'failure') }}
         run: |

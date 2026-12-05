@@ -157,7 +157,7 @@ jobs:
 
       - name: Report runner memory
         if: ${{ !inputs.cache_only && always() }}
-        run: python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv"
+        run: python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv" build/tvos/smoke/simulator-boot.json
 
       - name: Report tvOS release simulator test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.tvos-test-host.outcome == 'failure' || steps.tvos-tests.outcome == 'failure') }}

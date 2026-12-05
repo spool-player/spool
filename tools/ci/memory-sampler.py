@@ -2,12 +2,14 @@
 """Sample macOS runner memory while an Apple job builds next to a booted simulator.
 
   memory-sampler.py record SAMPLES.tsv [SECONDS]   append a sample every SECONDS (default 15)
-  memory-sampler.py summary SAMPLES.tsv            print the job's extremes, also to the step summary
+  memory-sampler.py summary SAMPLES.tsv [BOOT.json] print the job's extremes, also to the step summary
 
 Each sample: time, free %, available (free + inactive + speculative) MiB,
-compressed MiB, swap used MiB, cumulative swapouts, and the summed RSS of the
-CoreSimulator processes (the booted simulator's footprint).
+compressed MiB, swap used MiB and cumulative swapouts. Summed process RSS
+counts shared simulator pages many times over, so the simulator's cost is
+read instead as the drop in available memory across its early boot.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -15,7 +17,7 @@ import subprocess
 import sys
 import time
 
-FIELDS = ("time", "free_percent", "available_mib", "compressed_mib", "swap_mib", "swapouts", "simulator_mib")
+FIELDS = ("time", "free_percent", "available_mib", "compressed_mib", "swap_mib", "swapouts")
 
 
 def output(arguments):
@@ -31,14 +33,9 @@ def sample():
     available = sum(pages.get(key, 0) for key in ("pages free", "pages inactive", "pages speculative"))
     free = re.search(r"free percentage: (\d+)%", output(["memory_pressure", "-Q"]))
     swap = re.search(r"used = ([0-9.]+)M", output(["sysctl", "-n", "vm.swapusage"]))
-    simulator = 0
-    for line in output(["ps", "-axo", "rss=,command="]).splitlines():
-        rss, _, command = line.strip().partition(" ")
-        if "CoreSimulator" in command and rss.isdigit():
-            simulator += int(rss)
     return (int(time.time()), int(free.group(1)) if free else -1, mib(available),
             mib(pages.get("pages occupied by compressor", 0)), round(float(swap.group(1))) if swap else -1,
-            pages.get("swapouts", 0), round(simulator / 1024))
+            pages.get("swapouts", 0))
 
 
 def record(path, interval):
@@ -54,7 +51,23 @@ def record(path, interval):
             time.sleep(interval)
 
 
-def summary(path):
+def boot_cost(rows, record):
+    """Available memory just before the early boot and once it was ready."""
+    try:
+        state = json.loads(record.read_text(encoding="utf-8"))
+        started, finished = state["started"], state["finished"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    before = [row for row in rows if row["time"] <= started]
+    after = [row for row in rows if row["time"] >= finished]
+    if not before or not after:
+        return None
+    first, ready = before[-1]["available_mib"], after[0]["available_mib"]
+    return (f"- available memory across the simulator boot ({state.get('status')}): {first} -> {ready} MiB "
+            f"(down {first - ready} MiB; the build's first steps overlap it)")
+
+
+def summary(path, record=None):
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     rows = [dict(zip(FIELDS, map(int, line.split("\t"))))
             for line in text.splitlines()[1:] if line.count("\t") == len(FIELDS) - 1]
@@ -69,8 +82,7 @@ def summary(path):
         f"- lowest free: {least('free_percent')}%, lowest available: {least('available_mib')} MiB",
         f"- most compressed: {most('compressed_mib')} MiB, most swap used: {most('swap_mib')} MiB, "
         f"swapouts during the job: {rows[-1]['swapouts'] - rows[0]['swapouts']}",
-        f"- largest simulator footprint (CoreSimulator RSS): {most('simulator_mib')} MiB",
-    ]) + "\n"
+    ] + ([cost] if record and (cost := boot_cost(rows, record)) else [])) + "\n"
     print(text)
     if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary_path, "a", encoding="utf-8") as stream:
@@ -83,4 +95,4 @@ if __name__ == "__main__":
     if mode == "record":
         record(path, int(sys.argv[3]) if len(sys.argv) > 3 else 15)
     else:
-        raise SystemExit(summary(path))
+        raise SystemExit(summary(path, Path(sys.argv[3]) if len(sys.argv) > 3 else None))

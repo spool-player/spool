@@ -943,7 +943,8 @@ class TestEarlyBoot(unittest.TestCase):
     def boot(self, ready):
         created = simulator.Simulator(self.UDID.upper(), "tvos")
         failure = None if ready else subprocess.TimeoutExpired(["xcrun", "simctl", "bootstatus", "DEVICE"], 480)
-        with (patch.dict(self.smoke["boot"].__globals__, {"create_simulator": Mock(return_value=created)}),
+        with (patch.dict(self.smoke["boot"].__globals__, {"create_simulator": Mock(return_value=created),
+                                                           "wait_for_probe": Mock()}),
               patch.object(created, "wait_ready", side_effect=failure),
               patch.object(created, "recover"), patch.dict(os.environ, {}),
               redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):

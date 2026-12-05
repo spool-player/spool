@@ -12,7 +12,8 @@ import time
 import uuid
 
 import diagnostics
-from simulator import Simulator, command, failure_detail, restart_service, retry_timeout, timeout_detail
+from simulator import (Simulator, command, failure_detail, restart_service, retry_timeout, timeout_detail,
+                       wait_for_probe)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -175,6 +176,11 @@ def boot(platform, output):
     state = {"platform": platform, "pid": os.getpid(), "started": time.time(), "status": "creating"}
     write_record(record, state)
     try:
+        # At job start CoreSimulatorService can take minutes to answer its
+        # first request; wait for it rather than failing the early boot.
+        wait_for_probe(["xcrun", "simctl", "list", "runtimes", "--json"], time.monotonic() + 600,
+                       timeout=180, max_delay=8)
+        state["serviceSeconds"] = round(time.time() - state["started"], 1)
         simulator = create_simulator(platform, output)
         state.update(device=simulator.device, status="booting")
         write_record(record, state)
