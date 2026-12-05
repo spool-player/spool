@@ -28,7 +28,9 @@ namespace Spool {
 
 // Writes everything the app trusts -- the platform store Qt resolves, plus any
 // certificate the viewer chose to remember -- to a PEM file and returns its
-// path, or an empty string if it could not be written.
+// path, or an empty string if it could not be written or would hold nothing
+// (Qt's SecureTransport backend on iOS and tvOS exposes no platform store);
+// callers then fall back to a system bundle file or libcurl's own trust.
 //
 // libcurl carries playback and does not share Qt's trust. Left to itself it
 // falls back to a CA location chosen when curl was compiled, which is a

@@ -12,6 +12,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QSettings>
+#include <QSslConfiguration>
 #include <QSslKey>
 #include <QSslSocket>
 #include <QTcpServer>
@@ -208,14 +209,34 @@ SPOOL_TEST_MAIN("tls-trust")
         "unchanged trust bundle call returns bundle path");
     require(QFileInfo(bundlePath).lastModified() == sentinelMtime,
         "unchanged system and remembered certificates skip rewriting the trust bundle");
-    require(Spool::writeTrustBundle(bundleDirectory.path(), {}) == bundlePath,
+    const QSslCertificate secondCertificate(fixture("tls-test-second-cert.pem"), QSsl::Pem);
+    require(!secondCertificate.isNull() && secondCertificate != certificate,
+        "second TLS fixture parses as a distinct certificate");
+    const QByteArray secondPem = secondCertificate.toPem();
+    require(Spool::writeTrustBundle(bundleDirectory.path(), { secondPem }) == bundlePath,
         "updated trust bundle call returns bundle path");
     {
         QFile bundleFile(bundlePath);
         require(bundleFile.open(QIODevice::ReadOnly), "updated trust bundle is readable");
-        require(!bundleFile.readAll().contains(rememberedPem), "removing remembered certificate updates trust bundle");
+        const QByteArray updated = bundleFile.readAll();
+        require(updated.contains(secondPem) && !updated.contains(rememberedPem),
+            "replacing the remembered certificate updates trust bundle");
     }
     require(QFileInfo(bundlePath).lastModified() != sentinelMtime, "changed certificates rewrite trust bundle");
+
+    // With nothing remembered the bundle is the platform store alone. Qt's
+    // SecureTransport backend (iOS and tvOS) exposes no CA certificates, so
+    // there is nothing to write and playback takes its fallback trust.
+    const QString unrememberedPath = Spool::writeTrustBundle(bundleDirectory.path(), {});
+    if (QSslConfiguration::defaultConfiguration().caCertificates().isEmpty()) {
+        require(unrememberedPath.isEmpty(), "an empty platform store with nothing remembered writes no trust bundle");
+    } else {
+        require(unrememberedPath == bundlePath, "the platform store alone writes the trust bundle");
+        QFile bundleFile(bundlePath);
+        require(bundleFile.open(QIODevice::ReadOnly), "platform-only trust bundle is readable");
+        require(
+            !bundleFile.readAll().contains(secondPem), "forgetting every remembered certificate updates trust bundle");
+    }
 
     std::cout << "tls-trust: ok\n";
     return EXIT_SUCCESS;
