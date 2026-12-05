@@ -3,9 +3,10 @@
 
 The iOS/tvOS simulator bundle builds only the selectors in
 tests/platform/apple-simulator-selectors.json; the macOS host runs the rest.
-A test that mentions Apple mobile code must be in that simulator list or be
-recorded there as host-only, and a selector the macOS host never builds can
-only be a simulator selector.
+A test that mentions Apple mobile code, or includes a header whose code differs
+on iOS/tvOS (derived from src/, not listed by hand), must be in that simulator
+list or be recorded there as host-only with a reason, and a selector the macOS
+host never builds can only be a simulator selector.
 """
 import json
 from pathlib import Path
@@ -15,9 +16,29 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = json.loads((ROOT / "tests/platform/apple-simulator-selectors.json").read_text())
 CMAKE = (ROOT / "CMakeLists.txt").read_text()
-# Code that only an iOS/tvOS build compiles or reaches.
-APPLE_MOBILE = re.compile(r"SPOOL_APPLE_MOBILE|Q_OS_IOS|Q_OS_TVOS|platform/apple/|platform/CredentialStore\.h|"
-                          r"platform/PlatformCapabilities\.h|AVAudioSession|UIKit|Security/Security\.h")
+MOBILE_BRANCH = re.compile(r"SPOOL_APPLE_MOBILE|Q_OS_IOS|Q_OS_TVOS")
+INCLUDE = re.compile(r'^\s*#\s*(?:include|import)\s+"([^"]+\.h)"', re.MULTILINE)
+
+
+def apple_mobile_headers():
+    """Headers whose implementation differs on iOS/tvOS: the platform/*.h
+    contracts src/platform/apple and src/platform/tvos implement, and the header
+    of every production source that branches on an Apple mobile macro."""
+    headers = set()
+    for directory in ("src/platform/apple", "src/platform/tvos"):
+        for path in (ROOT / directory).iterdir():
+            headers |= {h for h in INCLUDE.findall(path.read_text()) if re.fullmatch(r"platform/[^/]+\.h", h)}
+    for path in (ROOT / "src").rglob("*"):
+        if path.suffix in {".h", ".cpp", ".mm"} and path.name != "main.cpp" \
+                and MOBILE_BRANCH.search(path.read_text()) and path.with_suffix(".h").exists():
+            headers.add(path.with_suffix(".h").relative_to(ROOT / "src").as_posix())
+    return headers
+
+
+HEADERS = apple_mobile_headers()
+# Code that only an iOS/tvOS build compiles, or that behaves differently there.
+APPLE_MOBILE = re.compile("|".join([MOBILE_BRANCH.pattern, r"platform/(?:apple|tvos)/", "AVAudioSession", "UIKit",
+                                    r"Security/Security\.h"] + [f'"{re.escape(h)}"' for h in sorted(HEADERS)]))
 PAIR = re.compile(r"(?:^\s+|list\(APPEND SPOOL_TESTS_\w+ )([a-z0-9-]+) (tests/\S+\.(?:cpp|mm))\)?$", re.MULTILINE)
 
 
@@ -52,6 +73,11 @@ class AppleSimulatorSelectors(unittest.TestCase):
                 self.assertTrue(entry["platforms"] and set(entry["platforms"]) <= {"ios", "tvos"})
                 self.assertTrue(registers(entry["source"], entry["name"]))
                 self.assertEqual(pairs.get(entry["source"], entry["name"]), entry["name"])
+
+    def test_apple_mobile_headers_come_from_the_code(self):
+        # Both derivations must keep finding something, or the guard below is empty.
+        self.assertLessEqual({"platform/CredentialStore.h", "platform/PlatformSettingsPolicy.h",
+                              "app/DownloadManager.h"}, HEADERS)
 
     def test_every_traditional_test_reaching_apple_mobile_code_has_a_place(self):
         listed = {entry["source"] for entry in POLICY["simulator"]}
