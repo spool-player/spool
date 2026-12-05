@@ -1235,8 +1235,9 @@ public:
                         int lastBright = -kMaxStrokeH - 1;
                         for (int x = 0; x < width; ++x) {
                             const QRgb pixel = sourcePixels[x];
-                            const uint8_t luma
-                                = uint8_t((77 * qRed(pixel) + 150 * qGreen(pixel) + 29 * qBlue(pixel) + 128) >> 8);
+                            const uint8_t luma = positiveAccent
+                                ? uint8_t(std::max({ qRed(pixel), qGreen(pixel), qBlue(pixel) }))
+                                : uint8_t((77 * qRed(pixel) + 150 * qGreen(pixel) + 29 * qBlue(pixel) + 128) >> 8);
                             lumas[row + size_t(x)] = luma;
                             if (luma >= kBrightLuma)
                                 lastBright = x;
@@ -1281,7 +1282,8 @@ public:
                                 const int luma = lumas[idx];
                                 // Keep anti-aliased glyph edges on mid-bright accent buttons
                                 // (luma ~120) intact instead of clipping them to pure white.
-                                const int scaled = (luma - 20) * 255 / (180 - 20);
+                                const int brightCeiling = positiveAccent ? 210 : 180;
+                                const int scaled = (luma - 20) * 255 / (brightCeiling - 20);
                                 pixels[x] = uint8_t(std::clamp(scaled, 0, 255));
                             } else {
                                 pixels[x] = 255;
@@ -1724,10 +1726,24 @@ public:
                         candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::Adaptive));
                     if (candidate.isEmpty())
                         candidate = locate(words(imagePath, 3, region.topLeft(), TextPreprocess::Adaptive));
-                    if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 11, region.topLeft(), TextPreprocess::PositiveAccent));
-                    if (candidate.isEmpty())
-                        candidate = locate(words(imagePath, 6, region.topLeft(), TextPreprocess::PositiveAccent));
+                    if (candidate.isEmpty()) {
+                        const QList<Words> accentLines
+                            = words(imagePath, 11, region.topLeft(), TextPreprocess::PositiveAccent);
+                        candidate = locate(accentLines);
+                        if (candidate.isEmpty()) {
+                            const QList<Words> accentBlockLines
+                                = words(imagePath, 6, region.topLeft(), TextPreprocess::PositiveAccent);
+                            candidate = locate(accentBlockLines);
+                            if (candidate.isEmpty()) {
+                                const auto focus = capturedState["focus"].toObject();
+                                lastObserved += QStringLiteral(" | route=") + capturedState["route"].toString()
+                                    + QStringLiteral(" focus=") + focus["named"].toString() + QStringLiteral(" size=")
+                                    + QString::number(frame.width()) + QLatin1Char('x')
+                                    + QString::number(frame.height()) + QStringLiteral(" acc11=")
+                                    + summarize(accentLines) + QStringLiteral(" acc6=") + summarize(accentBlockLines);
+                            }
+                        }
+                    }
                     if (!candidate.isEmpty()) {
                         if (surface != TextSurface::LibraryRow
                             || (!previous.isEmpty() && (candidate.center() - previous.center()).manhattanLength() <= 2
