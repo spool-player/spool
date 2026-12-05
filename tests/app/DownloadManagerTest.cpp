@@ -61,13 +61,7 @@ void decodeOffline(const QString& url)
     bool ended = false;
     int endReason = -1;
     int endError = 0;
-#if defined(Q_OS_IOS) && defined(Q_PROCESSOR_X86_64)
-    // The hosted Intel simulator required over five minutes to finish its
-    // system-app boot stage. Allow bounded decoder scheduling headroom there.
-    constexpr int deadlineMs = 30000;
-#else
     constexpr int deadlineMs = 10000;
-#endif
     QElapsedTimer timer;
     timer.start();
     while (!ended && timer.elapsed() < deadlineMs) {

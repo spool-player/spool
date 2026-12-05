@@ -516,8 +516,12 @@ int runBatch(const char *program, const QString& selectors, const QString& direc
         nativeStage("selector-entry");
 #endif
         std::string argument0(program);
-        char *arguments[] = { argument0.data(), nullptr };
+        // The credentials consumer echoes the launch nonce in its own receipt.
+        QByteArray credentialNonce = nonce.toUtf8();
+        char *arguments[] = { argument0.data(), nullptr, nullptr };
         int count = 1;
+        if (name == QLatin1String("tvos-credentials"))
+            arguments[count++] = credentialNonce.data();
         result = tests.at(name.toStdString())(count, arguments);
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         std::fprintf(stderr, "native stage: selector-return exitCode=%d\n", result);
