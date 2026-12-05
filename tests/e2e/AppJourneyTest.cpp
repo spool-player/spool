@@ -35,6 +35,15 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// dbghelp.h and tlhelp32.h need windows.h first.
+#include <dbghelp.h>
+#include <tlhelp32.h>
+#endif
 
 namespace {
 void require(bool condition, const char *message)
@@ -101,8 +110,8 @@ QString executable(const char *variable, const QString& fallback)
     require(!result.isEmpty() && QFileInfo(result).isExecutable(), "required built app or runtime tool is unavailable");
     return result;
 }
-#if defined(Q_OS_MACOS)
-// Reduce one sample(1) frame to a bare function or Objective-C method name:
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+// Reduce one stack frame to a bare function or Objective-C method name:
 // no parameters, template arguments, offsets, addresses or library paths.
 QString stackSymbol(QString symbol)
 {
@@ -228,6 +237,196 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
                 QStringLiteral("T%1:leaf-share.%2")
                     .arg(index + 1)
                     .arg(thread.samples > 0 ? thread.leafSamples * 100 / thread.samples : 0) };
+            const qsizetype kept = index == 0 ? 28 : 10;
+            for (const QString& symbol : thread.frames.mid(std::max<qsizetype>(0, thread.frames.size() - kept)))
+                entries.append(QStringLiteral("T%1:%2").arg(index + 1).arg(symbol));
+            const qsizetype added = entries.join(',').size() + 1;
+            if (length + added > 11500)
+                continue;
+            length += added;
+            symbols += entries;
+        }
+    }
+    return symbols.isEmpty() ? QStringLiteral("unavailable") : symbols.join(',');
+#elif defined(Q_OS_WIN)
+    Q_UNUSED(environment);
+    if (pid <= 0)
+        return QStringLiteral("unavailable");
+    const DWORD targetPid = static_cast<DWORD>(pid);
+    HANDLE process = OpenProcess(
+        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_SUSPEND_RESUME | PROCESS_DUP_HANDLE, FALSE, targetPid);
+    if (!process)
+        process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, targetPid);
+    if (!process)
+        return QStringLiteral("unavailable");
+    const auto closeProcess = qScopeGuard([process] { CloseHandle(process); });
+
+    if (!directory.isEmpty()) {
+        QDir().mkpath(directory);
+        const QString dumpPath = QDir(directory).filePath(QStringLiteral("blocked-%1.dmp").arg(pid));
+        const std::wstring wideDumpPath = QDir::toNativeSeparators(dumpPath).toStdWString();
+        const HANDLE dumpFile = CreateFileW(
+            wideDumpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (dumpFile != INVALID_HANDLE_VALUE) {
+            MiniDumpWriteDump(process, targetPid, dumpFile, MiniDumpNormal, nullptr, nullptr, nullptr);
+            CloseHandle(dumpFile);
+        }
+    }
+
+    struct RawThread {
+        DWORD tid = 0;
+        quint64 createdAt = std::numeric_limits<quint64>::max();
+        qsizetype snapshotOrder = 0;
+        QList<DWORD64> addresses;
+        QString name;
+        QStringList frames;
+    };
+    QList<RawThread> rawThreads;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 entry {};
+        entry.dwSize = sizeof(entry);
+        if (Thread32First(snapshot, &entry)) {
+            qsizetype order = 0;
+            do {
+                if (entry.th32OwnerProcessID != targetPid)
+                    continue;
+                RawThread item;
+                item.tid = entry.th32ThreadID;
+                item.snapshotOrder = order++;
+                const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, item.tid);
+                if (thread) {
+                    FILETIME creation {}, exited {}, kernel {}, user {};
+                    if (GetThreadTimes(thread, &creation, &exited, &kernel, &user)) {
+                        ULARGE_INTEGER value {};
+                        value.LowPart = creation.dwLowDateTime;
+                        value.HighPart = creation.dwHighDateTime;
+                        item.createdAt = value.QuadPart;
+                    }
+                    CloseHandle(thread);
+                }
+                rawThreads.append(item);
+            } while (Thread32Next(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    }
+    if (rawThreads.isEmpty())
+        return QStringLiteral("unavailable");
+
+    std::sort(rawThreads.begin(), rawThreads.end(), [](const RawThread& a, const RawThread& b) {
+        if (a.createdAt != b.createdAt)
+            return a.createdAt < b.createdAt;
+        return a.snapshotOrder < b.snapshotOrder;
+    });
+    if (rawThreads.size() > 32)
+        rawThreads.resize(32);
+
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    const std::wstring symbolPath = QDir::toNativeSeparators(QCoreApplication::applicationDirPath()).toStdWString();
+    const bool symbolsReady = SymInitializeW(process, symbolPath.empty() ? nullptr : symbolPath.c_str(), TRUE) != FALSE;
+    const auto cleanupSymbols = qScopeGuard([process, symbolsReady] {
+        if (symbolsReady)
+            SymCleanup(process);
+    });
+    if (!symbolsReady)
+        return QStringLiteral("unavailable");
+
+    for (qsizetype index = 0; index < rawThreads.size(); ++index) {
+        RawThread& item = rawThreads[index];
+        item.name = index == 0 ? QStringLiteral("main") : QStringLiteral("tid%1").arg(item.tid);
+        const HANDLE thread
+            = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, item.tid);
+        if (!thread)
+            continue;
+        const auto closeThread = qScopeGuard([thread] { CloseHandle(thread); });
+        if (SuspendThread(thread) == static_cast<DWORD>(-1))
+            continue;
+        {
+            const auto resumeThread = qScopeGuard([thread] { ResumeThread(thread); });
+            CONTEXT context {};
+            context.ContextFlags = CONTEXT_FULL;
+            if (!GetThreadContext(thread, &context))
+                continue;
+            STACKFRAME64 frame {};
+            DWORD machine = 0;
+#if defined(_M_AMD64) || defined(__x86_64__)
+            machine = IMAGE_FILE_MACHINE_AMD64;
+            frame.AddrPC.Offset = context.Rip;
+            frame.AddrFrame.Offset = context.Rbp;
+            frame.AddrStack.Offset = context.Rsp;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+            machine = IMAGE_FILE_MACHINE_ARM64;
+            frame.AddrPC.Offset = context.Pc;
+            frame.AddrFrame.Offset = context.Fp;
+            frame.AddrStack.Offset = context.Sp;
+#endif
+            if (machine != 0) {
+                frame.AddrPC.Mode = AddrModeFlat;
+                frame.AddrFrame.Mode = AddrModeFlat;
+                frame.AddrStack.Mode = AddrModeFlat;
+                for (int depth = 0; depth < 48; ++depth) {
+                    if (!StackWalk64(machine, process, thread, &frame, &context, nullptr, SymFunctionTableAccess64,
+                            SymGetModuleBase64, nullptr))
+                        break;
+                    if (frame.AddrPC.Offset == 0)
+                        break;
+                    item.addresses.append(frame.AddrPC.Offset);
+                    if (frame.AddrReturn.Offset == 0)
+                        break;
+                }
+            }
+        }
+    }
+
+    for (RawThread& item : rawThreads) {
+        QStringList leafToRoot;
+        alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + 256] {};
+        for (qsizetype depth = 0; depth < item.addresses.size(); ++depth) {
+            const DWORD64 address = item.addresses.at(depth);
+            const DWORD64 lookup = depth > 0 && address > 0 ? address - 1 : address;
+            auto *symbol = reinterpret_cast<SYMBOL_INFO *>(storage);
+            std::memset(storage, 0, sizeof(storage));
+            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+            symbol->MaxNameLen = 255;
+            DWORD64 displacement = 0;
+            QString formatted;
+            if (SymFromAddr(process, lookup, &displacement, symbol)) {
+                formatted = stackSymbol(QString::fromUtf8(symbol->Name));
+            } else {
+                IMAGEHLP_MODULE64 moduleInfo {};
+                moduleInfo.SizeOfStruct = sizeof(moduleInfo);
+                if (SymGetModuleInfo64(process, lookup, &moduleInfo)) {
+                    const QString mod = stackSymbol(QFileInfo(QString::fromLatin1(moduleInfo.ImageName)).baseName());
+                    const DWORD64 rva = address >= moduleInfo.BaseOfImage ? address - moduleInfo.BaseOfImage : 0;
+                    formatted = QStringLiteral("%1_0x%2").arg(
+                        mod.isEmpty() ? QStringLiteral("mod") : mod, QString::number(static_cast<qulonglong>(rva), 16));
+                }
+            }
+            if (!formatted.isEmpty())
+                leafToRoot.append(formatted);
+        }
+        std::reverse(leafToRoot.begin(), leafToRoot.end());
+        item.frames = std::move(leafToRoot);
+    }
+
+    static const QStringList interesting { "Spool", "mpv_", "mp_", "vo_", "ao_", "render_", "QSG", "QQuick", "QRhi",
+        "QOpenGL", "QWindows", "gl", "wgl", "llvmpipe", "D3D", "DXGI", "winrt", "Windows", "NtWait", "WaitFor",
+        "MsgWait", "QNetwork", "QSql", "sqlite3", "QJS", "QV4", "QQml", "QEvent", "QCoreApplication", "Sym", "Cert" };
+    const auto relevant = [](const RawThread& thread) {
+        return std::any_of(thread.frames.cbegin(), thread.frames.cend(), [](const QString& symbol) {
+            return std::any_of(interesting.cbegin(), interesting.cend(),
+                [&symbol](const QString& prefix) { return symbol.startsWith(prefix); });
+        });
+    };
+    QStringList symbols;
+    qsizetype length = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (qsizetype index = 0; index < rawThreads.size(); ++index) {
+            const RawThread& thread = rawThreads[index];
+            if (thread.frames.isEmpty() || (pass == 0) != (index == 0 || relevant(thread)))
+                continue;
+            QStringList entries { QStringLiteral("T%1:thread.%2").arg(index + 1).arg(thread.name),
+                QStringLiteral("T%1:leaf-share.100").arg(index + 1) };
             const qsizetype kept = index == 0 ? 28 : 10;
             for (const QString& symbol : thread.frames.mid(std::max<qsizetype>(0, thread.frames.size() - kept)))
                 entries.append(QStringLiteral("T%1:%2").arg(index + 1).arg(symbol));
