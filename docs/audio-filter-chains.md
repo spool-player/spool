@@ -66,8 +66,9 @@ Playback settings on a fresh TV installation to allow the Luna lookup.
 
 Share one filter's definition and metadata in a versioned `.spoolfilter` JSON
 file or a URL-safe `spool-af1-` code. The import field accepts both the code
-and `spool://audio-filter/<code>` links. Imports receive a new local UUID and start disabled for review. Local
-stars, enabled flags, account data and device identity stay in the profile.
+and `spool://audio-filter/<code>` links pasted into Spool. Imports receive a
+new local UUID and start disabled for review. TVs use codes and links.
+Local stars, enabled flags, account data and device identity stay in the profile.
 
 `FilterCatalog` exposes trusted client operations over untrusted definitions.
 The first implementation reads a bounded HTTPS index with a `format` of 1

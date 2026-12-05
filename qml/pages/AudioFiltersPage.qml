@@ -24,6 +24,19 @@ FocusScope {
     property bool showingCatalog: false
     property string shareStatus: ""
     readonly property bool fileDialogsAvailable: !Platform.isTV
+    readonly property string title: {
+        if (shareMode === "share")
+            return qsTr("Share audio filter")
+        if (shareMode === "code")
+            return qsTr("Import audio filter")
+        if (shareMode === "catalogUrl" || showingCatalog)
+            return qsTr("Audio filter catalog")
+        if (draft)
+            return draft.id.length ? qsTr("Edit audio filter") : qsTr("New audio filter")
+        if (removing && selected)
+            return qsTr("Remove %1?").arg(selected.name)
+        return selected ? selected.name : qsTr("Audio filters")
+    }
     readonly property var fields: [
         {
             key: "name",
@@ -328,6 +341,10 @@ FocusScope {
     }
 
     function activate() {
+        if (backButton.activeFocus) {
+            backButton.clicked()
+            return
+        }
         if (shareMode.length) {
             const control = shareControls().find(candidate => candidate.activeFocus)
             if (control === shareInput) {
@@ -354,6 +371,15 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat) {
+        if (backButton.activeFocus && InputKeys.isDirection(key)) {
+            if (phase === "press") {
+                if (key === Qt.Key_Down)
+                    focusEntry()
+                else if (key === Qt.Key_Up && shell)
+                    shell.focusNavBar()
+            }
+            return true
+        }
         if (!draft && !shareMode.length)
             return menu.routeKey(key, phase, repeat)
         if (key !== Qt.Key_Up && key !== Qt.Key_Down)
@@ -377,28 +403,25 @@ FocusScope {
         anchors.margins: Metrics.pageMarginPx
         spacing: Metrics.scaled(12)
 
-        AppText {
+        RowLayout {
             Layout.fillWidth: true
-            text: root.shareMode === "share" ? qsTr("Share audio filter") : root.shareMode === "code" ? qsTr(
-                                                                                                            "Import audio filter") :
-                                                                                                        root.shareMode
-                                                                                                        === "catalogUrl"
-                                                                                                        || root.showingCatalog
-                                                                                                        ? qsTr("Audio filter catalog") :
-                                                                                                          root.draft ? (
-                                                                                                                           root.draft.id.length
-                                                                                                                           ? qsTr("Edit audio filter") :
-                                                                                                                             qsTr("New audio filter")) :
-                                                                                                                       root.removing
-                                                                                                                       ? qsTr("Remove %1?").arg(
-                                                                                                                             root.selected
-                                                                                                                             ? root.selected.name :
-                                                                                                                               "") : root.selected
-                                                                                                                         ? root.selected.name :
-                                                                                                                           qsTr("Audio filters")
-            elide: Text.ElideRight
-            font.pixelSize: Metrics.titleSizePx
-            font.weight: Font.DemiBold
+            IconButton {
+                id: backButton
+                iconName: "arrow_back"
+                accessibleName: qsTr("Back")
+                onClicked: {
+                    if (!root.back() && root.shell)
+                        root.shell.back()
+                }
+            }
+            AppText {
+                Layout.fillWidth: true
+                text: root.title
+                elide: Text.ElideRight
+                font.pixelSize: Metrics.titleSizePx
+                font.weight: Font.DemiBold
+                Accessible.role: Accessible.Heading
+            }
         }
 
         SecondaryText {
@@ -430,8 +453,7 @@ FocusScope {
             model: root.rows
             entryProvider: index => root.rows[index]
             onAccepted: index => root.activateRow(index)
-            onEdgeUp: if (!root.selected && root.shell)
-                          root.shell.focusNavBar()
+            onEdgeUp: InputKeys.focus(backButton)
             delegate: MenuRow {
                 required property int index
                 required property var modelData
