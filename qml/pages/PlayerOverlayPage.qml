@@ -17,7 +17,8 @@ FocusScope {
                                                                              === "subtitle" ? player.subtitleDelayMs :
                                                                                               player.fileAudioDelayMs
     readonly property bool nightModeEnabled: Settings.nightModeEnabled
-    readonly property bool nightModeAvailable: hasPlayer && !player.audioPassthroughEnabled
+    readonly property bool nightModeAvailable: hasPlayer && Settings.nightModeAvailable &&
+                                               !player.audioPassthroughEnabled
     readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !isMenuOpen() && !audioSyncVisible &&
                                                           !subtitleSettingsVisible && !browsePanelVisible &&
                                                           !queuePanelVisible
@@ -197,7 +198,7 @@ FocusScope {
                         "action": "audioSync",
                         "label": "Audio sync"
                     })
-        if (!audioOnly)
+        if (!audioOnly && Settings.nightModeAvailable)
             values.push({
                             "action": "nightMode",
                             "label": nightModeEnabled ? "Disable night mode" : "Enable night mode"

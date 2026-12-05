@@ -40,7 +40,7 @@ enum class SettingTarget {
     LatencyGuard,
     LatencyOverlay,
     AudioLanguage,
-    NightMode,
+    AudioFilters,
     RemoteControlTargetEnabled,
     ToneMappingVisualization,
     MaxStreamingHeight,

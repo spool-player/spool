@@ -429,27 +429,12 @@ std::vector<MpvOption> MpvOptionProfile::preInitializeOptions(const MpvConfigPol
     return options;
 }
 
-QByteArray MpvOptionProfile::nightModeFilter(bool enabled, bool passthroughEnabled)
+QByteArray MpvOptionProfile::audioFilter(const QByteArray& chain, bool passthroughEnabled)
 {
-    if (!enabled || passthroughEnabled)
+    if (chain.isEmpty() || passthroughEnabled)
         return {};
 
-    return QByteArray(nightModeFilterLabel)
-        + ":lavfi=[pan=stereo|FL<0.5*FL+1.0*FC+0.25*BL|FR<0.5*FR+1.0*FC+0.25*BR,"
-          "dialoguenhance=original=0.25:enhance=2.0,"
-          "pan=stereo|FL=FL+0.6*FC|FR=FR+0.6*FC,"
-          "acompressor=threshold=0.1:ratio=2.5:attack=20:release=500:makeup=1.26,"
-          "highpass=f=50:p=2:t=q:w=0.7071,"
-          "equalizer=f=60:t=q:w=1.4:g=-4,"
-          "equalizer=f=98:t=q:w=6.0:g=-9,"
-          "equalizer=f=131:t=q:w=2.5:g=-11,"
-          "equalizer=f=850:t=q:w=3.0:g=-1,"
-          "equalizer=f=2000:t=q:w=2.0:g=5,"
-          "equalizer=f=3200:t=q:w=2.5:g=4.5,"
-          "equalizer=f=4200:t=q:w=2.0:g=3.5,"
-          "treble=f=7500:t=q:w=0.6667:g=3,"
-          "speechnorm=e=12.5:r=0.0001:l=1,"
-          "alimiter=limit=0.95:attack=3:release=50]";
+    return QByteArray(audioFilterLabel) + ":lavfi=[" + chain + ']';
 }
 
 bool MpvOptionProfile::useWebOSSoftwareVideo(const PlaybackSession& session)

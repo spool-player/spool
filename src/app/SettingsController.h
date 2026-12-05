@@ -3,6 +3,7 @@
 #include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
+#include "../player/AudioFilters.h"
 
 #include <QCoroTask>
 #include <QHash>
@@ -20,6 +21,7 @@ class PlayerController;
 class LocalizationManager;
 class InputLatencyMonitor;
 class SettingsSyncController;
+class FilterCatalog;
 struct SettingSpec;
 
 class SettingsController final : public QObject {
@@ -28,7 +30,14 @@ class SettingsController final : public QObject {
     // schema API below (values, setValue, settingsSchema). The named properties
     // here exist only for the handful of places that need one setting directly:
     // the player overlay, the shell zoom shortcut and the Metrics singleton.
-    Q_PROPERTY(bool nightModeEnabled MEMBER m_nightModeEnabled WRITE setNightModeEnabled NOTIFY nightModeChanged)
+    Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY audioFiltersChanged)
+    Q_PROPERTY(bool nightModeAvailable READ nightModeAvailable NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QVariantList audioFilters READ audioFilters NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QStringList activeAudioFilterNames READ activeAudioFilterNames NOTIFY audioFiltersChanged)
+    Q_PROPERTY(bool audioFilterClipboardAvailable READ audioFilterClipboardAvailable CONSTANT)
+    Q_PROPERTY(QVariantList audioFilterCatalog READ audioFilterCatalog NOTIFY audioFilterCatalogChanged)
+    Q_PROPERTY(bool audioFilterCatalogLoading READ audioFilterCatalogLoading NOTIFY audioFilterCatalogChanged)
+    Q_PROPERTY(QString audioFilterCatalogError READ audioFilterCatalogError NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayChanged)
     Q_PROPERTY(int displayLatencyMs READ displayLatencyMs NOTIFY audioOutputDeviceChanged)
     Q_PROPERTY(QString audioDelayTargetLabel READ audioDelayTargetLabel NOTIFY audioOutputDeviceChanged)
@@ -132,7 +141,39 @@ public:
     Q_INVOKABLE void previewValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void clearSubtitlePreview();
     Q_INVOKABLE void completePlayerControlTooltipSession();
+    bool nightModeEnabled() const;
+    bool nightModeAvailable() const;
+    QVariantList audioFilters() const;
+    QStringList activeAudioFilterNames() const;
+    bool hasSavedAudioFilterProfile() const
+    {
+        return m_hasSavedAudioFilterProfile;
+    }
     Q_INVOKABLE void setNightModeEnabled(bool enabled);
+    Q_INVOKABLE QString saveAudioFilter(const QString& id, const QVariantMap& definition);
+    Q_INVOKABLE QString setAudioFilterEnabled(const QString& id, bool enabled);
+    Q_INVOKABLE QString setAudioFilterStarred(const QString& id, bool starred);
+    Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction);
+    Q_INVOKABLE QString removeAudioFilter(const QString& id);
+    Q_INVOKABLE QVariantMap previewAudioFilterCode(const QString& text) const;
+    Q_INVOKABLE QVariantMap previewAudioFilterFile(const QUrl& url) const;
+    Q_INVOKABLE QString exportAudioFilterFile(const QString& id, const QUrl& url) const;
+    Q_INVOKABLE QString audioFilterShareCode(const QString& id) const;
+    bool audioFilterClipboardAvailable() const;
+    Q_INVOKABLE bool copyAudioFilterCode(const QString& id, bool asLink) const;
+    Q_INVOKABLE void browseAudioFilterCatalog(const QString& url);
+    QVariantList audioFilterCatalog() const
+    {
+        return m_audioFilterCatalog;
+    }
+    bool audioFilterCatalogLoading() const
+    {
+        return m_audioFilterCatalogLoading;
+    }
+    QString audioFilterCatalogError() const
+    {
+        return m_audioFilterCatalogError;
+    }
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setUiScalePercent(int percent);
     Q_INVOKABLE void setSubtitleLanguageIndex(int index);
@@ -157,7 +198,8 @@ signals:
     void remoteControlTargetEnabledChanged(bool enabled);
     // Pulls from it.
 
-    void nightModeChanged();
+    void audioFiltersChanged();
+    void audioFilterCatalogChanged();
     void audioDelayChanged();
     void audioOutputDeviceChanged();
     void subtitleSettingsChanged();
@@ -175,6 +217,8 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
+    qsizetype audioFilterIndex(const QString& id) const;
+    QString commitAudioFilters(const AudioFilters::Profile& filters);
     void persistServerOverrides();
     void submitValues(QVariantMap values, ChangeOrigin origin);
     void mirrorExternalValue(const QString& key, const QVariant& value);
@@ -210,7 +254,12 @@ private:
     int m_artworkJpegQuality = 82;
     QVariantMap m_values;
     QVariantMap m_serverOverrides;
-    bool m_nightModeEnabled = false;
+    AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
+    bool m_hasSavedAudioFilterProfile = false;
+    FilterCatalog *m_filterCatalog = nullptr;
+    QVariantList m_audioFilterCatalog;
+    bool m_audioFilterCatalogLoading = false;
+    QString m_audioFilterCatalogError;
     bool m_remoteControlTargetEnabled = true;
     bool m_toneMappingVisualizationEnabled = false;
     int m_maxStreamingHeight = 0;

@@ -31,6 +31,64 @@ namespace {
 
 using SpoolTests::require;
 
+void migratesLegacyNightMode(DatabaseManager& database)
+{
+    namespace Filters = Spool::AudioFilters;
+    const QString key = QString::fromLatin1(Filters::ProfileKey);
+    const QString legacy = QStringLiteral("settings/nightMode");
+    QCoro::waitFor(database.saveSettings({ { legacy, QStringLiteral(" YES ") } }));
+    SettingsController settings(&database, nullptr, nullptr);
+    QCoro::waitFor(settings.loadLocalAsync());
+    QString error;
+    auto profile = Filters::decodeProfile(settings.value(key).toString(), error);
+    require(profile && profile->size() == 2 && profile->at(0).enabled && !profile->at(1).enabled
+            && settings.nightModeEnabled(),
+        "legacy night mode must only enable the full Night mode filter");
+    require(
+        profile->at(0).chain.contains(profile->at(1).chain), "the migrated Night mode includes the legacy speaker EQ");
+    require(QCoro::waitFor(database.loadSettingAsync(key)) == settings.value(key).toString(),
+        "the migrated profile must persist");
+    settings.setNightModeEnabled(false);
+    QCoro::waitFor(settings.loadLocalAsync());
+    profile = Filters::decodeProfile(settings.value(key).toString(), error);
+    require(profile && Filters::activeChain(*profile).isEmpty() && !settings.nightModeEnabled(),
+        "switching Night mode off removes the entire legacy graph, including after a reload");
+    settings.setNightModeEnabled(true);
+    require(settings.activeAudioFilterNames() == QStringList { QStringLiteral("Night mode") },
+        "switching Night mode back on restores only the full Night mode filter");
+    settings.setNightModeEnabled(false);
+
+    auto definition = profile->first().definition().toVariantMap();
+    definition.insert(QStringLiteral("name"), QStringLiteral("Quieter"));
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=0.5"));
+    require(settings.saveAudioFilter({}, definition).isEmpty(), "create a user filter through the editor API");
+    const auto created = settings.audioFilters().last().toMap();
+    const QString id = created.value(QStringLiteral("id")).toString();
+    require(!id.isEmpty() && !created.value(QStringLiteral("enabled")).toBool(), "new filters start disabled");
+    require(settings.setAudioFilterEnabled(id, true).isEmpty() && settings.setAudioFilterStarred(id, true).isEmpty()
+            && settings.moveAudioFilter(id, -1).isEmpty(),
+        "the editor can enable, star and reorder a user filter");
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=1,amovie=secret"));
+    require(!settings.saveAudioFilter(id, definition).isEmpty(), "an invalid edit must retain its previous definition");
+    QCoro::waitFor(settings.loadLocalAsync());
+    const auto edited = settings.audioFilters().at(1).toMap();
+    require(edited.value(QStringLiteral("id")) == id && edited.value(QStringLiteral("starred")).toBool()
+            && edited.value(QStringLiteral("chain")) == QStringLiteral("volume=0.5")
+            && settings.activeAudioFilterNames().first() == QStringLiteral("Quieter"),
+        "the edited profile reloads with its active order, flags, and valid chain");
+    require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 2,
+        "the editor can remove a user filter");
+    const QString share = settings.audioFilterShareCode(QLatin1String(Filters::SpeakerEqId));
+    const auto preview = settings.previewAudioFilterCode(share);
+    require(!share.isEmpty() && !preview.contains(QStringLiteral("error")) && settings.audioFilters().size() == 2
+            && settings.saveAudioFilter({}, preview).isEmpty(),
+        "share code preview leaves the profile untouched until import");
+    const auto copy = settings.audioFilters().last().toMap();
+    require(copy.value(QStringLiteral("id")) != QLatin1String(Filters::SpeakerEqId)
+            && !copy.value(QStringLiteral("enabled")).toBool() && !copy.value(QStringLiteral("starred")).toBool(),
+        "an imported filter has a new ID and starts disabled and unstarred");
+}
+
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)
 {
     SettingsController settings(&database, nullptr, nullptr);
@@ -104,6 +162,7 @@ SPOOL_TEST_MAIN("settings-controller")
     require(database.initialize(directory.filePath(QStringLiteral("settings.sqlite"))),
         "settings database did not initialize");
     subtitleAppearancePersistsAndPreviews(database);
+    migratesLegacyNightMode(database);
 
     Spool::Testing::RecordingArtworkSource artworkSource;
     ArtworkService artwork(QString(), 0, 1024, 1, nullptr);
