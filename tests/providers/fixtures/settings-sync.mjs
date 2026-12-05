@@ -10,7 +10,7 @@ export function createSource(config, sourceHost) {
     let native = config.native || {audioLanguage: 'eng', audioMode: 'Default', subtitleLanguage: '', subtitleMode: 'Default'};
     let writable = config.writable || ['audioLanguage', 'audioMode', 'subtitleLanguage', 'subtitleMode'];
     let options = {};
-    let storageReads = 0, preferenceReads = 0;
+    let storageReads = 0, preferenceReads = 0, snapshotReads = 0, snapshotDeletes = 0;
     let writes = [], preferenceWrites = [];
     const pendingResponses = {};
     const capabilities = config.capabilities || {playbackPreferences: true, settingsStorage: true};
@@ -31,6 +31,7 @@ export function createSource(config, sourceHost) {
             if (args.found !== undefined) found = args.found;
             if (args.native !== undefined) native = clone(args.native);
             if (args.writable !== undefined) writable = clone(args.writable);
+            if (args.snapshots !== undefined) Object.assign(snapshots, clone(args.snapshots));
             options = Object.assign(options, args.options || {});
             for (const operation of Object.keys(pendingResponses)) {
                 if ((options.blockedOperations || []).indexOf(operation) >= 0) continue;
@@ -44,18 +45,27 @@ export function createSource(config, sourceHost) {
             const blockedResponses = {};
             for (const operation of Object.keys(pendingResponses))
                 blockedResponses[operation] = pendingResponses[operation].length;
-            return {document: doc, native, writes, preferenceWrites, storageReads, preferenceReads, revision, blockedResponses, snapshots};
+            return {document: doc, native, writes, preferenceWrites, storageReads, preferenceReads, revision,
+                blockedResponses, snapshots, snapshotReads, snapshotDeletes};
         },
         dataInfo() { return {maxBytes: config.maxBytes || 65536, conditionalWrites: !!config.cas}; },
         dataRead(args, host) {
             fail();
             if (args.key !== settingsKey) {
+                ++snapshotReads;
                 const snapshot = snapshots[args.key];
                 return snapshot ? {found: true, value: clone(snapshot.value), revision: String(snapshot.revision)} : {found: false};
             }
             ++storageReads;
             const snapshot = found ? {found: true, value: clone(doc), revision: String(revision)} : {found: false};
             return respond('dataRead', host, options.readDelay || 0, snapshot);
+        },
+        dataDelete(args) {
+            fail();
+            if (args.key === settingsKey) throw new Error('cannot_delete_shared_document');
+            ++snapshotDeletes;
+            delete snapshots[args.key];
+            return {};
         },
         dataWrite(args, host) {
             fail();

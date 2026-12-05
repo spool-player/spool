@@ -62,6 +62,8 @@ FocusScope {
         if (advancedExpanded && account)
             for (let index = 0; index < categories.length; ++index)
                 result.push("category/" + index)
+        if (syncController.audioFilterRecoveryAvailable)
+            result.push("audioFilterRecovery")
         result.push("syncNow")
         return result
     }
@@ -93,6 +95,8 @@ FocusScope {
             syncController.setEnabled(!syncController.enabled)
         else if (key === "account")
             openAccountPicker()
+        else if (key === "audioFilterRecovery")
+            syncController.setAudioFilterRecoveryEnabled(!syncController.audioFilterRecoveryEnabled)
         else if (key === "preset") {
             advancedExpanded = !advancedExpanded
             list.currentIndex = index
@@ -274,7 +278,22 @@ FocusScope {
                 readonly property var category: modelData.startsWith("category/") ? root.categories[Number(modelData.substring(
                                                                                                                9))] : null
                 width: list.width
-                sourceComponent: modelData === "enabled" || category ? toggleRow : settingRow
+                sourceComponent: modelData === "audioFilterRecovery" ? audioFilterRecoveryRow : modelData === "enabled"
+                                                                       || category ? toggleRow : settingRow
+                Component {
+                    id: audioFilterRecoveryRow
+                    ToggleRow {
+                        width: rowLoader.width
+                        focus: false
+                        focusPolicy: Qt.NoFocus
+                        rowFocus: rowLoader.rowCurrent
+                        title: qsTr("Recover audio filters on this device")
+                        description: qsTr(
+                                         "Let this sync account use a hashed device ID to restore audio filters after reinstalling Spool.")
+                        checked: root.syncController.audioFilterRecoveryEnabled
+                        onToggled: root.activateRow(rowLoader.index)
+                    }
+                }
                 Component {
                     id: toggleRow
                     ToggleRow {

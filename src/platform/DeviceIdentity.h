@@ -5,11 +5,8 @@
 
 namespace Spool::DeviceIdentity {
 
-inline constexpr auto WebOSRecoveryKey = "device/audioFilterRecovery";
-
-// The provider storage API uses UUID document keys. Only the salted
-// app-specific derivative leaves the platform boundary.
-QString audioFilterSnapshotKey(QByteArrayView platformId);
-QString readAudioFilterSnapshotKey();
+// The storage API uses UUID document keys. Account salts are 16 random bytes.
+QString audioFilterSnapshotKey(QByteArrayView platformId, QByteArrayView accountSalt, QByteArrayView accountScope);
+QString readAudioFilterSnapshotKey(QByteArrayView accountSalt, QByteArrayView accountScope);
 
 } // namespace Spool::DeviceIdentity

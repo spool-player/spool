@@ -18,12 +18,12 @@ same order. A single labeled mpv filter carries the result. Replacing the label
 preserves unrelated mpv filters. Configured audio passthrough bypasses the
 whole profile and keeps the saved selections available when PCM resumes.
 
-Night mode starts with the existing pans, dialogue enhancement and compressor.
-Its finalizer contains speech normalization and the limiter. Living-room
-speaker EQ contains the high-pass, seven bands and treble filter. The order
-Night mode, then speaker EQ reconstructs the previous graph byte for byte.
+Night mode contains the full legacy graph, including the room EQ. Its
+finalizer contains speech normalization and the limiter. Living-room speaker
+EQ contains the high-pass, seven EQ bands and treble for standalone use.
 New profiles start with both disabled and Night mode starred. A stored true
-`settings/nightMode` seeds both enabled when no profile has been saved.
+`settings/nightMode` enables just Night mode when no profile has been saved,
+so the quick action still switches between the full legacy graph and bypass.
 
 ## Input validation
 
@@ -37,8 +37,12 @@ metadata-producing filters are outside the grammar.
 
 The initial allowlist covers `pan`, `dialoguenhance`, `acompressor`, `highpass`,
 `lowpass`, `equalizer`, `bass`, `treble`, `speechnorm`, `alimiter` and `volume`.
-Bound profile bytes, metadata, steps per filter and total active steps. Apply
-the same checks to edits, persisted profiles, sync, and every sharing format.
+Both individual definitions and the active graph allow at most 32 total
+steps, including finalizers, and four speech normalization or dialogue
+enhancement steps combined. Static boosts are limited to 30 dB without
+credit for attenuation. Slope width is limited to 1. Octave widths can
+produce non-finite coefficients near Nyquist and are excluded. Apply the
+same checks to edits, persisted profiles, sync, and every sharing format.
 
 ## Storage and reinstall
 
@@ -48,26 +52,27 @@ validated portable values in account-owned `settingsStorage`. A complete
 profile is the conflict-resolution unit. Existing offline edits and account
 selection follow the Settings Sync controller's normal rules.
 
-Use an account-owned device snapshot for reinstall recovery with a hashed
-device identifier as its lookup key. A fresh install reads the snapshot and
-the shared profile and applies the newer stamped entry. Recovery requires
-reconnecting the same storage-capable account. Account credentials continue
-through the existing credential store.
+Device recovery is off until the user enables it for the selected account in
+Settings Sync. The shared account document stores a random 128-bit salt.
+The provider and account identities further scope the hash of the device
+identifier. After reinstall, reconnect and opt in again. Spool reads the salt
+from the account document before reading the snapshot and applies the newer
+stamped profile. Turning off recovery or audio filter sync requests deletion
+of that device's snapshot from the account.
 
 Use LGUDID through Luna on webOS, `ANDROID_ID` on Android, a private Keychain
 UUID on iOS and tvOS, and `QSysInfo::machineUniqueId` on desktop. Salt and hash
 the identifier in the platform boundary before returning it. Keep it out of
 logs and exports. When the platform supplies no identifier, local settings
 and ordinary account sync still work.
-webOS requires consent before accessing LGUDID. Enable device recovery in
-Playback settings on a fresh TV installation to allow the Luna lookup.
 
 ## Sharing and catalog
 
 Share one filter's definition and metadata in a versioned `.spoolfilter` JSON
 file or a URL-safe `spool-af1-` code. The import field accepts both the code
 and `spool://audio-filter/<code>` links pasted into Spool. Imports receive a
-new local UUID and start disabled for review. TVs use codes and links.
+new local UUID and start disabled. Spool shows the chain and finalizer before
+import and before enabling a filter. TVs use codes, links and account sync.
 Local stars, enabled flags, account data and device identity stay in the profile.
 
 `FilterCatalog` exposes trusted client operations over untrusted definitions.

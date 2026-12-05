@@ -7,6 +7,7 @@
 #include "SettingsController.h"
 #include "SettingsSchema.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
@@ -22,6 +23,8 @@ namespace {
     const QString DocumentId = QStringLiteral("278fca80-aaf9-4d32-8458-388836790234");
     const QString Scope = QStringLiteral("settings-sync");
     const QString AudioFilterKey = QString::fromLatin1(AudioFilters::ProfileKey);
+    const QString RecoveryStateKey = QStringLiteral("settingsSync/audioFilterRecovery");
+    const QString RecoverySaltKey = QStringLiteral("audioFilterRecovery/salt");
     QString stateKey(const QString& account)
     {
         return QStringLiteral("settingsSync/state/") + account;
@@ -53,6 +56,12 @@ namespace {
         return { value.value(QStringLiteral("value")), value.value(QStringLiteral("clock")).toString(),
             value.value(QStringLiteral("nonce")).toString() };
     }
+    QString recoverySalt(const Doc::Entries& entries)
+    {
+        const auto value = entries.value(RecoverySaltKey).value;
+        return value.metaType().id() == QMetaType::QString && Doc::validNonce(value.toString()) ? value.toString()
+                                                                                                : QString();
+    }
     bool offlineProblem(const QString& problem)
     {
         return problem == QStringLiteral("network_error") || problem == QStringLiteral("network_offline")
@@ -61,12 +70,12 @@ namespace {
 }
 
 SettingsSyncController::SettingsSyncController(SettingsController *settings, DatabaseManager *database,
-    ProviderRegistry *registry, QObject *parent, std::optional<QString> audioFilterSnapshotKey)
+    ProviderRegistry *registry, QObject *parent, std::optional<QByteArray> testDeviceId)
     : QObject(parent)
     , m_settings(settings)
     , m_database(database)
     , m_registry(registry)
-    , m_audioFilterSnapshotKey(std::move(audioFilterSnapshotKey))
+    , m_testDeviceId(std::move(testDeviceId))
 {
     m_clock.start();
     m_debounce.setSingleShot(true);
@@ -115,7 +124,7 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
 {
     QPointer<SettingsSyncController> guard(this);
     const auto controls = co_await m_database->loadValuesAsync({ QStringLiteral("settingsSync/enabled"),
-        QStringLiteral("settingsSync/accountId"), QStringLiteral("settingsSync/overrides") });
+        QStringLiteral("settingsSync/accountId"), QStringLiteral("settingsSync/overrides"), RecoveryStateKey });
     if (!guard)
         co_return;
     m_enabled = controls.value(QStringLiteral("settingsSync/enabled"), QStringLiteral("true")).toString()
@@ -123,6 +132,7 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
     m_accountId = controls.value(QStringLiteral("settingsSync/accountId")).toString();
     try {
         m_overrides = parseMap(controls.value(QStringLiteral("settingsSync/overrides")).toString(), 64 * 1024);
+        m_audioFilterRecovery = parseMap(controls.value(RecoveryStateKey).toString(), 64 * 1024);
         if (!m_accountId.isEmpty()) {
             const auto stored = co_await m_database->loadSettingAsync(stateKey(m_accountId));
             if (!guard)
@@ -142,7 +152,7 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
     if (!guard)
         co_return;
     reconcileAccounts();
-    if (m_enabled && m_foreground)
+    if ((m_enabled || audioFilterSnapshotDeletionPending()) && m_foreground)
         m_refreshTimer.start();
     emit changed();
 }
@@ -422,7 +432,8 @@ QVariantMap SettingsSyncController::serializedControls() const
 {
     return { { QStringLiteral("settingsSync/enabled"), m_enabled ? QStringLiteral("true") : QStringLiteral("false") },
         { QStringLiteral("settingsSync/accountId"), m_accountId },
-        { QStringLiteral("settingsSync/overrides"), json(m_overrides) } };
+        { QStringLiteral("settingsSync/overrides"), json(m_overrides) },
+        { RecoveryStateKey, json(m_audioFilterRecovery) } };
 }
 
 void SettingsSyncController::restoreLedger(const QString& serialized)
@@ -515,7 +526,7 @@ void SettingsSyncController::setEnabled(bool enabled)
     for (const auto& spec : settingSpecs())
         if (spec.syncPolicy != SettingSyncPolicy::Never)
             resetKey(QString::fromLatin1(spec.key));
-    if (enabled && m_foreground)
+    if ((enabled || audioFilterSnapshotDeletionPending()) && m_foreground)
         m_refreshTimer.start();
     else
         m_refreshTimer.stop();
@@ -617,6 +628,34 @@ void SettingsSyncController::resetSettingOverrides()
     emit changed();
 }
 
+bool SettingsSyncController::audioFilterRecoveryAvailable() const
+{
+    return audioFilterRecoveryEnabled()
+        || (m_enabled && m_storageAvailable && keyEnabled(AudioFilterKey, m_settings->value(AudioFilterKey)));
+}
+
+bool SettingsSyncController::audioFilterRecoveryEnabled() const
+{
+    return m_audioFilterRecovery.value(m_accountId).toMap().value(QStringLiteral("enabled")).toBool();
+}
+
+void SettingsSyncController::setAudioFilterRecoveryEnabled(bool enabled)
+{
+    if (m_accountId.isEmpty() || !audioFilterRecoveryAvailable() || audioFilterRecoveryEnabled() == enabled)
+        return;
+    auto recovery = m_audioFilterRecovery.value(m_accountId).toMap();
+    if (enabled || recovery.contains(QStringLiteral("key"))) {
+        recovery.insert(QStringLiteral("enabled"), enabled);
+        m_audioFilterRecovery.insert(m_accountId, recovery);
+    } else {
+        m_audioFilterRecovery.remove(m_accountId);
+    }
+    m_audioFilterSnapshot.reset();
+    m_audioFilterSnapshotObserved = false;
+    persistControls();
+    emit changed();
+}
+
 void SettingsSyncController::persistControls(QVariantMap extra)
 {
     auto serialized = serializedControls();
@@ -709,8 +748,8 @@ void SettingsSyncController::schedule(int delay, bool manual)
 {
     m_requested = true;
     m_manualRequested = m_manualRequested || manual;
-    if (!m_loaded || !m_enabled || !m_foreground || !accountActive() || m_persistenceFailed || m_controlWrites
-        || m_pendingLocalCommits || m_busy)
+    if (!m_loaded || (!m_enabled && !audioFilterSnapshotDeletionPending()) || !m_foreground || !accountActive()
+        || m_persistenceFailed || m_controlWrites || m_pendingLocalCommits || m_busy)
         return;
     if (!m_manualRequested)
         delay = std::max(delay, int(std::max<qint64>(0, 30000 - (m_clock.elapsed() - m_lastFailure))));
@@ -752,7 +791,7 @@ void SettingsSyncController::setForeground(bool foreground)
         return;
     m_foreground = foreground;
     if (foreground) {
-        if (m_enabled)
+        if (m_enabled || audioFilterSnapshotDeletionPending())
             m_refreshTimer.start();
         refresh();
     } else {
@@ -764,8 +803,8 @@ void SettingsSyncController::setForeground(bool foreground)
 
 void SettingsSyncController::startCycle()
 {
-    if (m_busy || !m_loaded || !m_enabled || !m_foreground || !accountActive() || m_controlWrites
-        || m_pendingLocalCommits || m_persistenceFailed)
+    if (m_busy || !m_loaded || (!m_enabled && !audioFilterSnapshotDeletionPending()) || !m_foreground
+        || !accountActive() || m_controlWrites || m_pendingLocalCommits || m_persistenceFailed)
         return;
     m_requested = false;
     m_manualRequested = false;
@@ -926,6 +965,19 @@ QCoro::Task<void> SettingsSyncController::persistReplica(QVariantMap candidates,
 QCoro::Task<void> SettingsSyncController::cycle(Token token)
 {
     QPointer<SettingsSyncController> guard(this);
+    if (audioFilterSnapshotDeletionPending()) {
+        try {
+            co_await deleteAudioFilterSnapshot(token);
+        } catch (const std::exception&) {
+            if (!guard || !m_generation.isCurrent(token))
+                co_return;
+            m_problem = tr("Could not remove this device's audio filter backup. Retry to remove it.");
+        }
+        if (!guard || !m_generation.isCurrent(token))
+            co_return;
+    }
+    if (!m_enabled)
+        co_return;
     co_await m_settings->recoverUnfinishedApplications();
     if (!guard || !current(token))
         co_return;
@@ -1097,7 +1149,8 @@ void SettingsSyncController::observeDocument(const Entries& observed, const QMap
             const auto intent = row.value(QStringLiteral("intent")).toMap();
             if (!intent.isEmpty())
                 setIntent(key, intent.value(QStringLiteral("value")), false);
-            else if (!observed.contains(key) && valueSupported(key, m_settings->value(key)))
+            else if (!observed.contains(key) && valueSupported(key, m_settings->value(key))
+                && (key != AudioFilterKey || m_settings->hasSavedAudioFilterProfile()))
                 setIntent(key, m_settings->value(key), false);
         } else {
             if (observed.contains(key)
@@ -1145,41 +1198,103 @@ SettingsSyncController::Entries SettingsSyncController::documentToWrite(const En
 
 bool SettingsSyncController::audioFilterSnapshotAllowed() const
 {
-#if defined(SPOOL_WEBOS)
-    if (!m_settings->value(QLatin1String(DeviceIdentity::WebOSRecoveryKey)).toBool())
-        return false;
-#endif
-    return keyEnabled(AudioFilterKey, m_settings->value(AudioFilterKey)) && !m_editing.contains(AudioFilterKey);
+    return m_enabled && audioFilterRecoveryEnabled() && keyEnabled(AudioFilterKey, m_settings->value(AudioFilterKey));
+}
+
+bool SettingsSyncController::audioFilterSnapshotDeletionPending() const
+{
+    return !audioFilterSnapshotAllowed() && m_storageAvailable
+        && m_audioFilterRecovery.value(m_accountId).toMap().contains(QStringLiteral("key"));
+}
+
+QCoro::Task<void> SettingsSyncController::deleteAudioFilterSnapshot(Token token)
+{
+    QPointer<SettingsSyncController> guard(this);
+    const auto account = m_accountId;
+    auto recovery = m_audioFilterRecovery.value(account).toMap();
+    const auto key = recovery.value(QStringLiteral("key")).toString();
+    if (key.isEmpty())
+        co_return;
+    QVariantMap args { { QStringLiteral("key"), key } };
+    co_await m_registry->callSource(account, QStringLiteral("dataDelete"), args, Scope);
+    if (!guard || !m_generation.isCurrent(token))
+        co_return;
+    recovery = m_audioFilterRecovery.value(account).toMap();
+    recovery.remove(QStringLiteral("key"));
+    recovery.remove(QStringLiteral("salt"));
+    if (recovery.value(QStringLiteral("enabled")).toBool())
+        m_audioFilterRecovery.insert(account, recovery);
+    else
+        m_audioFilterRecovery.remove(account);
+    m_audioFilterSnapshot.reset();
+    m_audioFilterSnapshotObserved = false;
+    if (!m_enabled)
+        m_refreshTimer.stop();
+    co_await m_database->saveSettings(serializedControls());
 }
 
 QCoro::Task<std::optional<Doc::Entry>> SettingsSyncController::syncAudioFilterSnapshot(
-    std::optional<Doc::Entry> desired, qsizetype maximum, bool conditional, Token token)
+    QString accountSalt, std::optional<Doc::Entry> desired, qsizetype maximum, bool conditional, Token token)
 {
-    if (!audioFilterSnapshotAllowed())
+    const auto allowed
+        = [this] { return audioFilterSnapshotAllowed() && !m_editing.contains(AudioFilterKey) && !m_controlWrites; };
+    if (accountSalt.isEmpty() || !allowed())
         co_return std::nullopt;
     const auto hasCurrentSnapshot = [&desired](const std::optional<Doc::Entry>& snapshot) {
         return snapshot
             && (!desired || Doc::compareStamps(*snapshot, *desired) > 0
                 || (Doc::compareStamps(*snapshot, *desired) == 0 && snapshot->value == desired->value));
     };
-    if ((!desired && m_audioFilterSnapshotObserved) || hasCurrentSnapshot(m_audioFilterSnapshot))
-        co_return m_audioFilterSnapshot;
-
     QPointer<SettingsSyncController> guard(this);
     try {
-        if (!m_audioFilterSnapshotKey) {
-            const auto key = co_await Async::deferred(Async::background(DeviceIdentity::readAudioFilterSnapshotKey));
-            if (!guard || !current(token) || !audioFilterSnapshotAllowed())
+        auto recovery = m_audioFilterRecovery.value(m_accountId).toMap();
+        if (recovery.value(QStringLiteral("salt")).toString() != accountSalt) {
+            if (recovery.contains(QStringLiteral("key"))) {
+                co_await deleteAudioFilterSnapshot(token);
+                if (!guard || !current(token) || !allowed())
+                    co_return std::nullopt;
+                recovery = m_audioFilterRecovery.value(m_accountId).toMap();
+            }
+            QByteArray scope;
+            for (const auto& account : m_registry->accountList()) {
+                if (account.id == m_accountId) {
+                    scope = QJsonDocument(QJsonArray { account.module, account.key }).toJson(QJsonDocument::Compact);
+                    break;
+                }
+            }
+            const auto salt = QByteArray::fromHex(accountSalt.toLatin1());
+            const auto deviceId = m_testDeviceId;
+            const auto readKey = [salt, scope, deviceId] {
+                return deviceId ? DeviceIdentity::audioFilterSnapshotKey(*deviceId, salt, scope)
+                                : DeviceIdentity::readAudioFilterSnapshotKey(salt, scope);
+            };
+            const auto key = co_await Async::deferred(Async::background(readKey));
+            if (!guard || !current(token) || !allowed() || key.isEmpty())
                 co_return std::nullopt;
-            m_audioFilterSnapshotKey = key;
+            recovery.insert(QStringLiteral("salt"), accountSalt);
+            recovery.insert(QStringLiteral("key"), key);
+            m_audioFilterRecovery.insert(m_accountId, recovery);
+            // Keep the key locally before sending it so revocation can remove
+            // the backup even after an interrupted write or a restart.
+            try {
+                co_await m_database->saveSettings(serializedControls());
+            } catch (const std::exception&) {
+                if (guard && current(token))
+                    persistenceFailed();
+                co_return std::nullopt;
+            }
+            if (!guard || !current(token) || !allowed())
+                co_return std::nullopt;
         }
-        const auto snapshotKey = *m_audioFilterSnapshotKey;
+        if ((!desired && m_audioFilterSnapshotObserved) || hasCurrentSnapshot(m_audioFilterSnapshot))
+            co_return m_audioFilterSnapshot;
+        const auto snapshotKey = recovery.value(QStringLiteral("key")).toString();
         if (snapshotKey.isEmpty())
             co_return std::nullopt;
 
         QVariantMap readArgs { { QStringLiteral("key"), snapshotKey } };
         const auto response = co_await m_registry->callSource(m_accountId, QStringLiteral("dataRead"), readArgs, Scope);
-        if (!guard || !current(token) || !audioFilterSnapshotAllowed())
+        if (!guard || !current(token) || !allowed())
             co_return std::nullopt;
         const bool found = response.value(QStringLiteral("found")).toBool();
         m_audioFilterSnapshot.reset();
@@ -1203,7 +1318,7 @@ QCoro::Task<std::optional<Doc::Entry>> SettingsSyncController::syncAudioFilterSn
                 found ? response.value(QStringLiteral("revision")) : QVariant::fromValue(nullptr));
         }
         co_await m_registry->callSource(m_accountId, QStringLiteral("dataWrite"), args, Scope);
-        if (!guard || !current(token))
+        if (!guard || !current(token) || !allowed())
             co_return std::nullopt;
         m_audioFilterSnapshot = std::move(desired);
         co_return m_audioFilterSnapshot;
@@ -1242,19 +1357,9 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
     };
     auto observed = decode(response);
     auto bootstrap = observed;
-    const auto canReadSnapshot = [this] {
-        if (m_pendingLocalCommits || !audioFilterSnapshotAllowed())
-            return false;
-#if defined(SPOOL_WEBOS)
-        // Consent can be granted after ordinary sync has already populated
-        // the settings on a new installation.
-        return !m_audioFilterSnapshotObserved;
-#else
-        return !m_settings->hasSavedAudioFilterProfile();
-#endif
-    };
-    if (canReadSnapshot()) {
-        const auto snapshot = co_await syncAudioFilterSnapshot(std::nullopt, maximum, conditional, token);
+    if (!m_pendingLocalCommits && audioFilterSnapshotAllowed()) {
+        const auto snapshot
+            = co_await syncAudioFilterSnapshot(recoverySalt(observed), std::nullopt, maximum, conditional, token);
         if (!guard || !current(token))
             co_return;
         if (snapshot && !m_pendingLocalCommits && audioFilterSnapshotAllowed())
@@ -1272,7 +1377,9 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
             m_requested = true;
             co_return;
         }
-        const auto desired = documentToWrite(observed);
+        auto desired = documentToWrite(observed);
+        if (audioFilterSnapshotAllowed() && recoverySalt(observed).isEmpty())
+            desired.insert(RecoverySaltKey, Doc::makeEntry(Doc::randomNonce(), m_counter));
         const auto encoded = Doc::encode(desired, retainDocumentKey, maximum);
         const bool needsWrite = encoded != Doc::encode(observed, retainDocumentKey, maximum);
         QMap<QString, quint64> captured;
@@ -1344,7 +1451,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
             const auto profile = observed.constFind(AudioFilterKey);
             if (profile != observed.cend() && m_settings->hasSavedAudioFilterProfile()
                 && valueSupported(AudioFilterKey, profile->value))
-                co_await syncAudioFilterSnapshot(*profile, maximum, conditional, token);
+                co_await syncAudioFilterSnapshot(recoverySalt(observed), *profile, maximum, conditional, token);
             co_return;
         }
         if (m_pendingLocalCommits) {

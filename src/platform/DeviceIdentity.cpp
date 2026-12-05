@@ -117,13 +117,16 @@ namespace {
     }
 }
 
-QString audioFilterSnapshotKey(QByteArrayView platformId)
+QString audioFilterSnapshotKey(QByteArrayView platformId, QByteArrayView accountSalt, QByteArrayView accountScope)
 {
-    if (platformId.isEmpty())
+    if (platformId.isEmpty() || accountSalt.size() != 16 || accountScope.isEmpty())
         return {};
-    static constexpr char salt[] = "com.sachk.spool/audio-filter-device/v1";
+    static constexpr char domain[] = "com.sachk.spool/audio-filter-device/v2";
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(QByteArrayView(salt, sizeof(salt)));
+    hash.addData(QByteArrayView(domain, sizeof(domain)));
+    hash.addData(accountSalt);
+    hash.addData(accountScope);
+    hash.addData(QByteArrayView("\0", 1));
     hash.addData(platformId);
     auto bytes = hash.result().left(16);
     bytes[6] = char((bytes[6] & 0x0f) | 0x80);
@@ -131,9 +134,9 @@ QString audioFilterSnapshotKey(QByteArrayView platformId)
     return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces);
 }
 
-QString readAudioFilterSnapshotKey()
+QString readAudioFilterSnapshotKey(QByteArrayView accountSalt, QByteArrayView accountScope)
 {
-    return audioFilterSnapshotKey(platformIdentifier());
+    return audioFilterSnapshotKey(platformIdentifier(), accountSalt, accountScope);
 }
 
 } // namespace Spool::DeviceIdentity
