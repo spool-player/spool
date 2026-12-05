@@ -28,7 +28,9 @@ namespace Spool {
 
 // Writes everything the app trusts -- the platform store Qt resolves, plus any
 // certificate the viewer chose to remember -- to a PEM file and returns its
-// path, or an empty string if it could not be written.
+// path, or an empty string if it could not be written or would hold nothing
+// (Qt's SecureTransport backend on iOS and tvOS exposes no platform store);
+// callers then fall back to a system bundle file or libcurl's own trust.
 //
 // libcurl carries playback and does not share Qt's trust. Left to itself it
 // falls back to a CA location chosen when curl was compiled, which is a
@@ -38,6 +40,7 @@ namespace Spool {
 // the answer out of Qt keeps one trust store for the whole app, and is what
 // lets a remembered self-signed certificate reach playback at all.
 QString writeTrustBundle();
+QString writeTrustBundle(const QString& directory, const QList<QByteArray>& rememberedCertificatePems);
 
 class TlsTrustController final : public QObject {
     Q_OBJECT
@@ -77,6 +80,7 @@ public:
     Q_INVOKABLE void remember();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void removeRemembered(const QString& key);
+    QList<QByteArray> rememberedCertificatePems() const;
 
 signals:
     void pendingChanged();
