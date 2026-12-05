@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -524,7 +525,9 @@ public:
     ~DeviceSession()
     {
         try {
-            ownership("cleanup", { { "artifacts", QFileInfo(hostDescriptor).absolutePath() } });
+            ownership("cleanup",
+                { { "artifacts", QFileInfo(hostDescriptor).absolutePath() },
+                    { "failed", std::uncaught_exceptions() > 0 } });
         } catch (const std::exception&) {
             // The adapter remains the authoritative owner after any host exit.
         }
