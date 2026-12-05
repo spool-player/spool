@@ -2279,6 +2279,22 @@ SPOOL_TEST_MAIN("app-journey")
                 return false;
             },
             "download never appeared in the local catalogue");
+        // The app measures each account's connection speed once, in the
+        // background, after 5 s without playback or foreground loading. The
+        // journey is never that quiet, so that probe is still owed here, and a
+        // slow host reaches its 5 s inside the offline window: an
+        // authenticated /Playback/BitrateTest that saved-media playback never
+        // asked for. Run it now, while the server answers.
+        journey.command({ "speed-test" });
+        journey.await(
+            [&] {
+                const auto accounts = journey.command({ "speed-test", "status" })["accounts"].toArray();
+                return !accounts.isEmpty()
+                    && std::all_of(accounts.cbegin(), accounts.cend(), [](const QJsonValue& account) {
+                           return !account["pending"].toBool() && !account["running"].toBool();
+                       });
+            },
+            "the owed connection-speed probe did not finish before the server went offline");
         fixturePhase = QStringLiteral("movie-offline");
         // Every new authenticated request is unavailable, including playback
         // negotiation, metadata and media. The pre-existing idle event socket
@@ -2390,11 +2406,12 @@ SPOOL_TEST_MAIN("app-journey")
         if (offlineRequests != 0) {
             throw std::runtime_error(
                 QStringLiteral("saved-media playback contacted an unavailable authenticated provider endpoint "
-                               "(total=%1, eventReconnect=%2, progress=%3, preferences=%4)")
+                               "(total=%1, eventReconnect=%2, progress=%3, preferences=%4): %5")
                     .arg(offlineRequests)
                     .arg(fixture.offlineSocketRequests)
                     .arg(fixture.offlineProgressRequests)
                     .arg(fixture.offlinePreferenceRequests)
+                    .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
                     .toStdString());
         }
 
