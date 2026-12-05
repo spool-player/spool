@@ -156,6 +156,17 @@ public:
     QString speedTestDescription() const;
     // Automation-safe numeric observations only; never account names or origins.
     QVariantMap speedTestStatus() const;
+    // Automation-safe: each account's module, state and whether it is browsed;
+    // never names, addresses or configuration.
+    QVariantList accountStatus() const;
+
+    // Every browsed account's libraries, and the accounts whose listing failed:
+    // their libraries are missing, not empty.
+    struct LibraryListing {
+        std::vector<LibraryItem> libraries;
+        QStringList unavailableAccounts;
+    };
+    QCoro::Task<LibraryListing> fetchLibraryListing();
 
     // Catalog
     bool signedIn() const override;

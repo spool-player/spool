@@ -1507,9 +1507,38 @@ public:
     }
     void openLibrary(const QString& title)
     {
-        activate(byLabel(title, "libraryMediaRow"));
+        try {
+            activate(byLabel(title, "libraryMediaRow"));
+        } catch (const std::exception& error) {
+            throw std::runtime_error(std::string(error.what()) + ' ' + sourceState().toStdString());
+        }
         awaitRoute("libraryGrid", "actual library-card activation did not navigate to its browse page");
         await([&] { return !state()["browseLoading"].toBool(); }, "the opened library did not finish browsing");
+    }
+    // What Home is built from: the libraries the app published, consecutive
+    // listings that missed an account, and each account's module and state.
+    QString sourceState()
+    {
+        QJsonObject current;
+        try {
+            current = state(true);
+        } catch (const std::exception&) {
+            return QStringLiteral("(source state unavailable)");
+        }
+        QStringList accounts;
+        for (const auto& value : current["accounts"].toArray()) {
+            const auto account = value.toObject();
+            accounts << QStringLiteral("%1:%2%3%4")
+                            .arg(account["moduleId"].toString(), account["connectionState"].toString(),
+                                account["enabled"].toBool() ? QString() : QStringLiteral(",disabled"),
+                                account["browsed"].toBool() ? QString() : QStringLiteral(",not-browsed"));
+        }
+        return QStringLiteral("(libraries=%1, library_retries=%2, home_loading=%3, app_error=%4, accounts=[%5])")
+            .arg(current["libraries"].toInt(-1))
+            .arg(current["libraryRetries"].toInt(-1))
+            .arg(current["homeLoading"].toBool())
+            .arg(current["appError"].toBool())
+            .arg(accounts.join(QStringLiteral(", ")));
     }
     void openLibraryFilters()
     {
@@ -2029,11 +2058,18 @@ SPOOL_TEST_MAIN("app-journey")
         }
         journey.expect(byLabel("Wrong username or password"));
         journey.text("journey-password", television);
+        // The first library listings fail, as they do when a stalled simulator
+        // runs out the provider's request deadline. Home must keep asking and
+        // show the library once the server answers, without another visit.
+        fixture.setLibraryListingAvailable(false);
         journey.command({ "key", "ok" });
         journey.await([&] { return fixture.successfulLogins == 1 && fixture.authenticatedViews > 0; },
             "login did not activate an authenticated provider library");
         // A sign-in opens straight into Home: no profile or startup question.
         journey.awaitRoute("home", "a finished sign-in did not open the actual Home route by itself");
+        journey.await([&] { return journey.state()["libraryRetries"].toInt() > 0; },
+            "Home did not retry a library listing the server failed");
+        fixture.setLibraryListingAvailable(true);
         journey.openLibrary("Journey Library");
         journey.await([&] { return fixture.authenticatedBrowse > 0 && !journey.state()["browseLoading"].toBool(); },
             "browse did not request the selected library");
@@ -2295,6 +2331,15 @@ SPOOL_TEST_MAIN("app-journey")
                        });
             },
             "the owed connection-speed probe did not finish before the server went offline");
+        // A library listing the provider turned away (its operation limit, a
+        // deadline) is retried in the background. Let Home's listing finish,
+        // retries included, for the same reason.
+        journey.await(
+            [&] {
+                const auto current = journey.state();
+                return current["libraryRetries"].toInt() == 0 && !current["homeLoading"].toBool();
+            },
+            "Home's library listing did not finish before the server went offline");
         fixturePhase = QStringLiteral("movie-offline");
         // Every new authenticated request is unavailable, including playback
         // negotiation, metadata and media. The pre-existing idle event socket

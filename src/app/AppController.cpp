@@ -172,6 +172,11 @@ AppController::AppController(
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
     m_itemState = new UserItemStateController(provider->itemState(), m_browse, m_home, m_content, m_search, this);
+    m_libraryRetry.setSingleShot(true);
+    connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
+        if (!m_shuttingDown)
+            loadLibraries(true);
+    });
     m_sleepTimerClock.start();
     m_sleepTimer.setInterval(1000);
     connect(&m_sleepTimer, &QTimer::timeout, this, [this]() {
@@ -581,6 +586,8 @@ void AppController::resetVisibleModels()
         m_artwork->cancelRequests();
     m_libraries.clear();
     m_librariesLoading = false;
+    m_libraryRetry.stop();
+    m_libraryRetries = 0;
     m_browse->clear();
     m_home->reset();
     m_content->reset();
@@ -1794,6 +1801,7 @@ void AppController::shutdown()
     cancelSleepTimer();
     m_player->prepareForShutdown();
     m_prefetch->stop();
+    m_libraryRetry.stop();
     m_provider->shutdown();
     m_player->teardownMpv();
 }
@@ -1883,22 +1891,41 @@ bool AppController::hasMissingSourceLibraries() const
     return false;
 }
 
-void AppController::loadLibraries()
+void AppController::loadLibraries(bool retry)
 {
-    m_prefetch->stop();
-    m_librariesLoading = true;
-    m_home->setLibrariesLoading(true);
+    m_libraryRetry.stop();
+    if (!retry) {
+        m_libraryRetries = 0;
+        m_prefetch->stop();
+        m_librariesLoading = true;
+        m_home->setLibrariesLoading(true);
+    }
     const RequestGeneration::Token generation = m_libraryListGeneration.next();
     Async::runLatest(
-        this, m_catalog->fetchLibraries(), m_libraryListGeneration, generation,
-        [this](const std::vector<LibraryItem>& libraries) {
-            m_libraries.setLibraries(libraries);
-            setBusy(false);
-            refreshHomeRows();
-            m_librariesLoading = false;
-            m_home->setLibrariesLoading(false);
+        this, m_provider->fetchLibraryListing(), m_libraryListGeneration, generation,
+        [this, retry](const SourceHub::LibraryListing& listing) {
+            const std::vector<LibraryItem> previous = m_libraries.libraries();
+            m_libraries.setLibraries(listing.libraries);
+            if (!retry) {
+                setBusy(false);
+                refreshHomeRows();
+                m_librariesLoading = false;
+                m_home->setLibrariesLoading(false);
+            } else if (m_libraries.libraries() != previous) {
+                refreshHomeRows();
+            }
+            if (listing.unavailableAccounts.isEmpty()) {
+                m_libraryRetries = 0;
+                return;
+            }
+            // A server that failed once, even on a slow start, answers later;
+            // waiting for the next visit to Home would leave its libraries out.
+            m_libraryRetry.start(std::min(2000 << std::min(m_libraryRetries, 5), 60000));
+            ++m_libraryRetries;
         },
-        [this](const std::exception_ptr& error) {
+        [this, retry](const std::exception_ptr& error) {
+            if (retry)
+                return;
             setBusy(false);
             m_librariesLoading = false;
             m_home->setLibrariesLoading(false);
