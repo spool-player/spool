@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -862,7 +863,8 @@ void offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(const QString& director
     writeFixture(configDirectory + QStringLiteral("/scripts/slow-retire.lua"), R"lua(
 local log = mp.command_native({ "expand-path", "~~/lifecycle.log" })
 local function note(line)
-    local file = io.open(log, "a")
+    -- Binary: text mode would write CRLF on Windows.
+    local file = io.open(log, "ab")
     file:write(line .. "\n")
     file:close()
 end
@@ -875,24 +877,48 @@ end)
 )lua");
     const auto lifecycle = [&] {
         QFile file(logPath);
-        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split(u'\n', Qt::SkipEmptyParts)
-                                              : QStringList();
+        return file.open(QIODevice::ReadOnly | QIODevice::Text)
+            ? QString::fromUtf8(file.readAll()).split(u'\n', Qt::SkipEmptyParts)
+            : QStringList();
+    };
+    // Qt's own logging may not reach the selector log (Windows), so a failure
+    // here prints what the script actually wrote.
+    const auto requireLifecycle = [&](bool condition, const char *message) {
+        if (!condition) {
+            std::cerr << "player-controller lifecycle log " << (QFileInfo::exists(logPath) ? "contents:" : "is missing")
+                      << '\n';
+            for (const QString& line : lifecycle())
+                std::cerr << "  " << std::quoted(line.toStdString()) << '\n';
+        }
+        require(condition, message);
+    };
+    const auto settles = [](const std::function<bool()>& condition) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!condition() && timer.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        return condition();
     };
 
     PlayerController player(&window, nullptr, nullptr, {});
     player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
     player.play(audioSession(directory, QStringLiteral("online-stand-in"), 8));
-    waitUntil([&] { return player.fileLoaded() && lifecycle() == QStringList { QStringLiteral("start") }; },
-        "the first core loads with the lifecycle script");
+    waitUntil([&] { return player.fileLoaded(); }, "the first user-config core loads its file");
+    // Every desktop libmpv is built with Lua (tools/manifests/mpv-native.json)
+    // and loads scripts from the custom config directory.
+    requireLifecycle(settles([&] { return lifecycle() == QStringList { QStringLiteral("start") }; }),
+        "the first core runs the config directory's Lua lifecycle script");
 
     // Within the deferred-teardown second, so the stopped core is still alive.
     player.stop();
     player.play(audioSession(directory, QStringLiteral("offline-right-after-stop"), 4));
-    require(!lifecycle().contains(QStringLiteral("destroyed")),
+    requireLifecycle(!lifecycle().contains(QStringLiteral("destroyed")),
         "play returns while the stopped core is still shutting down, not after it");
     waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.2; },
         "offline playback right after a stop loads and plays");
-    require(lifecycle().mid(0, 3)
+    requireLifecycle(lifecycle().mid(0, 3)
             == QStringList { QStringLiteral("start"), QStringLiteral("destroyed"), QStringLiteral("start") },
         "the next core starts only after the retired one is destroyed");
     player.stop();
