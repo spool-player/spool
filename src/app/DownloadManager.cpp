@@ -1,4 +1,5 @@
 #include "DownloadManager.h"
+#include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
 #include "../common/TlsTrust.h"
 #include "../platform/AndroidDownloadStorage.h"
@@ -37,6 +38,7 @@ struct DownloadManager::Job {
     QVariantMap option;
     QVariantMap metadata;
     QString path;
+    mutable QString canonicalPath;
     QString temporary;
     QString state = QStringLiteral("queued");
     QString error;
@@ -793,6 +795,7 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         return;
     const QString state = job->state;
     if (state == QStringLiteral("complete")) {
+        cacheCanonicalPathAsync(job, true);
         emit libraryChanged();
         if (guard)
             emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title));
@@ -918,13 +921,37 @@ void DownloadManager::clearFinished()
             return;
     }
 }
+void DownloadManager::cacheCanonicalPathAsync(const std::shared_ptr<Job>& job, bool persistOnResolve)
+{
+    if (!job || job->path.isEmpty())
+        return;
+    const std::weak_ptr<Job> weakJob = job;
+    const QString path = job->path;
+    Async::runScoped(
+        this, Async::deferred(Async::background([path]() -> QString {
+            return path.startsWith(QStringLiteral("content://")) ? path : QFileInfo(path).canonicalFilePath();
+        })),
+        [this, weakJob, persistOnResolve](const QString& canonical) {
+            const auto resolved = weakJob.lock();
+            if (!resolved || canonical.isEmpty() || resolved->canonicalPath == canonical)
+                return;
+            resolved->canonicalPath = canonical;
+            if (persistOnResolve)
+                persist();
+        },
+        [](const std::exception_ptr&) {}, "resolve offline canonical path");
+}
+
 QString DownloadManager::offlineItemId(const QString& id) const
 {
     const auto job = m_jobs.value(id);
     if (!job || job->state != QStringLiteral("complete"))
         return {};
-    const QString canonical
-        = job->path.startsWith(QStringLiteral("content://")) ? job->path : QFileInfo(job->path).canonicalFilePath();
+    if (job->canonicalPath.isEmpty()) {
+        job->canonicalPath
+            = job->path.startsWith(QStringLiteral("content://")) ? job->path : QFileInfo(job->path).canonicalFilePath();
+    }
+    const QString& canonical = job->canonicalPath;
     if (canonical.isEmpty())
         return {};
     return SourceHub::scoped(QStringLiteral("spool-downloads"),
@@ -982,9 +1009,10 @@ bool DownloadManager::persist()
             { QStringLiteral("option"), job->option }, { QStringLiteral("destination"), job->destination },
             { QStringLiteral("etag"), QString::fromLatin1(job->etag) },
             { QStringLiteral("lastModified"), QString::fromLatin1(job->lastModified) },
-            { QStringLiteral("path"), job->path }, { QStringLiteral("temporary"), job->temporary },
-            { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("state"), job->state },
-            { QStringLiteral("error"), job->error }, { QStringLiteral("received"), QString::number(job->received) },
+            { QStringLiteral("path"), job->path }, { QStringLiteral("canonicalPath"), job->canonicalPath },
+            { QStringLiteral("temporary"), job->temporary }, { QStringLiteral("metadata"), job->metadata },
+            { QStringLiteral("state"), job->state }, { QStringLiteral("error"), job->error },
+            { QStringLiteral("received"), QString::number(job->received) },
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     const QByteArray data = QJsonDocument(
@@ -1025,6 +1053,7 @@ void DownloadManager::restore()
         job->lastModified = row.value(QStringLiteral("lastModified")).toString().toLatin1();
         job->option = row.value(QStringLiteral("option")).toObject().toVariantMap();
         job->path = row.value(QStringLiteral("path")).toString();
+        job->canonicalPath = row.value(QStringLiteral("canonicalPath")).toString();
         job->temporary = row.value(QStringLiteral("temporary")).toString();
         job->metadata = row.value(QStringLiteral("metadata")).toObject().toVariantMap();
         job->state = row.value(QStringLiteral("state")).toString();
@@ -1050,6 +1079,8 @@ void DownloadManager::restore()
             job->state = QStringLiteral("paused");
             job->error.clear();
         }
+        if (job->state == QStringLiteral("complete") && job->canonicalPath.isEmpty())
+            cacheCanonicalPathAsync(job, false);
         m_jobs.insert(job->id, job);
         m_order.push_back(job->id);
     }

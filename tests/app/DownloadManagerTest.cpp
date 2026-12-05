@@ -8,6 +8,7 @@
 #include "provider/SourceHub.h"
 #include "providers/local/LocalProvider.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -710,8 +711,51 @@ export function createSource(config, sourceHost) {
         }
         LocalProvider second("spool-downloads", {}, nullptr, restarted.libraryFiles(), root.filePath("offline-state"));
         second.scan();
-        const auto details = QCoro::waitFor(second.fetchItemDetails(SourceHub::rawId(offline)));
+        const MovieItem details = QCoro::waitFor(second.fetchItemDetails(SourceHub::rawId(offline)));
         require(details.resumeTicks == 5000000, "offline progress survives a local provider restart");
+
+        const QString ledgerJsonPath = QDir(root.filePath("ledger")).filePath("downloads.json");
+        const QString expectedCanonical = QFileInfo(completedPath).canonicalFilePath();
+        waitUntil(
+            [&] {
+                const auto rows = QJsonDocument::fromJson(readFile(ledgerJsonPath)).object().value("jobs").toArray();
+                for (const QJsonValue& value : rows) {
+                    const auto row = value.toObject();
+                    if (row.value("id").toString() == completedId)
+                        return row.value("canonicalPath").toString() == expectedCanonical;
+                }
+                return false;
+            },
+            "completed download persists resolved canonicalPath in ledger");
+
+        const QString cachedLedgerDir = root.filePath("cached-canonical-ledger");
+        QDir().mkpath(cachedLedgerDir);
+        const QString syntheticCanonical = root.filePath("virtual-cached-storage/offline-movie.mp4");
+        {
+            auto manifest = QJsonDocument::fromJson(readFile(ledgerJsonPath)).object();
+            auto rows = manifest.value("jobs").toArray();
+            for (qsizetype index = 0; index < rows.size(); ++index) {
+                auto row = rows[index].toObject();
+                if (row.value("id").toString() == completedId) {
+                    row.insert("canonicalPath", syntheticCanonical);
+                    rows[index] = row;
+                }
+            }
+            manifest.insert("jobs", rows);
+            QFile cachedFile(QDir(cachedLedgerDir).filePath("downloads.json"));
+            require(cachedFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                    && cachedFile.write(QJsonDocument(manifest).toJson()) > 0,
+                "cached canonicalPath ledger fixture writes");
+        }
+        {
+            DownloadManager cached(&hub, cachedLedgerDir);
+            const QString expectedCachedId = SourceHub::scoped(QStringLiteral("spool-downloads"),
+                QString::fromLatin1(
+                    QCryptographicHash::hash(syntheticCanonical.toUtf8(), QCryptographicHash::Sha256).toHex()));
+            require(cached.offlineItemId(completedId) == expectedCachedId,
+                "offlineItemId serves persisted canonicalPath without synchronous filesystem canonicalization");
+        }
+
         restarted.remove(completedId);
         require(!QFileInfo::exists(completedPath) && restarted.libraryFiles().isEmpty(),
             "remove deletes downloaded media and offline inventory");

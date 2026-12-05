@@ -38,6 +38,7 @@ namespace Spool {
 // the answer out of Qt keeps one trust store for the whole app, and is what
 // lets a remembered self-signed certificate reach playback at all.
 QString writeTrustBundle();
+QString writeTrustBundle(const QString& directory, const QList<QByteArray>& rememberedCertificatePems);
 
 class TlsTrustController final : public QObject {
     Q_OBJECT
@@ -77,6 +78,7 @@ public:
     Q_INVOKABLE void remember();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void removeRemembered(const QString& key);
+    QList<QByteArray> rememberedCertificatePems() const;
 
 signals:
     void pendingChanged();

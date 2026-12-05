@@ -4,8 +4,10 @@
 #include "TestRequire.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
@@ -183,6 +185,37 @@ SPOOL_TEST_MAIN("tls-trust")
         "a forgotten certificate should fail closed on the next request");
     trust.cancel();
     require(!trust.pending(), "Cancel should reject and clear the pending trust decision");
+
+    QTemporaryDir bundleDirectory;
+    require(bundleDirectory.isValid(), "trust bundle test directory opens");
+    const QByteArray rememberedPem = certificate.toPem();
+    const QString bundlePath = Spool::writeTrustBundle(bundleDirectory.path(), { rememberedPem });
+    require(!bundlePath.isEmpty(), "trust bundle writes with remembered certificate");
+    {
+        QFile bundleFile(bundlePath);
+        require(bundleFile.open(QIODevice::ReadOnly), "written trust bundle is readable");
+        require(bundleFile.readAll().contains(rememberedPem), "trust bundle includes remembered certificate PEM");
+    }
+    const QDateTime sentinelMtime = QDateTime::fromSecsSinceEpoch(1'700'000'000);
+    {
+        QFile bundleFile(bundlePath);
+        require(bundleFile.open(QIODevice::ReadWrite)
+                && bundleFile.setFileTime(sentinelMtime, QFileDevice::FileModificationTime),
+            "trust bundle sentinel mtime applies");
+    }
+    require(QFileInfo(bundlePath).lastModified() == sentinelMtime, "sentinel mtime sticks before rewrite check");
+    require(Spool::writeTrustBundle(bundleDirectory.path(), { rememberedPem }) == bundlePath,
+        "unchanged trust bundle call returns bundle path");
+    require(QFileInfo(bundlePath).lastModified() == sentinelMtime,
+        "unchanged system and remembered certificates skip rewriting the trust bundle");
+    require(Spool::writeTrustBundle(bundleDirectory.path(), {}) == bundlePath,
+        "updated trust bundle call returns bundle path");
+    {
+        QFile bundleFile(bundlePath);
+        require(bundleFile.open(QIODevice::ReadOnly), "updated trust bundle is readable");
+        require(!bundleFile.readAll().contains(rememberedPem), "removing remembered certificate updates trust bundle");
+    }
+    require(QFileInfo(bundlePath).lastModified() != sentinelMtime, "changed certificates rewrite trust bundle");
 
     std::cout << "tls-trust: ok\n";
     return EXIT_SUCCESS;
