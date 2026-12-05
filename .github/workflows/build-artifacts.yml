@@ -5,13 +5,17 @@ on:
     branches:
       - "**"
       - "!feature/tvos"
+      # The merge queue's temporary branches are built by merge_group below.
+      - "!gh-readonly-queue/**"
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
+  # No paths filter: ci-gate is the check a pull request must pass to enter the
+  # merge queue, so every pull request has to report it, documentation included.
   pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
+  # The merge queue's candidate commit, which is exactly what lands on master.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       build_linux:
@@ -98,11 +102,19 @@ on:
 permissions:
   contents: read
 env:
-  # Same-repository PRs write within their own merge-ref cache scope.
+  # Same-repository PRs write within their own merge-ref cache scope. Merge
+  # groups only read: each builds on a one-off gh-readonly-queue ref whose cache
+  # scope nothing else can restore from, so a save there would only spend the
+  # repository quota and evict master's entries. Master's push run, on the
+  # commit the queue just landed, writes what later runs restore. Merge groups
+  # are not trusted builds either: they publish nothing, like pull requests.
   SPOOL_CACHE_WRITE: ${{ inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
   SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 concurrency:
-  # Superseded PR builds release their runner slots for the new head.
+  # Superseded PR builds release their runner slots for the new head. Every
+  # other event, merge groups included, gets a group of its own ref and commit:
+  # each queue entry has a unique gh-readonly-queue ref, so no queue run
+  # cancels another or a pull request run.
   group: build-artifacts-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}${{ inputs.cache_only && '-cache' || '' }}
   cancel-in-progress: true
 
@@ -1733,3 +1745,34 @@ jobs:
             build/windows-release/app/Testing/Temporary/LastTest.log
           if-no-files-found: warn
           retention-days: 7
+
+  # The one check the merge-queue ruleset requires, so the matrix legs need not
+  # be listed there. Pull request and merge group runs build and test
+  # everything, so anything short of success fails it; other events skip jobs
+  # by branch or input. Only those two events give it the required name: a
+  # push run of the same commit skips the matrix and must not stand in for it.
+  ci-gate:
+    name: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && 'ci-gate' || format('ci-gate ({0})', github.event_name) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [toolchain, lint, linux-sanitizers, linux-packages, macos-dmg, ios, tvos, webos-ipk, android-apks, android-universal-apk, windows-x64]
+    # Even after a failure or cancellation: a skipped required check passes.
+    if: always()
+    steps:
+      - name: Require every build and test job
+        if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          REQUIRE_ALL: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          accepted = {"success"} if os.environ["REQUIRE_ALL"] == "true" else {"success", "skipped"}
+          results = {job: need["result"] for job, need in json.loads(os.environ["NEEDS"]).items()}
+          for job, result in sorted(results.items()):
+              print(f"{job}: {result}" + ("" if result in accepted else "  <- not accepted"))
+          sys.exit(any(result not in accepted for result in results.values()))
+          PY

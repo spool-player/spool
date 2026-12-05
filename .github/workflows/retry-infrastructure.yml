@@ -24,6 +24,11 @@ name: Retry infrastructure failures
 # "FAIL!  :", "application UI launch: FAILED", job timeouts, manual or
 # superseded cancellations, and any failure without a signature. Release runs
 # are left to a person.
+#
+# Merge-queue runs are not retried either. A failed job fails ci-gate, and the
+# queue drops the entry and its gh-readonly-queue ref as soon as the run ends,
+# so a re-run would test a candidate that can no longer land. Re-queueing the
+# pull request builds a fresh candidate on the current master.
 
 on:
   workflow_run:
