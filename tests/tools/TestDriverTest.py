@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import plistlib
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
@@ -976,9 +978,44 @@ class TestEarlyBoot(unittest.TestCase):
         self.assertEqual(record["status"], "failed")
         self.assertIn("simctl bootstatus", record["error"])
         self.assertEqual(self.smoke_device(), ("FRESH", [self.UDID.upper(), "FRESH"]))
-        # A boot still running when the tests start is replaced the same way.
-        (self.path / "simulator-boot.json").write_text(json.dumps(dict(record, status="booting")))
-        self.assertEqual(self.smoke_device(), ("FRESH", [self.UDID.upper(), "FRESH"]))
+
+    def running_boot(self):
+        """The pid of a stand-in for the background `boot` process: a process
+        group leader the test does not parent, like the workflows' `nohup &`."""
+        launcher = ("import subprocess, sys; print(subprocess.Popen("
+                    "[sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, "
+                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)")
+        pid = int(subprocess.run([sys.executable, "-c", launcher], capture_output=True, text=True,
+                                 check=True).stdout)
+        self.addCleanup(lambda: self.smoke["alive"](pid) and os.kill(pid, signal.SIGKILL))
+        self.assertTrue(self.smoke["alive"](pid))
+        return pid
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "POSIX process groups")
+    def test_a_boot_still_running_is_stopped_before_it_is_replaced(self):
+        # Left running it would boot a second simulator, or its recovery would
+        # restart CoreSimulatorService under the fresh one.
+        self.assertEqual(self.boot(ready=False), 1)
+        record = json.loads((self.path / "simulator-boot.json").read_text())
+        for status, device, discarded in (("creating", None, ["FRESH"]),
+                                          ("booting", record["device"], [self.UDID.upper(), "FRESH"])):
+            with self.subTest(status):
+                pid = self.running_boot()
+                state = dict(record, status=status, pid=pid, device=device)
+                (self.path / "simulator-boot.json").write_text(json.dumps(state))
+                self.assertEqual(self.smoke_device(), ("FRESH", discarded))
+                self.assertFalse(self.smoke["alive"](pid))
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "POSIX process groups")
+    def test_wait_stops_a_boot_that_outlasts_it(self):
+        pid = self.running_boot()
+        (self.path / "simulator-boot.json").write_text(json.dumps(
+            {"platform": "tvos", "pid": pid, "started": time.time(), "status": "booting"}))
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.smoke["wait"](self.path, limit=0), 0)
+        self.assertFalse(self.smoke["alive"](pid))
+        self.assertIn("early boot: unfinished", log.getvalue())
+        self.assertIn("stopped the early boot (booting)", log.getvalue())
 
     def test_without_an_early_boot_the_smoke_run_creates_its_own(self):
         self.assertEqual(self.smoke_device(), ("FRESH", ["FRESH"]))

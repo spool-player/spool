@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -207,18 +208,39 @@ def alive(pid):
     return True
 
 
+def stop_boot(state):
+    """End a background boot that is still running. Left alone it would boot a
+    second simulator, or its recovery would restart CoreSimulatorService under
+    the simulator that replaces it."""
+    pid = state.get("pid")
+    if state.get("status") in ("ready", "failed") or not isinstance(pid, int) or pid <= 1 or pid == os.getpid() \
+            or not alive(pid):
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return
+    deadline = time.monotonic() + 15
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    print(f"Apple simulator: stopped the early boot ({state.get('status')})", flush=True)
+
+
 def wait(output, limit=900):
     """Wait for the background boot and report its timing. Never fails the job:
     the smoke run replaces a simulator that did not become ready."""
     record = output / BOOT_RECORD
     waited = time.time()
-    state = {}
-    while time.time() - waited < limit:
+    while True:
         try:
             state = json.loads(record.read_text())
         except (OSError, ValueError):
             state = {}
-        if state.get("status") in ("ready", "failed") or (state and not alive(state.get("pid", 0))):
+        if (state.get("status") in ("ready", "failed") or (state and not alive(state.get("pid", 0)))
+                or time.time() - waited >= limit):
             break
         time.sleep(2)
     waited = round(time.time() - waited, 1)
@@ -240,6 +262,7 @@ def wait(output, limit=900):
     if started and not finished:
         print(f"Apple simulator: early boot still {state.get('status')} after "
               f"{time.time() - started:.0f}s; the smoke run will replace it", flush=True)
+        stop_boot(state)
     return 0
 
 
@@ -250,6 +273,8 @@ def adopt(platform, output):
         state = json.loads((output / BOOT_RECORD).read_text())
     except (OSError, ValueError):
         return None
+    if state.get("status") != "ready":
+        stop_boot(state)
     try:
         device = str(uuid.UUID(state["device"])).upper()
     except (KeyError, TypeError, ValueError, AttributeError):
@@ -289,6 +314,11 @@ def main(platform, app, output, build_dir):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["boot"]:
+        # Lead a process group, so stop_boot also ends the simctl calls in flight.
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
         raise SystemExit(boot(sys.argv[2], Path(sys.argv[3]).resolve()))
     if sys.argv[1:2] == ["wait"]:
         raise SystemExit(wait(Path(sys.argv[2]).resolve()))
