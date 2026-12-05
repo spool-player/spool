@@ -5,6 +5,7 @@
 #include <QUuid>
 
 #if defined(SPOOL_WEBOS)
+#include <QDeadlineTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -65,17 +66,24 @@ namespace {
 #if defined(SPOOL_WEBOS)
         QProcess luna;
         luna.setStandardErrorFile(QProcess::nullDevice());
+        // Keep stdin open while the interactive client waits for Luna's reply.
         luna.start(QStringLiteral("/usr/bin/luna-send-pub"),
-            { QStringLiteral("-n"), QStringLiteral("1"), QStringLiteral("luna://com.webos.service.sm/deviceid/getIDs"),
-                QStringLiteral(R"({"idType":["LGUDID"]})") });
-        if (!luna.waitForFinished(2000)) {
+            { QStringLiteral("-i"), QStringLiteral("luna://com.webos.service.sm/deviceid/getIDs"),
+                QStringLiteral(R"({"idType":["LGUDID"]})") },
+            QIODevice::ReadWrite);
+        QByteArray bytes;
+        const QDeadlineTimer deadline(2000);
+        while (!luna.canReadLine() && luna.bytesAvailable() <= 4096 && !deadline.hasExpired()) {
+            if (!luna.waitForReadyRead(static_cast<int>(deadline.remainingTime())))
+                break;
+        }
+        if (luna.bytesAvailable() <= 4096)
+            bytes = luna.readAllStandardOutput();
+        if (luna.state() != QProcess::NotRunning) {
             luna.kill();
             luna.waitForFinished(100);
-            return {};
         }
-        if (luna.exitStatus() != QProcess::NormalExit || luna.exitCode() != 0 || luna.bytesAvailable() > 4096)
-            return {};
-        const auto reply = QJsonDocument::fromJson(luna.readAllStandardOutput()).object();
+        const auto reply = QJsonDocument::fromJson(bytes).object();
         if (reply.value(QStringLiteral("returnValue")).toBool()) {
             const auto ids = reply.value(QStringLiteral("idList")).toArray();
             for (const auto& id : ids) {
@@ -89,7 +97,7 @@ namespace {
         }
         return {};
 #elif defined(Q_OS_ANDROID)
-        const auto context = QNativeInterface::QAndroidApplication::context();
+        const QJniObject context = QNativeInterface::QAndroidApplication::context();
         if (!context.isValid())
             return {};
         const auto resolver = context.callObjectMethod("getContentResolver", "()Landroid/content/ContentResolver;");

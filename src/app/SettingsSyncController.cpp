@@ -1242,14 +1242,23 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
     };
     auto observed = decode(response);
     auto bootstrap = observed;
-    if (!m_settings->hasSavedAudioFilterProfile() && !m_pendingLocalCommits) {
+    const auto canReadSnapshot = [this] {
+        if (m_pendingLocalCommits || !audioFilterSnapshotAllowed())
+            return false;
+#if defined(SPOOL_WEBOS)
+        // Consent can be granted after ordinary sync has already populated
+        // the settings on a new installation.
+        return !m_audioFilterSnapshotObserved;
+#else
+        return !m_settings->hasSavedAudioFilterProfile();
+#endif
+    };
+    if (canReadSnapshot()) {
         const auto snapshot = co_await syncAudioFilterSnapshot(std::nullopt, maximum, conditional, token);
         if (!guard || !current(token))
             co_return;
-        if (snapshot && !m_settings->hasSavedAudioFilterProfile() && !m_pendingLocalCommits
-            && audioFilterSnapshotAllowed()) {
+        if (snapshot && !m_pendingLocalCommits && audioFilterSnapshotAllowed())
             bootstrap = Doc::merge(observed, { { AudioFilterKey, *snapshot } });
-        }
     }
     for (int attempt = 0; attempt != 2; ++attempt) {
         observeDocument(attempt == 0 ? bootstrap : observed, readGenerations);
