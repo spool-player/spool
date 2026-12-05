@@ -941,7 +941,7 @@ def receipt(device, arguments, timeout, selector=None, output=None):
 
 ANDROID_JOURNEY_LOG = "app-journey-logcat.txt"
 ANDROID_STARTUP_LINE = re.compile(
-    r"(?:\[\s*\d+ ms\] )?\bstartup: (?:exec_to_main_ms=\d+ static_init_ms=\d+\.\d+|"
+    r"(?:\[\s*\d+ ms\] )?\bstartup: (?:exec_to_main_ms=-?\d+ static_init_ms=-?\d+\.\d+|"
     r"constructing QGuiApplication|QGuiApplication constructed|restoring saved provider accounts|"
     r"(?:prepareForUiSurface completed in|QML source loaded in|first event-loop turn at|"
     r"entering event loop at|first frame (?:begin|sync_begin|sync_end|render_begin|render_end|swapped|end) at) "
