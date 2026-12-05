@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QUuid>
 #include <stdexcept>
 
 #include <QDebug>
@@ -977,21 +978,119 @@ void SettingsController::clearSubtitlePreview()
 
 bool SettingsController::nightModeEnabled() const
 {
-    return std::any_of(m_audioFilters.cbegin(), m_audioFilters.cend(), [](const AudioFilters::Filter& filter) {
-        return filter.id == QLatin1String(AudioFilters::NightModeId) && filter.enabled;
-    });
+    const qsizetype index = audioFilterIndex(QLatin1String(AudioFilters::NightModeId));
+    return index >= 0 && m_audioFilters[index].enabled;
+}
+
+bool SettingsController::nightModeAvailable() const
+{
+    return audioFilterIndex(QLatin1String(AudioFilters::NightModeId)) >= 0;
+}
+
+QVariantList SettingsController::audioFilters() const
+{
+    QVariantList result;
+    result.reserve(m_audioFilters.size());
+    for (const auto& filter : m_audioFilters)
+        result.append(filter.toJson().toVariantMap());
+    return result;
+}
+
+QStringList SettingsController::activeAudioFilterNames() const
+{
+    QStringList names;
+    for (const auto& filter : m_audioFilters) {
+        if (filter.enabled)
+            names.append(filter.name);
+    }
+    return names;
+}
+
+qsizetype SettingsController::audioFilterIndex(const QString& id) const
+{
+    for (qsizetype index = 0; index < m_audioFilters.size(); ++index) {
+        if (m_audioFilters[index].id == id)
+            return index;
+    }
+    return -1;
+}
+
+QString SettingsController::commitAudioFilters(const AudioFilters::Profile& filters)
+{
+    const QString error = AudioFilters::validateProfile(filters);
+    if (error.isEmpty())
+        setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(filters));
+    return error;
 }
 
 void SettingsController::setNightModeEnabled(bool enabled)
 {
+    const QString error = setAudioFilterEnabled(QLatin1String(AudioFilters::NightModeId), enabled);
+    if (!error.isEmpty())
+        emit errorOccurred(error);
+}
+
+QString SettingsController::saveAudioFilter(const QString& id, const QVariantMap& definition)
+{
+    QString error;
+    auto filter = AudioFilters::Filter::fromDefinition(QJsonObject::fromVariantMap(definition), error);
+    if (!filter)
+        return error;
     auto filters = m_audioFilters;
-    for (auto& filter : filters) {
-        if (filter.id == QLatin1String(AudioFilters::NightModeId)) {
-            filter.enabled = enabled;
-            setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(filters));
-            return;
-        }
+    if (id.isEmpty()) {
+        filter->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        filters.append(std::move(*filter));
+    } else {
+        const qsizetype index = audioFilterIndex(id);
+        if (index < 0)
+            return tr("This audio filter has been removed.");
+        filter->id = id;
+        filter->enabled = filters[index].enabled;
+        filter->starred = filters[index].starred;
+        filters[index] = std::move(*filter);
     }
+    return commitAudioFilters(filters);
+}
+
+QString SettingsController::setAudioFilterEnabled(const QString& id, bool enabled)
+{
+    const qsizetype index = audioFilterIndex(id);
+    if (index < 0)
+        return tr("This audio filter has been removed.");
+    auto filters = m_audioFilters;
+    filters[index].enabled = enabled;
+    return commitAudioFilters(filters);
+}
+
+QString SettingsController::setAudioFilterStarred(const QString& id, bool starred)
+{
+    const qsizetype index = audioFilterIndex(id);
+    if (index < 0)
+        return tr("This audio filter has been removed.");
+    auto filters = m_audioFilters;
+    filters[index].starred = starred;
+    return commitAudioFilters(filters);
+}
+
+QString SettingsController::moveAudioFilter(const QString& id, int direction)
+{
+    const qsizetype index = audioFilterIndex(id);
+    const qsizetype next = index + direction;
+    if (index < 0 || (direction != -1 && direction != 1) || next < 0 || next >= m_audioFilters.size())
+        return tr("This audio filter cannot move in that direction.");
+    auto filters = m_audioFilters;
+    filters.move(index, next);
+    return commitAudioFilters(filters);
+}
+
+QString SettingsController::removeAudioFilter(const QString& id)
+{
+    const qsizetype index = audioFilterIndex(id);
+    if (index < 0)
+        return tr("This audio filter has been removed.");
+    auto filters = m_audioFilters;
+    filters.removeAt(index);
+    return commitAudioFilters(filters);
 }
 void SettingsController::setAudioDelayMs(int delayMs)
 {

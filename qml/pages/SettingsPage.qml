@@ -843,6 +843,8 @@ FocusScope {
                 Settings.resetServerValue(row.resetKey, sourceId)
             else if (row.key === "action/settingsSync" && shell)
                 shell.pushRoute("settingsSync")
+            else if (row.key === "settings/audioFilters" && shell)
+                shell.pushRoute("audioFilters")
             else if (row.key === "action/watchHistory" && shell)
                 shell.pushRoute("watchHistory")
             else if (row.key === "action/accounts" && shell)

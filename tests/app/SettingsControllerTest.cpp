@@ -51,6 +51,27 @@ void migratesLegacyNightMode(DatabaseManager& database)
     profile = Filters::decodeProfile(settings.value(key).toString(), error);
     require(profile && !profile->at(0).enabled && profile->at(1).enabled && !settings.nightModeEnabled(),
         "existing profiles must win over the legacy setting and control the two filters independently");
+
+    auto definition = profile->first().definition().toVariantMap();
+    definition.insert(QStringLiteral("name"), QStringLiteral("Quieter"));
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=0.5"));
+    require(settings.saveAudioFilter({}, definition).isEmpty(), "create a user filter through the editor API");
+    const auto created = settings.audioFilters().last().toMap();
+    const QString id = created.value(QStringLiteral("id")).toString();
+    require(!id.isEmpty() && !created.value(QStringLiteral("enabled")).toBool(), "new filters start disabled");
+    require(settings.setAudioFilterEnabled(id, true).isEmpty() && settings.setAudioFilterStarred(id, true).isEmpty()
+            && settings.moveAudioFilter(id, -1).isEmpty(),
+        "the editor can enable, star and reorder a user filter");
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=1,amovie=secret"));
+    require(!settings.saveAudioFilter(id, definition).isEmpty(), "an invalid edit must retain its previous definition");
+    QCoro::waitFor(settings.loadLocalAsync());
+    const auto edited = settings.audioFilters().at(1).toMap();
+    require(edited.value(QStringLiteral("id")) == id && edited.value(QStringLiteral("starred")).toBool()
+            && edited.value(QStringLiteral("chain")) == QStringLiteral("volume=0.5")
+            && settings.activeAudioFilterNames().first() == QStringLiteral("Quieter"),
+        "the edited profile reloads with its active order, flags, and valid chain");
+    require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 2,
+        "the editor can remove a user filter");
 }
 
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)

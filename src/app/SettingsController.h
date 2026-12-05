@@ -30,6 +30,9 @@ class SettingsController final : public QObject {
     // here exist only for the handful of places that need one setting directly:
     // the player overlay, the shell zoom shortcut and the Metrics singleton.
     Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY audioFiltersChanged)
+    Q_PROPERTY(bool nightModeAvailable READ nightModeAvailable NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QVariantList audioFilters READ audioFilters NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QStringList activeAudioFilterNames READ activeAudioFilterNames NOTIFY audioFiltersChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayChanged)
     Q_PROPERTY(int displayLatencyMs READ displayLatencyMs NOTIFY audioOutputDeviceChanged)
     Q_PROPERTY(QString audioDelayTargetLabel READ audioDelayTargetLabel NOTIFY audioOutputDeviceChanged)
@@ -134,7 +137,15 @@ public:
     Q_INVOKABLE void clearSubtitlePreview();
     Q_INVOKABLE void completePlayerControlTooltipSession();
     bool nightModeEnabled() const;
+    bool nightModeAvailable() const;
+    QVariantList audioFilters() const;
+    QStringList activeAudioFilterNames() const;
     Q_INVOKABLE void setNightModeEnabled(bool enabled);
+    Q_INVOKABLE QString saveAudioFilter(const QString& id, const QVariantMap& definition);
+    Q_INVOKABLE QString setAudioFilterEnabled(const QString& id, bool enabled);
+    Q_INVOKABLE QString setAudioFilterStarred(const QString& id, bool starred);
+    Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction);
+    Q_INVOKABLE QString removeAudioFilter(const QString& id);
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setUiScalePercent(int percent);
     Q_INVOKABLE void setSubtitleLanguageIndex(int index);
@@ -177,6 +188,8 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
+    qsizetype audioFilterIndex(const QString& id) const;
+    QString commitAudioFilters(const AudioFilters::Profile& filters);
     void persistServerOverrides();
     void submitValues(QVariantMap values, ChangeOrigin origin);
     void mirrorExternalValue(const QString& key, const QVariant& value);
