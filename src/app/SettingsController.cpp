@@ -9,10 +9,14 @@
 #include "../player/RenderTargetProfile.h"
 #include "../provider/ProviderRegistry.h"
 #include "ArtworkService.h"
+#include "AudioFilterSharing.h"
+#include "FilterCatalog.h"
 #include "LocalizationManager.h"
 #include "SettingsSchema.h"
 #include "SettingsSyncController.h"
+#include <QClipboard>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -1094,6 +1098,59 @@ QString SettingsController::removeAudioFilter(const QString& id)
     auto filters = m_audioFilters;
     filters.removeAt(index);
     return commitAudioFilters(filters);
+}
+
+QString SettingsController::importAudioFilterCode(const QString& text)
+{
+    QString error;
+    const auto filter = AudioFilterSharing::fromShareCode(text, error);
+    return filter ? saveAudioFilter({}, filter->definition().toVariantMap()) : error;
+}
+
+QString SettingsController::importAudioFilterFile(const QUrl& url)
+{
+    QString error;
+    const auto filter = AudioFilterSharing::readFile(url, error);
+    return filter ? saveAudioFilter({}, filter->definition().toVariantMap()) : error;
+}
+
+QString SettingsController::exportAudioFilterFile(const QString& id, const QUrl& url) const
+{
+    const qsizetype index = audioFilterIndex(id);
+    return index < 0 ? tr("This audio filter has been removed.")
+                     : AudioFilterSharing::writeFile(url, m_audioFilters[index]);
+}
+
+QString SettingsController::audioFilterShareCode(const QString& id) const
+{
+    const qsizetype index = audioFilterIndex(id);
+    return index < 0 ? QString() : AudioFilterSharing::shareCode(m_audioFilters[index]);
+}
+
+void SettingsController::copyAudioFilterCode(const QString& id, bool asLink) const
+{
+    const auto code = audioFilterShareCode(id);
+    if (!code.isEmpty())
+        QGuiApplication::clipboard()->setText(asLink ? QStringLiteral("spool://audio-filter/") + code : code);
+}
+
+void SettingsController::browseAudioFilterCatalog(const QString& url)
+{
+    if (!m_filterCatalog) {
+        m_filterCatalog = new StaticFilterCatalog(this);
+        connect(m_filterCatalog, &FilterCatalog::finished, this,
+            [this](const QVariantList& definitions, const QString& error) {
+                m_audioFilterCatalog = definitions;
+                m_audioFilterCatalogError = error;
+                m_audioFilterCatalogLoading = false;
+                emit audioFilterCatalogChanged();
+            });
+    }
+    m_audioFilterCatalog.clear();
+    m_audioFilterCatalogError.clear();
+    m_audioFilterCatalogLoading = true;
+    emit audioFilterCatalogChanged();
+    m_filterCatalog->browse(QUrl(url.trimmed(), QUrl::StrictMode));
 }
 void SettingsController::setAudioDelayMs(int delayMs)
 {

@@ -72,6 +72,12 @@ void migratesLegacyNightMode(DatabaseManager& database)
         "the edited profile reloads with its active order, flags, and valid chain");
     require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 2,
         "the editor can remove a user filter");
+    const QString share = settings.audioFilterShareCode(QLatin1String(Filters::SpeakerEqId));
+    require(!share.isEmpty() && settings.importAudioFilterCode(share).isEmpty(), "share code imports through settings");
+    const auto copy = settings.audioFilters().last().toMap();
+    require(copy.value(QStringLiteral("id")) != QLatin1String(Filters::SpeakerEqId)
+            && !copy.value(QStringLiteral("enabled")).toBool() && !copy.value(QStringLiteral("starred")).toBool(),
+        "an imported filter has a new ID and starts disabled and unstarred");
 }
 
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)

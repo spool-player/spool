@@ -1,10 +1,16 @@
 #include "player/AudioFilters.h"
+#include "app/AudioFilterSharing.h"
+#include "app/FilterCatalog.h"
 #include "player/MpvOptionProfile.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
 
 #include <QCoreApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <QUrl>
 #include <QUuid>
 
 using namespace Spool;
@@ -75,5 +81,42 @@ SPOOL_TEST_MAIN("audio-filters")
         tooManySteps.append(filter);
     }
     require(!validateProfile(tooManySteps).isEmpty(), "active chain step limit must hold");
+
+    const auto original = defaults(true).first();
+    const auto code = AudioFilterSharing::shareCode(original);
+    for (const QString& text : { code, QStringLiteral("spool://audio-filter/") + code }) {
+        const auto shared = AudioFilterSharing::fromShareCode(text, error);
+        require(shared && shared->definition() == original.definition() && shared->id.isEmpty() && !shared->enabled
+                && !shared->starred,
+            "share codes preserve the definition and exclude profile state");
+    }
+    require(!AudioFilterSharing::fromShareCode(code + u'=', error)
+            && !AudioFilterSharing::fromShareCode(code + QStringLiteral("/extra"), error),
+        "share codes must use canonical URL-safe encoding");
+    require(!AudioFilterSharing::decode(QByteArray(8193, 'X'), error), "oversized shared files must be rejected");
+
+    QTemporaryDir directory;
+    require(directory.isValid(), "temporary share files directory");
+    const auto url = QUrl::fromLocalFile(directory.filePath(QStringLiteral("test.spoolfilter")));
+    require(AudioFilterSharing::writeFile(url, original).isEmpty(), "filter export writes a local file");
+    const auto file = AudioFilterSharing::readFile(url, error);
+    require(file && file->definition() == original.definition(), "exported filter files round-trip");
+    require(!AudioFilterSharing::readFile(QUrl(QStringLiteral("https://example.com/filter.json")), error),
+        "the file importer cannot fetch remote files");
+
+    auto forbidden = original;
+    forbidden.chain = QStringLiteral("volume=1[output];amovie=secret");
+    require(!AudioFilterSharing::decode(AudioFilterSharing::encode(forbidden), error)
+            && !AudioFilterSharing::fromShareCode(AudioFilterSharing::shareCode(forbidden), error),
+        "both file content and codes must reject unsafe filter graphs");
+    const auto catalog = QJsonDocument(
+        QJsonObject { { QStringLiteral("format"), 1 },
+            { QStringLiteral("filters"), QJsonArray { original.definition(), forbidden.definition() } } })
+                             .toJson();
+    const auto entries = StaticFilterCatalog::decode(catalog, error);
+    require(entries.size() == 1 && entries.first().toMap() == original.definition().toVariantMap() && !error.isEmpty(),
+        "catalog browsing retains safe entries and reports skipped graphs");
+    require(StaticFilterCatalog::decode(QByteArray(256 * 1024 + 1, 'X'), error).isEmpty() && !error.isEmpty(),
+        "oversized catalog payloads must be rejected");
     return 0;
 }

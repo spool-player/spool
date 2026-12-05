@@ -11,6 +11,9 @@ TestCase {
 
     QtObject {
         id: stored
+        property var audioFilterCatalog: []
+        property string audioFilterCatalogError: ""
+        property bool audioFilterCatalogLoading: false
         property var audioFilters: [
             {
                 id: "first",
@@ -32,6 +35,19 @@ TestCase {
         }
         function saveAudioFilter(id, definition) {
             return definition.chain === "volume=1" ? "" : "Unsupported audio filter"
+        }
+        function importAudioFilterCode(code) {
+            return code === "a-valid-code" ? "" : "Invalid share code"
+        }
+        function browseAudioFilterCatalog(url) {
+            if (url === "https://example.com/filters.json")
+                audioFilterCatalog = [
+                            {
+                                name: "Catalog filter",
+                                author: "Author",
+                                chain: "volume=1"
+                            }
+                        ]
         }
     }
     QtObject {
@@ -80,5 +96,27 @@ TestCase {
         page.save()
         compare(page.draft, null)
         verify(!sync.editing)
+    }
+
+    function test_shareAndCatalogImport() {
+        page.openShare("code")
+        const input = findChild(page, "audioFilterShareInput")
+        input.text = "bad-code"
+        page.submitShare()
+        compare(page.shareMode, "code")
+        compare(page.issue, "Invalid share code")
+        input.text = "a-valid-code"
+        page.submitShare()
+        compare(page.shareMode, "")
+        verify(page.shareStatus.length > 0)
+
+        page.openShare("catalogUrl")
+        input.text = "https://example.com/filters.json"
+        page.submitShare()
+        verify(page.showingCatalog)
+        compare(page.rows[0].label, "Catalog filter")
+        page.activateRow(0)
+        verify(page.shareStatus.includes("Catalog filter"))
+        verify(page.back())
     }
 }

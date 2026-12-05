@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import Spool
 import "../theme"
 import "../primitives"
@@ -19,6 +20,10 @@ FocusScope {
     property bool removing: false
     property var draft: null
     property string issue: ""
+    property string shareMode: ""
+    property bool showingCatalog: false
+    property string shareStatus: ""
+    readonly property bool fileDialogsAvailable: !Platform.isTV
     readonly property var fields: [
         {
             key: "name",
@@ -52,6 +57,19 @@ FocusScope {
         }
     ]
     readonly property var rows: {
+        if (showingCatalog) {
+            const catalog = settingsController.audioFilterCatalog.map(filter => ({
+                action: "catalogImport",
+                filter: filter,
+                label: filter.name,
+                detail: [filter.author, filter.description].filter(Boolean).join(" · ")
+            }))
+            catalog.push({
+                             action: "catalogUrl",
+                             label: qsTr("Change catalog URL")
+                         })
+            return catalog
+        }
         if (removing)
             return [
                         {
@@ -88,6 +106,10 @@ FocusScope {
                             label: qsTr("Edit filter")
                         },
                         {
+                            action: "share",
+                            label: qsTr("Share filter")
+                        },
+                        {
                             action: "confirmRemove",
                             label: qsTr("Remove filter…")
                         }
@@ -106,11 +128,24 @@ FocusScope {
                          label: qsTr("New filter"),
                          icon: "add"
                      })
+        filters.push({
+                         action: "code",
+                         label: qsTr("Import share code or link")
+                     })
+        if (fileDialogsAvailable)
+            filters.push({
+                             action: "importFile",
+                             label: qsTr("Import filter file")
+                         })
+        filters.push({
+                         action: "catalogUrl",
+                         label: qsTr("Browse a catalog")
+                     })
         return filters
     }
 
     function focusEntry() {
-        InputKeys.focus(draft ? fieldRepeater.itemAt(0) : menu)
+        InputKeys.focus(draft ? fieldRepeater.itemAt(0) : shareMode.length ? shareInput : menu)
     }
 
     function openEditor(filter) {
@@ -149,12 +184,26 @@ FocusScope {
     }
 
     function back() {
+        if (shareMode.length) {
+            if (!shareInput.releaseTextInput()) {
+                Qt.inputMethod.hide()
+                shareMode = ""
+                issue = ""
+                InputKeys.focus(menu)
+            }
+            return true
+        }
         if (draft) {
             for (let i = 0; i < fieldRepeater.count; ++i) {
                 if (fieldRepeater.itemAt(i).releaseTextInput())
                     return true
             }
             closeEditor(false)
+        } else if (showingCatalog) {
+            showingCatalog = false
+            issue = ""
+            shareStatus = ""
+            menu.currentIndex = 0
         } else if (removing) {
             removing = false
         } else if (selectedId.length) {
@@ -173,6 +222,7 @@ FocusScope {
         if (!row || row.actionable === false)
             return
         issue = ""
+        shareStatus = ""
         switch (row.action) {
         case "select":
             selectedId = row.id
@@ -181,6 +231,19 @@ FocusScope {
         case "add":
         case "edit":
             openEditor(selected)
+            break
+        case "code":
+        case "share":
+        case "catalogUrl":
+            openShare(row.action)
+            break
+        case "importFile":
+            importFileDialog.open()
+            break
+        case "catalogImport":
+            issue = settingsController.saveAudioFilter("", row.filter)
+            if (!issue.length)
+                shareStatus = qsTr("Imported %1. Enable it from your filters.").arg(row.filter.name)
             break
         case "enable":
             issue = settingsController.setAudioFilterEnabled(selectedId, !selected.enabled)
@@ -214,6 +277,38 @@ FocusScope {
         }
     }
 
+    function openShare(mode) {
+        issue = ""
+        shareStatus = ""
+        shareMode = mode
+        shareInput.text = mode === "share" ? settingsController.audioFilterShareCode(selectedId) : ""
+        InputKeys.focus(shareInput)
+    }
+
+    function submitShare() {
+        if (shareMode === "catalogUrl") {
+            if (!shareInput.text.trim().length)
+                return
+            settingsController.browseAudioFilterCatalog(shareInput.text)
+            showingCatalog = true
+        } else if (shareMode === "code") {
+            issue = settingsController.importAudioFilterCode(shareInput.text)
+            if (issue.length)
+                return
+            shareStatus = qsTr("Filter imported. Enable it from your filters.")
+        }
+        Qt.inputMethod.hide()
+        shareMode = ""
+        menu.currentIndex = 0
+        InputKeys.focus(menu)
+    }
+
+    function shareControls() {
+        return [shareInput, shareSubmit, copyCodeButton, copyLinkButton, exportButton].filter(control
+                                                                                              => control.visible)
+
+    }
+
     function formControls() {
         const controls = []
         for (let i = 0; i < fieldRepeater.count; ++i)
@@ -222,15 +317,27 @@ FocusScope {
     }
 
     function moveForm(direction) {
-        const controls = formControls()
+        const controls = shareMode.length ? shareControls() : formControls()
         const index = controls.findIndex(control => control.activeFocus)
         const target = controls[Math.max(0, Math.min(index + direction, controls.length - 1))]
-        const y = target.mapToItem(editor.contentItem, 0, 0).y
-        editor.contentY = Math.max(0, Math.min(y, editor.contentHeight - editor.height))
+        if (!shareMode.length) {
+            const y = target.mapToItem(editor.contentItem, 0, 0).y
+            editor.contentY = Math.max(0, Math.min(y, editor.contentHeight - editor.height))
+        }
         InputKeys.focus(target)
     }
 
     function activate() {
+        if (shareMode.length) {
+            const control = shareControls().find(candidate => candidate.activeFocus)
+            if (control === shareInput) {
+                if (!shareInput.editing)
+                    shareInput.activate()
+            } else if (control) {
+                control.clicked()
+            }
+            return
+        }
         if (!draft) {
             menu.activate()
             return
@@ -247,7 +354,7 @@ FocusScope {
     }
 
     function routeKey(key, phase, repeat) {
-        if (!draft)
+        if (!draft && !shareMode.length)
             return menu.routeKey(key, phase, repeat)
         if (key !== Qt.Key_Up && key !== Qt.Key_Down)
             return false
@@ -256,8 +363,12 @@ FocusScope {
         return true
     }
 
-    onVisibleChanged: if (!visible && draft)
-                          closeEditor(false)
+    onVisibleChanged: if (!visible) {
+                          if (draft)
+                              closeEditor(false)
+                          if (shareMode.length)
+                              shareMode = ""
+                      }
     Component.onDestruction: if (draft)
                                  syncController.endEdit("settings/audioFilters", false)
 
@@ -268,9 +379,23 @@ FocusScope {
 
         AppText {
             Layout.fillWidth: true
-            text: root.draft ? (root.draft.id.length ? qsTr("Edit audio filter") : qsTr("New audio filter")) :
-                               root.removing ? qsTr("Remove %1?").arg(root.selected ? root.selected.name : "") :
-                                               root.selected ? root.selected.name : qsTr("Audio filters")
+            text: root.shareMode === "share" ? qsTr("Share audio filter") : root.shareMode === "code" ? qsTr(
+                                                                                                            "Import audio filter") :
+                                                                                                        root.shareMode
+                                                                                                        === "catalogUrl"
+                                                                                                        || root.showingCatalog
+                                                                                                        ? qsTr("Audio filter catalog") :
+                                                                                                          root.draft ? (
+                                                                                                                           root.draft.id.length
+                                                                                                                           ? qsTr("Edit audio filter") :
+                                                                                                                             qsTr("New audio filter")) :
+                                                                                                                       root.removing
+                                                                                                                       ? qsTr("Remove %1?").arg(
+                                                                                                                             root.selected
+                                                                                                                             ? root.selected.name :
+                                                                                                                               "") : root.selected
+                                                                                                                         ? root.selected.name :
+                                                                                                                           qsTr("Audio filters")
             elide: Text.ElideRight
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
@@ -284,12 +409,22 @@ FocusScope {
             Accessible.role: Accessible.AlertMessage
         }
 
+        SecondaryText {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: root.shareStatus || (root.showingCatalog ? root.settingsController.audioFilterCatalogLoading ? qsTr(
+                                                                                                                     "Loading catalog…") :
+                                                                                                                 root.settingsController.audioFilterCatalogError :
+                                                                                                                 "")
+            wrapMode: Text.Wrap
+        }
+
         MenuListView {
             id: menu
             objectName: "audioFilterMenu"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !root.draft
+            visible: !root.draft && !root.shareMode.length
             dismissOnBack: false
             dismissOnHorizontal: false
             model: root.rows
@@ -312,6 +447,55 @@ FocusScope {
                     InputKeys.focus(menu)
                     root.activateRow(index)
                 }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: root.shareMode.length > 0
+            TextFieldRow {
+                id: shareInput
+                objectName: "audioFilterShareInput"
+                Layout.fillWidth: true
+                label: root.shareMode === "catalogUrl" ? qsTr("Static catalog HTTPS URL") : qsTr("Share code or link")
+                readOnly: root.shareMode === "share"
+                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                onAccepted: root.shareMode === "share" ? root.moveForm(1) : root.submitShare()
+            }
+            ActionButton {
+                id: shareSubmit
+                visible: root.shareMode !== "share"
+                text: root.shareMode === "catalogUrl" ? qsTr("Load catalog") : qsTr("Import filter")
+                kind: "primary"
+                onClicked: root.submitShare()
+            }
+            ActionButton {
+                id: copyCodeButton
+                visible: root.shareMode === "share"
+                text: qsTr("Copy share code")
+                onClicked: {
+                    root.settingsController.copyAudioFilterCode(root.selectedId, false)
+                    root.shareStatus = qsTr("Share code copied")
+                }
+            }
+            ActionButton {
+                id: copyLinkButton
+                visible: copyCodeButton.visible
+                text: qsTr("Copy share link")
+                onClicked: {
+                    root.settingsController.copyAudioFilterCode(root.selectedId, true)
+                    root.shareStatus = qsTr("Share link copied")
+                }
+            }
+            ActionButton {
+                id: exportButton
+                visible: copyCodeButton.visible && root.fileDialogsAvailable
+                text: qsTr("Export filter file")
+                onClicked: exportFileDialog.open()
+            }
+            Item {
+                Layout.fillHeight: true
             }
         }
 
@@ -356,6 +540,29 @@ FocusScope {
                     onClicked: root.closeEditor(false)
                 }
             }
+        }
+    }
+
+    FileDialog {
+        id: importFileDialog
+        title: qsTr("Import audio filter")
+        nameFilters: [qsTr("Audio filter files (*.spoolfilter *.json)")]
+        onAccepted: {
+            root.issue = root.settingsController.importAudioFilterFile(selectedFile)
+            if (!root.issue.length)
+                root.shareStatus = qsTr("Filter imported. Enable it from your filters.")
+        }
+    }
+    FileDialog {
+        id: exportFileDialog
+        title: qsTr("Export audio filter")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "spoolfilter"
+        nameFilters: [qsTr("Audio filter files (*.spoolfilter)")]
+        onAccepted: {
+            root.issue = root.settingsController.exportAudioFilterFile(root.selectedId, selectedFile)
+            if (!root.issue.length)
+                root.shareStatus = qsTr("Filter file saved")
         }
     }
 }

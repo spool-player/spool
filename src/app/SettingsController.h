@@ -21,6 +21,7 @@ class PlayerController;
 class LocalizationManager;
 class InputLatencyMonitor;
 class SettingsSyncController;
+class FilterCatalog;
 struct SettingSpec;
 
 class SettingsController final : public QObject {
@@ -33,6 +34,9 @@ class SettingsController final : public QObject {
     Q_PROPERTY(bool nightModeAvailable READ nightModeAvailable NOTIFY audioFiltersChanged)
     Q_PROPERTY(QVariantList audioFilters READ audioFilters NOTIFY audioFiltersChanged)
     Q_PROPERTY(QStringList activeAudioFilterNames READ activeAudioFilterNames NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QVariantList audioFilterCatalog READ audioFilterCatalog NOTIFY audioFilterCatalogChanged)
+    Q_PROPERTY(bool audioFilterCatalogLoading READ audioFilterCatalogLoading NOTIFY audioFilterCatalogChanged)
+    Q_PROPERTY(QString audioFilterCatalogError READ audioFilterCatalogError NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayChanged)
     Q_PROPERTY(int displayLatencyMs READ displayLatencyMs NOTIFY audioOutputDeviceChanged)
     Q_PROPERTY(QString audioDelayTargetLabel READ audioDelayTargetLabel NOTIFY audioOutputDeviceChanged)
@@ -150,6 +154,24 @@ public:
     Q_INVOKABLE QString setAudioFilterStarred(const QString& id, bool starred);
     Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction);
     Q_INVOKABLE QString removeAudioFilter(const QString& id);
+    Q_INVOKABLE QString importAudioFilterCode(const QString& text);
+    Q_INVOKABLE QString importAudioFilterFile(const QUrl& url);
+    Q_INVOKABLE QString exportAudioFilterFile(const QString& id, const QUrl& url) const;
+    Q_INVOKABLE QString audioFilterShareCode(const QString& id) const;
+    Q_INVOKABLE void copyAudioFilterCode(const QString& id, bool asLink) const;
+    Q_INVOKABLE void browseAudioFilterCatalog(const QString& url);
+    QVariantList audioFilterCatalog() const
+    {
+        return m_audioFilterCatalog;
+    }
+    bool audioFilterCatalogLoading() const
+    {
+        return m_audioFilterCatalogLoading;
+    }
+    QString audioFilterCatalogError() const
+    {
+        return m_audioFilterCatalogError;
+    }
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setUiScalePercent(int percent);
     Q_INVOKABLE void setSubtitleLanguageIndex(int index);
@@ -175,6 +197,7 @@ signals:
     // Pulls from it.
 
     void audioFiltersChanged();
+    void audioFilterCatalogChanged();
     void audioDelayChanged();
     void audioOutputDeviceChanged();
     void subtitleSettingsChanged();
@@ -231,6 +254,10 @@ private:
     QVariantMap m_serverOverrides;
     AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
     bool m_hasSavedAudioFilterProfile = false;
+    FilterCatalog *m_filterCatalog = nullptr;
+    QVariantList m_audioFilterCatalog;
+    bool m_audioFilterCatalogLoading = false;
+    QString m_audioFilterCatalogError;
     bool m_remoteControlTargetEnabled = true;
     bool m_toneMappingVisualizationEnabled = false;
     int m_maxStreamingHeight = 0;

@@ -9,6 +9,7 @@ T.Control {
     id: row
 
     property alias text: field.text
+    property alias readOnly: field.readOnly
     property alias placeholderText: field.placeholderText
     property int inputMethodHints: Qt.ImhNone
     property int echoMode: TextInput.Normal

@@ -64,13 +64,15 @@ Playback settings on a fresh TV installation to allow the Luna lookup.
 
 ## Sharing and catalog
 
-Share one filter's definition and metadata in a versioned JSON file or a
-versioned URL-safe code. The import field can also accept a link carrying that
-code. Imports receive a new local UUID and start disabled for review. Local
+Share one filter's definition and metadata in a versioned `.spoolfilter` JSON
+file or a URL-safe `spool-af1-` code. The import field accepts both the code
+and `spool://audio-filter/<code>` links. Imports receive a new local UUID and start disabled for review. Local
 stars, enabled flags, account data and device identity stay in the profile.
 
 `FilterCatalog` exposes trusted client operations over untrusted definitions.
-The first implementation reads a bounded static JSON index. Publishing can
+The first implementation reads a bounded HTTPS index with a `format` of 1
+and a `filters` array containing filter definitions. Settings accepts a
+catalog URL until Spool has an official catalog host. Publishing can
 start with a reviewed PR to a catalog served with the Spool website. Gists
 could support user-managed entries. A service could support submissions and
 moderation directly in the app. This change provisions no external service.
