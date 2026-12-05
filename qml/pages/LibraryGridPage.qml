@@ -1908,6 +1908,7 @@ FocusScope {
 
     LazyMenuPanel {
         id: filterPanel
+        objectName: "libraryFilterMenu"
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.topMargin: root.contentTopMargin + 52
