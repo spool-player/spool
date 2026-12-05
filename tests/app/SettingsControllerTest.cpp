@@ -41,16 +41,22 @@ void migratesLegacyNightMode(DatabaseManager& database)
     QCoro::waitFor(settings.loadLocalAsync());
     QString error;
     auto profile = Filters::decodeProfile(settings.value(key).toString(), error);
-    require(profile && profile->size() == 2 && profile->at(0).enabled && profile->at(1).enabled
+    require(profile && profile->size() == 2 && profile->at(0).enabled && !profile->at(1).enabled
             && settings.nightModeEnabled(),
-        "legacy night mode must seed both enabled filters");
+        "legacy night mode must only enable the full Night mode filter");
+    require(
+        profile->at(0).chain.contains(profile->at(1).chain), "the migrated Night mode includes the legacy speaker EQ");
     require(QCoro::waitFor(database.loadSettingAsync(key)) == settings.value(key).toString(),
         "the migrated profile must persist");
     settings.setNightModeEnabled(false);
     QCoro::waitFor(settings.loadLocalAsync());
     profile = Filters::decodeProfile(settings.value(key).toString(), error);
-    require(profile && !profile->at(0).enabled && profile->at(1).enabled && !settings.nightModeEnabled(),
-        "existing profiles must win over the legacy setting and control the two filters independently");
+    require(profile && Filters::activeChain(*profile).isEmpty() && !settings.nightModeEnabled(),
+        "switching Night mode off removes the entire legacy graph, including after a reload");
+    settings.setNightModeEnabled(true);
+    require(settings.activeAudioFilterNames() == QStringList { QStringLiteral("Night mode") },
+        "switching Night mode back on restores only the full Night mode filter");
+    settings.setNightModeEnabled(false);
 
     auto definition = profile->first().definition().toVariantMap();
     definition.insert(QStringLiteral("name"), QStringLiteral("Quieter"));
@@ -73,7 +79,10 @@ void migratesLegacyNightMode(DatabaseManager& database)
     require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 2,
         "the editor can remove a user filter");
     const QString share = settings.audioFilterShareCode(QLatin1String(Filters::SpeakerEqId));
-    require(!share.isEmpty() && settings.importAudioFilterCode(share).isEmpty(), "share code imports through settings");
+    const auto preview = settings.previewAudioFilterCode(share);
+    require(!share.isEmpty() && !preview.contains(QStringLiteral("error")) && settings.audioFilters().size() == 2
+            && settings.saveAudioFilter({}, preview).isEmpty(),
+        "share code preview leaves the profile untouched until import");
     const auto copy = settings.audioFilters().last().toMap();
     require(copy.value(QStringLiteral("id")) != QLatin1String(Filters::SpeakerEqId)
             && !copy.value(QStringLiteral("enabled")).toBool() && !copy.value(QStringLiteral("starred")).toBool(),

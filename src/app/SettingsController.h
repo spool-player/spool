@@ -155,8 +155,8 @@ public:
     Q_INVOKABLE QString setAudioFilterStarred(const QString& id, bool starred);
     Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction);
     Q_INVOKABLE QString removeAudioFilter(const QString& id);
-    Q_INVOKABLE QString importAudioFilterCode(const QString& text);
-    Q_INVOKABLE QString importAudioFilterFile(const QUrl& url);
+    Q_INVOKABLE QVariantMap previewAudioFilterCode(const QString& text) const;
+    Q_INVOKABLE QVariantMap previewAudioFilterFile(const QUrl& url) const;
     Q_INVOKABLE QString exportAudioFilterFile(const QString& id, const QUrl& url) const;
     Q_INVOKABLE QString audioFilterShareCode(const QString& id) const;
     bool audioFilterClipboardAvailable() const;

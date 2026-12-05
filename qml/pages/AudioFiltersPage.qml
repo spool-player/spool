@@ -19,12 +19,15 @@ FocusScope {
     readonly property var selected: selectedIndex < 0 ? null : settingsController.audioFilters[selectedIndex]
     property bool removing: false
     property var draft: null
+    property var filterPreview: null
     property string issue: ""
     property string shareMode: ""
     property bool showingCatalog: false
     property string shareStatus: ""
     readonly property bool fileDialogsAvailable: !Platform.isTV
     readonly property string title: {
+        if (filterPreview)
+            return filterPreview.name
         if (shareMode === "share")
             return qsTr("Share audio filter")
         if (shareMode === "code")
@@ -75,7 +78,7 @@ FocusScope {
                 action: "catalogImport",
                 filter: filter,
                 label: filter.name,
-                detail: [filter.author, filter.description].filter(Boolean).join(" · ")
+                detail: [filter.author, filter.chain].filter(Boolean).join(" · ")
             }))
             catalog.push({
                              action: "catalogUrl",
@@ -158,7 +161,8 @@ FocusScope {
     }
 
     function focusEntry() {
-        InputKeys.focus(draft ? fieldRepeater.itemAt(0) : shareMode.length ? shareInput : menu)
+        InputKeys.focus(filterPreview ? confirmPreviewButton : draft ? fieldRepeater.itemAt(0) : shareMode.length ? shareInput :
+                                                                                                                    menu)
     }
 
     function openEditor(filter) {
@@ -197,6 +201,10 @@ FocusScope {
     }
 
     function back() {
+        if (filterPreview) {
+            closePreview()
+            return true
+        }
         if (shareMode.length) {
             if (!shareInput.releaseTextInput()) {
                 Qt.inputMethod.hide()
@@ -254,12 +262,13 @@ FocusScope {
             importFileDialog.open()
             break
         case "catalogImport":
-            issue = settingsController.saveAudioFilter("", row.filter)
-            if (!issue.length)
-                shareStatus = qsTr("Imported %1. Enable it from your filters.").arg(row.filter.name)
+            showPreview(row.filter)
             break
         case "enable":
-            issue = settingsController.setAudioFilterEnabled(selectedId, !selected.enabled)
+            if (selected.enabled)
+                issue = settingsController.setAudioFilterEnabled(selectedId, false)
+            else
+                showPreview(selected)
             break
         case "star":
             issue = settingsController.setAudioFilterStarred(selectedId, !selected.starred)
@@ -305,15 +314,49 @@ FocusScope {
             settingsController.browseAudioFilterCatalog(shareInput.text)
             showingCatalog = true
         } else if (shareMode === "code") {
-            issue = settingsController.importAudioFilterCode(shareInput.text)
-            if (issue.length)
-                return
-            shareStatus = qsTr("Filter imported. Enable it from your filters.")
+            showPreview(settingsController.previewAudioFilterCode(shareInput.text))
+            return
         }
         Qt.inputMethod.hide()
         shareMode = ""
         menu.currentIndex = 0
         InputKeys.focus(menu)
+    }
+
+    function showPreview(filter) {
+        issue = filter.error || ""
+        if (issue.length)
+            return
+        Qt.inputMethod.hide()
+        shareMode = ""
+        filterPreview = filter
+        previewChain.contentY = 0
+        focusEntry()
+    }
+
+    function closePreview() {
+        filterPreview = null
+        issue = ""
+        InputKeys.focus(menu)
+    }
+
+    function confirmPreview() {
+        const filter = filterPreview
+        if (filter.id) {
+            if (!selected || selected.id !== filter.id || selected.chain !== filter.chain || selected.finalizer
+                    !== filter.finalizer) {
+                closePreview()
+                issue = qsTr("The filter changed. Open it again to review the current chain.")
+                return
+            }
+            issue = settingsController.setAudioFilterEnabled(filter.id, true)
+        } else {
+            issue = settingsController.saveAudioFilter("", filter)
+            if (!issue.length)
+                shareStatus = qsTr("Imported %1. Enable it from your filters.").arg(filter.name)
+        }
+        if (!issue.length)
+            closePreview()
     }
 
     function shareControls() {
@@ -343,6 +386,13 @@ FocusScope {
     function activate() {
         if (backButton.activeFocus) {
             backButton.clicked()
+            return
+        }
+        if (filterPreview) {
+            if (cancelPreviewButton.activeFocus)
+                closePreview()
+            else
+                confirmPreview()
             return
         }
         if (shareMode.length) {
@@ -380,6 +430,19 @@ FocusScope {
             }
             return true
         }
+        if (filterPreview && InputKeys.isDirection(key)) {
+            if (phase === "press") {
+                if (key === Qt.Key_Left)
+                    InputKeys.focus(confirmPreviewButton)
+                else if (key === Qt.Key_Right)
+                    InputKeys.focus(cancelPreviewButton)
+                else
+                    previewChain.contentY = Math.max(0, Math.min(previewChain.contentY + (key === Qt.Key_Up ? -1 : 1)
+                                                                 * previewChain.height / 2, previewChain.contentHeight
+                                                                 - previewChain.height))
+            }
+            return true
+        }
         if (!draft && !shareMode.length)
             return menu.routeKey(key, phase, repeat)
         if (key !== Qt.Key_Up && key !== Qt.Key_Down)
@@ -394,6 +457,7 @@ FocusScope {
                               closeEditor(false)
                           if (shareMode.length)
                               shareMode = ""
+                          filterPreview = null
                       }
     Component.onDestruction: if (draft)
                                  syncController.endEdit("settings/audioFilters", false)
@@ -447,7 +511,7 @@ FocusScope {
             objectName: "audioFilterMenu"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !root.draft && !root.shareMode.length
+            visible: !root.draft && !root.shareMode.length && !root.filterPreview
             dismissOnBack: false
             dismissOnHorizontal: false
             model: root.rows
@@ -472,6 +536,70 @@ FocusScope {
             }
         }
 
+        Flickable {
+            id: previewChain
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: Boolean(root.filterPreview)
+            contentHeight: previewContent.height
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+            ColumnLayout {
+                id: previewContent
+                width: previewChain.width
+
+                SecondaryText {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: root.filterPreview ? [root.filterPreview.author, root.filterPreview.description].filter(
+                                                   Boolean).join(" · ") : ""
+                    wrapMode: Text.Wrap
+                }
+                AppText {
+                    Layout.fillWidth: true
+                    text: qsTr("Audio chain")
+                    font.weight: Font.DemiBold
+                }
+                SecondaryText {
+                    objectName: "audioFilterPreviewChain"
+                    Layout.fillWidth: true
+                    text: root.filterPreview ? root.filterPreview.chain.split(",").join("\n") : ""
+                    wrapMode: Text.Wrap
+                }
+                AppText {
+                    Layout.fillWidth: true
+                    visible: finalizerPreview.text.length > 0
+                    text: qsTr("Finalizer chain")
+                    font.weight: Font.DemiBold
+                }
+                SecondaryText {
+                    id: finalizerPreview
+                    objectName: "audioFilterPreviewFinalizer"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: root.filterPreview && root.filterPreview.finalizer ? root.filterPreview.finalizer.split(",").join(
+                                                                                   "\n") : ""
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        RowLayout {
+            visible: Boolean(root.filterPreview)
+            ActionButton {
+                id: confirmPreviewButton
+                text: root.filterPreview && root.filterPreview.id ? qsTr("Enable filter") : qsTr("Import filter")
+                kind: "primary"
+                onClicked: root.confirmPreview()
+            }
+            ActionButton {
+                id: cancelPreviewButton
+                text: qsTr("Cancel")
+                onClicked: root.closePreview()
+            }
+        }
+
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -488,7 +616,7 @@ FocusScope {
             ActionButton {
                 id: shareSubmit
                 visible: root.shareMode !== "share"
-                text: root.shareMode === "catalogUrl" ? qsTr("Load catalog") : qsTr("Import filter")
+                text: root.shareMode === "catalogUrl" ? qsTr("Load catalog") : qsTr("Review filter")
                 kind: "primary"
                 onClicked: root.submitShare()
             }
@@ -569,11 +697,7 @@ FocusScope {
         id: importFileDialog
         title: qsTr("Import audio filter")
         nameFilters: [qsTr("Audio filter files (*.spoolfilter *.json)")]
-        onAccepted: {
-            root.issue = root.settingsController.importAudioFilterFile(selectedFile)
-            if (!root.issue.length)
-                root.shareStatus = qsTr("Filter imported. Enable it from your filters.")
-        }
+        onAccepted: root.showPreview(root.settingsController.previewAudioFilterFile(selectedFile))
     }
     FileDialog {
         id: exportFileDialog

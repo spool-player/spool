@@ -14,16 +14,22 @@ TestCase {
         property var audioFilterCatalog: []
         property string audioFilterCatalogError: ""
         property bool audioFilterCatalogLoading: false
+        property int importCount: 0
+        property string enabledFilterId: ""
         property var audioFilters: [
             {
                 id: "first",
                 name: "Night mode",
+                chain: "volume=1",
+                finalizer: "alimiter",
                 enabled: false,
                 starred: true
             },
             {
                 id: "second",
                 name: "Speaker EQ",
+                chain: "volume=1",
+                finalizer: "",
                 enabled: false,
                 starred: false
             }
@@ -34,10 +40,23 @@ TestCase {
             return ""
         }
         function saveAudioFilter(id, definition) {
-            return definition.chain === "volume=1" ? "" : "Unsupported audio filter"
+            if (definition.chain !== "volume=1")
+                return "Unsupported audio filter"
+            if (definition.name === "Catalog filter" || definition.name === "Shared filter")
+                ++importCount
+            return ""
         }
-        function importAudioFilterCode(code) {
-            return code === "a-valid-code" ? "" : "Invalid share code"
+        function setAudioFilterEnabled(id, enabled) {
+            enabledFilterId = enabled ? id : ""
+            return ""
+        }
+        function previewAudioFilterCode(code) {
+            return code === "a-valid-code" ? {
+                                                 name: "Shared filter",
+                                                 chain: "volume=1"
+                                             } : {
+                error: "Invalid share code"
+            }
         }
         function browseAudioFilterCatalog(url) {
             if (url === "https://example.com/filters.json")
@@ -45,7 +64,8 @@ TestCase {
                             {
                                 name: "Catalog filter",
                                 author: "Author",
-                                chain: "volume=1"
+                                chain: "volume=1",
+                                finalizer: "alimiter"
                             }
                         ]
         }
@@ -108,6 +128,10 @@ TestCase {
         input.text = "a-valid-code"
         page.submitShare()
         compare(page.shareMode, "")
+        compare(findChild(page, "audioFilterPreviewChain").text, "volume=1")
+        compare(stored.importCount, 0)
+        page.confirmPreview()
+        compare(stored.importCount, 1)
         verify(page.shareStatus.length > 0)
 
         page.openShare("catalogUrl")
@@ -115,8 +139,21 @@ TestCase {
         page.submitShare()
         verify(page.showingCatalog)
         compare(page.rows[0].label, "Catalog filter")
+        verify(page.rows[0].detail.includes("volume=1"))
         page.activateRow(0)
+        compare(stored.importCount, 1)
+        compare(findChild(page, "audioFilterPreviewFinalizer").text, "alimiter")
+        page.confirmPreview()
+        compare(stored.importCount, 2)
         verify(page.shareStatus.includes("Catalog filter"))
         verify(page.back())
+
+        page.activateRow(0)
+        const id = page.selectedId
+        page.activateRow(0)
+        compare(stored.enabledFilterId, "")
+        compare(findChild(page, "audioFilterPreviewChain").text, "volume=1")
+        page.confirmPreview()
+        compare(stored.enabledFilterId, id)
     }
 }

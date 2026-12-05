@@ -1102,18 +1102,18 @@ QString SettingsController::removeAudioFilter(const QString& id)
     return commitAudioFilters(filters);
 }
 
-QString SettingsController::importAudioFilterCode(const QString& text)
+QVariantMap SettingsController::previewAudioFilterCode(const QString& text) const
 {
     QString error;
     const auto filter = AudioFilterSharing::fromShareCode(text, error);
-    return filter ? saveAudioFilter({}, filter->definition().toVariantMap()) : error;
+    return filter ? filter->definition().toVariantMap() : QVariantMap { { QStringLiteral("error"), error } };
 }
 
-QString SettingsController::importAudioFilterFile(const QUrl& url)
+QVariantMap SettingsController::previewAudioFilterFile(const QUrl& url) const
 {
     QString error;
     const auto filter = AudioFilterSharing::readFile(url, error);
-    return filter ? saveAudioFilter({}, filter->definition().toVariantMap()) : error;
+    return filter ? filter->definition().toVariantMap() : QVariantMap { { QStringLiteral("error"), error } };
 }
 
 QString SettingsController::exportAudioFilterFile(const QString& id, const QUrl& url) const
