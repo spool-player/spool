@@ -171,10 +171,14 @@ QJsonArray pendingWork(QQuickView *window)
             pending.append(QStringLiteral("route-startup"));
         if (object(routes->property("pendingLoader")))
             pending.append(QStringLiteral("route-loading"));
-        if (plain(routes->property("uiTransitionToken")).toDouble() != 0)
+        // RouteStack holds a transition open until its page reports
+        // contentReady, or its watchdog gives up on a page that never will.
+        // Follow the same rule: a page's readiness counts only while its
+        // transition is open, so a stuck flag cannot hang automation.
+        if (plain(routes->property("uiTransitionToken")).toDouble() != 0) {
             pending.append(QStringLiteral("route-transition"));
-        if (QObject *page = object(routes->property("activeItem"))) {
-            const QVariant ready = page->property("contentReady");
+            QObject *page = object(routes->property("activeItem"));
+            const QVariant ready = page ? page->property("contentReady") : QVariant();
             if (ready.isValid() && !ready.toBool())
                 pending.append(QStringLiteral("page-content"));
         }

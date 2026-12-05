@@ -40,8 +40,9 @@ struct Match {
 QList<Match> find(QQuickView *window, const Selector& selector);
 QJsonObject describe(const Match& match);
 
-// What is still settling: route loaders and transitions, page readiness,
-// incubating components and asynchronous Loaders. Empty means idle.
+// What is still settling: route loaders and transitions (with the page
+// readiness that holds one open), incubating components and asynchronous
+// Loaders. Empty means idle.
 QJsonArray pendingWork(QQuickView *window);
 
 }

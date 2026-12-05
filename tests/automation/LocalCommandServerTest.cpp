@@ -632,10 +632,10 @@ Item {
     require(busy.contains(QJsonValue("page-content")) && busy.contains(QJsonValue("route-transition"))
             && busy.contains(QJsonValue("route-loading")) && !client.result("idle")["idle"].toBool(),
         "idle names each unsettled route stage");
-    page->setProperty("contentReady", true);
     routes->setProperty("uiTransitionToken", 0);
     routes->setProperty("pendingLoader", QVariant());
-    require(client.result("idle")["idle"].toBool(), "idle returns once the route settles");
+    require(client.result("idle")["idle"].toBool(),
+        "idle returns once the route closes its transition, as RouteStack's watchdog does for a stuck page");
     window.setSource({});
 }
 
