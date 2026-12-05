@@ -926,8 +926,11 @@ public:
             [&] {
                 QJsonObject response;
                 try {
-                    require(command({ "text", "--stdin" }, input, true, {}, &response)["accepted"].toBool(),
-                        "focused editable field did not accept production IME input");
+                    const auto result = command({ "text", "--stdin" }, input, true, {}, &response);
+                    require(result["accepted"].toBool(), "focused editable field did not accept production IME input");
+                    // iOS says whether UIKit's keyboard path typed it.
+                    if (result.contains("keyboard") && !result["keyboard"].toBool())
+                        std::cerr << "app-journey: iOS text bypassed UIKit's keyboard: the window never became key\n";
                 } catch (const std::exception&) {
                     if (!activateTvField || response["error"].toObject()["code"] != "no_text_focus")
                         throw;
