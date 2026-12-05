@@ -148,6 +148,9 @@ bool JellyfinFixture::sendEvent(const QJsonObject& message)
 void JellyfinFixture::accept()
 {
     while (auto *socket = server.nextPendingConnection()) {
+        // A refused request on a connection accepted before the cutoff was in
+        // flight across it, not started by the offline path.
+        socket->setProperty("connectedOnline", newRequestsAvailable);
         auto pending = std::make_shared<QByteArray>();
         QObject::connect(socket, &QTcpSocket::disconnected, socket, [this, socket] {
             if (socket->property("heldDetails").toBool())
@@ -223,7 +226,7 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
     ++authenticatedRequests;
     if (!newRequestsAvailable) {
         ++offlineSocketRequests;
-        respond(socket, 503, "{}");
+        refuseOffline(socket, "GET", QStringLiteral("/socket"));
         return true;
     }
     socket->setProperty("websocket", true);
@@ -231,6 +234,15 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
     QObject::disconnect(socket, nullptr, socket, nullptr);
     webSockets.handleConnection(socket);
     return true;
+}
+void JellyfinFixture::refuseOffline(QTcpSocket *socket, const QByteArray& method, const QString& path)
+{
+    offlineRequests.append(QStringLiteral("%1 %2 at +%3 ms%4")
+            .arg(QString::fromLatin1(method), path)
+            .arg(offlineClock.elapsed())
+            .arg(socket->property("connectedOnline").toBool() ? QStringLiteral(", connected before the cutoff")
+                                                              : QString()));
+    respond(socket, 503, "{}");
 }
 void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body)
 {
@@ -312,7 +324,7 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
             ++offlineProgressRequests;
         if (path.startsWith("/DisplayPreferences/") || path == "/Users/" + userId)
             ++offlinePreferenceRequests;
-        json(QJsonObject {}, 503);
+        refuseOffline(socket, method, path);
         return;
     }
     if (path == "/socket") {

@@ -426,6 +426,8 @@ target_sources(spool PRIVATE
     src/automation/LocalCommandServer.h
     src/automation/LocalControlProtocol.cpp
     src/automation/LocalControlProtocol.h
+    src/automation/SceneQuery.cpp
+    src/automation/SceneQuery.h
 )
 if(NOT ANDROID AND NOT SPOOL_WEBOS AND NOT SPOOL_APPLE_MOBILE)
     include(tools/cmake/Spoolet.cmake)
@@ -1151,7 +1153,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
             tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp
             src/automation/LocalControlProtocol.cpp
-            src/automation/LocalCommandServer.cpp)
+            src/automation/LocalCommandServer.cpp src/automation/SceneQuery.cpp)
         add_dependencies(spool-tests spoolet)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TEST_SPOOLET="$<TARGET_FILE:spoolet>")
     endif()
