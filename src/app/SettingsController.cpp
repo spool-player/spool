@@ -31,6 +31,7 @@ namespace {
     constexpr auto kServerOverridesKey = "playback/serverOverrides-v2";
     constexpr auto kPlayerControlTooltipSessionsKey = "player/controlTooltipSessions";
     constexpr int kPlayerControlTooltipSessionLimit = 3;
+    constexpr auto kLegacyNightModeKey = "settings/nightMode";
 
     QString keyString(const SettingSpec& spec)
     {
@@ -396,6 +397,7 @@ QStringList SettingsController::localSettingKeys()
     }
     keys.append(QString::fromLatin1(kPlayerControlTooltipSessionsKey));
     keys.append(QString::fromLatin1(kServerOverridesKey));
+    keys.append(QString::fromLatin1(kLegacyNightModeKey));
     return keys;
 }
 
@@ -486,6 +488,23 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
             defaultValue = QString::fromLatin1(platformDefaultRenderQuality());
         else if (spec.target == SettingTarget::VideoOutputMode)
             defaultValue = QString::fromLatin1(platformDefaultVideoOutput());
+        else if (spec.target == SettingTarget::AudioFilters) {
+            const auto legacy = storedValues.value(QLatin1String(kLegacyNightModeKey)).toString().trimmed().toLower();
+            const bool legacyEnabled
+                = legacy == QLatin1String("true") || legacy == QLatin1String("1") || legacy == QLatin1String("yes");
+            QString error;
+            const auto profile = AudioFilters::decodeProfile(rawValue.toString(), error);
+            if (!profile) {
+                const QString encoded = rawValue.toString().isEmpty() && legacyEnabled
+                    ? AudioFilters::encodeProfile(AudioFilters::defaults(true))
+                    : defaultValue.toString();
+                m_values.insert(key, encoded);
+                applySchemaValue(spec, encoded, false);
+                if (rawValue.toString().isEmpty() && legacyEnabled)
+                    m_database->saveSetting(key, encoded);
+                continue;
+            }
+        }
         const QVariant stored = !rawValue.isValid() || rawValue.toString().isEmpty() ? defaultValue : rawValue;
         const QVariant normalized = normalizedSettingValue(spec, stored);
         m_values.insert(key, normalized);
@@ -522,7 +541,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         loadCurrentAudioDelay();
 
     if (m_player) {
-        m_player->setNightModeEnabled(m_nightModeEnabled);
+        m_player->setAudioFilterChain(AudioFilters::activeChain(m_audioFilters).toLatin1());
         m_player->setToneMappingVisualizationEnabled(m_toneMappingVisualizationEnabled);
         applyAudioDelayToPlayer();
         m_player->setAudioOutputMode(m_audioOutputMode);
@@ -536,7 +555,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         m_player->setSubtitlePreferences(m_subtitlePreferences);
 
     emit settingsValuesChanged();
-    emit nightModeChanged();
+    emit audioFiltersChanged();
     emit audioDelayChanged();
     emit subtitleSettingsChanged();
     emit subtitlePreviewChanged();
@@ -601,6 +620,8 @@ QCoro::Task<void> SettingsController::applyValues(
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const SettingSpec *spec = findSettingSpec(it.key());
         if (!spec || !spec->persisted)
+            continue;
+        if (spec->target == SettingTarget::AudioFilters && !settingAcceptsValue(*spec, it.value()))
             continue;
         if (origin == ChangeOrigin::RemoteSync && !supportsSyncValue(it.key(), it.value()))
             continue;
@@ -954,9 +975,23 @@ void SettingsController::clearSubtitlePreview()
     emit subtitlePreviewChanged();
 }
 
+bool SettingsController::nightModeEnabled() const
+{
+    return std::any_of(m_audioFilters.cbegin(), m_audioFilters.cend(), [](const AudioFilters::Filter& filter) {
+        return filter.id == QLatin1String(AudioFilters::NightModeId) && filter.enabled;
+    });
+}
+
 void SettingsController::setNightModeEnabled(bool enabled)
 {
-    setValue(QStringLiteral("settings/nightMode"), enabled);
+    auto filters = m_audioFilters;
+    for (auto& filter : filters) {
+        if (filter.id == QLatin1String(AudioFilters::NightModeId)) {
+            filter.enabled = enabled;
+            setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(filters));
+            return;
+        }
+    }
 }
 void SettingsController::setAudioDelayMs(int delayMs)
 {
@@ -1016,11 +1051,16 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
         if (apply)
             applySubtitlePreferencesToPlayer();
         break;
-    case SettingTarget::NightMode:
-        m_nightModeEnabled = value.toBool();
-        if (apply && m_player)
-            m_player->setNightModeEnabled(m_nightModeEnabled);
+    case SettingTarget::AudioFilters: {
+        if (!apply) {
+            QString error;
+            if (auto filters = AudioFilters::decodeProfile(value.toString(), error))
+                m_audioFilters = std::move(*filters);
+        } else if (m_player) {
+            m_player->setAudioFilterChain(AudioFilters::activeChain(m_audioFilters).toLatin1());
+        }
         break;
+    }
     case SettingTarget::RemoteControlTargetEnabled:
         m_remoteControlTargetEnabled = value.toBool();
         if (apply || !m_localSettingsLoaded)
@@ -1405,8 +1445,8 @@ void SettingsController::emitBatchSignals(const QVariantMap& values)
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const auto& spec = *findSettingSpec(it.key());
         switch (spec.target) {
-        case SettingTarget::NightMode:
-            emit nightModeChanged();
+        case SettingTarget::AudioFilters:
+            emit audioFiltersChanged();
             break;
         case SettingTarget::RemoteControlTargetEnabled:
             emit remoteControlSettingsChanged();

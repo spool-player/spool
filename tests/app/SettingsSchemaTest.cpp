@@ -1,5 +1,6 @@
 #include "app/SettingsSchema.h"
 #include "app/LocalizationManager.h"
+#include "player/AudioFilters.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -96,7 +97,7 @@ void requiredPersistedKeysArePresentExactlyOnce()
         QStringLiteral("audio/trackMode"),
         QStringLiteral("playback/rememberSeriesAudioTrack"),
         QString::fromLatin1(kAutoAdvanceEpisodesKey),
-        QStringLiteral("settings/nightMode"),
+        QString::fromLatin1(AudioFilters::ProfileKey),
         QStringLiteral("playback/maxStreamingHeight"),
         QStringLiteral("playback/manualStreamingBitrate"),
         QStringLiteral("playback/maxStreamingBitrateMbps"),
@@ -169,25 +170,20 @@ void requiredPersistedKeysArePresentExactlyOnce()
         QStringLiteral("auto-advance is an enabled-by-default Playback toggle"));
 }
 
-void nightModeIsAnOptInPlaybackSetting()
+void audioFiltersAreAnOptInPlaybackSetting()
 {
-    const QString key = QStringLiteral("settings/nightMode");
+    const QString key = QString::fromLatin1(AudioFilters::ProfileKey);
     const SettingSpec& spec = requiredSpec(key);
-    require(spec.persisted && spec.type == SettingType::Toggle && spec.target == SettingTarget::NightMode,
-        QStringLiteral("night mode must remain a persisted player toggle"));
-    require(!settingDefaultValue(spec).toBool(), QStringLiteral("night mode must default to off"));
-    require(normalizedSettingValue(spec, QStringLiteral("true")).toBool()
-            && !normalizedSettingValue(spec, QStringLiteral("false")).toBool(),
-        QStringLiteral("saved night mode choices must restore as booleans"));
-    require(serializedSettingValue(spec, true) == QStringLiteral("true")
-            && serializedSettingValue(spec, false) == QStringLiteral("false"),
-        QStringLiteral("night mode must preserve the existing saved values"));
-
+    require(spec.persisted && spec.type == SettingType::Action && spec.target == SettingTarget::AudioFilters,
+        QStringLiteral("audio filters must open a dedicated editor and persist as one setting"));
+    QString error;
+    const auto profile = AudioFilters::decodeProfile(settingDefaultValue(spec).toString(), error);
+    require(profile && AudioFilters::activeChain(*profile).isEmpty(), QStringLiteral("audio filters default to off"));
+    require(!settingAcceptsValue(spec, QStringLiteral("amovie=/tmp/test")),
+        QStringLiteral("schema must reject invalid audio filter data"));
     const QVariantMap row = schemaRow(key);
     require(row.value(QStringLiteral("group")).toString() == QStringLiteral("Playback"),
-        QStringLiteral("night mode must appear in Playback settings"));
-    require(row.value(QStringLiteral("description")).toString().contains(QStringLiteral("audio passthrough")),
-        QStringLiteral("night mode must explain why it may be paused"));
+        QStringLiteral("audio filters must appear in Playback settings"));
 }
 
 void audioOutputChoicesMatchPlatform()
@@ -323,16 +319,16 @@ void normalizersPreservePersistedValueSemantics()
     require(serializedSettingValue(uiScale, QStringLiteral("115")) == QStringLiteral("115"),
         QStringLiteral("in-range UI scale was not serialized as a percentage"));
 
-    const SettingSpec& nightMode = requiredSpec(QStringLiteral("settings/nightMode"));
-    require(normalizedSettingValue(nightMode, true).toBool(),
+    const SettingSpec& toggle = requiredSpec(QString::fromLatin1(kAutoAdvanceEpisodesKey));
+    require(normalizedSettingValue(toggle, true).toBool(),
         QStringLiteral("boolean QVariant true did not normalize to true"));
-    require(normalizedSettingValue(nightMode, QStringLiteral(" YES ")).toBool(),
+    require(normalizedSettingValue(toggle, QStringLiteral(" YES ")).toBool(),
         QStringLiteral("yes boolean text did not normalize to true"));
-    require(normalizedSettingValue(nightMode, QStringLiteral("1")).toBool(),
+    require(normalizedSettingValue(toggle, QStringLiteral("1")).toBool(),
         QStringLiteral("1 boolean text did not normalize to true"));
-    require(!normalizedSettingValue(nightMode, QStringLiteral("0")).toBool(),
+    require(!normalizedSettingValue(toggle, QStringLiteral("0")).toBool(),
         QStringLiteral("0 boolean text did not normalize to false"));
-    require(serializedSettingValue(nightMode, QStringLiteral("yes")) == QStringLiteral("true"),
+    require(serializedSettingValue(toggle, QStringLiteral("yes")) == QStringLiteral("true"),
         QStringLiteral("truthy boolean text did not serialize to true"));
 
     const SettingSpec& textColor = requiredSpec(QStringLiteral("subtitles/textColor"));
@@ -643,7 +639,7 @@ SPOOL_TEST_MAIN("settings-schema")
 {
     QCoreApplication app(argc, argv);
     requiredPersistedKeysArePresentExactlyOnce();
-    nightModeIsAnOptInPlaybackSetting();
+    audioFiltersAreAnOptInPlaybackSetting();
     audioOutputChoicesMatchPlatform();
     resolutionAndBitrateAreSettledSeparately();
     normalizersPreservePersistedValueSemantics();

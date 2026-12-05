@@ -1,4 +1,5 @@
 #include "SettingsSchema.h"
+#include "../player/AudioFilters.h"
 
 #include "../media/MediaTypes.h"
 #include "../platform/PlatformSettingsPolicy.h"
@@ -413,9 +414,8 @@ const QVector<SettingSpec>& settingSpecs()
                 "With this turned off, show a Skip intro button", false, SettingTarget::AutoSkipIntro),
             toggleSpec("playback/autoSkipCredits", "Playback", "Automatically skip credits",
                 "With this turned off, show a Skip credits button", false, SettingTarget::AutoSkipCredits),
-            toggleSpec("settings/nightMode", "Playback", "Night mode",
-                "Lifts quiet dialogue and tames loud scenes. Pauses while audio passthrough is enabled", false,
-                SettingTarget::NightMode),
+            { AudioFilters::ProfileKey, "Playback", "Audio filters", "Edit and arrange your playback filters",
+                SettingType::Action, "", SettingTarget::AudioFilters, SettingNormalizer::String },
             pageSpec("action/watchHistory", "Playback", "Watch history",
                 "Manage playback and resume points on this device", SettingType::Action),
             sliderSpec("playback/watchedThresholdPercent", "Playback", "Mark watched at",
@@ -800,9 +800,9 @@ const QVector<SettingSpec>& settingSpecs()
             QStringLiteral("theme/reducedMotion"), QStringLiteral("theme/technicalMetadata"),
             QStringLiteral("theme/railLabels"), QStringLiteral("audio/language"), QStringLiteral("audio/trackMode"),
             QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
-            QStringLiteral("settings/nightMode"), QStringLiteral("playback/autoSkipIntro"),
-            QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
-            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
+            QStringLiteral("playback/autoSkipIntro"), QStringLiteral("playback/autoSkipCredits"),
+            QStringLiteral("playback/preferRemux"), QStringLiteral("subtitles/language"),
+            QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
             QStringLiteral("subtitles/scalePercent"), QStringLiteral("subtitles/verticalPositionPercent"),
             QStringLiteral("subtitles/alwaysOverridePositionAndSize"), QStringLiteral("subtitles/allowInBlackBars"),
             QStringLiteral("subtitles/overrideTextColor"), QStringLiteral("subtitles/textColor"),
@@ -911,6 +911,8 @@ QVariant settingDefaultValue(const SettingSpec& spec)
 {
     if (spec.target == SettingTarget::UiScale)
         return platformDefaultUiScalePercent();
+    if (spec.target == SettingTarget::AudioFilters)
+        return AudioFilters::encodeProfile(AudioFilters::defaults());
 
     switch (spec.type) {
     case SettingType::Toggle:
@@ -1067,6 +1069,10 @@ bool settingSupportedOnPlatform(const SettingSpec& spec)
 
 bool settingAcceptsValue(const SettingSpec& spec, const QVariant& value)
 {
+    if (spec.target == SettingTarget::AudioFilters) {
+        QString error;
+        return value.metaType().id() == QMetaType::QString && AudioFilters::decodeProfile(value.toString(), error);
+    }
     if (spec.type == SettingType::Toggle)
         return value.metaType().id() == QMetaType::Bool;
     if (spec.type == SettingType::Slider) {

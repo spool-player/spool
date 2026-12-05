@@ -31,6 +31,28 @@ namespace {
 
 using SpoolTests::require;
 
+void migratesLegacyNightMode(DatabaseManager& database)
+{
+    namespace Filters = Spool::AudioFilters;
+    const QString key = QString::fromLatin1(Filters::ProfileKey);
+    const QString legacy = QStringLiteral("settings/nightMode");
+    QCoro::waitFor(database.saveSettings({ { legacy, QStringLiteral(" YES ") } }));
+    SettingsController settings(&database, nullptr, nullptr);
+    QCoro::waitFor(settings.loadLocalAsync());
+    QString error;
+    auto profile = Filters::decodeProfile(settings.value(key).toString(), error);
+    require(profile && profile->size() == 2 && profile->at(0).enabled && profile->at(1).enabled
+            && settings.nightModeEnabled(),
+        "legacy night mode must seed both enabled filters");
+    require(QCoro::waitFor(database.loadSettingAsync(key)) == settings.value(key).toString(),
+        "the migrated profile must persist");
+    settings.setNightModeEnabled(false);
+    QCoro::waitFor(settings.loadLocalAsync());
+    profile = Filters::decodeProfile(settings.value(key).toString(), error);
+    require(profile && !profile->at(0).enabled && profile->at(1).enabled && !settings.nightModeEnabled(),
+        "existing profiles must win over the legacy setting and control the two filters independently");
+}
+
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)
 {
     SettingsController settings(&database, nullptr, nullptr);
@@ -104,6 +126,7 @@ SPOOL_TEST_MAIN("settings-controller")
     require(database.initialize(directory.filePath(QStringLiteral("settings.sqlite"))),
         "settings database did not initialize");
     subtitleAppearancePersistsAndPreviews(database);
+    migratesLegacyNightMode(database);
 
     Spool::Testing::RecordingArtworkSource artworkSource;
     ArtworkService artwork(QString(), 0, 1024, 1, nullptr);

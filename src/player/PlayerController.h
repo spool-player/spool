@@ -83,7 +83,6 @@ class PlayerController final : public QObject {
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
-    Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY nightModeEnabledChanged)
     Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY audioPassthroughEnabledChanged)
     Q_PROPERTY(bool toneMappingVisualizationEnabled READ toneMappingVisualizationEnabled WRITE
             setToneMappingVisualizationEnabled NOTIFY toneMappingVisualizationEnabledChanged)
@@ -211,7 +210,6 @@ public:
     QVariantList chapters() const;
     bool hasChapters() const;
     int currentChapter() const;
-    bool nightModeEnabled() const;
     bool audioPassthroughEnabled() const
     {
         return m_audioPassthroughEnabled;
@@ -292,7 +290,7 @@ public:
     // Keeps progress reports truthful about the queue, repeat and shuffle
     // while the session plays.
     void setQueueState(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
-    Q_INVOKABLE void setNightModeEnabled(bool enabled);
+    void setAudioFilterChain(QByteArray chain);
     Q_INVOKABLE void setToneMappingVisualizationEnabled(bool enabled);
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setFileAudioDelayMs(int delayMs);
@@ -381,7 +379,6 @@ signals:
     void streamSelectionChanged(int audioStreamIndex, int subtitleStreamIndex);
     void seriesTrackPreferenceChanged(
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
-    void nightModeEnabledChanged();
     void transportCapabilitiesChanged();
     void audioPassthroughEnabledChanged();
     void toneMappingVisualizationEnabledChanged();
@@ -460,7 +457,7 @@ private:
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
     void synchronizeWindowFullscreen(mpv_handle *handle);
-    void refreshNightMode();
+    void refreshAudioFilters();
     void scheduleMpvTeardown();
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle);
     bool mpvPauseRequestPending() const;
@@ -660,9 +657,9 @@ private:
     int m_mpvEndReason = -1;
     int m_mpvEndError = 0;
     QString m_mediaKind = QStringLiteral("none");
-    std::atomic_bool m_nightModeEnabled = false;
+    QByteArray m_audioFilterChain;
     bool m_audioPassthroughEnabled = false;
-    bool m_nightModeFilterApplied = false;
+    QByteArray m_appliedAudioFilter;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
     std::atomic<int> m_audioDelayMs = 0;
     std::atomic<int> m_fileAudioDelayMs = 0;

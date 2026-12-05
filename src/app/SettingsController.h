@@ -3,6 +3,7 @@
 #include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
+#include "../player/AudioFilters.h"
 
 #include <QCoroTask>
 #include <QHash>
@@ -28,7 +29,7 @@ class SettingsController final : public QObject {
     // schema API below (values, setValue, settingsSchema). The named properties
     // here exist only for the handful of places that need one setting directly:
     // the player overlay, the shell zoom shortcut and the Metrics singleton.
-    Q_PROPERTY(bool nightModeEnabled MEMBER m_nightModeEnabled WRITE setNightModeEnabled NOTIFY nightModeChanged)
+    Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY audioFiltersChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayChanged)
     Q_PROPERTY(int displayLatencyMs READ displayLatencyMs NOTIFY audioOutputDeviceChanged)
     Q_PROPERTY(QString audioDelayTargetLabel READ audioDelayTargetLabel NOTIFY audioOutputDeviceChanged)
@@ -132,6 +133,7 @@ public:
     Q_INVOKABLE void previewValue(const QString& key, const QVariant& value);
     Q_INVOKABLE void clearSubtitlePreview();
     Q_INVOKABLE void completePlayerControlTooltipSession();
+    bool nightModeEnabled() const;
     Q_INVOKABLE void setNightModeEnabled(bool enabled);
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setUiScalePercent(int percent);
@@ -157,7 +159,7 @@ signals:
     void remoteControlTargetEnabledChanged(bool enabled);
     // Pulls from it.
 
-    void nightModeChanged();
+    void audioFiltersChanged();
     void audioDelayChanged();
     void audioOutputDeviceChanged();
     void subtitleSettingsChanged();
@@ -210,7 +212,7 @@ private:
     int m_artworkJpegQuality = 82;
     QVariantMap m_values;
     QVariantMap m_serverOverrides;
-    bool m_nightModeEnabled = false;
+    AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
     bool m_remoteControlTargetEnabled = true;
     bool m_toneMappingVisualizationEnabled = false;
     int m_maxStreamingHeight = 0;

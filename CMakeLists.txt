@@ -297,6 +297,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/RouterController.h
     src/app/SettingsController.cpp
     src/app/SettingsController.h
+    src/player/AudioFilters.cpp
+    src/player/AudioFilters.h
     src/app/SettingsSchema.cpp
     src/app/SettingsSchema.h
     src/app/SettingsSyncController.cpp
@@ -911,6 +913,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         localization-manager tests/app/LocalizationManagerTest.cpp
         settings-schema tests/app/SettingsSchemaTest.cpp
         settings-controller tests/app/SettingsControllerTest.cpp
+        audio-filters tests/player/AudioFiltersTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
         settings-sync-controller tests/app/SettingsSyncControllerTest.cpp
         settings-sync-document tests/app/SettingsSyncDocumentTest.cpp
