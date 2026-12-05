@@ -49,6 +49,18 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Boot the test simulator during the build
+        # The simulator boots and settles while the app compiles; the test
+        # step adopts it. Memory is sampled for the whole job (7 GB runners).
+        if: ${{ !inputs.cache_only }}
+        shell: bash
+        run: |
+          mkdir -p build/ios/smoke
+          nohup python3 tools/ci/memory-sampler.py record "$RUNNER_TEMP/memory.tsv" >/dev/null 2>&1 &
+          if [[ "$APPLE_SDK" == iphonesimulator ]]; then
+            nohup python3 tools/apple/smoke-simulator.py boot ios build/ios/smoke \
+              >build/ios/smoke/simulator-boot.log 2>&1 &
+          fi
       - name: Validate immutable package version
         shell: bash
         run: |
@@ -106,7 +118,7 @@ jobs:
           # starts the same flavour.
           SPOOL_APPLE_APP_STORE: 'OFF'
           BUILD_JOBS: '4'
-        run: bash tools/build-ios.sh
+        run: /usr/bin/time -l bash tools/build-ios.sh
       - name: Save pinned source downloads
         # Master writes the archive cache; pull requests only read it.
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && !inputs.release && steps.pinned-sources.outputs.cache-hit != 'true' && hashFiles('build/downloads/fetchcontent/*') != '' }}
@@ -130,6 +142,9 @@ jobs:
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
           cmake --build build/apple/device-journey-host
+      - name: Wait for the simulator booted during the build
+        if: ${{ !inputs.cache_only && matrix.sdk == 'iphonesimulator' }}
+        run: python3 tools/apple/smoke-simulator.py wait build/ios/smoke
       - name: Run iOS traditional and real GPU GUI e2e tests
         id: ios-tests
         if: ${{ !inputs.cache_only && steps.ios-test-host.outcome == 'success' }}
@@ -138,6 +153,9 @@ jobs:
           SPOOL_TVOS_TEST_BUILD_DIR: ${{ env.APPLE_BUILD }}/app
           SPOOL_DEVICE_HOST_BUILD_DIR: build/apple/device-journey-host
         run: bash tools/apple/smoke-ios.sh "$APPLE_BUILD/install/Spool.app"
+      - name: Report runner memory
+        if: ${{ !inputs.cache_only && always() }}
+        run: python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv"
       - name: Report iOS release simulator test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.ios-test-host.outcome == 'failure' || steps.ios-tests.outcome == 'failure') }}
         run: |
@@ -179,6 +197,8 @@ jobs:
             build/ios/smoke/launch-result.json
             build/ios/smoke/simulator.png
             build/ios/smoke/simulator-boot-*.log
+            build/ios/smoke/simulator-boot.*
+            ${{ runner.temp }}/memory.tsv
             build/ios/smoke/diagnostics
           if-no-files-found: warn
           retention-days: 7

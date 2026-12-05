@@ -928,6 +928,64 @@ class TestBatchedSelectors(unittest.TestCase):
         self.assertFalse(self.adapter["infrastructure_only"](results))
 
 
+class TestEarlyBoot(unittest.TestCase):
+    """The workflows boot the simulator while the app builds; the smoke run
+    adopts it only once it became ready, and replaces it otherwise."""
+    UDID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+
+    def setUp(self):
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
+            self.smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        directory = tempfile.TemporaryDirectory(prefix="spool-early-boot-")
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)
+
+    def boot(self, ready):
+        created = simulator.Simulator(self.UDID.upper(), "tvos")
+        failure = None if ready else subprocess.TimeoutExpired(["xcrun", "simctl", "bootstatus", "DEVICE"], 480)
+        with (patch.dict(self.smoke["boot"].__globals__, {"create_simulator": Mock(return_value=created)}),
+              patch.object(created, "wait_ready", side_effect=failure),
+              patch.object(created, "recover"), patch.dict(os.environ, {}),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            return self.smoke["boot"]("tvos", self.path)
+
+    def smoke_device(self):
+        """The device the smoke run tests on, and the devices it discarded."""
+        used, discarded = [], []
+        fresh = simulator.Simulator("FRESH", "tvos")
+        with (patch.dict(self.smoke["main"].__globals__, {
+                  "create_simulator": Mock(return_value=fresh),
+                  "run_smoke": lambda device, *_: used.append(device.device) or 0,
+                  "discard": lambda device: discarded.append(device.device)}),
+              redirect_stdout(io.StringIO())):
+            self.smoke["main"]("tvos", self.path, self.path, self.path)
+        return used[0], discarded
+
+    def test_a_ready_simulator_is_adopted_and_its_boot_time_recorded(self):
+        self.assertEqual(self.boot(ready=True), 0)
+        record = json.loads((self.path / "simulator-boot.json").read_text())
+        self.assertEqual((record["status"], record["device"]), ("ready", self.UDID.upper()))
+        self.assertGreaterEqual(record["readySeconds"], 0)
+        # The smoke run tests on it and still discards it at the end.
+        self.assertEqual(self.smoke_device(), (self.UDID.upper(), [self.UDID.upper()]))
+
+    def test_a_simulator_that_never_became_ready_is_replaced(self):
+        self.assertEqual(self.boot(ready=False), 1)
+        record = json.loads((self.path / "simulator-boot.json").read_text())
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("simctl bootstatus", record["error"])
+        self.assertEqual(self.smoke_device(), ("FRESH", [self.UDID.upper(), "FRESH"]))
+        # A boot still running when the tests start is replaced the same way.
+        (self.path / "simulator-boot.json").write_text(json.dumps(dict(record, status="booting")))
+        self.assertEqual(self.smoke_device(), ("FRESH", [self.UDID.upper(), "FRESH"]))
+
+    def test_without_an_early_boot_the_smoke_run_creates_its_own(self):
+        self.assertEqual(self.smoke_device(), ("FRESH", ["FRESH"]))
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.smoke["wait"](self.path, limit=0), 0)
+        self.assertIn("early boot: missing", log.getvalue())
+
+
 class TestSmokePhaseRetry(unittest.TestCase):
     def setUp(self):
         with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):

@@ -8,6 +8,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 import diagnostics
@@ -16,6 +17,9 @@ from simulator import Simulator, command, failure_detail, restart_service, retry
 
 ROOT = Path(__file__).resolve().parents[2]
 PHASES = ("traditional", "e2e")
+# Written by `boot`, which the workflows start in the background at job start
+# so the simulator boots while the app builds; the smoke run adopts it.
+BOOT_RECORD = "simulator-boot.json"
 
 
 def create_simulator(platform, output):
@@ -156,9 +160,108 @@ def discard(simulator):
             print(f"Apple simulator cleanup failed: {detail}", file=sys.stderr, flush=True)
 
 
+def write_record(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, indent=2) + "\n")
+    temporary.replace(path)
+
+
+def boot(platform, output):
+    """Create and boot the job's simulator, recording when it became ready."""
+    output.mkdir(parents=True, exist_ok=True)
+    # This process owns the device it creates, so recovery may reboot it.
+    os.environ["SPOOL_E2E_ISOLATED_DEVICE"] = "1"
+    record = output / BOOT_RECORD
+    state = {"platform": platform, "pid": os.getpid(), "started": time.time(), "status": "creating"}
+    write_record(record, state)
+    try:
+        simulator = create_simulator(platform, output)
+        state.update(device=simulator.device, status="booting")
+        write_record(record, state)
+        retry_timeout("simulator boot readiness", simulator.wait_ready, simulator.recover)
+        state["status"] = "ready"
+    except (OSError, ValueError, RuntimeError, StopIteration, subprocess.SubprocessError) as error:
+        detail = timeout_detail(error) if isinstance(error, subprocess.TimeoutExpired) else failure_detail(error)
+        state.update(status="failed", error=detail)
+    state["finished"] = time.time()
+    state["readySeconds"] = round(state["finished"] - state["started"], 1)
+    write_record(record, state)
+    print(f"Apple simulator early boot {state['status']} after {state['readySeconds']:g}s"
+          + (f": {state['error']}" if "error" in state else ""), flush=True)
+    return 0 if state["status"] == "ready" else 1
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def wait(output, limit=900):
+    """Wait for the background boot and report its timing. Never fails the job:
+    the smoke run replaces a simulator that did not become ready."""
+    record = output / BOOT_RECORD
+    waited = time.time()
+    state = {}
+    while time.time() - waited < limit:
+        try:
+            state = json.loads(record.read_text())
+        except (OSError, ValueError):
+            state = {}
+        if state.get("status") in ("ready", "failed") or (state and not alive(state.get("pid", 0))):
+            break
+        time.sleep(2)
+    waited = round(time.time() - waited, 1)
+    status = state.get("status", "missing")
+    if state and status not in ("ready", "failed"):
+        status = "unfinished"
+    started, finished = state.get("started"), state.get("finished")
+    lines = ["### Apple simulator boot", "",
+             f"- early boot: {status}" + (f" ({state['error']})" if state.get("error") else ""),
+             f"- boot to ready: {state['readySeconds']:g}s" if "readySeconds" in state else "- boot to ready: -",
+             f"- tests waited for it: {waited:g}s",
+             f"- ready before the tests needed it: {max(0, time.time() - waited - finished):.0f}s"
+             if finished else "- ready before the tests needed it: -"]
+    text = "\n".join(lines) + "\n"
+    print(text, flush=True)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(text + "\n")
+    if started and not finished:
+        print(f"Apple simulator: early boot still {state.get('status')} after "
+              f"{time.time() - started:.0f}s; the smoke run will replace it", flush=True)
+    return 0
+
+
+def adopt(platform, output):
+    """The simulator booted during the build, or None after discarding one that
+    never became ready."""
+    try:
+        state = json.loads((output / BOOT_RECORD).read_text())
+    except (OSError, ValueError):
+        return None
+    try:
+        device = str(uuid.UUID(state["device"])).upper()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if state.get("platform") != platform:
+        return None
+    simulator = Simulator(device, platform, boot_log=output / "simulator-boot-status.log")
+    if state.get("status") == "ready":
+        print("Apple simulator: using the simulator booted during the build", flush=True)
+        return simulator
+    print(f"Apple simulator: early boot {state.get('status')}; replacing it", flush=True)
+    discard(simulator)
+    return None
+
+
 def main(platform, app, output, build_dir):
     output.mkdir(parents=True, exist_ok=True)
-    owned = [create_simulator(platform, output)]
+    owned = [adopt(platform, output) or create_simulator(platform, output)]
 
     def fresh():
         # Replace rather than reuse the stalled device and its service.
@@ -179,6 +282,10 @@ def main(platform, app, output, build_dir):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["boot"]:
+        raise SystemExit(boot(sys.argv[2], Path(sys.argv[3]).resolve()))
+    if sys.argv[1:2] == ["wait"]:
+        raise SystemExit(wait(Path(sys.argv[2]).resolve()))
     platform, app, output, build_dir = sys.argv[1:]
     try:
         raise SystemExit(main(platform, Path(app).resolve(), Path(output).resolve(), Path(build_dir)))
