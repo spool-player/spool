@@ -353,6 +353,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
     }
     if (method == "GET" && path == "/Users/" + userId + "/Views") {
         ++authenticatedViews;
+        if (!libraryListingAvailable) {
+            json(QJsonObject {}, 503);
+            return;
+        }
         json(QJsonObject { { "Items",
                                QJsonArray { QJsonObject { { "Id", "journey-library" }, { "Name", "Journey Library" },
                                    { "CollectionType", "movies" } } } },

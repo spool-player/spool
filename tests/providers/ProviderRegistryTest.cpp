@@ -1,6 +1,7 @@
 #include "provider/ProviderRegistry.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestStageWatchdog.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
@@ -27,14 +28,26 @@
 #include <unistd.h>
 #endif
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <thread>
 
 using namespace Spool;
 
 namespace {
+
+SpoolTests::StageWatchdog *stages = nullptr;
+
+// Names the stage in progress, so a wait that never ends fails with its name.
+void stage(const char *name)
+{
+    if (stages)
+        stages->enter(name);
+}
 
 void require(bool condition, const char *message)
 {
@@ -96,6 +109,7 @@ QString signIn(ProviderRegistry& registry, const QString& key, const QString& gr
 
 void credentialRecordRestore()
 {
+    stage("credential records: sign-in, fault injection and restore");
     QTemporaryDir directory;
     require(directory.isValid(), "credential record temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -225,6 +239,7 @@ void credentialRecordRestore()
 
 void networkProfileCleanupDuringRestore()
 {
+    stage("network profile: seeding the saved account");
     QTemporaryDir directory;
     require(directory.isValid(), "network profile temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -252,6 +267,7 @@ void networkProfileCleanupDuringRestore()
     const QString credentialPath = CredentialStore::FileBackend::path(accountId);
     const QByteArray fifoPath = QFile::encodeName(credentialPath);
     require(QFile::remove(credentialPath) && ::mkfifo(fifoPath.constData(), 0600) == 0, "credential FIFO is created");
+    stage("network profile: suspending restore at the credential read");
     auto interrupted = std::make_unique<ProviderRegistry>(&database);
     interrupted->setInstallDirectory(installs);
     interrupted->loadModules();
@@ -268,7 +284,26 @@ void networkProfileCleanupDuringRestore()
         "restore reaches the pending credential read");
     require(!interrupted->restored() && interrupted->accountList().empty(), "credential restore is suspended");
     ::close(writer);
+    // Closing the probe ends the read with EOF only if the worker's open() is
+    // the one the probe met. If the worker ends up blocked in open() again
+    // with no writer (a restarted open on XNU, whose fifo_open does not count
+    // writer generations as Linux does, or another opener that met the probe
+    // first), destroying the registry waits on its credential pool forever.
+    // Keep offering EOF until the registry, and with it the pool, is gone.
+    stage("network profile: quitting during the suspended credential read");
+    std::atomic<bool> quit = false;
+    std::thread releaser([&] {
+        while (!quit.load()) {
+            const int eof = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
+            if (eof != -1)
+                ::close(eof);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
     interrupted.reset();
+    quit = true;
+    releaser.join();
+    stage("network profile: finishing the interrupted restore");
     QCoro::waitFor(std::move(restore));
     require(QCoro::waitFor(database.loadSettingAsync(accountsKey)) == saved,
         "quitting during credential restore must preserve the saved account envelope");
@@ -276,6 +311,7 @@ void networkProfileCleanupDuringRestore()
         "credential becomes readable for the next startup");
 #endif
 
+    stage("network profile: completed restore and cleanup save");
     {
         ProviderRegistry registry(&database);
         registry.setInstallDirectory(installs);
@@ -308,6 +344,7 @@ QVariantMap row(const ProviderRegistry& registry, const QString& id)
 // set's startup choice survives a restart without waiting on anyone.
 void profileStartupChoices()
 {
+    stage("startup choices");
     QTemporaryDir directory;
     require(directory.isValid(), "startup choice temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -436,6 +473,9 @@ void profileStartupChoices()
 SPOOL_TEST_MAIN("provider-registry")
 {
     QCoreApplication app(argc, argv);
+    SpoolTests::StageWatchdog watchdog("provider-registry");
+    stages = &watchdog;
+    stage("staging admission");
     {
         QPromise<int> staging;
         staging.start();
@@ -459,6 +499,7 @@ SPOOL_TEST_MAIN("provider-registry")
     credentialRecordRestore();
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
+    stage("legacy migration, sign-in and source calls");
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
     const QString credentials = directory.filePath(QStringLiteral("credentials"));
@@ -600,6 +641,7 @@ SPOOL_TEST_MAIN("provider-registry")
         waitUntil([&] { return changed == QStringLiteral("x"); }, "events a source emits reach its provider");
     }
 
+    stage("restart, package update and uninstall");
     // Everything above survives a restart; tokens only in the credential store.
     for (QDirIterator it(directory.path(), QDir::Files, QDirIterator::Subdirectories); it.hasNext();) {
         const QString path = it.next();
@@ -721,6 +763,7 @@ export function createSource(config, sourceHost) {
     };
 }
 )JS";
+    stage("capabilities and account storage");
     QCoro::waitFor(registry.install(std::move(capabilitiesPackage)));
     SourceHub hub(&registry);
     hub.setPlaybackActive(true);
@@ -860,6 +903,7 @@ export function createSource(config, sourceHost) {
             == namedProperties,
         "JSON object keys remain data rather than changing JavaScript prototypes");
 
+    stage("origin consent and later account operations");
     QTcpServer local;
     require(local.listen(QHostAddress::LocalHost), "origin fixture listens on loopback only");
     int requests = 0;
@@ -1068,6 +1112,7 @@ export function createSource(config, sourceHost) {
         "restart cancels old operations and establishes the new generation's offers");
     require(!pendingSucceeded && registry.hasCapability(extendedAlice, "suggestions"),
         "an old result cannot succeed against the restarted account");
+    stage("bundled provider upgrade");
     {
         const QString upgradeDirectory = directory.filePath(QStringLiteral("bundle-upgrades"));
         ProviderRegistry upgraded(&database);
@@ -1090,5 +1135,6 @@ export function createSource(config, sourceHost) {
                 && reloaded.module(id)->bundled && reloaded.module(id)->root.scheme() == QStringLiteral("qrc"),
             "removing the upgrade restores the packaged provider");
     }
+    stages = nullptr;
     return 0;
 }

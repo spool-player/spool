@@ -90,8 +90,11 @@ SPOOL_TEST_MAIN("source-hub")
     waitUntil([&] { return QCoro::waitFor(hub.fetchLatestItems({}, 100)).size() == 11; },
         "latest rows merge every account that answers");
 
-    const auto libraries = QCoro::waitFor(hub.fetchLibraries());
+    const auto listing = QCoro::waitFor(hub.fetchLibraryListing());
+    const auto& libraries = listing.libraries;
     require(libraries.size() == 3, "libraries from every account that answers");
+    // Missing, not empty: the app keeps asking an account that failed.
+    require(listing.unavailableAccounts == QStringList { offline }, "a failing account's listing is named unavailable");
     QStringList names;
     for (const LibraryItem& library : libraries)
         names.append(library.name);

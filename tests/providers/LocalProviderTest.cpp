@@ -49,10 +49,14 @@ bool hasTitle(const std::vector<Spool::MovieItem>& items, const QString& title)
 
 template <typename Predicate> void waitUntil(Predicate predicate, const char *message)
 {
+    // Only bounds a hang: file-system watcher notices arrive late on loaded
+    // macOS and Windows runners.
     QElapsedTimer timeout;
     timeout.start();
-    while (!predicate() && timeout.elapsed() < 10000)
+    while (!predicate() && timeout.elapsed() < 30000)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    if (!predicate())
+        std::cerr << "waited " << timeout.elapsed() << " ms\n";
     require(predicate(), message);
 }
 

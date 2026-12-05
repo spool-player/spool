@@ -60,6 +60,11 @@ public:
     void setEpisodeDetailsHeld(bool held);
     bool sendRemotePlay(qint64 positionTicks);
     void setLibraryBrowseHeld(bool held);
+    // While unavailable, every library listing fails as an overloaded server's does.
+    void setLibraryListingAvailable(bool available)
+    {
+        libraryListingAvailable = available;
+    }
     bool sendLibraryChanged();
     // Existing idle event transport survives; every new authenticated request is rejected.
     void setNewRequestsAvailable(bool available)
@@ -93,6 +98,7 @@ private:
     QElapsedTimer offlineClock;
     bool episodeDetailsHeld = false;
     bool libraryBrowseHeld = false;
+    bool libraryListingAvailable = true;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingBrowse;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingDetails;
     QElapsedTimer heldDetailsClock;
