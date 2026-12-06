@@ -1,3 +1,31 @@
+# tests/platform/apple-simulator-selectors.json names the traditional selectors
+# that reach Apple mobile code. Return this platform's names and sources.
+function(spool_apple_simulator_selectors out_sources out_names)
+    if(IOS)
+        set(platform ios)
+    else()
+        set(platform tvos)
+    endif()
+    set(path "${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/apple-simulator-selectors.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+    file(READ "${path}" document)
+    string(JSON count LENGTH "${document}" simulator)
+    math(EXPR last "${count} - 1")
+    set(sources "")
+    set(names "")
+    foreach(index RANGE ${last})
+        string(JSON platforms GET "${document}" simulator ${index} platforms)
+        if(platforms MATCHES "\"${platform}\"")
+            string(JSON name GET "${document}" simulator ${index} name)
+            string(JSON source GET "${document}" simulator ${index} source)
+            list(APPEND names "${name}")
+            list(APPEND sources "${source}")
+        endif()
+    endforeach()
+    set(${out_sources} ${sources} PARENT_SCOPE)
+    set(${out_names} ${names} PARENT_SCOPE)
+endfunction()
+
 # Mobile selectors run through Qt's real Activity/UIKit entry point. The host
 # supervisor launches a fresh instance of the same phase bundle per selector;
 # it never executes a desktop substitute or relies on an app launch exit code.
@@ -18,8 +46,17 @@ function(spool_add_mobile_test_bundles)
     # Mobile OSes do not support the host supervisor's fork/exec contract.
     list(FILTER traditional_sources EXCLUDE REGEX "TestSupervisorTest\\.cpp$")
     list(REMOVE_DUPLICATES traditional_sources)
-    qt_add_executable(spool-tests tests/TestRunner.cpp tests/CrashReport.cpp tests/TestVariants.cpp
-        sdk/provider-contract-runner.cpp tests/platform/MobileTestFixtures.cpp ${traditional_sources})
+    set(runner_variants tests/TestVariants.cpp sdk/provider-contract-runner.cpp)
+    if(SPOOL_APPLE_MOBILE)
+        # The macOS host runs every platform-independent selector; the
+        # simulator bundle holds only those that reach Apple mobile code.
+        spool_apple_simulator_selectors(traditional_sources simulator_selectors)
+        set(runner_variants "")
+        list(JOIN simulator_selectors "\n" simulator_selector_lines)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/spool-tests-selectors.txt" "${simulator_selector_lines}\n")
+    endif()
+    qt_add_executable(spool-tests tests/TestRunner.cpp tests/CrashReport.cpp ${runner_variants}
+        tests/platform/MobileTestFixtures.cpp ${traditional_sources})
     qt_add_executable(spool-e2e-tests tests/TestRunner.cpp tests/CrashReport.cpp
         tests/player/MpvVideoItemTest.cpp)
     if(ANDROID)
@@ -29,13 +66,11 @@ function(spool_add_mobile_test_bundles)
         endforeach()
     endif()
     if(SPOOL_APPLE_MOBILE)
-        target_sources(spool-tests PRIVATE tests/platform/AppleMediaControlsTest.mm)
         set_source_files_properties(tests/platform/AppleMediaControlsTest.mm
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
         target_sources(spool-e2e-tests PRIVATE tests/platform/TvOSRuntimeSmoke.mm)
-        target_sources(spool-tests PRIVATE tests/platform/TvOSRuntimeSmoke.mm)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TRADITIONAL_TEST_BUNDLE=1)
         set_source_files_properties(tests/platform/TvOSRuntimeSmoke.mm
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

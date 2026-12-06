@@ -50,6 +50,18 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Boot the test simulator during the build
+        # The simulator boots and settles while the app compiles; the test
+        # step adopts it. Memory is sampled for the whole job (7 GB runners).
+        if: ${{ !inputs.cache_only }}
+        shell: bash
+        run: |
+          mkdir -p build/tvos/smoke
+          nohup python3 tools/ci/memory-sampler.py record "$RUNNER_TEMP/memory.tsv" >/dev/null 2>&1 &
+          if [[ "$APPLE_SDK" == appletvsimulator ]]; then
+            nohup python3 tools/apple/smoke-simulator.py boot tvos build/tvos/smoke \
+              >build/tvos/smoke/simulator-boot.log 2>&1 &
+          fi
       - name: Restore pinned source downloads
         id: pinned-sources
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
@@ -107,7 +119,7 @@ jobs:
         env:
           BUILD_QT: '0'
           BUILD_DEPENDENCIES: ${{ steps.app.outputs.cache-hit == 'true' && '0' || 'mpv' }}
-        run: bash tools/build-tvos.sh
+        run: /usr/bin/time -l bash tools/build-tvos.sh
       - name: Save pinned source downloads
         # Master writes the archive cache; pull requests only read it.
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' && !inputs.release && steps.pinned-sources.outputs.cache-hit != 'true' && hashFiles('build/downloads/fetchcontent/*') != '' }}
@@ -132,6 +144,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
           cmake --build build/apple/device-journey-host
 
+      - name: Wait for the simulator booted during the build
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
+        run: python3 tools/apple/smoke-simulator.py wait build/tvos/smoke
       - name: Run tvOS traditional and real GPU GUI e2e tests
         id: tvos-tests
         if: ${{ !inputs.cache_only && steps.tvos-test-host.outcome == 'success' }}
@@ -139,6 +154,10 @@ jobs:
         env:
           SPOOL_DEVICE_HOST_BUILD_DIR: build/apple/device-journey-host
         run: bash tools/apple/smoke-tvos.sh build/tvos/appletvsimulator-arm64/install/Spool.app
+
+      - name: Report runner memory
+        if: ${{ !inputs.cache_only && always() }}
+        run: python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv" build/tvos/smoke/simulator-boot.json
 
       - name: Report tvOS release simulator test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && (steps.tvos-test-host.outcome == 'failure' || steps.tvos-tests.outcome == 'failure') }}
@@ -172,4 +191,6 @@ jobs:
             build/tvos/smoke/safe-export
             build/tvos/smoke/launch-result.json
             build/tvos/smoke/diagnostics
+            build/tvos/smoke/simulator-boot*
+            ${{ runner.temp }}/memory.tsv
           retention-days: 7
