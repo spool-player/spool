@@ -6,10 +6,15 @@
 #include "player/PlayerController.h"
 
 #include <QTimer>
-#include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
+#include <propsys.h>
 #include <windows.h>
 #include <wrl/client.h>
+
+#include <initguid.h>
+#include <propkeydef.h>
+
+#include <functiondiscoverykeys_devpkey.h>
 
 #include <utility>
 
