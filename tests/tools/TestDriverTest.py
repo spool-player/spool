@@ -372,6 +372,74 @@ class TestSimulatorRecovery(unittest.TestCase):
         self.assertIn("(simctl terminate) timed out after 10s", errors.getvalue())
         self.assert_timeout_redacted(log, errors)
 
+    def smoke_launch(self, calls, launches=(), *, recover=None, previous_stall=False):
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        with (tempfile.TemporaryDirectory() as path,
+              patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.dict(smoke["run_smoke"].__globals__, {"prepare": Mock()}),
+              patch.object(self.sim, "recover", side_effect=recover) as recovery,
+              patch.object(simulator, "command") as command,
+              patch.object(simulator, "console_launch", side_effect=launches) as launch,
+              patch.object(simulator, "consumer_seen", return_value=False),
+              redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors):
+            app = Path(path)
+            (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "test.bundle",
+                                                          "CFBundleExecutable": "test"}))
+            command.side_effect = [subprocess.CompletedProcess([], 0, path) if step is None else step
+                                   for step in calls]
+
+            def run_phases(*_):
+                if previous_stall:
+                    (app / "traditional-infrastructure.json").write_text(json.dumps({
+                        "phase": "traditional", "failure": "infrastructure: CoreSimulator control plane timed out"}))
+                return int(previous_stall)
+
+            with patch.dict(smoke["run_smoke"].__globals__, {"run_phases": run_phases}):
+                self.assertEqual(smoke["run_smoke"](self.sim, app, app, app), 1)
+            self.assertEqual(json.loads((app / "launch-result.json").read_text()), {"application-ui-rendered": False})
+        return log.getvalue() + errors.getvalue(), launch.call_count, recovery.call_count
+
+    def test_smoke_reports_stalled_launch_after_bounded_recovery(self):
+        stalled = self.timed_out("get_app_container", 15)
+        for recovery, commands, launches in (
+                (None, [None, stalled, stalled], [self.timeout, self.timeout]),
+                (simulator.SimulatorStateError("Apple simulator did not reach Shutdown during recovery"),
+                 [None, stalled], [self.timeout])):
+            with self.subTest(recovery=recovery):
+                log, launch_count, recovery_count = self.smoke_launch(commands, launches, recover=recovery)
+                self.assertEqual(launch_count, len(launches))
+                self.assertEqual(recovery_count, 1)
+                self.assertIn("application UI launch: infrastructure: CoreSimulator control plane timed out", log)
+                self.assertNotIn("application UI launch: FAILED", log)
+
+    def test_smoke_container_rejection_after_control_plane_timeout(self):
+        rejection = subprocess.CalledProcessError(149, [*self.sim.prefix, "get_app_container"])
+        registry_error = subprocess.CalledProcessError(149, [*self.sim.prefix, "listapps"])
+        for commands, previous_stall, retries, expected_infra in (
+                ([self.timed_out("get_app_container", 30), rejection], False, 1, True),
+                ([rejection, self.device_listing("Booted"), registry_error], True, 0, True),
+                ([rejection, self.device_listing("Booted"), self.success, self.success], True, 0, False)):
+            with self.subTest(previous_stall=previous_stall, expected_infra=expected_infra):
+                log, launches, recoveries = self.smoke_launch(commands, previous_stall=previous_stall)
+                self.assertEqual((launches, recoveries), (0, retries))
+                self.assertEqual("application UI launch: FAILED" in log, not expected_infra)
+                self.assertEqual("application UI launch: infrastructure:" in log, expected_infra)
+
+    def test_smoke_keeps_consumer_failures_and_timeouts_with_responsive_simctl(self):
+        stalled = self.timed_out("get_app_container", 15)
+        for commands, launches in (
+                ([None, self.success], [subprocess.CompletedProcess([], -6, "test.bundle: 123\n")]),
+                ([None, self.success], [subprocess.CompletedProcess([], 0, "test.bundle: 123\n")]),
+                ([None, self.success, self.success, self.success], [self.timeout]),
+                ([None, stalled, self.success, self.success, self.success], [self.timeout, self.timeout])):
+            with self.subTest(launches=launches):
+                log, launch_count, recovery_count = self.smoke_launch(commands, launches)
+                self.assertEqual(launch_count, len(launches))
+                self.assertEqual(recovery_count, len(launches) - 1)
+                self.assertIn("application UI launch: FAILED", log)
+                self.assertNotIn("application UI launch: infrastructure:", log)
+
     def test_timeout_detail_ignores_unrecognized_operations_and_string_commands(self):
         for error in (self.timed_out(self.private_nonce, 2.5), subprocess.TimeoutExpired(self.private_container, 2.5)):
             with self.subTest(error=type(error.cmd)):
@@ -394,7 +462,9 @@ class TestSimulatorRecovery(unittest.TestCase):
                 else:
                     self.assertIs(self.launch(), self.success)
                 self.assertEqual(launch.call_count, 2)
-                probe.assert_called_once_with("get_app_container", "test.bundle", "app", timeout=15)
+                self.assertEqual(probe.call_args_list,
+                                 [call("get_app_container", "test.bundle", "app", timeout=15)] *
+                                 (1 + isinstance(second, Exception)))
                 self.assertIn("(simctl launch) timed out after 120s; recovering", log.getvalue())
                 self.assert_timeout_redacted(log, errors)
                 self.assertEqual(consumer.call_count, 2 + isinstance(second, Exception))
@@ -547,8 +617,9 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
                     self.run_main(Mock(side_effect=error))
                 marker = json.loads(self.marker.read_text())
                 self.assertEqual(marker["phase"], "traditional")
-                self.assertIn(f"(simctl {error.cmd[2]})", marker["failure"])
-                self.assertNotIn("DEVICE", marker["failure"])
+                self.assertEqual(marker["failure"], "infrastructure: CoreSimulator control plane timed out")
+                self.assertIn(f"(simctl {error.cmd[2]})", marker["detail"])
+                self.assertNotIn("DEVICE", marker["detail"])
 
     def test_selector_outcomes_and_other_errors_never_mark_the_phase(self):
         def failed_then_stalled(args, output, state_path, results):

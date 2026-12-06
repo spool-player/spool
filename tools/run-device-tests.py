@@ -25,7 +25,7 @@ import threading
 import uuid
 
 from apple import diagnostics
-from apple.simulator import Simulator, control_plane_timeout, failure_detail
+from apple.simulator import CONTROL_PLANE_TIMEOUT, Simulator, control_plane_timeout, failure_detail
 
 
 class SelectorCrash(RuntimeError):
@@ -233,7 +233,6 @@ NATIVE_DIAGNOSTIC_NAME = "native-crash-diagnostic.json"
 # Printed after a selector's status; tools/ci/infra-failure.py matches each.
 STARTUP_KILLED = "infrastructure: killed before runner entry"
 RUNNER_ENTRY_KILLED = "infrastructure: killed right after runner entry"
-CONTROL_PLANE_TIMEOUT = "infrastructure: CoreSimulator control plane timed out"
 # A launch that ended at runner-entry alone is a kill only this soon after it
 # started; recorded kills took 0.9-6.2 s from `simctl launch`.
 RUNNER_ENTRY_KILL_SECONDS = 10
@@ -1778,7 +1777,8 @@ def main():
         code = run_phase(args, output, state_path, results)
     except subprocess.TimeoutExpired as error:
         if control_plane_timeout(error) and infrastructure_only(results):
-            write_journal(marker, {"phase": args.phase, "failure": failure_detail(error)})
+            write_journal(marker, {"phase": args.phase, "failure": CONTROL_PLANE_TIMEOUT,
+                                   "detail": failure_detail(error)})
         if args.platform != "android":
             diagnostics.capture(output / "diagnostics" / f"{args.phase}-infrastructure-{int(time.time())}",
                                 device=os.environ.get("SPOOL_TVOS_DEVICE"),
