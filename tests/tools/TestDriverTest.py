@@ -607,6 +607,7 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
         self.assertIsNone(self.adapter["startup_kill"](self.output))
 
 
+@unittest.skipUnless(os.name == "posix", "fake simulator commands use executable scripts")
 class TestJourneyControlPlane(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
