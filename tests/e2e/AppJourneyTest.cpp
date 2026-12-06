@@ -467,9 +467,8 @@ public:
             remoteScreenshot = "/data/user/0/" + bundle + "/cache/journey-frame.png";
         } else {
             require(this->kind == "tvos" || this->kind == "ios", "unknown mobile journey device");
-            device = qEnvironmentVariable("SPOOL_TVOS_DEVICE");
-            require(!device.isEmpty(), "Apple journey requires an explicit private simulator UUID");
-            tool = executable("SPOOL_E2E_XCRUN", QStandardPaths::findExecutable("xcrun"));
+            require(!qEnvironmentVariableIsEmpty("SPOOL_TVOS_DEVICE"),
+                "Apple journey requires an explicit private simulator UUID");
             bundle = qEnvironmentVariable("SPOOL_E2E_TVOS_BUNDLE", "com.sachk.spool");
             container = ownership("prepare").value("container").toString();
             require(QDir::isAbsolutePath(container) && QDir(container).exists(),
@@ -525,8 +524,9 @@ public:
     {
         try {
             ownership("cleanup", { { "artifacts", QFileInfo(hostDescriptor).absolutePath() } });
-        } catch (const std::exception&) {
+        } catch (const std::exception& error) {
             // The adapter remains the authoritative owner after any host exit.
+            std::cerr << "app-journey: " << error.what() << '\n';
         }
     }
     void propagateObservedCrash()
@@ -781,7 +781,7 @@ private:
                         && file.write(bytes) == bytes.size() && file.commit(),
                     "actual normal Android UI screenshot could not be retained privately");
             } else {
-                runTool({ "io", device, "screenshot", "--type=png", screenshot });
+                ownership("startup-screenshot", { { "directory", QFileInfo(hostDescriptor).absolutePath() } });
                 require(QFile::setPermissions(screenshot, QFileDevice::ReadOwner | QFileDevice::WriteOwner),
                     "actual normal simulator UI screenshot could not be made private");
             }
@@ -862,16 +862,17 @@ private:
                 break;
         }
         const auto envelope = QJsonDocument::fromJson(response).object();
-        require(envelope["ok"].toBool(), "adapter rejected a mobile journey ownership operation");
+        if (!envelope["ok"].toBool()) {
+            const auto error = envelope["error"].toString();
+            require(!error.isEmpty(), "mobile journey adapter returned an invalid ownership response");
+            throw std::runtime_error(
+                QStringLiteral("mobile journey ownership %1 failed (%2)").arg(operation, error).toStdString());
+        }
         return envelope["result"].toObject();
     }
     QByteArray runTool(QStringList arguments)
     {
-        if (kind == "android")
-            arguments = QStringList { "-s", device } + arguments;
-        else
-            arguments.prepend("simctl");
-        return run(tool, arguments, environment, {}, 30000);
+        return run(tool, QStringList { "-s", device } + arguments, environment, {}, 30000);
     }
     QString kind;
     QProcessEnvironment environment;

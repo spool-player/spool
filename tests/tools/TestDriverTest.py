@@ -607,6 +607,136 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
         self.assertIsNone(self.adapter["startup_kill"](self.output))
 
 
+class TestJourneyControlPlane(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.adapter = runpy.run_path(str(ROOT / "tools/run-device-tests.py"))
+        cls.classify = staticmethod(runpy.run_path(str(ROOT / "tools/ci/infra-failure.py"))["classify"])
+
+    def run_journey(self, hangs, already_running=False, ownership_operation="prepare"):
+        directory = tempfile.TemporaryDirectory(prefix="spool-journey-control-plane-")
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        probes = root / "probes"
+        probes.write_text("")
+        simctl_operation = "launch" if ownership_operation == "launch" else "spawn"
+        xcrun = root / "xcrun"
+        xcrun.write_text(f"""#!{sys.executable}
+from pathlib import Path
+import sys
+import time
+
+operation = sys.argv[2]
+if operation == 'get_app_container':
+    print(Path(__file__).parent)
+    sys.exit(0)
+if operation == 'spawn':
+    assert sys.argv[4:] == ['launchctl', 'list']
+elif operation != 'launch':
+    sys.exit(2)
+if operation == {simctl_operation!r}:
+    probes = Path(__file__).with_name('probes')
+    previous = len(probes.read_text().splitlines())
+    with probes.open('a') as stream:
+        stream.write(operation + '\\n')
+    if previous < {hangs}:
+        time.sleep(30)
+if operation == 'spawn' and {already_running}:
+    print('123 0 UIKitApplication:com.sachk.spool[test]')
+""")
+        controller = root / "controller"
+        controller.write_text(f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+capability = json.loads(Path(os.environ['SPOOL_E2E_DEVICE_JOURNEY_OWNER']).read_text())
+request = dict(nonce=capability['nonce'], token=capability['token'], operation={ownership_operation!r},
+               value=dict(arguments=['--instance=test']))
+with socket.create_connection(('127.0.0.1', capability['port']), timeout=10) as peer:
+    peer.sendall(json.dumps(request).encode() + b'\\n')
+    with peer.makefile('rb') as stream:
+        response = json.loads(stream.readline())
+ok = response['ok']
+if not ok:
+    print('app-journey: mobile journey ownership ' + request['operation'] + ' failed (' + response['error'] + ')')
+Path(sys.argv[sys.argv.index('--receipt') + 1]).write_text(json.dumps(dict(
+    format=1, nonce=capability['nonce'], selector='app-journey',
+    status='passed' if ok else 'failed', exitCode=int(not ok))))
+sys.exit(not ok)
+""")
+        for executable in (xcrun, controller):
+            executable.chmod(0o700)
+
+        class IsolatedSimulator:
+            device = "simulator"
+            launch = None
+            launches = 0
+
+            def __init__(self, platform, phase):
+                pass
+
+            def capture(self, directory, selector):
+                pass
+
+        run_phase = self.adapter["run_phase"]
+        original_command = self.adapter["command"]
+
+        def short_simctl_timeout(arguments, **options):
+            if arguments[0] == str(xcrun):
+                options["timeout"] = 0.5
+            return original_command(arguments, **options)
+
+        args = SimpleNamespace(platform="ios", phase="e2e", timeout=180, cleanup_regression=None)
+        results = {}
+        log = io.StringIO()
+        with (patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1", "SPOOL_TVOS_DEVICE": "simulator",
+                                      "SPOOL_DEVICE_HOST_E2E": str(controller), "SPOOL_E2E_XCRUN": str(xcrun),
+                                      "SPOOL_E2E_TVOS_BUNDLE": "com.sachk.spool"}),
+              patch.dict(run_phase.__globals__, {"TvOS": IsolatedSimulator, "receipt": Mock(return_value=[]),
+                                                "diagnostics": Mock(), "command": short_simctl_timeout}),
+              redirect_stdout(log)):
+            code = run_phase(args, root, root / "state.json", results)
+        return code, results["app-journey"], log.getvalue(), probes.read_text().splitlines()
+
+    def test_stalled_simctl_is_retried_and_classified_as_infrastructure(self):
+        code, result, log, probes = self.run_journey(hangs=10)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "timed-out")
+        self.assertEqual(probes, ["spawn"] * 4)  # Two calls per selector attempt.
+        self.assertIn("e2e/app-journey: " + self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+        self.assertIn("ownership prepare failed (TimeoutExpired)", log)
+        self.assertEqual(self.classify(log), (True, "simulator-control-plane"))
+
+    def test_simctl_recovers_in_the_same_journey_attempt(self):
+        code, result, log, probes = self.run_journey(hangs=1)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertEqual(probes, ["spawn", "spawn"])
+        self.assertNotIn(self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+
+    def test_non_console_launch_timeout_is_a_control_plane_stall(self):
+        code, result, log, probes = self.run_journey(hangs=10, ownership_operation="launch")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "timed-out")
+        self.assertTrue(result["cleanup"]["productGone"])
+        self.assertEqual(probes, ["launch"] * 4)
+        self.assertIn("ownership launch failed (TimeoutExpired)", log)
+        self.assertEqual(self.classify(log), (True, "simulator-control-plane"))
+
+    def test_running_unowned_app_is_still_a_test_failure(self):
+        code, result, log, probes = self.run_journey(hangs=0, already_running=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(probes, ["spawn"])
+        self.assertIn("ownership prepare failed (RuntimeError)", log)
+        self.assertNotIn(self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+        self.assertEqual(self.classify(log), (False, "test outcome: e2e/app-journey: failed"))
+
+
 class TestBatchedSelectors(unittest.TestCase):
     """Traditional simulator selectors share app launches; outcomes stay per selector."""
 
