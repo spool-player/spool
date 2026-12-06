@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QStringList>
 
 #include <optional>
@@ -11,7 +12,8 @@ namespace Spool::AudioFilters {
 inline constexpr auto ProfileKey = "settings/audioFilters";
 inline constexpr auto NightModeId = "083f48cb-e8cf-4c4e-a155-c3d256a42ef2";
 inline constexpr auto SpeakerEqId = "698291ea-a691-47f1-a50c-34fa63742527";
-inline constexpr qsizetype MaximumProfileBytes = 20 * 1024;
+inline constexpr auto G2Id = "098a6bcd-b337-4989-b3c1-ac7be0f7e231";
+inline constexpr qsizetype MaximumProfileBytes = 24 * 1024;
 
 struct Filter {
     QString id;
@@ -22,7 +24,6 @@ struct Filter {
     QStringList tags;
     QString chain;
     QString finalizer;
-    bool enabled = false;
     bool starred = false;
 
     QJsonObject definition() const;
@@ -30,13 +31,31 @@ struct Filter {
     static std::optional<Filter> fromDefinition(const QJsonObject& definition, QString& error);
 };
 
-using Profile = QList<Filter>;
+struct StackEntry {
+    QString id;
+    bool enabled = false;
+};
 
+struct Stack {
+    QString description;
+    QList<StackEntry> entries;
+};
+
+struct Profile {
+    QList<Filter> filters;
+    Stack defaultStack;
+    QMap<QString, Stack> outputs;
+
+    const Stack& stack(const QString& output = {}) const;
+    const Filter *find(const QString& id) const;
+};
+
+QStringList chainSteps(const QString& chain);
 QString validateChain(const QString& chain);
-QString validateProfile(const Profile& filters);
+QString validateProfile(const Profile& profile);
 Profile defaults(bool legacyNightMode = false);
-QString encodeProfile(const Profile& filters);
+QString encodeProfile(const Profile& profile);
 std::optional<Profile> decodeProfile(const QString& json, QString& error);
-QString activeChain(const Profile& filters);
+QString activeChain(const Profile& profile, const QString& output = {});
 
 } // namespace Spool::AudioFilters

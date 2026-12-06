@@ -16,6 +16,12 @@ TestCase {
         property bool audioFilterCatalogLoading: false
         property int importCount: 0
         property string enabledFilterId: ""
+        property string currentAudioFilterOutput: "pulse/speakers"
+        property var audioFilterOutputs: ({
+                                              "pulse/speakers": "Speakers",
+                                              "pulse/headphones": "Headphones"
+                                          })
+        property string movedOutput: ""
         property var audioFilters: [
             {
                 id: "first",
@@ -34,9 +40,19 @@ TestCase {
                 starred: false
             }
         ]
-        function moveAudioFilter(id, direction) {
+        function audioFilterStack(output) {
+            return audioFilters
+        }
+        function hasAudioFilterStack(output) {
+            return output === "pulse/speakers"
+        }
+        function audioFilterSteps(chain) {
+            return chain ? chain.split(",") : []
+        }
+        function moveAudioFilter(id, direction, output) {
             if (id === "second" && direction === -1)
                 audioFilters = [audioFilters[1], audioFilters[0]]
+            movedOutput = output
             return ""
         }
         function saveAudioFilter(id, definition) {
@@ -88,23 +104,35 @@ TestCase {
         syncController: sync
     }
 
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Return) {
+            page.activate()
+            event.accepted = true
+        } else if (event.key === Qt.Key_Escape) {
+            event.accepted = page.back()
+        } else {
+            event.accepted = page.routeKey(event.key, "press", event.isAutoRepeat)
+        }
+    }
+
     function test_remoteReorderAndValidation() {
         const menu = findChild(page, "audioFilterMenu")
         verify(menu)
         page.focusEntry()
         compare(menu.currentIndex, 0)
-        verify(page.routeKey(Qt.Key_Down, "press", false))
-        page.activate()
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
         compare(page.selectedId, "second")
-        verify(page.routeKey(Qt.Key_Down, "press", false))
-        verify(page.routeKey(Qt.Key_Down, "press", false))
-        page.activate()
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
         compare(stored.audioFilters[0].id, "second")
+        compare(stored.movedOutput, "pulse/speakers")
         compare(page.selectedId, "second")
-        verify(page.back())
-
-        menu.currentIndex = 2
-        page.activate()
+        keyClick(Qt.Key_Escape)
+        page.activateRow(page.rows.findIndex(row => row.action === "library"))
+        page.activateRow(page.rows.findIndex(row => row.action === "add"))
         verify(sync.editing)
         const field = findChild(page, "audioFilterField_chain")
         field.text = "amovie=forbidden"
@@ -112,6 +140,14 @@ TestCase {
         compare(page.issue, "Unsupported audio filter")
         compare(field.text, "amovie=forbidden")
         verify(sync.editing)
+        field.text = "volume=1,highpass=f=38"
+        page.openSteps("chain")
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Escape)
+        keyClick(Qt.Key_Escape)
+        compare(field.text, "highpass=f=38,volume=1")
         field.text = "volume=1"
         page.save()
         compare(page.draft, null)
@@ -148,8 +184,10 @@ TestCase {
         verify(page.shareStatus.includes("Catalog filter"))
         verify(page.back())
 
-        page.activateRow(0)
+        page.showingLibrary = false
+        page.activateRow(1)
         const id = page.selectedId
+        verify(id.length > 0)
         page.activateRow(0)
         compare(stored.enabledFilterId, "")
         compare(findChild(page, "audioFilterPreviewChain").text, "volume=1")

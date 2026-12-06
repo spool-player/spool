@@ -1,7 +1,12 @@
 package com.sachk.spool;
 
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import java.util.List;
 import org.qtproject.qt.android.bindings.QtActivity;
 
 /**
@@ -15,6 +20,19 @@ import org.qtproject.qt.android.bindings.QtActivity;
  * frame the moment it offers hands over on a single frame instead.
  */
 public class SpoolActivity extends QtActivity {
+    public static String[] mediaAudioRoute(Context context)
+    {
+        AudioManager manager = context.getSystemService(AudioManager.class);
+        if (manager == null || Build.VERSION.SDK_INT < 33)
+            return new String[0];
+        AudioAttributes media = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
+        List<AudioDeviceInfo> devices = manager.getAudioDevicesForAttributes(media);
+        if (devices.size() != 1)
+            return new String[0];
+        AudioDeviceInfo device = devices.get(0);
+        return new String[] { Integer.toString(device.getType()), device.getProductName().toString() };
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState)
     {

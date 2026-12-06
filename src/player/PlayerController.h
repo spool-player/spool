@@ -291,6 +291,9 @@ public:
     // while the session plays.
     void setQueueState(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     void setAudioFilterChain(QByteArray chain);
+    void setPlatformAudioRoute(QString id, QString description, bool defaultOnly = false);
+    QString audioFilterOutput() const;
+    QVariantMap audioFilterOutputs() const;
     Q_INVOKABLE void setToneMappingVisualizationEnabled(bool enabled);
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setFileAudioDelayMs(int delayMs);
@@ -381,6 +384,7 @@ signals:
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
     void audioPassthroughEnabledChanged();
+    void audioFilterOutputChanged();
     void toneMappingVisualizationEnabledChanged();
     void audioDelayMsChanged();
     void fileAudioDelayMsChanged();
@@ -458,6 +462,7 @@ private:
     void logStreamingPerformance(qint64 inputBytesPerSecond);
     void synchronizeWindowFullscreen(mpv_handle *handle);
     void refreshAudioFilters();
+    void refreshAudioFilterOutputs();
     void scheduleMpvTeardown();
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle);
     bool mpvPauseRequestPending() const;
@@ -658,6 +663,12 @@ private:
     int m_mpvEndError = 0;
     QString m_mediaKind = QStringLiteral("none");
     QByteArray m_audioFilterChain;
+    QString m_mpvAudioDevice;
+    QString m_mpvAudioDriver;
+    QVariantMap m_mpvAudioDevices;
+    QString m_platformAudioRoute;
+    QVariantMap m_platformAudioRoutes;
+    bool m_followPlatformDefaultAudioRoute = false;
     bool m_audioPassthroughEnabled = false;
     QByteArray m_appliedAudioFilter;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;

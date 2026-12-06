@@ -17,44 +17,59 @@ using namespace Spool;
 using namespace Spool::AudioFilters;
 using SpoolTests::require;
 
+static Profile profileWith(QList<Filter> filters, bool enabled = true)
+{
+    Profile profile;
+    for (const auto& filter : filters)
+        profile.defaultStack.entries.append({ filter.id, enabled });
+    profile.filters = std::move(filters);
+    return profile;
+}
+
 SPOOL_TEST_MAIN("audio-filters")
 {
     QCoreApplication app(argc, argv);
     const auto initial = defaults();
-    require(validateProfile(initial).isEmpty() && initial.size() == 2 && initial.first().starred
+    const auto standardId = QString::fromLatin1(NightModeId);
+    const auto speakerId = QString::fromLatin1(SpeakerEqId);
+    require(validateProfile(initial).isEmpty() && initial.filters.size() == 6 && initial.find(standardId)->starred
             && activeChain(initial).isEmpty(),
-        "defaults must validate and start off, with Night mode starred");
-    auto migrated = defaults(true);
-    const QByteArray legacy = "@spool-night-mode:lavfi=["
-                              "pan=stereo|FL<0.5*FL+1.0*FC+0.25*BL|FR<0.5*FR+1.0*FC+0.25*BR,"
-                              "dialoguenhance=original=0.25:enhance=2.0,"
-                              "pan=stereo|FL=FL+0.6*FC|FR=FR+0.6*FC,"
-                              "acompressor=threshold=0.1:ratio=2.5:attack=20:release=500:makeup=1.26,"
-                              "highpass=f=50:p=2:t=q:w=0.7071,"
-                              "equalizer=f=60:t=q:w=1.4:g=-4,"
-                              "equalizer=f=98:t=q:w=6.0:g=-9,"
-                              "equalizer=f=131:t=q:w=2.5:g=-11,"
-                              "equalizer=f=850:t=q:w=3.0:g=-1,"
-                              "equalizer=f=2000:t=q:w=2.0:g=5,"
-                              "equalizer=f=3200:t=q:w=2.5:g=4.5,"
-                              "equalizer=f=4200:t=q:w=2.0:g=3.5,"
-                              "treble=f=7500:t=q:w=0.6667:g=3,"
-                              "speechnorm=e=12.5:r=0.0001:l=1,"
-                              "alimiter=limit=0.95:attack=3:release=50]";
-    require(MpvOptionProfile::audioFilter(activeChain(migrated).toLatin1(), false) == legacy,
-        "Night mode alone must reconstruct the old mpv filter byte for byte");
-    require(migrated.first().enabled && !migrated.last().enabled, "migration only enables Night mode");
+        "defaults must validate and bypass audio");
+
     QString error;
-    const auto decoded = decodeProfile(encodeProfile(migrated), error);
-    require(decoded && encodeProfile(*decoded) == encodeProfile(migrated), "the profile must round-trip exactly");
-    migrated[1].chain = QStringLiteral("volume=1");
-    migrated[1].enabled = true;
-    migrated.swapItemsAt(0, 1);
+    const auto legacy = QJsonDocument(
+        QJsonObject { { QStringLiteral("format"), 1 },
+            { QStringLiteral("filters"),
+                QJsonArray { QJsonObject { { QStringLiteral("id"), standardId },
+                    { QStringLiteral("name"), QStringLiteral("Night mode") },
+                    { QStringLiteral("description"), QString() }, { QStringLiteral("author"), QString() },
+                    { QStringLiteral("version"), QStringLiteral("1") }, { QStringLiteral("tags"), QJsonArray {} },
+                    { QStringLiteral("starred"), true }, { QStringLiteral("enabled"), true },
+                    { QStringLiteral("chain"), QStringLiteral("volume=0.5") },
+                    { QStringLiteral("finalizer"), QStringLiteral("alimiter=level=0") } } } } })
+                            .toJson(QJsonDocument::Compact);
+    const auto migrated = decodeProfile(QString::fromUtf8(legacy), error);
+    require(migrated && migrated->defaultStack.entries.size() == 1 && migrated->defaultStack.entries.first().enabled
+            && activeChain(*migrated).contains(QStringLiteral(",volume=0.5,alimiter=level=0,")),
+        "v1 migration must keep the user's enabled definition and order");
+    const auto decoded = decodeProfile(encodeProfile(*migrated), error);
+    require(decoded && encodeProfile(*decoded) == encodeProfile(*migrated), "the store must round-trip exactly");
+
+    auto devices = defaults(true);
+    devices.outputs.insert(
+        QStringLiteral("pulse/headphones"), { QStringLiteral("Headphones"), { { speakerId, true } } });
+    devices.outputs.insert(QStringLiteral("pulse/usb"), { QStringLiteral("USB audio"), {} });
+    require(activeChain(devices, QStringLiteral("pulse/headphones")).contains(devices.find(speakerId)->chain)
+            && activeChain(devices, QStringLiteral("pulse/usb")).isEmpty()
+            && activeChain(devices, QStringLiteral("unrecognized")) == activeChain(devices)
+            && activeChain(devices).contains(devices.find(standardId)->chain),
+        "live route lookups must distinguish an override, explicit bypass, and default fallback");
+    devices.defaultStack.entries.swapItemsAt(0, 1);
+    require(chainSteps(activeChain(devices)).at(1) == chainSteps(devices.find(speakerId)->chain).first(),
+        "moving chains changes execution order");
+    devices.defaultStack.entries[1].enabled = false;
     require(
-        activeChain(migrated).startsWith(migrated[0].chain) && activeChain(migrated).endsWith(migrated[1].finalizer),
-        "moving a main chain keeps finalizers last");
-    migrated[1].enabled = false;
-    require(activeChain(migrated) == migrated.first().chain, "disabling a filter removes its main and finalizer");
+        !activeChain(devices).contains(devices.find(standardId)->chain), "disabling an entry removes all of its steps");
 
     for (const auto *chain :
         { "volume=0.5,lowpass=f=1000:p=1", "bass=f=100:g=-6,volume=volume=1", "pan=mono|FC=0.5*c0+0.5*c1",
@@ -84,56 +99,53 @@ SPOOL_TEST_MAIN("audio-filters")
     const QStringList excessive(33, QStringLiteral("volume=1"));
     require(!validateChain(excessive.join(u',')).isEmpty(), "per-filter step limit must hold");
     require(!validateChain(QString(2049, u'a')).isEmpty(), "chain length limit must hold");
-    auto filter = initial.first();
+    auto filter = initial.filters.first();
     filter.finalizer = QStringLiteral("amovie=secret");
-    require(!decodeProfile(encodeProfile({ filter }), error), "profile must reject injection in a disabled finalizer");
-    require(!decodeProfile(encodeProfile({ initial.first(), initial.first() }), error), "duplicate ID must be invalid");
-    Profile tooManySteps;
+    require(!decodeProfile(encodeProfile(profileWith({ filter }, false)), error),
+        "profile must reject injection in a disabled finalizer");
+    require(!decodeProfile(encodeProfile(profileWith({ filter, filter })), error), "duplicate ID must be invalid");
+    QList<Filter> tooManySteps;
     filter.chain = excessive.sliced(16).join(u',');
     filter.finalizer.clear();
-    filter.enabled = true;
     for (int i = 0; i < 2; ++i) {
         filter.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         tooManySteps.append(filter);
     }
-    require(!validateProfile(tooManySteps).isEmpty(), "active chain step limit must hold");
+    require(!validateProfile(profileWith(tooManySteps)).isEmpty(), "active chain step limit must hold");
 
     auto first = tooManySteps.first();
     auto second = tooManySteps.last();
     first.chain = QStringLiteral("volume=16");
     second.chain = QStringLiteral("volume=16");
-    require(validateProfile({ first }).isEmpty() && validateProfile({ second }).isEmpty()
-            && !decodeProfile(encodeProfile({ first, second }), error),
+    require(validateProfile(profileWith({ first })).isEmpty() && validateProfile(profileWith({ second })).isEmpty()
+            && !decodeProfile(encodeProfile(profileWith({ first, second })), error),
         "individually valid filters share the active gain budget");
     first.finalizer = second.chain;
-    first.enabled = false;
-    require(
-        !decodeProfile(encodeProfile({ first }), error), "disabled definitions share the main and finalizer budget");
+    require(!decodeProfile(encodeProfile(profileWith({ first }, false)), error),
+        "disabled definitions share the main and finalizer budget");
     first.finalizer.clear();
-    first.enabled = true;
     first.chain = QStringList(4, speech).join(u',');
     second.chain = QStringLiteral("volume=1");
     second.finalizer = speech;
-    require(validateProfile({ first }).isEmpty() && validateProfile({ second }).isEmpty()
-            && !validateProfile({ first, second }).isEmpty(),
+    require(validateProfile(profileWith({ first })).isEmpty() && validateProfile(profileWith({ second })).isEmpty()
+            && !validateProfile(profileWith({ first, second })).isEmpty(),
         "the active speech budget includes finalizers from other filters");
-    Profile hostileSpeech;
+    QList<Filter> hostileSpeech;
     for (int i = 0; i < 4; ++i) {
         second.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         second.chain = QStringList(32, speech).join(u',');
         second.finalizer.clear();
         hostileSpeech.append(second);
     }
-    require(!decodeProfile(encodeProfile(hostileSpeech), error), "reject the 128-step hostile profile");
+    require(!decodeProfile(encodeProfile(profileWith(hostileSpeech)), error), "reject the 128-step hostile profile");
     first.name = QStringLiteral("Room\u202E audio");
     require(!Filter::fromDefinition(first.definition(), error), "reject names containing bidi overrides");
 
-    const auto original = defaults(true).first();
+    const auto original = *initial.find(standardId);
     const auto code = AudioFilterSharing::shareCode(original);
     for (const QString& text : { code, QStringLiteral("spool://audio-filter/") + code }) {
         const auto shared = AudioFilterSharing::fromShareCode(text, error);
-        require(shared && shared->definition() == original.definition() && shared->id.isEmpty() && !shared->enabled
-                && !shared->starred,
+        require(shared && shared->definition() == original.definition() && shared->id.isEmpty() && !shared->starred,
             "share codes preserve the definition and exclude profile state");
     }
     require(!AudioFilterSharing::fromShareCode(code + u'=', error)

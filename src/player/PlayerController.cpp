@@ -1004,6 +1004,9 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "volume", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "audio-spdif", MPV_FORMAT_STRING);
+    mpv_observe_property(handle, 0, "audio-device", MPV_FORMAT_STRING);
+    mpv_observe_property(handle, 0, "audio-device-list", MPV_FORMAT_NODE);
+    mpv_observe_property(handle, 0, "current-ao", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "track-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "chapter-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "chapter", MPV_FORMAT_INT64);
@@ -1508,6 +1511,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         emit playbackStateChanged();
         return false;
     }
+    refreshAudioFilterOutputs();
     refreshAudioFilters();
     return true;
 }
@@ -2675,6 +2679,86 @@ void PlayerController::setAudioFilterChain(QByteArray chain)
     refreshAudioFilters();
 }
 
+void PlayerController::setPlatformAudioRoute(QString id, QString description, bool defaultOnly)
+{
+    if (id == m_platformAudioRoute && defaultOnly == m_followPlatformDefaultAudioRoute
+        && (id.isEmpty() || m_platformAudioRoutes.value(id) == description))
+        return;
+    m_followPlatformDefaultAudioRoute = defaultOnly;
+    m_platformAudioRoute = std::move(id);
+    if (!m_platformAudioRoute.isEmpty())
+        m_platformAudioRoutes.insert(m_platformAudioRoute, std::move(description));
+    emit audioFilterOutputChanged();
+}
+
+QString PlayerController::audioFilterOutput() const
+{
+    if (!m_followPlatformDefaultAudioRoute)
+        return m_platformAudioRoute.isEmpty() ? m_mpvAudioDevice : m_platformAudioRoute;
+    if (!m_mpvAudioDevice.isEmpty() || m_platformAudioRoute.isEmpty())
+        return m_mpvAudioDevice;
+    if (m_mpvAudioDriver == QLatin1String("pipewire") && m_platformAudioRoute.startsWith(QLatin1String("pulse/"))) {
+        const auto id = QStringLiteral("pipewire/") + m_platformAudioRoute.sliced(6);
+        return m_mpvAudioDevices.contains(id) ? id : QString();
+    }
+    return m_mpvAudioDriver.isEmpty() || m_platformAudioRoute.startsWith(m_mpvAudioDriver + u'/') ? m_platformAudioRoute
+                                                                                                  : QString();
+}
+
+QVariantMap PlayerController::audioFilterOutputs() const
+{
+    auto outputs = m_platformAudioRoutes;
+    outputs.insert(m_mpvAudioDevices);
+    return outputs;
+}
+
+void PlayerController::refreshAudioFilterOutputs()
+{
+    auto *handle = m_mpvLifecycle.handle();
+    if (!handle)
+        return;
+    QVariantMap devices;
+    mpv_node list {};
+    if (mpv_get_property(handle, "audio-device-list", MPV_FORMAT_NODE, &list) >= 0) {
+        if (list.format == MPV_FORMAT_NODE_ARRAY) {
+            for (int i = 0; i < list.u.list->num; ++i) {
+                const auto& item = list.u.list->values[i];
+                if (item.format != MPV_FORMAT_NODE_MAP)
+                    continue;
+                QString name;
+                QString description;
+                for (int j = 0; j < item.u.list->num; ++j) {
+                    const auto& field = item.u.list->values[j];
+                    if (field.format != MPV_FORMAT_STRING)
+                        continue;
+                    if (strcmp(item.u.list->keys[j], "name") == 0)
+                        name = QString::fromUtf8(field.u.string);
+                    if (strcmp(item.u.list->keys[j], "description") == 0)
+                        description = QString::fromUtf8(field.u.string);
+                }
+                if (!name.isEmpty() && name != QLatin1String("auto"))
+                    devices.insert(name, description.isEmpty() ? name : description);
+            }
+        }
+        mpv_free_node_contents(&list);
+    }
+    char *configured = mpv_get_property_string(handle, "audio-device");
+    QString device = QString::fromUtf8(configured);
+    mpv_free(configured);
+    char *driver = mpv_get_property_string(handle, "current-ao");
+    const QString driverName = QString::fromUtf8(driver);
+    if (device == QLatin1String("auto") || device == driverName
+        || (!driverName.isEmpty() && !device.startsWith(driverName + u'/')))
+        device.clear();
+    mpv_free(driver);
+    if (m_mpvAudioDevice == device && m_mpvAudioDevices == devices && m_mpvAudioDriver == driverName)
+        return;
+    m_mpvAudioDevice = std::move(device);
+    m_mpvAudioDevices = std::move(devices);
+    m_mpvAudioDriver = driverName;
+    emit audioFilterOutputChanged();
+}
+
 void PlayerController::refreshAudioFilters()
 {
     auto *handle = m_mpvLifecycle.handle();
@@ -3750,6 +3834,12 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     }
     case MPV_EVENT_PROPERTY_CHANGE: {
         auto *property = static_cast<mpv_event_property *>(event->data);
+        if (property
+            && (strcmp(property->name, "audio-device") == 0 || strcmp(property->name, "audio-device-list") == 0
+                || strcmp(property->name, "current-ao") == 0)) {
+            postMpvEvent(generation, [this] { refreshAudioFilterOutputs(); });
+            break;
+        }
         if (property && strcmp(property->name, "audio-spdif") == 0) {
             postMpvEvent(generation, [this]() { refreshAudioFilters(); });
             break;

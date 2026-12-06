@@ -1229,7 +1229,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             endif()
         endforeach()
         pkg_check_modules(FFMPEG_AUDIT REQUIRED IMPORTED_TARGET libavutil libavcodec libavformat libavfilter)
-        target_sources(spool-tests PRIVATE tests/media/FfmpegComplianceTest.cpp)
+        target_sources(spool-tests PRIVATE tests/media/FfmpegComplianceTest.cpp tests/player/AudioFiltersLavfiTest.cpp)
         target_compile_definitions(spool-tests PRIVATE
             TEST_MEDIA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/media/fixtures")
         target_link_libraries(spool-tests PRIVATE PkgConfig::FFMPEG_AUDIT)

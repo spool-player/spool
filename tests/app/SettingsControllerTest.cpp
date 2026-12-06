@@ -41,24 +41,26 @@ void migratesLegacyNightMode(DatabaseManager& database)
     QCoro::waitFor(settings.loadLocalAsync());
     QString error;
     auto profile = Filters::decodeProfile(settings.value(key).toString(), error);
-    require(profile && profile->size() == 2 && profile->at(0).enabled && !profile->at(1).enabled
-            && settings.nightModeEnabled(),
-        "legacy night mode must only enable the full Night mode filter");
-    require(
-        profile->at(0).chain.contains(profile->at(1).chain), "the migrated Night mode includes the legacy speaker EQ");
+    require(profile && profile->defaultStack.entries.size() == 2 && settings.nightModeEnabled(),
+        "legacy night mode migrates separate dynamics and speaker EQ entries");
+    const auto eqId = QString::fromLatin1(Filters::SpeakerEqId);
+    require(profile->defaultStack.entries.last().id == eqId && profile->defaultStack.entries.last().enabled,
+        "migration preserves the speaker EQ on the default output");
     require(QCoro::waitFor(database.loadSettingAsync(key)) == settings.value(key).toString(),
         "the migrated profile must persist");
     settings.setNightModeEnabled(false);
     QCoro::waitFor(settings.loadLocalAsync());
     profile = Filters::decodeProfile(settings.value(key).toString(), error);
-    require(profile && Filters::activeChain(*profile).isEmpty() && !settings.nightModeEnabled(),
-        "switching Night mode off removes the entire legacy graph, including after a reload");
+    require(
+        profile && Filters::activeChain(*profile).contains(profile->find(eqId)->chain) && !settings.nightModeEnabled(),
+        "switching Night mode off preserves the independent speaker EQ after reload");
     settings.setNightModeEnabled(true);
-    require(settings.activeAudioFilterNames() == QStringList { QStringLiteral("Night mode") },
-        "switching Night mode back on restores only the full Night mode filter");
+    require(
+        settings.activeAudioFilterNames().size() == 2, "switching Night mode back on restores dynamics alongside EQ");
     settings.setNightModeEnabled(false);
+    require(settings.setAudioFilterEnabled(eqId, false).isEmpty(), "disable EQ independently");
 
-    auto definition = profile->first().definition().toVariantMap();
+    auto definition = profile->filters.first().definition().toVariantMap();
     definition.insert(QStringLiteral("name"), QStringLiteral("Quieter"));
     definition.insert(QStringLiteral("chain"), QStringLiteral("volume=0.5"));
     require(settings.saveAudioFilter({}, definition).isEmpty(), "create a user filter through the editor API");
@@ -71,16 +73,16 @@ void migratesLegacyNightMode(DatabaseManager& database)
     definition.insert(QStringLiteral("chain"), QStringLiteral("volume=1,amovie=secret"));
     require(!settings.saveAudioFilter(id, definition).isEmpty(), "an invalid edit must retain its previous definition");
     QCoro::waitFor(settings.loadLocalAsync());
-    const auto edited = settings.audioFilters().at(1).toMap();
+    const auto edited = settings.audioFilterStack({}).at(1).toMap();
     require(edited.value(QStringLiteral("id")) == id && edited.value(QStringLiteral("starred")).toBool()
             && edited.value(QStringLiteral("chain")) == QStringLiteral("volume=0.5")
             && settings.activeAudioFilterNames().first() == QStringLiteral("Quieter"),
         "the edited profile reloads with its active order, flags, and valid chain");
-    require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 2,
+    require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 6,
         "the editor can remove a user filter");
     const QString share = settings.audioFilterShareCode(QLatin1String(Filters::SpeakerEqId));
     const auto preview = settings.previewAudioFilterCode(share);
-    require(!share.isEmpty() && !preview.contains(QStringLiteral("error")) && settings.audioFilters().size() == 2
+    require(!share.isEmpty() && !preview.contains(QStringLiteral("error")) && settings.audioFilters().size() == 6
             && settings.saveAudioFilter({}, preview).isEmpty(),
         "share code preview leaves the profile untouched until import");
     const auto copy = settings.audioFilters().last().toMap();

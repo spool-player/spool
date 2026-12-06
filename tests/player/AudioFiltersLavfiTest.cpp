@@ -1,0 +1,388 @@
+#include "app/AudioFilterSharing.h"
+#include "player/AudioFilters.h"
+
+#include "TestMain.h"
+#include "TestRequire.h"
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QUrl>
+
+extern "C" {
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
+#include <libavutil/opt.h>
+}
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <numbers>
+#include <numeric>
+#include <vector>
+
+namespace {
+
+using namespace Spool::AudioFilters;
+using SpoolTests::require;
+constexpr int Rate = 48000;
+constexpr double Pi = std::numbers::pi;
+
+struct Layout {
+    const char *name;
+    int channels;
+};
+
+constexpr Layout Stereo { "stereo", 2 };
+constexpr Layout Layouts[] { Stereo, { "5.1", 6 }, { "7.1", 8 } };
+
+void avCheck(int status, const char *context)
+{
+    if (status < 0) {
+        char error[AV_ERROR_MAX_STRING_SIZE] {};
+        av_strerror(status, error, sizeof(error));
+        std::cerr << context << ": " << error << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+std::vector<float> render(const std::vector<float>& input, Layout layout, QString chain, double *bufferedMs = nullptr)
+{
+    auto freeGraph = [](AVFilterGraph *graph) { avfilter_graph_free(&graph); };
+    auto freeFrame = [](AVFrame *frame) { av_frame_free(&frame); };
+    auto graph = std::unique_ptr<AVFilterGraph, decltype(freeGraph)>(avfilter_graph_alloc(), freeGraph);
+    auto frame = std::unique_ptr<AVFrame, decltype(freeFrame)>(av_frame_alloc(), freeFrame);
+    require(graph && frame, "allocate offline lavfi graph and frame");
+    graph->nb_threads = 1;
+    const auto format = QByteArray("sample_rate=48000:sample_fmt=flt:time_base=1/48000:channel_layout=") + layout.name;
+    AVFilterContext *source = nullptr;
+    AVFilterContext *sink = nullptr;
+    avCheck(avfilter_graph_create_filter(
+                &source, avfilter_get_by_name("abuffer"), "source", format.constData(), nullptr, graph.get()),
+        "create audio input");
+    avCheck(
+        avfilter_graph_create_filter(&sink, avfilter_get_by_name("abuffersink"), "sink", nullptr, nullptr, graph.get()),
+        "create audio output");
+    AVFilterInOut *inputs = avfilter_inout_alloc();
+    AVFilterInOut *outputs = avfilter_inout_alloc();
+    require(inputs && outputs, "allocate lavfi endpoints");
+    outputs->name = av_strdup("in");
+    outputs->filter_ctx = source;
+    inputs->name = av_strdup("out");
+    inputs->filter_ctx = sink;
+    chain += QStringLiteral(",aformat=sample_fmts=flt");
+    const auto parsed = avfilter_graph_parse_ptr(graph.get(), chain.toUtf8().constData(), &inputs, &outputs, nullptr);
+    avfilter_inout_free(&inputs);
+    avfilter_inout_free(&outputs);
+    avCheck(parsed, chain.toUtf8().constData());
+    avCheck(avfilter_graph_config(graph.get(), nullptr), "configure audio graph");
+
+    std::vector<float> output;
+    const auto drain = [&] {
+        while (true) {
+            const int result = av_buffersink_get_frame(sink, frame.get());
+            if (result == AVERROR(EAGAIN) || result == AVERROR_EOF)
+                break;
+            avCheck(result, "read audio output");
+            require(frame->ch_layout.nb_channels == layout.channels && frame->format == AV_SAMPLE_FMT_FLT,
+                "the graph must retain the speaker layout and produce packed float samples");
+            const auto *samples = reinterpret_cast<const float *>(frame->data[0]);
+            output.insert(output.end(), samples, samples + frame->nb_samples * layout.channels);
+            av_frame_unref(frame.get());
+        }
+    };
+    const auto samples = static_cast<int64_t>(input.size() / layout.channels);
+    for (int64_t offset = 0; offset < samples; offset += 1024) {
+        frame->format = AV_SAMPLE_FMT_FLT;
+        frame->sample_rate = Rate;
+        frame->pts = offset;
+        const int size = static_cast<int>(std::min<int64_t>(samples - offset, 1024));
+        frame->nb_samples = size;
+        avCheck(av_channel_layout_from_string(&frame->ch_layout, layout.name), "set input layout");
+        avCheck(av_frame_get_buffer(frame.get(), 0), "allocate input samples");
+        std::memcpy(frame->data[0], input.data() + offset * layout.channels,
+            frame->nb_samples * layout.channels * sizeof(float));
+        avCheck(av_buffersrc_add_frame_flags(source, frame.get(), 0), "write audio frame");
+        drain();
+        if (bufferedMs) {
+            const auto pending = offset + size - static_cast<int64_t>(output.size() / layout.channels);
+            *bufferedMs = std::max(*bufferedMs, pending * 1000. / Rate);
+        }
+    }
+    avCheck(av_buffersrc_close(source, samples, 0), "finish audio input");
+    drain();
+    return output;
+}
+
+double magnitude(const std::vector<float>& samples)
+{
+    double peak = 0;
+    for (const float value : samples) {
+        require(std::isfinite(value), "filtered audio samples must remain finite");
+        peak = std::max(peak, std::abs(static_cast<double>(value)));
+    }
+    return peak;
+}
+
+double db(double amplitude)
+{
+    return 20 * std::log10(amplitude);
+}
+
+double loudnessRange(const std::vector<float>& samples, Layout layout)
+{
+    // BS.1770 K-weighting at 48 kHz and three-second short-term windows,
+    // with the EBU Tech 3342 absolute and relative gates.
+    std::array<std::array<double, 4>, 8> state {};
+    std::vector<double> blocks;
+    double energy = 0;
+    const auto biquad = [](double input, double *history, double b0, double b1, double b2, double a1, double a2) {
+        const double result = input * b0 + history[0];
+        history[0] = input * b1 - result * a1 + history[1];
+        history[1] = input * b2 - result * a2;
+        return result;
+    };
+    constexpr int Block = Rate / 10;
+    for (std::size_t i = 0; i < samples.size() / layout.channels; ++i) {
+        for (int c = 0; c < layout.channels; ++c) {
+            if (c == 3)
+                continue;
+            const double shelf = biquad(samples[i * layout.channels + c], state[c].data(), 1.53512485958697,
+                -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585);
+            const double filtered = biquad(shelf, state[c].data() + 2, 1, -2, 1, -1.99004745483398, 0.99007225036621);
+            energy += filtered * filtered * (c >= 4 ? 1.41 : 1);
+        }
+        if (i % Block == Block - 1) {
+            blocks.push_back(energy / Block);
+            energy = 0;
+        }
+    }
+    std::vector<double> windows;
+    constexpr std::size_t WindowBlocks = 30;
+    for (std::size_t i = WindowBlocks; i <= blocks.size(); ++i) {
+        const double average
+            = std::accumulate(blocks.begin() + i - WindowBlocks, blocks.begin() + i, 0.) / WindowBlocks;
+        if (average > std::pow(10., (-70 + 0.691) / 10.))
+            windows.push_back(average);
+    }
+    require(!windows.empty(), "loudness signal exceeds the absolute gate");
+    const double gate = 0.01 * std::accumulate(windows.begin(), windows.end(), 0.) / windows.size();
+    std::erase_if(windows, [gate](double energy) { return energy < gate; });
+    std::sort(windows.begin(), windows.end());
+    return 10
+        * std::log10(windows[static_cast<std::size_t>(0.95 * (windows.size() - 1))]
+            / windows[static_cast<std::size_t>(0.10 * (windows.size() - 1))]);
+}
+
+std::vector<float> listeningSignal(Layout layout)
+{
+    std::vector<float> signal(24 * Rate * layout.channels);
+    for (std::size_t n = 0; n < signal.size() / layout.channels; ++n) {
+        const double t = static_cast<double>(n) / Rate;
+        const double scene = std::array { 0.07, 0.22, 0.9, 0.37, 0.13, 0.75 }[static_cast<int>(t) / 4];
+        const double syllable = std::pow(std::max(0., std::sin(2 * Pi * 3.1 * t)), 2);
+        const double voice = syllable
+            * (0.20 * std::sin(2 * Pi * 177 * t) + 0.16 * std::sin(2 * Pi * 813 * t)
+                + 0.11 * std::sin(2 * Pi * 2191 * t));
+        for (int c = 0; c < layout.channels; ++c) {
+            const double music = 0.34 * std::sin(2 * Pi * 94 * t + c) + 0.14 * std::sin(2 * Pi * 349 * t + c)
+                + 0.08 * std::sin(2 * Pi * 2600 * t);
+            const double vocalMix = c == 2 ? 1. : c < 2 ? 0.6 : 0.07;
+            signal[n * layout.channels + c] = static_cast<float>(scene * (0.65 * music + vocalMix * voice));
+        }
+    }
+    return signal;
+}
+
+std::vector<float> edgeSignal(Layout layout)
+{
+    std::vector<float> signal(5 * Rate * layout.channels);
+    for (int n = 0; n < 5 * Rate; ++n) {
+        const double t = static_cast<double>(n) / Rate;
+        const double sweep = 25 * (std::pow(18000. / 25, t - 3) - 1) / std::log(18000. / 25);
+        float sample = 0;
+        if (n == Rate)
+            sample = 1;
+        else if ((t >= 1.1 && t < 1.5) || (t >= 2.5 && t < 3))
+            sample = static_cast<float>(0.8 * std::sin(2 * Pi * 997 * t));
+        else if (t >= 3 && t < 4)
+            sample = static_cast<float>(0.85 * std::sin(2 * Pi * sweep));
+        else if (t >= 4 && t < 4.5)
+            sample = static_cast<float>(0.98 * std::sin(Pi * n / 2 + Pi / 4));
+        for (int c = 0; c < layout.channels; ++c)
+            signal[n * layout.channels + c] = c == 3 ? 0 : sample; // LFE stays silent through unmute.
+    }
+    return signal;
+}
+
+double truePeak(const std::vector<float>& output, Layout layout)
+{
+    // 4× interpolated peak, including intersample overshoot.
+    return db(std::max(magnitude(output), magnitude(render(output, layout, QStringLiteral("aresample=192000")))));
+}
+
+double delayMs(const std::vector<float>& signal, Layout layout)
+{
+    const auto start = static_cast<std::size_t>(Rate * 0.975 * layout.channels);
+    const auto stop = static_cast<std::size_t>(Rate * 1.075 * layout.channels);
+    const auto peak = std::max_element(signal.cbegin() + start, signal.cbegin() + stop,
+        [](float left, float right) { return std::abs(left) < std::abs(right); });
+    require(std::abs(*peak) > 0.01, "the graph must pass the transient after silence");
+    return (std::distance(signal.cbegin(), peak) / layout.channels - Rate) * 1000. / Rate;
+}
+
+double meanSquare(const std::vector<float>& samples, Layout layout, int channel, double first, double last)
+{
+    double energy = 0;
+    for (int n = static_cast<int>(first * Rate); n < static_cast<int>(last * Rate); ++n) {
+        const double sample = samples.at(n * layout.channels + channel);
+        energy += sample * sample;
+    }
+    return energy / ((last - first) * Rate);
+}
+
+double referenceEq(const QJsonObject& preset, double frequency)
+{
+    // The EasyEffects APO (DR) modes use the Audio EQ Cookbook biquads.
+    const auto evaluate = [frequency](double b0, double b1, double b2, double a0, double a1, double a2) {
+        const auto z = std::polar(1., -2 * Pi * frequency / Rate);
+        return std::abs((b0 + b1 * z + b2 * z * z) / (a0 + a1 * z + a2 * z * z));
+    };
+    double response = 1;
+    for (const auto& band : preset) {
+        const auto b = band.toObject();
+        const auto type = b.value(QStringLiteral("type")).toString();
+        const double angle = 2 * Pi * b.value(QStringLiteral("frequency")).toDouble() / Rate;
+        const double cos = std::cos(angle);
+        const double alpha = std::sin(angle) / (2 * b.value(QStringLiteral("q")).toDouble());
+        const double a = std::pow(10., b.value(QStringLiteral("gain")).toDouble() / 40);
+        if (type == QLatin1String("Hi-pass"))
+            response *= evaluate((1 + cos) / 2, -(1 + cos), (1 + cos) / 2, 1 + alpha, -2 * cos, 1 - alpha);
+        else if (type == QLatin1String("Bell"))
+            response *= evaluate(1 + alpha * a, -2 * cos, 1 - alpha * a, 1 + alpha / a, -2 * cos, 1 - alpha / a);
+        else {
+            require(type == QLatin1String("Hi-shelf"), "reference covers every G2 EQ band");
+            const double beta = 2 * std::sqrt(a) * alpha;
+            response *= evaluate(a * ((a + 1) + (a - 1) * cos + beta), -2 * a * ((a - 1) + (a + 1) * cos),
+                a * ((a + 1) + (a - 1) * cos - beta), (a + 1) - (a - 1) * cos + beta, 2 * ((a - 1) - (a + 1) * cos),
+                (a + 1) - (a - 1) * cos - beta);
+        }
+    }
+    return db(response);
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("audio-filters-lavfi")
+{
+    QCoreApplication app(argc, argv);
+    auto profile = defaults();
+    for (const auto layout : Layouts) {
+        const auto mix = listeningSignal(layout);
+        const auto edges = edgeSignal(layout);
+        const double baseline = loudnessRange(mix, layout);
+        double previous = baseline;
+        for (const auto& filter : profile.filters) {
+            profile.defaultStack.entries = { { filter.id, true } };
+            const auto chain = activeChain(profile);
+            const auto start = std::chrono::steady_clock::now();
+            const auto program = render(mix, layout, chain);
+            const double processing = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            double buffering = 0;
+            const auto transient = render(edges, layout, chain, &buffering);
+            const double peak = std::max(truePeak(program, layout), truePeak(transient, layout));
+            const double latency = delayMs(transient, layout);
+            const double lra = loudnessRange(program, layout);
+            std::cout << layout.name << " | " << filter.name.toStdString() << " | " << buffering << " ms | "
+                      << processing / 24 << " CPU/audio | " << baseline - lra << " LU reduction | " << peak << " dBTP"
+                      << std::endl;
+            require(
+                transient.size() == edges.size() && program.size() == mix.size(), "filter graph must preserve timing");
+            require(peak <= -0.1, "true peak must remain at or below -0.1 dBTP");
+            require(buffering <= 20 && std::abs(latency) <= 20, "filter latency must be within 20 ms");
+            require(meanSquare(transient, layout, 0, 2.7, 2.9) > 1e-5, "audio must resume after unmute");
+            if (filter.tags.contains(QStringLiteral("night"))) {
+                require(lra < previous - 0.25, "each Night preset must reduce the loudness range further");
+                previous = lra;
+            }
+        }
+        // Recreate the original high makeup and linked-normalizer definitions
+        // through the same path as local, imported, and migrated user chains.
+        auto custom = profile.filters.first();
+        auto renderCustom = [&](const QString& definition, double *buffering = nullptr) {
+            custom.chain = definition;
+            Profile store;
+            store.filters = { custom };
+            store.defaultStack.entries = { { custom.id, true } };
+            require(validateProfile(store).isEmpty(), "legacy user definition should still load");
+            return render(edges, layout, activeChain(store), buffering);
+        };
+        const auto boosted = renderCustom(QStringLiteral("acompressor=makeup=31"));
+        require(truePeak(boosted, layout) <= -0.1, "makeup=31 must not clip");
+        double linkedBuffering = 0;
+        double fixedBuffering = 0;
+        const auto speech = QStringLiteral("speechnorm=e=12.5:r=0.0001:l=1");
+        render(edges, layout, speech, &linkedBuffering);
+        const auto normalized = renderCustom(speech, &fixedBuffering);
+        require(linkedBuffering > 20 && fixedBuffering <= 20, "linked silence must no longer stall the output queue");
+        require(normalized.size() == edges.size() && truePeak(normalized, layout) <= -0.1
+                && meanSquare(normalized, layout, 0, 2.7, 2.9) > 1e-4,
+            "legacy speech normalization must stay finite and recover after silence and mute");
+    }
+
+    const QUrl file = QUrl::fromLocalFile(QStringLiteral(TEST_MEDIA_DIR "/easyeffects-g2-3.json"));
+    QString error;
+    QStringList notes;
+    const auto imported = Spool::AudioFilterSharing::readFile(file, error, &notes);
+    const auto *bundled = profile.find(QString::fromLatin1(G2Id));
+    require(
+        imported && notes.size() == 3 && imported->chain == bundled->chain && imported->finalizer == bundled->finalizer,
+        qPrintable(QStringLiteral("the bundled G2 chain must match the importer and disclose three approximations: ")
+            + error));
+
+    QFile fixture(file.toLocalFile());
+    require(fixture.open(QIODevice::ReadOnly), "open G2 fixture");
+    auto eq = QJsonDocument::fromJson(fixture.readAll())
+                  .object()
+                  .value(QStringLiteral("output"))
+                  .toObject()
+                  .value(QStringLiteral("equalizer#0"))
+                  .toObject();
+    const auto left = eq.value(QStringLiteral("left")).toObject();
+    auto right = left;
+    auto differentRightBand = right.value(QStringLiteral("band5")).toObject();
+    differentRightBand.insert(QStringLiteral("gain"), -6);
+    right.insert(QStringLiteral("band5"), differentRightBand);
+    eq.insert(QStringLiteral("right"), right);
+    eq.insert(QStringLiteral("split-channels"), true);
+    notes.clear();
+    const auto split = Spool::AudioFilterSharing::importEasyEffects(
+        { { QStringLiteral("plugins_order"), QJsonArray { QStringLiteral("equalizer#0") } },
+            { QStringLiteral("equalizer#0"), eq } },
+        QStringLiteral("Split EQ"), notes, error);
+    require(split && notes.isEmpty(), qPrintable(error));
+    for (const auto& band : left) {
+        const double frequency = band.toObject().value(QStringLiteral("frequency")).toDouble();
+        std::vector<float> input(4 * Rate);
+        for (int n = 0; n < 2 * Rate; ++n) {
+            const float sample = static_cast<float>(0.01 * std::sin(2 * Pi * frequency * n / Rate));
+            input[2 * n] = input[2 * n + 1] = sample;
+        }
+        const auto output = render(input, Stereo, split->chain);
+        for (int c = 0; c < 2; ++c) {
+            const double measured
+                = 10 * std::log10(meanSquare(output, Stereo, c, 1, 2) / meanSquare(input, Stereo, c, 1, 2));
+            require(std::abs(measured - referenceEq(c == 0 ? left : right, frequency)) <= 0.5,
+                "imported band-centre response must match EasyEffects within 0.5 dB on either channel");
+        }
+    }
+    return 0;
+}

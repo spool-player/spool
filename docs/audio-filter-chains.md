@@ -1,95 +1,116 @@
 # Audio filter chains
 
-## Profile and composition
+## Output stacks
 
-An audio filter has a UUID, name, description, author, version, tags, a main
-libavfilter chain and an optional finalizer chain. In a profile it also has an
-enabled flag and a star. The profile's array is its playback and display order.
+Open **Playback → Audio filters** and choose an output. Every output follows the
+default stack until you customize it. Customizing copies the default order and
+flags into an independent stack. An empty stack or a stack with every chain
+disabled plays without the Spool graph. **Use default stack for this output**
+discards the override.
 
-```json
-{"format":1,"filters":[{"id":"388fab17-3659-4fbe-8cdb-32fa5ecd1ef5",
-  "name":"Quiet room","description":"","author":"","version":"1","tags":["speech"],
-  "chain":"acompressor=threshold=0.1:ratio=2.5","finalizer":"alimiter=limit=0.95",
-  "enabled":true,"starred":false}]}
-```
+The library holds chain definitions. Add a chain to a stack from the library,
+then enable, disable, move, or remove it on that output. A chain edit affects
+every stack that uses it. The editor accepts lavfi step text and has remote
+controls for moving steps. Select a chain or step with the D-pad, then use
+the on-screen move controls. The player panel shows the active order and the
+quick Night mode control selects the first night preset in the stack, with
+Standard available as a fallback.
 
-Compose enabled main chains in profile order, then enabled finalizers in the
-same order. A single labeled mpv filter carries the result. Replacing the label
-preserves unrelated mpv filters. Configured audio passthrough bypasses the
-whole profile and keeps the saved selections available when PCM resumes.
+An output assignment uses mpv’s device name with its description for display.
+When mpv uses the system default, Linux resolves the PulseAudio default sink
+and matches the PipeWire device name when that driver is active. macOS and
+Windows use the current CoreAudio or WASAPI default. Apple mobile uses the
+AVAudioSession port type and UID. Android uses the media output type and product
+name on API 33 and newer when the system reports one route. webOS uses the
+route reported by LS2. Unidentified outputs follow the default stack.
+Spool swaps a single labeled mpv filter when the effective graph changes.
+The graph stays out of codec passthrough and the app keeps the saved stack.
 
-Night mode contains the full legacy graph, including the room EQ. Its
-finalizer contains speech normalization and the limiter. Living-room speaker
-EQ contains the high-pass, seven EQ bands and treble for standalone use.
-New profiles start with both disabled and Night mode starred. A stored true
-`settings/nightMode` enables just Night mode when no profile has been saved,
-so the quick action still switches between the full legacy graph and bypass.
+## Presets
 
-## Input validation
+| Preset | Processing |
+| --- | --- |
+| Light | Gentle linked peak compression with low CPU cost. |
+| Standard | Firmer linked compression and slower release with low CPU cost. |
+| Strong | Rumble cut, a centre-channel presence lift where FC exists, two-band compression, and slow linked levelling at moderate cost. |
+| Maximum | Rumble cut, stronger centre-channel presence, four-band compression, and slow levelling at the highest cost. |
+| Living-room speaker EQ | Rumble cut and room correction from the original Night mode. |
+| G2 speakers | Optional G2 3 speaker equalization with approximations to its bass enhancer, exciter and limiter. |
 
-Use a limited audio filter grammar. Each step names a supported filter and
-supplies only its supported options. Numeric values and enums are checked
-per option. The pan grammar accepts known layouts and channel expressions
-with bounded coefficients. A comma can only start another validated step.
-Graph separators, pad labels, quotes and escapes are rejected before the
-chain reaches mpv. Sources, file-backed options, command filters, plugins and
-metadata-producing filters are outside the grammar.
+For Sacha’s G2 speakers, customize that output and place one Night mode chain
+before **G2 speakers**. G2 contributes its limiter in the finalizer section,
+after the EQ. The built-in G2 chain starts outside every stack.
 
-The initial allowlist covers `pan`, `dialoguenhance`, `acompressor`, `highpass`,
-`lowpass`, `equalizer`, `bass`, `treble`, `speechnorm`, `alimiter` and `volume`.
-Both individual definitions and the active graph allow at most 32 total
-steps, including finalizers, and four speech normalization or dialogue
-enhancement steps combined. Static boosts are limited to 30 dB without
-credit for attenuation. Slope width is limited to 1. Octave widths can
-produce non-finite coefficients near Nyquist and are excluded. Apply the
-same checks to edits, persisted profiles, sync, and every sharing format.
+Composition runs the main chains in stack order, then their finalizers in
+the same order. Each nonempty graph runs in floating point and ends in a
+lookahead limiter with headroom. The limiter catches transients from compressor
+makeup gain and accumulated boosts. Existing definitions with `speechnorm`
+retain their edit and share text. Playback substitutes a continuous compressor
+that passes audio after silent or muted intervals. The night presets use
+compression and conservative makeup to avoid levelling every phrase in music.
 
-## Storage and reinstall
+## Import and validation
 
-Store the profile as a single SettingsSchema value so an interrupted write
-cannot separate definitions, flags and order. Settings Sync already supports
-validated portable values in account-owned `settingsStorage`. A complete
-profile is the conflict-resolution unit. Existing offline edits and account
-selection follow the Settings Sync controller's normal rules.
+Import an EasyEffects **output** JSON file in the chain library. The preview
+lists approximations and skipped plugins or settings. The importer maps
+APO (DR) IIR bell, shelf, and pass bands to corresponding lavfi biquads, and
+routes split EQ bands to FL and FR independently. For supported band types
+with other modes or slopes, preview explains the IIR approximation. The bass
+enhancer becomes a low shelf and optional high-pass. The exciter uses aexciter.
+The limiter becomes a linked alimiter finalizer with the closest threshold
+and timing. Unsupported plug-ins are listed by name. Nonlinear plugin transfer,
+oversampling, automatic release, and advanced sidechain behaviour can differ
+from EasyEffects.
 
-Device recovery is off until the user enables it for the selected account in
-Settings Sync. The shared account document stores a random 128-bit salt.
-The provider and account identities further scope the hash of the device
-identifier. After reinstall, reconnect and opt in again. Spool reads the salt
-from the account document before reading the snapshot and applies the newer
-stamped profile. Turning off recovery or audio filter sync requests deletion
-of that device's snapshot from the account.
+The initial G2 source is `G2 3.json`, the file with the requested preset name and
+bass enhancer, equalizer, exciter and limiter sequence. Its EQ is verified
+independently of the nonlinear effects. The test checks both channels at every
+band centre, including a fixture with deliberately different left and right EQ.
+It also renders stereo, 5.1 and 7.1 test signals through each bundled chain,
+checks 4× true peak and reports loudness range, latency and processing time.
 
-Use LGUDID through Luna on webOS, `ANDROID_ID` on Android, a private Keychain
-UUID on iOS and tvOS, and `QSysInfo::machineUniqueId` on desktop. Salt and hash
-the identifier in the platform boundary before returning it. Keep it out of
-logs and exports. When the platform supplies no identifier, local settings
-and ordinary account sync still work.
+The validator bounds numeric options, step count, gain and total store size
+for edits, sync, shares and EasyEffects files. It permits one quoted
+`mcompand` option with ordered crossover frequencies and bounded attenuating
+curves. Other steps keep the existing plain option grammar. File-backed
+filters, external plugins, labels and arbitrary graph expressions are rejected.
+
+## Storage and portability
+
+The format-2 store saves library definitions, default stack, and output
+assignments in one atomic local setting. Format 1 profiles keep their chain
+order and enabled flags in the default stack. Migration of the bundled legacy
+Night mode separates room EQ from dynamics. The original standalone Night mode
+switch also migrates into the default stack. Output-specific overrides transfer
+with the store and apply where the destination reports the same identifier.
+
+Settings Sync sends the store through the selected account’s
+`settingsStorage` capability when the audio filter setting is enabled for sync.
+Jellyfin and Emby declare it. Plex, Stremio, Open Movies and Local do not.
+Reinstall recovery remains a separate opt-in and uses the account-salted
+device snapshot and existing conflict stamps. Disabling audio filter recovery
+or audio filter sync deletes that account’s device snapshot when reachable.
+
+The sync controller reads and writes opaque versioned JSON documents through
+`SettingsStorage`. The provider implementation translates those operations
+into the four capability-gated SDK calls and preserves revision semantics.
+A future encrypted service can carry the same stamped document through another
+implementation and encrypt it on the client. ProviderRegistry already
+serializes account metadata separately from configuration, which it loads
+through CredentialStore before handing it to the provider runtime. A future
+account sync path can serialize those records and credential values into the
+encrypted document without changing provider packages. It needs to supply
+credentials through the same boundary and define cross-device identity and
+consent rules. The existing provider-backed sync reserves account and credential
+keys for separate handling.
 
 ## Sharing and catalog
 
-Share one filter's definition and metadata in a versioned `.spoolfilter` JSON
-file or a URL-safe `spool-af1-` code. The import field accepts both the code
-and `spool://audio-filter/<code>` links pasted into Spool. Imports receive a
-new local UUID and start disabled. Spool shows the chain and finalizer before
-import and before enabling a filter. TVs use codes, links and account sync.
-Local stars, enabled flags, account data and device identity stay in the profile.
+Share individual definitions as a `.spoolfilter` file, a URL-safe `spool-af1-`
+code, or a `spool://audio-filter/<code>` link. Imported chains get a new library ID
+and can be added to any output after preview. Local stars, output assignments
+and account information are excluded from exports.
 
-`FilterCatalog` exposes trusted client operations over untrusted definitions.
-The first implementation reads a bounded HTTPS index with a `format` of 1
-and a `filters` array containing filter definitions. Settings accepts a
-catalog URL until Spool has an official catalog host. Publishing can
-start with a reviewed PR to a catalog served with the Spool website. Gists
-could support user-managed entries. A service could support submissions and
-moderation directly in the app. This change provisions no external service.
-
-## UI and decisions
-
-Settings exposes a remote- and keyboard-friendly list with explicit move
-controls, enable, star, edit, import and export. The editor keeps invalid input
-visible with an error. The player audio panel shows the enabled order and
-retains the quick Night mode action. Passthrough displays a bypass state.
-
-Open decisions for Sacha include the catalog host and publication workflow,
-who reviews submissions and handles abuse, and which existing account
-backends should advertise storage and recover profiles after reinstall.
+The catalog reads a bounded HTTPS index with a `format` of 1 and a `filters`
+array of definitions. Settings accepts a catalog URL. TVs can use codes,
+links, and account sync.

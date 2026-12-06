@@ -14,9 +14,23 @@ FocusScope {
     readonly property bool contentReady: true
     property var settingsController: Settings
     property var syncController: SettingsSync
+    property string output: settingsController.currentAudioFilterOutput
+    property bool choosingOutput: false
+    property bool showingLibrary: false
+    property int stepField: -1
+    property int stepIndex: -1
+    property var steps: []
+    readonly property var library: settingsController.audioFilters
+    readonly property var stack: {
+        // Reading the library binds this call to the same change notification.
+        return library ? settingsController.audioFilterStack(output) : []
+    }
+    readonly property var visibleFilters: showingLibrary ? library : stack
+    readonly property string outputLabel: settingsController.audioFilterOutputs[output] || qsTr("Default output stack")
+    readonly property bool hasOutputStack: library && settingsController.hasAudioFilterStack(output)
     property string selectedId: ""
-    readonly property int selectedIndex: settingsController.audioFilters.findIndex(filter => filter.id === selectedId)
-    readonly property var selected: selectedIndex < 0 ? null : settingsController.audioFilters[selectedIndex]
+    readonly property int selectedIndex: visibleFilters.findIndex(filter => filter.id === selectedId)
+    readonly property var selected: selectedIndex < 0 ? null : visibleFilters[selectedIndex]
     property bool removing: false
     property var draft: null
     property var filterPreview: null
@@ -34,11 +48,17 @@ FocusScope {
             return qsTr("Import audio filter")
         if (shareMode === "catalogUrl" || showingCatalog)
             return qsTr("Audio filter catalog")
+        if (stepField >= 0)
+            return qsTr("Reorder filter steps")
         if (draft)
             return draft.id.length ? qsTr("Edit audio filter") : qsTr("New audio filter")
         if (removing && selected)
             return qsTr("Remove %1?").arg(selected.name)
-        return selected ? selected.name : qsTr("Audio filters")
+        if (selected)
+            return selected.name
+        if (choosingOutput)
+            return qsTr("Output stacks")
+        return showingLibrary ? qsTr("Chain library") : outputLabel
     }
     readonly property var fields: [
         {
@@ -73,6 +93,10 @@ FocusScope {
         }
     ]
     readonly property var rows: {
+        if (stepField >= 0)
+            return stepRows()
+        if (choosingOutput)
+            return outputRows()
         if (showingCatalog) {
             const catalog = settingsController.audioFilterCatalog.map(filter => ({
                 action: "catalogImport",
@@ -98,47 +122,68 @@ FocusScope {
                         }
                     ]
         if (selected) {
-            return [
-                        {
-                            action: "enable",
-                            label: selected.enabled ? qsTr("Disable filter") : qsTr("Enable filter")
-                        },
-                        {
-                            action: "star",
-                            label: selected.starred ? qsTr("Remove star") : qsTr("Star filter")
-                        },
-                        {
-                            action: "up",
-                            label: qsTr("Move up"),
-                            actionable: selectedIndex > 0
-                        },
-                        {
-                            action: "down",
-                            label: qsTr("Move down"),
-                            actionable: selectedIndex + 1 < settingsController.audioFilters.length
-                        },
-                        {
-                            action: "edit",
-                            label: qsTr("Edit filter")
-                        },
-                        {
-                            action: "share",
-                            label: qsTr("Share filter")
-                        },
-                        {
-                            action: "confirmRemove",
-                            label: qsTr("Remove filter…")
-                        }
-                    ]
+            const actions = [
+                      {
+                          action: "enable",
+                          label: showingLibrary ? qsTr("Add to output stack") : selected.enabled ? qsTr(
+                                                                                                       "Disable chain") :
+                                                                                                   qsTr("Enable chain"),
+                          actionable: !showingLibrary || !stack.some(filter => filter.id === selected.id)
+                      },
+                      {
+                          action: "star",
+                          label: selected.starred ? qsTr("Remove star") : qsTr("Star filter")
+                      },
+                      {
+                          action: "edit",
+                          label: qsTr("Edit filter")
+                      },
+                      {
+                          action: "share",
+                          label: qsTr("Share filter")
+                      },
+                      {
+                          action: showingLibrary ? "confirmRemove" : "removeFromStack",
+                          label: showingLibrary ? qsTr("Delete chain from library…") : qsTr("Remove from stack")
+                      }
+                  ]
+            if (!showingLibrary)
+                actions.splice(2, 0, {
+                                   action: "up",
+                                   label: qsTr("Move chain up"),
+                                   actionable: selectedIndex > 0
+                               }, {
+                                   action: "down",
+                                   label: qsTr("Move chain down"),
+                                   actionable: selectedIndex + 1 < stack.length
+                               })
+            return actions
         }
-        const filters = settingsController.audioFilters.map(filter => ({
+        const filters = visibleFilters.map(filter => ({
             action: "select",
             id: filter.id,
             label: filter.name,
             icon: filter.starred ? "star" : "",
             checked: filter.enabled,
-            detail: filter.description || (filter.enabled ? qsTr("Enabled") : qsTr("Disabled"))
+            detail: filter.description
         }))
+        if (!showingLibrary) {
+            filters.unshift({
+                                action: "outputs",
+                                label: qsTr("Choose output stack")
+                            })
+            if (output.length)
+                filters.push({
+                                 action: "toggleStack",
+                                 label: hasOutputStack ? qsTr("Use default stack for this output") : qsTr(
+                                                             "Customize this output’s stack")
+                             })
+            filters.push({
+                             action: "library",
+                             label: qsTr("Open chain library")
+                         })
+            return filters
+        }
         filters.push({
                          action: "add",
                          label: qsTr("New filter"),
@@ -160,9 +205,50 @@ FocusScope {
         return filters
     }
 
+    function stepRows() {
+        const entries = steps.map((step, index) => ({
+            action: "step",
+            label: step,
+            stepIndex: index
+        }))
+        if (stepIndex < 0)
+            return entries
+        return [
+                    {
+                        action: "stepUp",
+                        label: qsTr("Move filter up"),
+                        actionable: stepIndex > 0
+                    },
+                    {
+                        action: "stepDown",
+                        label: qsTr("Move filter down"),
+                        actionable: stepIndex + 1 < steps.length
+                    }
+                ]
+    }
+
+    function outputRows() {
+        const devices = settingsController.audioFilterOutputs
+        const entries = Object.keys(devices).map(id => ({
+            action: "output",
+            id: id,
+            label: devices[id],
+            checked: output === id,
+            detail: id === settingsController.currentAudioFilterOutput ? qsTr("Current output") : ""
+        }))
+        entries.unshift({
+                            action: "output",
+                            id: "",
+                            label: qsTr("Default output stack"),
+                            checked: !output.length
+                        })
+        return entries
+    }
+
     function focusEntry() {
-        InputKeys.focus(filterPreview ? confirmPreviewButton : draft ? fieldRepeater.itemAt(0) : shareMode.length ? shareInput :
-                                                                                                                    menu)
+        InputKeys.focus(filterPreview ? confirmPreviewButton : draft && stepField < 0 ? fieldRepeater.itemAt(0) :
+                                                                                        shareMode.length ? shareInput :
+                                                                                                           menu)
     }
 
     function openEditor(filter) {
@@ -183,6 +269,8 @@ FocusScope {
     function closeEditor(changed) {
         Qt.inputMethod.hide()
         draft = null
+        stepField = -1
+        stepIndex = -1
         issue = ""
         syncController.endEdit("settings/audioFilters", changed)
         InputKeys.focus(menu)
@@ -214,7 +302,20 @@ FocusScope {
             }
             return true
         }
-        if (draft) {
+        if (stepField >= 0) {
+            if (stepIndex >= 0) {
+                const index = stepIndex
+                stepIndex = -1
+                menu.currentIndex = index
+            } else {
+                fieldRepeater.itemAt(stepField).text = steps.join(",")
+                stepField = -1
+                InputKeys.focus(reorderMainButton)
+            }
+        } else if (choosingOutput) {
+            choosingOutput = false
+            menu.currentIndex = 0
+        } else if (draft) {
             for (let i = 0; i < fieldRepeater.count; ++i) {
                 if (fieldRepeater.itemAt(i).releaseTextInput())
                     return true
@@ -232,6 +333,9 @@ FocusScope {
             selectedId = ""
             issue = ""
             menu.currentIndex = Math.max(0, index)
+        } else if (showingLibrary) {
+            showingLibrary = false
+            menu.currentIndex = 0
         } else {
             return false
         }
@@ -245,6 +349,37 @@ FocusScope {
         issue = ""
         shareStatus = ""
         switch (row.action) {
+        case "outputs":
+            choosingOutput = true
+            menu.currentIndex = 0
+            break
+        case "output":
+            output = row.id
+            choosingOutput = false
+            menu.currentIndex = 0
+            break
+        case "library":
+            showingLibrary = true
+            menu.currentIndex = 0
+            break
+        case "toggleStack":
+            issue = settingsController.setAudioFilterStack(output, !hasOutputStack)
+            break
+        case "step":
+            stepIndex = row.stepIndex
+            menu.currentIndex = stepIndex > 0 ? 0 : 1
+            break
+        case "stepUp":
+        case "stepDown":
+        {
+            const next = stepIndex + (row.action === "stepUp" ? -1 : 1)
+            const reordered = steps.slice()
+            reordered.splice(next, 0, reordered.splice(stepIndex, 1)[0])
+            steps = reordered
+            stepIndex = next
+            menu.clampEnabled()
+            break
+        }
         case "select":
             selectedId = row.id
             menu.currentIndex = 0
@@ -266,7 +401,7 @@ FocusScope {
             break
         case "enable":
             if (selected.enabled)
-                issue = settingsController.setAudioFilterEnabled(selectedId, false)
+                issue = settingsController.setAudioFilterEnabled(selectedId, false, output)
             else
                 showPreview(selected)
             break
@@ -275,7 +410,14 @@ FocusScope {
             break
         case "up":
         case "down":
-            issue = settingsController.moveAudioFilter(selectedId, row.action === "up" ? -1 : 1)
+            issue = settingsController.moveAudioFilter(selectedId, row.action === "up" ? -1 : 1, output)
+            break
+        case "removeFromStack":
+            issue = settingsController.removeAudioFilterFromStack(selectedId, output)
+            if (!issue.length) {
+                selectedId = ""
+                menu.currentIndex = 0
+            }
             break
         case "confirmRemove":
             removing = true
@@ -349,11 +491,11 @@ FocusScope {
                 issue = qsTr("The filter changed. Open it again to review the current chain.")
                 return
             }
-            issue = settingsController.setAudioFilterEnabled(filter.id, true)
+            issue = settingsController.setAudioFilterEnabled(filter.id, true, output)
         } else {
             issue = settingsController.saveAudioFilter("", filter)
             if (!issue.length)
-                shareStatus = qsTr("Imported %1. Enable it from your filters.").arg(filter.name)
+                shareStatus = qsTr("Imported %1 into your chain library.").arg(filter.name)
         }
         if (!issue.length)
             closePreview()
@@ -369,7 +511,22 @@ FocusScope {
         const controls = []
         for (let i = 0; i < fieldRepeater.count; ++i)
             controls.push(fieldRepeater.itemAt(i))
-        return controls.concat([saveButton, cancelButton])
+        return controls.concat([reorderMainButton, reorderFinalizerButton, saveButton, cancelButton])
+    }
+
+    function openSteps(key) {
+        const index = fields.findIndex(field => field.key === key)
+        const chain = fieldRepeater.itemAt(index).text
+        steps = settingsController.audioFilterSteps(chain)
+        if (steps.length < 2) {
+            issue = qsTr("Enter at least two filters to change their order.")
+            return
+        }
+        issue = ""
+        stepField = index
+        stepIndex = -1
+        menu.currentIndex = 0
+        InputKeys.focus(menu)
     }
 
     function moveForm(direction) {
@@ -405,11 +562,15 @@ FocusScope {
             }
             return
         }
-        if (!draft) {
+        if (!draft || stepField >= 0) {
             menu.activate()
             return
         }
-        if (saveButton.activeFocus)
+        if (reorderMainButton.activeFocus)
+            openSteps("chain")
+        else if (reorderFinalizerButton.activeFocus)
+            openSteps("finalizer")
+        else if (saveButton.activeFocus)
             save()
         else if (cancelButton.activeFocus)
             closeEditor(false)
@@ -443,7 +604,7 @@ FocusScope {
             }
             return true
         }
-        if (!draft && !shareMode.length)
+        if ((!draft || stepField >= 0) && !shareMode.length)
             return menu.routeKey(key, phase, repeat)
         if (key !== Qt.Key_Up && key !== Qt.Key_Down)
             return false
@@ -511,7 +672,7 @@ FocusScope {
             objectName: "audioFilterMenu"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !root.draft && !root.shareMode.length && !root.filterPreview
+            visible: (!root.draft || root.stepField >= 0) && !root.shareMode.length && !root.filterPreview
             dismissOnBack: false
             dismissOnHorizontal: false
             model: root.rows
@@ -556,6 +717,13 @@ FocusScope {
                                                    Boolean).join(" · ") : ""
                     wrapMode: Text.Wrap
                 }
+                SecondaryText {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: root.filterPreview && root.filterPreview.importNotes ? root.filterPreview.importNotes.join(
+                                                                                     "\n") : ""
+                    wrapMode: Text.Wrap
+                }
                 AppText {
                     Layout.fillWidth: true
                     text: qsTr("Audio chain")
@@ -564,7 +732,9 @@ FocusScope {
                 SecondaryText {
                     objectName: "audioFilterPreviewChain"
                     Layout.fillWidth: true
-                    text: root.filterPreview ? root.filterPreview.chain.split(",").join("\n") : ""
+                    text: root.filterPreview ? root.settingsController.audioFilterSteps(root.filterPreview.chain).join(
+                                                   "\n") : ""
+
                     wrapMode: Text.Wrap
                 }
                 AppText {
@@ -578,8 +748,8 @@ FocusScope {
                     objectName: "audioFilterPreviewFinalizer"
                     Layout.fillWidth: true
                     visible: text.length > 0
-                    text: root.filterPreview && root.filterPreview.finalizer ? root.filterPreview.finalizer.split(",").join(
-                                                                                   "\n") : ""
+                    text: root.filterPreview ? root.settingsController.audioFilterSteps(
+                                                   root.filterPreview.finalizer).join("\n") : ""
                     wrapMode: Text.Wrap
                 }
             }
@@ -589,7 +759,9 @@ FocusScope {
             visible: Boolean(root.filterPreview)
             ActionButton {
                 id: confirmPreviewButton
-                text: root.filterPreview && root.filterPreview.id ? qsTr("Enable filter") : qsTr("Import filter")
+                text: root.filterPreview && root.filterPreview.id ? root.showingLibrary ? qsTr("Add chain") : qsTr(
+                                                                                              "Enable chain") : qsTr(
+                                                                                              "Import chain")
                 kind: "primary"
                 onClicked: root.confirmPreview()
             }
@@ -653,7 +825,7 @@ FocusScope {
             id: editor
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: Boolean(root.draft)
+            visible: Boolean(root.draft) && root.stepField < 0
             contentHeight: form.height
             boundsBehavior: Flickable.StopAtBounds
             clip: true
@@ -678,6 +850,16 @@ FocusScope {
                     }
                 }
 
+                ActionButton {
+                    id: reorderMainButton
+                    text: qsTr("Reorder main filters")
+                    onClicked: root.openSteps("chain")
+                }
+                ActionButton {
+                    id: reorderFinalizerButton
+                    text: qsTr("Reorder finalizer filters")
+                    onClicked: root.openSteps("finalizer")
+                }
                 ActionButton {
                     id: saveButton
                     text: qsTr("Save filter")

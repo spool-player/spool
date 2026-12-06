@@ -33,6 +33,8 @@ class SettingsController final : public QObject {
     Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY audioFiltersChanged)
     Q_PROPERTY(bool nightModeAvailable READ nightModeAvailable NOTIFY audioFiltersChanged)
     Q_PROPERTY(QVariantList audioFilters READ audioFilters NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QVariantMap audioFilterOutputs READ audioFilterOutputs NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QString currentAudioFilterOutput READ currentAudioFilterOutput NOTIFY audioFiltersChanged)
     Q_PROPERTY(QStringList activeAudioFilterNames READ activeAudioFilterNames NOTIFY audioFiltersChanged)
     Q_PROPERTY(bool audioFilterClipboardAvailable READ audioFilterClipboardAvailable CONSTANT)
     Q_PROPERTY(QVariantList audioFilterCatalog READ audioFilterCatalog NOTIFY audioFilterCatalogChanged)
@@ -144,6 +146,8 @@ public:
     bool nightModeEnabled() const;
     bool nightModeAvailable() const;
     QVariantList audioFilters() const;
+    QVariantMap audioFilterOutputs() const;
+    QString currentAudioFilterOutput() const;
     QStringList activeAudioFilterNames() const;
     bool hasSavedAudioFilterProfile() const
     {
@@ -151,9 +155,14 @@ public:
     }
     Q_INVOKABLE void setNightModeEnabled(bool enabled);
     Q_INVOKABLE QString saveAudioFilter(const QString& id, const QVariantMap& definition);
-    Q_INVOKABLE QString setAudioFilterEnabled(const QString& id, bool enabled);
+    Q_INVOKABLE QVariantList audioFilterStack(const QString& output) const;
+    Q_INVOKABLE bool hasAudioFilterStack(const QString& output) const;
+    Q_INVOKABLE QString setAudioFilterStack(const QString& output, bool enabled);
+    Q_INVOKABLE QString setAudioFilterEnabled(const QString& id, bool enabled, const QString& output = {});
     Q_INVOKABLE QString setAudioFilterStarred(const QString& id, bool starred);
-    Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction);
+    Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction, const QString& output = {});
+    Q_INVOKABLE QString removeAudioFilterFromStack(const QString& id, const QString& output);
+    Q_INVOKABLE QStringList audioFilterSteps(const QString& chain) const;
     Q_INVOKABLE QString removeAudioFilter(const QString& id);
     Q_INVOKABLE QVariantMap previewAudioFilterCode(const QString& text) const;
     Q_INVOKABLE QVariantMap previewAudioFilterFile(const QUrl& url) const;
@@ -217,7 +226,8 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
-    qsizetype audioFilterIndex(const QString& id) const;
+    AudioFilters::Stack& editableAudioFilterStack(AudioFilters::Profile& profile, const QString& output) const;
+    void refreshAudioFilterChain();
     QString commitAudioFilters(const AudioFilters::Profile& filters);
     void persistServerOverrides();
     void submitValues(QVariantMap values, ChangeOrigin origin);

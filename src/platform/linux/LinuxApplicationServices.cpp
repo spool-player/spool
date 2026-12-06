@@ -13,6 +13,7 @@
 #include <QQuickTextureFactory>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <pulse/pulseaudio.h>
 
 #include <cmath>
 #include <limits>
@@ -74,7 +75,74 @@ struct PlatformApplicationServices::PlatformData : QObject {
 
     ~PlatformData() override
     {
+        if (audioLoop) {
+            pa_threaded_mainloop_stop(audioLoop);
+            if (audioContext)
+                pa_context_unref(audioContext);
+            pa_threaded_mainloop_free(audioLoop);
+        }
         clear();
+    }
+
+    void listenForAudioRoutes()
+    {
+        if (audioLoop)
+            return;
+        audioLoop = pa_threaded_mainloop_new();
+        if (!audioLoop)
+            return;
+        audioContext = pa_context_new(pa_threaded_mainloop_get_api(audioLoop), "Spool");
+        if (!audioContext)
+            return;
+        pa_context_set_state_callback(
+            audioContext,
+            [](pa_context *context, void *data) {
+                auto *self = static_cast<PlatformData *>(data);
+                if (pa_context_get_state(context) == PA_CONTEXT_READY) {
+                    pa_context_set_subscribe_callback(
+                        context,
+                        [](pa_context *, pa_subscription_event_type_t, uint32_t, void *user) {
+                            static_cast<PlatformData *>(user)->readDefaultAudioRoute();
+                        },
+                        self);
+                    if (auto *subscription
+                        = pa_context_subscribe(context, PA_SUBSCRIPTION_MASK_SERVER, nullptr, nullptr))
+                        pa_operation_unref(subscription);
+                    self->readDefaultAudioRoute();
+                }
+            },
+            this);
+        if (pa_context_connect(audioContext, nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr) >= 0)
+            pa_threaded_mainloop_start(audioLoop);
+    }
+
+    void readDefaultAudioRoute()
+    {
+        if (auto *request = pa_context_get_server_info(
+                audioContext,
+                [](pa_context *context, const pa_server_info *server, void *data) {
+                    if (!server || !server->default_sink_name)
+                        return;
+                    if (auto *lookup = pa_context_get_sink_info_by_name(
+                            context, server->default_sink_name,
+                            [](pa_context *, const pa_sink_info *sink, int end, void *owner) {
+                                if (end || !sink || !sink->name)
+                                    return;
+                                auto *self = static_cast<PlatformData *>(owner);
+                                const auto id = QStringLiteral("pulse/") + QString::fromUtf8(sink->name);
+                                const auto description = QString::fromUtf8(sink->description);
+                                QMetaObject::invokeMethod(
+                                    self,
+                                    [self, id, description] {
+                                        self->player.setPlatformAudioRoute(id, description, true);
+                                    },
+                                    Qt::QueuedConnection);
+                            },
+                            data))
+                        pa_operation_unref(lookup);
+                },
+                this))
+            pa_operation_unref(request);
     }
 
     void setPaused(bool paused)
@@ -201,6 +269,8 @@ struct PlatformApplicationServices::PlatformData : QObject {
     PlayerController& player;
     PlayQueueController& queue;
     LinuxMprisMediaSession session;
+    pa_threaded_mainloop *audioLoop = nullptr;
+    pa_context *audioContext = nullptr;
     MprisMediaSessionState state;
     std::optional<bool> transitionPaused;
     bool wasSeeking = false;
@@ -225,6 +295,7 @@ PlatformApplicationServices::~PlatformApplicationServices() = default;
 
 void PlatformApplicationServices::start()
 {
+    m_platform->listenForAudioRoutes();
     m_platform->update();
 }
 

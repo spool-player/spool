@@ -11,6 +11,7 @@
 #include <QPointer>
 
 #import <AppKit/AppKit.h>
+#import <CoreAudio/CoreAudio.h>
 
 @interface SpoolMenuActions : NSObject {
 @public
@@ -35,6 +36,25 @@
 @end
 
 namespace Spool {
+namespace {
+    constexpr AudioObjectPropertyAddress DefaultOutput {
+        kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+    };
+
+    QString audioDeviceText(AudioDeviceID device, AudioObjectPropertySelector selector)
+    {
+        const AudioObjectPropertyAddress address {
+            selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+        };
+        CFStringRef value = nullptr;
+        UInt32 size = sizeof(value);
+        if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &value) != noErr || !value)
+            return {};
+        const auto text = QString::fromCFString(value);
+        CFRelease(value);
+        return text;
+    }
+}
 
 struct PlatformApplicationServices::PlatformData : QObject {
     QGuiApplication& application;
@@ -44,6 +64,7 @@ struct PlatformApplicationServices::PlatformData : QObject {
     SpoolMenuActions *actions = nil;
     NSMenuItem *navigateItem = nil;
     __weak NSMenu *attachedMenu = nil;
+    AudioObjectPropertyListenerBlock audioListener = nil;
 
     PlatformData(QGuiApplication& app, NativeAppWindow& window, ApplicationHooks& hooks)
         : application(app)
@@ -54,7 +75,25 @@ struct PlatformApplicationServices::PlatformData : QObject {
 
     ~PlatformData() override
     {
+        if (audioListener)
+            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutput,
+                dispatch_get_main_queue(), audioListener);
         detach();
+    }
+
+    void syncAudioRoute()
+    {
+        AudioDeviceID device = kAudioObjectUnknown;
+        UInt32 size = sizeof(device);
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &DefaultOutput, 0, nullptr, &size, &device) == noErr) {
+            const auto uid = audioDeviceText(device, kAudioDevicePropertyDeviceUID);
+            if (!uid.isEmpty()) {
+                hooks.player->setPlatformAudioRoute(QStringLiteral("coreaudio/") + uid,
+                    audioDeviceText(device, kAudioObjectPropertyName), true);
+                return;
+            }
+        }
+        hooks.player->setPlatformAudioRoute({}, {}, true);
     }
 
     void detach()
@@ -109,6 +148,17 @@ PlatformApplicationServices::~PlatformApplicationServices() = default;
 
 void PlatformApplicationServices::start()
 {
+    if (!m_platform->audioListener) {
+        const QPointer<PlatformData> platform(m_platform.get());
+        m_platform->audioListener = ^(UInt32, const AudioObjectPropertyAddress*) {
+            if (platform)
+                platform->syncAudioRoute();
+        };
+        if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutput,
+                dispatch_get_main_queue(), m_platform->audioListener) != noErr)
+            m_platform->audioListener = nil;
+    }
+    m_platform->syncAudioRoute();
     auto *data = m_platform.get();
     if (!data->hooks.settings || QGuiApplication::platformName() != QStringLiteral("cocoa"))
         return;
