@@ -307,6 +307,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/SettingsSyncController.h
     src/app/SettingsSyncDocument.cpp
     src/app/SettingsSyncDocument.h
+    src/app/SettingsStorage.cpp
+    src/app/SettingsStorage.h
     src/app/AudioFilterSharing.cpp
     src/app/AudioFilterSharing.h
     src/app/FilterCatalog.cpp
