@@ -1078,7 +1078,7 @@ void SourceHub::runItemAction(const QString& actionId, const QString& itemId, co
         if (result.value(QStringLiteral("changed")).toBool())
             emit self->contentChanged(self->scoped(account, result.value(QStringLiteral("itemId")).toString()));
         if (const QString message = result.value(QStringLiteral("message")).toString(); !message.isEmpty())
-            emit self->toastRequested(message);
+            emit self->toastRequested(message, false);
     };
     Async::runScoped(
         this,
@@ -1093,7 +1093,8 @@ void SourceHub::runItemAction(const QString& actionId, const QString& itemId, co
                         || code.contains(QStringLiteral("permission_denied"))
                         || code.contains(QStringLiteral("action_unavailable"))
                     ? tr("This action is not permitted for this account.")
-                    : tr("The action could not be completed. Reopen the menu to refresh available actions."));
+                    : tr("The action could not be completed. Reopen the menu to refresh available actions."),
+                true);
         },
         "item action");
 }

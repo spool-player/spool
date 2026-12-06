@@ -1243,7 +1243,7 @@ int main(int argc, char **argv)
     QObject::connect(controller.get(), &Spool::AppController::diagnosticsReportSaved, &applicationHooks,
         &Spool::ApplicationHooks::diagnosticsReportSaved);
     QObject::connect(&applicationHooks, &Spool::ApplicationHooks::toastRequested, controller.get(),
-        &Spool::AppController::showToast);
+        &Spool::AppController::showErrorToast);
     QObject::connect(
         &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::showToast);
     Spool::PlatformApplicationServices platformServices(app, window, applicationHooks, *router);

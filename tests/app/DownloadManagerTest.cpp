@@ -546,12 +546,16 @@ export function createSource(config, sourceHost) {
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;
     {
+        QList<bool> toastErrors;
         DownloadManager downloads(&hub, root.filePath("ledger"));
+        QObject::connect(&downloads, &DownloadManager::toastRequested,
+            [&](const QString&, bool isError) { toastErrors.append(isError); });
         downloads.setDestination(QUrl::fromLocalFile(destination));
         downloads.setEnabled(false);
         downloads.start(movie, hub.downloadOptions(movie).front().toMap());
         require(downloads.jobs().isEmpty() && authenticated == resumableRequests,
             "disabled downloads cannot create a job or start a media request");
+        require(toastErrors == QList<bool> { true }, "a blocked download reports an error toast");
         downloads.setEnabled(true);
         const QString pickerCancelledItem = hub.scoped(account, "picker-cancelled");
         const QString pickerOtherItem = hub.scoped(account, "picker-other");
@@ -597,6 +601,7 @@ export function createSource(config, sourceHost) {
         const auto options = hub.downloadOptions(movie);
         require(options.size() > 1, "server quality offered for this account");
         const auto quality = options[1].toMap();
+        toastErrors.clear();
         downloads.start(movie, quality);
         waitUntil([&] { return downloads.statusFor(movie).value("received").toLongLong() > 0; },
             "native streaming reports progress before completion");
@@ -604,6 +609,7 @@ export function createSource(config, sourceHost) {
             "progress is visible while finite output streams");
         waitUntil([&] { return downloads.statusFor(movie).value("state").toString() == "complete"; },
             "finite transcode download completes");
+        require(toastErrors == QList<bool> { false }, "a completed download reports an informational toast");
         completedId = downloads.statusFor(movie).value("id").toString();
         completedPath = downloads.libraryFiles().front().toMap().value("path").toString();
         require(readFile(completedPath) == media && transcodeRequested,
@@ -630,9 +636,11 @@ export function createSource(config, sourceHost) {
         for (const QString& failure :
             { QStringLiteral("playlist"), QStringLiteral("redirect"), QStringLiteral("truncated") }) {
             const QString item = hub.scoped(account, failure);
+            toastErrors.clear();
             downloads.start(item, hub.downloadOptions(item).front().toMap());
             waitUntil([&] { return downloads.statusFor(item).value("state").toString() == "failed"; },
                 "invalid download fails visibly");
+            require(toastErrors == QList<bool> { true }, "a failed download reports an error toast");
             require(!downloads.statusFor(item).value("error").toString().isEmpty(),
                 "failed transfer exposes an actionable status");
             require(downloads.libraryFiles().size() == 1, "failure never publishes a partial to the offline library");

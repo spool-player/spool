@@ -236,7 +236,7 @@ void DownloadManager::open(const QString& itemId)
         const QPointer<DownloadManager> guard(this);
         emit changed();
         if (guard)
-            emit toastRequested(m_problem);
+            emit toastRequested(m_problem, true);
         return;
     }
     m_selectionItemId = itemId;
@@ -266,7 +266,7 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
         m_problem = tr("Enable Allow downloads in Settings → Downloads first.");
         emit changed();
         if (guard)
-            emit toastRequested(m_problem);
+            emit toastRequested(m_problem, true);
         return;
     }
     const auto status = statusFor(itemId);
@@ -803,9 +803,9 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         resolveCanonicalPathsAsync({ job });
         emit libraryChanged();
         if (guard)
-            emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title));
+            emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title), false);
     } else if (state == QStringLiteral("failed")) {
-        emit toastRequested(tr("Download failed: %1").arg(job->title));
+        emit toastRequested(tr("Download failed: %1").arg(job->title), true);
     }
     if (guard)
         startQueued();
