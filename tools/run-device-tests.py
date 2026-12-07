@@ -970,6 +970,8 @@ class JourneyOwner:
         self.pending_launch = None
         self.mappings = []
         self.app_path = None
+        self.data_path = None
+        self.launches = []
         self.artifact_failure = False
         self.failure_captured = False
         self.cleanup_timeout = None
@@ -978,6 +980,10 @@ class JourneyOwner:
             self.app_path = str(simulator.container(self.bundle, "app"))
             self.data_path = str(simulator.container(self.bundle, "data"))
         self.persist()
+
+    def persist_launches(self):
+        write_journal(self.directory / "product-launches-private.json",
+                      {"format": 1, "bundle": self.bundle, "container": self.data_path, "launches": self.launches})
 
     def call(self, *arguments, **options):
         if self.platform == "android":
@@ -1247,6 +1253,7 @@ class JourneyOwner:
             else:
                 self.pending_launch = {"started": time.time()}
             self.persist()
+            launch_logs = {}
             if self.platform == "android":
                 launched = self.call("shell", "am", "start", "-W", "-n",
                                      f"{self.bundle}/com.sachk.spool.SpoolActivity", "--es",
@@ -1254,17 +1261,31 @@ class JourneyOwner:
                 if "Error:" in launched.stdout:
                     raise SelectorStartFailure("Android rejected the production activity launch")
             else:
-                launched = self.call("launch", self.device, self.bundle, *arguments)
+                index = len(self.launches) + 1
+                stdout_path = self.directory / f"product-launch-{index}-stdout-private.log"
+                stderr_path = self.directory / f"product-launch-{index}-stderr-private.log"
+                for log_path in (stdout_path, stderr_path):
+                    descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    os.close(descriptor)
+                launch_logs = {"stdout": str(stdout_path), "stderr": str(stderr_path)}
+                launched = self.call("launch", f"--stdout={stdout_path}", f"--stderr={stderr_path}",
+                                     self.device, self.bundle, *arguments)
                 match = re.search(r":\s*([0-9]+)\s*$", launched.stdout)
-                if match:
-                    pid = int(match[1])
-                    birth = self.identity(pid)
+                launched_pid = int(match[1]) if match else None
+                self.launches.append({"index": index, "pid": launched_pid,
+                                      "started": self.pending_launch["started"], **launch_logs})
+                self.persist_launches()
+                if launched_pid is not None:
+                    birth = self.identity(launched_pid)
                     if birth is not None:
-                        self.process = {"pid": pid, "birth": birth, "nonce": self.nonce}
+                        self.process = {"pid": launched_pid, "birth": birth, "nonce": self.nonce}
                         self.persist()
             self.recover_launch()
             if self.process is None:
                 raise RuntimeError("production app launch did not expose its OS process identity")
+            if self.platform in ("tvos", "ios") and self.launches and self.launches[-1]["pid"] is None:
+                self.launches[-1]["pid"] = self.process["pid"]
+                self.persist_launches()
             return {"pid": self.process["pid"], "epoch": epoch}
         if operation == "forward":
             if self.platform != "android" or self.process is None:
@@ -1883,6 +1904,50 @@ def main():
     return code
 
 
+def journey_diagnostic_options(attempt_directory, fallback_since):
+    # Keep raw host-controller-private.log private (safe-export/attempt.log
+    # already exports its allowlisted lines). Product stdout/stderr go through
+    # diagnostics.export_safe_log so tokens, URLs and paths never enter the
+    # uploaded diagnostics artifact.
+    options = {"since": fallback_since, "screenshot": True, "wait_for_reports": True}
+    extra = []
+    product_logs = []
+    for shot in (*attempt_directory.glob("app-journey-*/mobile-default-startup.png"),
+                 *(attempt_directory / "journey-images").glob("app-journey-*/mobile-default-startup.png")):
+        if shot.is_file() and not shot.is_symlink():
+            extra.append((shot, "mobile-default-startup.png"))
+            break
+    launches_path = attempt_directory / "product-launches-private.json"
+    if launches_path.is_file() and not launches_path.is_symlink():
+        try:
+            record = json.loads(launches_path.read_text())
+        except (OSError, ValueError):
+            record = {}
+        if isinstance(record, dict):
+            if isinstance(record.get("bundle"), str) and record["bundle"]:
+                options["bundle"] = record["bundle"]
+            if isinstance(record.get("container"), str) and record["container"]:
+                options["container"] = record["container"]
+            launches = [item for item in record.get("launches", []) if isinstance(item, dict)]
+            for item in launches:
+                index = item.get("index", 0)
+                for stream in ("stdout", "stderr"):
+                    path = item.get(stream)
+                    if isinstance(path, str) and path:
+                        product_logs.append((Path(path), f"product-launch-{index}-{stream}.log"))
+            if launches:
+                last = launches[-1]
+                if type(last.get("pid")) is int and last["pid"] > 0:
+                    options["pid"] = last["pid"]
+                if type(last.get("started")) in (int, float):
+                    options["since"] = min(fallback_since, last["started"])
+    if product_logs:
+        options["product_logs"] = tuple(product_logs)
+    if extra:
+        options["extra_files"] = tuple(extra)
+    return options
+
+
 def suffix(args):
     return f"-cleanup-{args.cleanup_regression}" if args.cleanup_regression else ""
 
@@ -2030,9 +2095,12 @@ def run_phase(args, output, state_path, results):
                     captures += 1
                     # The pid of the launch this selector ended names how it ended.
                     launch = device.launch if device.launch and device.launch.get("selector") == name else {}
+                    capture_kwargs = {"device": device.device, "since": started, "pid": launch.get("pid"),
+                                      "reason": f"{args.phase}/{name} {result['status']}"}
+                    if name.startswith("app-journey"):
+                        capture_kwargs.update(journey_diagnostic_options(attempt_directory, started))
                     diagnostics.capture(output / "diagnostics" / args.phase / f"{name}-{attempt_directory.name}",
-                                        device=device.device, since=started, pid=launch.get("pid"),
-                                        reason=f"{args.phase}/{name} {result['status']}")
+                                        **capture_kwargs)
             if "credentials" in result:
                 try:
                     write_journal(output / "credentials-result.json", result["credentials"])

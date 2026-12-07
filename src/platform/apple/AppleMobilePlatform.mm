@@ -5,12 +5,31 @@
 #include "platform/ScreenSaverInhibitor.h"
 #include "platform/NativeAppWindow.h"
 #include "app/SettingsSchema.h"
+#include "media/MediaTypes.h"
 
 #include <QFontDatabase>
+#include <cstdio>
 #include <mach/mach.h>
+#include <os/log.h>
 #include <sys/sysctl.h>
 #import <UIKit/UIKit.h>
 #import <TargetConditionals.h>
+
+extern "C" {
+static void spoolLogUncaughtObjectiveCException(NSException *exception)
+{
+    const QString name = exception.name ? QString::fromUtf8(exception.name.UTF8String) : QStringLiteral("unknown");
+    const QString reason = exception.reason
+        ? Spool::sanitizedLogMessage(QString::fromUtf8(exception.reason.UTF8String), false)
+        : QString();
+    const QByteArray message
+        = (QStringLiteral("[fatal] uncaught NSException: ") + name + QStringLiteral(": ") + reason).toUtf8();
+    static const os_log_t log = os_log_create("com.sachk.spool", "app");
+    os_log_fault(log, "%{public}s", message.constData());
+    std::fprintf(stderr, "%s\n", message.constData());
+    std::fflush(stderr);
+}
+}
 
 namespace Spool {
 namespace {
@@ -101,6 +120,7 @@ QString platformProcessMemoryDiagnostics()
 std::unique_ptr<ScreenSaverBackend> createPlatformScreenSaverBackend() { return std::make_unique<IdleTimerBackend>(); }
 bool configurePlatformEnvironment(const QString&)
 {
+    NSSetUncaughtExceptionHandler(&spoolLogUncaughtObjectiveCException);
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     return true;
 }
