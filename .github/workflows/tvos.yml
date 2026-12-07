@@ -162,14 +162,24 @@ jobs:
         run: |
           tar -czf "$RUNNER_TEMP/tvos-simulator-arm64.tar.gz" \
             -C build/tvos/appletvsimulator-arm64 install
-      - name: Keep simulator artifacts internal
-        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'appletvsimulator' }}
+      - name: Keep simulator build internal
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-tvos-simulator-arm64
+          path: ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep simulator test diagnostics internal
+        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'appletvsimulator' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: internal-tvos-simulator-arm64-tests
           path: |
-            ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
             build/tvos/smoke/safe-export
             build/tvos/smoke/launch-result.json
+            build/tvos/smoke/simulator.png
+            build/tvos/smoke/simulator-boot-*.log
             build/tvos/smoke/diagnostics
+          if-no-files-found: warn
           retention-days: 7

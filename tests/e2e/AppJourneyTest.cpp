@@ -482,6 +482,11 @@ public:
         deadline.start();
         QJsonObject descriptor;
         while (deadline.elapsed() < 60000) {
+            if (!productRunning()) {
+                propagateObservedCrash();
+                throw std::runtime_error(
+                    describeProductExit("actual mobile product exited during its automation startup").toStdString());
+            }
             QByteArray bytes;
             if (this->kind == "android") {
                 try {
@@ -557,6 +562,25 @@ public:
             }
             turn(200);
         } while (deadline.elapsed() < 5000);
+#if defined(Q_OS_MACOS)
+        if (kind == "ios" || kind == "tvos") {
+            const auto outcome = appleLaunchdOutcome();
+            if (outcome.signal > 0) {
+                const QJsonObject evidence { { "platform", kind }, { "pid", processPid },
+                    { "signal", outcome.signal } };
+                QSaveFile file(QFileInfo(hostDescriptor).dir().filePath("mobile-crash-evidence.json"));
+                const QByteArray bytes = QJsonDocument(evidence).toJson(QJsonDocument::Compact);
+                const bool saved = file.open(QIODevice::WriteOnly)
+                    && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+                    && file.write(bytes) == bytes.size() && file.commit();
+                std::cerr << "app-journey: actual mobile product OS crash, signal=" << outcome.signal
+                          << "; private artifacts retained at "
+                          << QFileInfo(hostDescriptor).absolutePath().toStdString()
+                          << (saved ? "" : "; crash metadata could not be saved") << std::endl;
+                SpoolTests::propagateCrash(outcome.signal);
+            }
+        }
+#endif
     }
     QString descriptorPath() const
     {
@@ -691,38 +715,60 @@ private:
                 return 0;
             }
 #if defined(Q_OS_MACOS)
-            const QDir reports(QDir::home().filePath("Library/Logs/DiagnosticReports"));
-            for (const QFileInfo& info : reports.entryInfoList({ "Spool*.ips" }, QDir::Files, QDir::Time)) {
-                if (info.lastModified().toUTC() < launchTime || info.size() > 1024 * 1024)
+            static constexpr std::pair<const char *, int> signalMappings[] { { "SIGABRT", SIGABRT },
+                { "SIGBUS", SIGBUS }, { "SIGFPE", SIGFPE }, { "SIGILL", SIGILL }, { "SIGKILL", SIGKILL },
+                { "SIGSEGV", SIGSEGV }, { "SIGSYS", SIGSYS }, { "SIGTRAP", SIGTRAP } };
+            const QString simLogs
+                = QDir::home().filePath("Library/Developer/CoreSimulator/Devices/" + device + "/data/Library/Logs");
+            const QStringList reportRoots {
+                QDir::home().filePath("Library/Logs/DiagnosticReports"),
+                QDir::home().filePath("Library/Logs/DiagnosticReports/Retired"),
+                QStringLiteral("/Library/Logs/DiagnosticReports"),
+                QStringLiteral("/Library/Logs/DiagnosticReports/Retired"),
+                simLogs + QStringLiteral("/DiagnosticReports"),
+                simLogs + QStringLiteral("/DiagnosticReports/Retired"),
+                simLogs + QStringLiteral("/CrashReporter"),
+                simLogs + QStringLiteral("/CrashReporter/Retired"),
+            };
+            const QString expectedCoalition = QStringLiteral("com.apple.CoreSimulator.SimDevice.") + device;
+            for (const QString& rootPath : reportRoots) {
+                const QDir reports(rootPath);
+                if (!reports.exists())
                     continue;
-                QFile file(info.filePath());
-                if (!file.open(QIODevice::ReadOnly))
-                    continue;
-                const QByteArray bytes = file.readAll();
-                const qsizetype boundary = firstJsonEnd(bytes);
-                if (boundary <= 0 || !QJsonDocument::fromJson(bytes.left(boundary)).isObject())
-                    continue;
-                // Apple's .ips format is metadata JSON followed by payload JSON,
-                // not a single JSON document.
-                const auto payload = QJsonDocument::fromJson(bytes.mid(boundary)).object();
-                if (payload["pid"].toInteger() != processPid
-                    || !payload["procPath"].toString().contains(device, Qt::CaseInsensitive))
-                    continue;
-                const auto termination = payload["termination"].toObject();
-                if (termination["namespace"] == "SIGNAL") {
-                    const int value = termination["code"].toInt();
-                    if (value > 0 && value < NSIG)
-                        return value;
+                for (const QFileInfo& info : reports.entryInfoList({ "Spool*.ips" }, QDir::Files, QDir::Time)) {
+                    if (info.lastModified().toUTC() < launchTime.addSecs(-5) || info.size() > 1024 * 1024)
+                        continue;
+                    QFile file(info.filePath());
+                    if (!file.open(QIODevice::ReadOnly))
+                        continue;
+                    const QByteArray bytes = file.readAll();
+                    const qsizetype boundary = firstJsonEnd(bytes);
+                    if (boundary <= 0 || !QJsonDocument::fromJson(bytes.left(boundary)).isObject())
+                        continue;
+                    // Apple's .ips format is metadata JSON followed by payload JSON,
+                    // not a single JSON document.
+                    const auto payload = QJsonDocument::fromJson(bytes.mid(boundary)).object();
+                    if (payload["pid"].toInteger() != processPid)
+                        continue;
+                    const bool procMatches = payload["procPath"].toString().contains(device, Qt::CaseInsensitive);
+                    const bool coalitionMatches
+                        = payload["coalitionName"].toString().compare(expectedCoalition, Qt::CaseInsensitive) == 0
+                        && payload["bundleInfo"].toObject()["CFBundleIdentifier"].toString() == bundle;
+                    if (!procMatches && !coalitionMatches)
+                        continue;
+                    const auto termination = payload["termination"].toObject();
+                    if (termination["namespace"] == "SIGNAL") {
+                        const int value = termination["code"].toInt();
+                        if (value > 0 && value < NSIG)
+                            return value;
+                    }
+                    // AMFI/code-signing deaths use namespace CODESIGNING and code
+                    // is NOT a signal number. Preserve the actual exception signal.
+                    const QString name = payload["exception"].toObject()["signal"].toString().section(' ', 0, 0);
+                    for (const auto& signal : signalMappings)
+                        if (name == QLatin1String(signal.first))
+                            return signal.second;
                 }
-                // AMFI/code-signing deaths use namespace CODESIGNING and code
-                // is NOT a signal number. Preserve the actual exception signal.
-                const QString name = payload["exception"].toObject()["signal"].toString().section(' ', 0, 0);
-                static constexpr std::pair<const char *, int> signalMappings[] { { "SIGABRT", SIGABRT },
-                    { "SIGBUS", SIGBUS }, { "SIGFPE", SIGFPE }, { "SIGILL", SIGILL }, { "SIGKILL", SIGKILL },
-                    { "SIGSEGV", SIGSEGV }, { "SIGSYS", SIGSYS }, { "SIGTRAP", SIGTRAP } };
-                for (const auto& signal : signalMappings)
-                    if (name == QLatin1String(signal.first))
-                        return signal.second;
             }
 #endif
         } catch (const std::runtime_error&) {
@@ -730,12 +776,101 @@ private:
         }
         return 0;
     }
+#if defined(Q_OS_MACOS)
+    struct AppleLaunchdOutcome {
+        int signal = 0;
+        QString signalName;
+        bool hasExitCode = false;
+        int exitCode = 0;
+    };
+    AppleLaunchdOutcome appleLaunchdOutcome()
+    {
+        AppleLaunchdOutcome outcome;
+        if (processPid <= 0)
+            return outcome;
+        try {
+            const QString logs
+                = QString::fromUtf8(runTool({ "spawn", device, "log", "show", "--last", "60s", "--style", "compact",
+                    "--predicate", QStringLiteral("process == \"launchd_sim\" OR process == \"runningboardd\"") }));
+            const QRegularExpression pidToken(QStringLiteral("(?<![0-9])%1(?![0-9])").arg(QString::number(processPid)));
+            const QRegularExpression sigPattern(QStringLiteral("exited due to (SIG[A-Z0-9]{2,10})"));
+            const QRegularExpression exitPattern(
+                QStringLiteral("exited (?:due to exit\\(|with exit code: )(-?[0-9]{1,10})"));
+            static constexpr std::pair<const char *, int> signalMappings[] { { "SIGABRT", SIGABRT },
+                { "SIGBUS", SIGBUS }, { "SIGFPE", SIGFPE }, { "SIGILL", SIGILL }, { "SIGKILL", SIGKILL },
+                { "SIGSEGV", SIGSEGV }, { "SIGSYS", SIGSYS }, { "SIGTRAP", SIGTRAP } };
+            for (const QString& line : logs.split('\n')) {
+                if (!pidToken.match(line).hasMatch())
+                    continue;
+                const auto sigMatch = sigPattern.match(line);
+                if (sigMatch.hasMatch()) {
+                    outcome.signalName = sigMatch.captured(1);
+                    for (const auto& mapping : signalMappings)
+                        if (outcome.signalName == QLatin1String(mapping.first))
+                            outcome.signal = mapping.second;
+                    return outcome;
+                }
+                const auto exitMatch = exitPattern.match(line);
+                if (exitMatch.hasMatch()) {
+                    outcome.hasExitCode = true;
+                    outcome.exitCode = exitMatch.captured(1).toInt();
+                }
+            }
+        } catch (const std::runtime_error&) {
+            // Unavailable simulator log leaves the base failure intact.
+        }
+        return outcome;
+    }
+    static void dumpTailToPrivateLog(const char *label, const QString& path)
+    {
+        if (path.isEmpty())
+            return;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return;
+        constexpr qint64 kTailBytes = 16 * 1024;
+        if (file.size() > kTailBytes)
+            file.seek(file.size() - kTailBytes);
+        const QByteArray text = file.read(kTailBytes);
+        if (!text.isEmpty())
+            std::cerr << "--- " << label << " ---\n" << text.constData() << "\n--- end " << label << " ---\n";
+    }
+#endif
+    QString describeProductExit(const char *baseMessage)
+    {
+        QString detail;
+#if defined(Q_OS_MACOS)
+        if (kind == "ios" || kind == "tvos") {
+            dumpTailToPrivateLog("product-stderr", productStderr);
+            if (!container.isEmpty())
+                dumpTailToPrivateLog("app-spool-log", container + QStringLiteral("/Library/Caches/logs/spool.log"));
+            try {
+                const QByteArray appLog = runTool({ "spawn", device, "log", "show", "--last", "60s", "--style",
+                    "compact", "--predicate", QStringLiteral("process == \"Spool\"") });
+                if (!appLog.isEmpty()) {
+                    const QByteArray tail = appLog.right(16 * 1024);
+                    std::cerr << "--- simulator-app-log ---\n"
+                              << tail.constData() << "\n--- end simulator-app-log ---\n";
+                }
+            } catch (const std::runtime_error&) {
+            }
+            const auto outcome = appleLaunchdOutcome();
+            if (!outcome.signalName.isEmpty())
+                detail = QStringLiteral("crashed (signal %1)").arg(outcome.signalName);
+            else if (outcome.hasExitCode)
+                detail = QStringLiteral("exited (code %1)").arg(outcome.exitCode);
+        }
+#endif
+        return detail.isEmpty() ? QString::fromLatin1(baseMessage)
+                                : QStringLiteral("%1 (%2)").arg(QString::fromLatin1(baseMessage), detail);
+    }
     void launchProduct(const QStringList& arguments)
     {
         launchTime = QDateTime::currentDateTimeUtc();
         const auto launched = ownership("launch", { { "arguments", QJsonArray::fromStringList(arguments) } });
         processPid = launched["pid"].toInteger();
         deviceLaunchEpoch = launched["epoch"].toInteger();
+        productStderr = launched["stderr"].toString();
         require(processPid > 0, "actual mobile product launch did not expose its OS process identity");
     }
     void stopProduct()
@@ -769,7 +904,8 @@ private:
         while (deadline.elapsed() < 60000) {
             if (!productRunning()) {
                 propagateObservedCrash();
-                throw std::runtime_error("actual mobile product exited during its normal UI startup");
+                throw std::runtime_error(
+                    describeProductExit("actual mobile product exited during its normal UI startup").toStdString());
             }
             require(!QFileInfo::exists(screenshot) || QFile::remove(screenshot),
                 "previous normal-startup screenshot could not be removed");
@@ -881,6 +1017,7 @@ private:
     QString bundle;
     QString container;
     QString remoteScreenshot;
+    QString productStderr;
     qint64 processPid = 0;
     QDateTime launchTime;
     qint64 deviceLaunchEpoch = 0;

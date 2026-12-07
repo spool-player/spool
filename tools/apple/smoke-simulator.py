@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 import diagnostics
@@ -79,6 +82,44 @@ def infrastructure_phases(output, build_dir):
     return ()
 
 
+def parse_launch_pid(text, bundle):
+    matches = set(re.findall(r"^" + re.escape(bundle) + r":\s*([1-9][0-9]*)\s*$", text, re.MULTILINE))
+    return int(matches.pop()) if len(matches) == 1 else None
+
+
+def signal_name(number):
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return str(number)
+
+
+def launch_failure_outcome(process, *, timed_out=None, called_error=None, elapsed=0, termination_facts=()):
+    if timed_out is not None:
+        return f"no UI after {max(1, round(timed_out.timeout))}s"
+    if process is not None:
+        if match := re.search(r"launch test: application UI did not render within (\d+) seconds", process.stdout):
+            return f"no UI after {match[1]}s"
+        if process.returncode < 0:
+            return f"crashed (signal {signal_name(-process.returncode)})"
+        if process.returncode > 128:
+            try:
+                return f"crashed (signal {signal.Signals(process.returncode - 128).name})"
+            except ValueError:
+                pass
+        for fact in termination_facts:
+            if match := re.search(r"\b(SIG[A-Z0-9]{2,10})\b", fact):
+                return f"crashed (signal {match[1]})"
+        if process.returncode == 0:
+            return "exited (code 0, no UI render marker)"
+        return f"exited (code {process.returncode})"
+    if called_error is not None:
+        if called_error.returncode < 0:
+            return f"crashed (signal {signal_name(-called_error.returncode)})"
+        return f"exited (code {called_error.returncode})"
+    return f"no UI after {max(1, round(elapsed))}s"
+
+
 def run_smoke(simulator, app, output, build_dir, fresh=None):
     prepare(simulator, app)
     tests = run_phases(simulator, output, build_dir)
@@ -98,24 +139,58 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
     metadata = plistlib.loads((app / "Info.plist").read_bytes())
     bundle = metadata["CFBundleIdentifier"]
     passed = False
+    process = None
+    timed_out = None
+    called_error = None
+    console_output = ""
+    launch_started = time.time()
     try:
         installed = simulator.container(bundle, "app")
         process = simulator.launch(bundle, installed / metadata["CFBundleExecutable"], ["--launch-test"], 90)
+        console_output = process.stdout
         passed = process.returncode == 0 and "launch test: application UI rendered" in process.stdout
     except subprocess.TimeoutExpired as error:
+        timed_out = error
+        console_output = error.output or ""
         print(f"Apple simulator application UI launch failed: {timeout_detail(error)}", file=sys.stderr)
         try:
             simulator.call("terminate", bundle, check=False, timeout=10)
         except subprocess.TimeoutExpired as error:
             print(f"Apple simulator cleanup failed: {timeout_detail(error)}", file=sys.stderr)
     except subprocess.CalledProcessError as error:
+        called_error = error
+        console_output = error.output or ""
         print(f"Apple simulator application UI launch failed: {failure_detail(error)}", file=sys.stderr)
     (output / "launch-result.json").write_text(json.dumps({"application-ui-rendered": passed}, indent=2) + "\n")
-    print("application UI launch: " + ("passed" if passed else "FAILED"), flush=True)
-    if not passed:
-        diagnostics.capture(output / "diagnostics" / "application-ui-launch", device=simulator.device,
-                            reason="application UI launch failed")
-    simulator.call("io", "screenshot", str(output / "simulator.png"))
+    screenshot = output / "simulator.png"
+    if passed:
+        simulator.call("io", "screenshot", str(screenshot))
+        print("application UI launch: passed", flush=True)
+    else:
+        try:
+            simulator.call("io", "screenshot", str(screenshot))
+        except subprocess.SubprocessError as error:
+            detail = timeout_detail(error) if isinstance(error, subprocess.TimeoutExpired) else failure_detail(error)
+            print(f"Apple simulator screenshot failed: {detail}", file=sys.stderr)
+        console_text = (console_output.decode("utf-8", errors="replace")
+                        if isinstance(console_output, (bytes, bytearray)) else str(console_output))
+        launch_pid = parse_launch_pid(console_text, bundle)
+        captured = diagnostics.capture(
+            output / "diagnostics" / "application-ui-launch", device=simulator.device, since=launch_started,
+            pid=launch_pid, reason="application UI launch failed", bundle=bundle, console_output=console_text,
+            extra_files=((screenshot, "simulator.png"),), screenshot=True, wait_for_reports=True)
+        termination_facts = ()
+        if isinstance(captured, Path):
+            index_path = captured / "index.json"
+            if index_path.is_file():
+                try:
+                    termination_facts = tuple(json.loads(index_path.read_text()).get("termination", {}).get("facts", ()))
+                except (OSError, ValueError, TypeError):
+                    pass
+        outcome = launch_failure_outcome(process, timed_out=timed_out, called_error=called_error,
+                                         elapsed=time.time() - launch_started, termination_facts=termination_facts)
+        print("application UI launch: FAILED", flush=True)
+        print(f"application UI launch detail: {outcome}", flush=True)
     return int(tests != 0 or not passed)
 
 
