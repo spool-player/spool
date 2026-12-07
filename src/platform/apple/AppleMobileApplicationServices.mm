@@ -100,8 +100,13 @@ void PlatformApplicationServices::start()
             }, Qt::QueuedConnection);
         }]];
     [p->observers addObject:[notifications addObserverForName:AVAudioSessionRouteChangeNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
-            QMetaObject::invokeMethod(p, [p] { p->syncAudioRoute(); }, Qt::QueuedConnection);
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            const auto reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+            QMetaObject::invokeMethod(p, [p, reason] {
+                if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
+                    p->player->setPaused(true);
+                p->syncAudioRoute();
+            }, Qt::QueuedConnection);
         }]];
     p->syncAudioRoute();
     [p->observers addObject:[notifications addObserverForName:AVAudioSessionMediaServicesWereResetNotification

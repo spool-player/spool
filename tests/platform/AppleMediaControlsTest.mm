@@ -14,9 +14,39 @@
 #include <QTemporaryDir>
 
 #import <MediaPlayer/MediaPlayer.h>
+#if defined(SPOOL_APPLE_MOBILE)
+#import <AVFoundation/AVFoundation.h>
+#endif
 
 namespace Spool {
 struct AppleMediaControlsTestAccess {
+#if defined(SPOOL_APPLE_MOBILE)
+    static void verifyRouteChange(PlayerController& player)
+    {
+        using SpoolTests::require;
+        player.m_sessionActive = true;
+        player.m_paused = false;
+        const auto notify = [](AVAudioSessionRouteChangeReason reason) {
+            [NSNotificationCenter.defaultCenter postNotificationName:AVAudioSessionRouteChangeNotification
+                object:AVAudioSession.sharedInstance
+                userInfo:@{ AVAudioSessionRouteChangeReasonKey : @(reason) }];
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        };
+        player.setPlatformAudioRoute(QStringLiteral("apple/test/stale"), QStringLiteral("Stale route"));
+        notify(AVAudioSessionRouteChangeReasonNewDeviceAvailable);
+        require(player.audioFilterOutput() != QStringLiteral("apple/test/stale") && !player.paused(),
+            "connecting a device refreshes the stack without pausing");
+        player.setPlatformAudioRoute(QStringLiteral("apple/test/stale"), QStringLiteral("Stale route"));
+        bool pausedAtSwap = false;
+        const auto connection = QObject::connect(&player, &PlayerController::audioFilterOutputChanged, &player,
+            [&] { pausedAtSwap = player.paused(); });
+        notify(AVAudioSessionRouteChangeReasonOldDeviceUnavailable);
+        QObject::disconnect(connection);
+        require(pausedAtSwap && player.paused() && player.audioFilterOutput() != QStringLiteral("apple/test/stale"),
+            "removing the active audio route pauses before switching the stack");
+        player.m_sessionActive = false;
+    }
+#endif
     static void run(ApplicationHooks& hooks)
     {
         using SpoolTests::require;
@@ -125,6 +155,9 @@ SPOOL_TEST_MAIN("apple-media-controls")
     {
         Spool::PlatformApplicationServices services(app, window, hooks, router);
         services.start();
+#if defined(SPOOL_APPLE_MOBILE)
+        Spool::AppleMediaControlsTestAccess::verifyRouteChange(player);
+#endif
 #if defined(Q_OS_MACOS)
         require(!commands.playCommand.enabled && !commands.changePlaybackPositionCommand.enabled,
             "macOS leaves system commands untouched until the user opts in");
