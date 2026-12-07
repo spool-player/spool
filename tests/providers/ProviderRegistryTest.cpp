@@ -237,6 +237,53 @@ void credentialRecordRestore()
     }
 }
 
+QVariantMap row(const ProviderRegistry& registry, const QString& id);
+
+void credentialSaveFailureSurfacesError()
+{
+    stage("credential save failure: surface error on account");
+    QTemporaryDir directory;
+    require(directory.isValid(), "credential save failure temporary directory");
+    const QString blockedCredentials = directory.filePath(QStringLiteral("blocked-credentials"));
+    {
+        QFile blocker(blockedCredentials);
+        require(blocker.open(QIODevice::WriteOnly), "credential store blocker file is created");
+    }
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", blockedCredentials.toUtf8());
+    require(!CredentialStore::save(QStringLiteral("probe"), QStringLiteral("{}")),
+        "blocked credential store path causes save() to fail");
+
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))),
+        "credential save failure database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(),
+        "credential save failure fixture installs");
+
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+
+    int accountsChangedCount = 0;
+    QObject::connect(&registry, &ProviderRegistry::accountsChanged, &registry, [&] { ++accountsChangedCount; });
+    const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"));
+    const QString expectedError = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
+    waitUntil([&] { return row(registry, alice).value(QStringLiteral("errorText")).toString() == expectedError; },
+        "a failing credential save surfaces an account error");
+    require(registry.sourceRunning(alice) && accountsChangedCount > 0 && CredentialStore::load(alice).isEmpty(),
+        "a failing credential save keeps the session running while reporting that the credential was not stored");
+
+    require(QFile::remove(blockedCredentials), "removing the blocker makes the credential store writable");
+    registry.updateConfiguration(alice, { { QStringLiteral("token"), QStringLiteral("alice-saved") } });
+    waitUntil([&] { return row(registry, alice).value(QStringLiteral("errorText")).toString().isEmpty(); },
+        "a subsequent successful credential save clears the credential save error");
+    require(QJsonDocument::fromJson(CredentialStore::load(alice).toUtf8()).object().value(QStringLiteral("token"))
+            == QStringLiteral("alice-saved"),
+        "the recovered credential store persists the updated configuration");
+}
+
 void networkProfileCleanupDuringRestore()
 {
     stage("network profile: seeding the saved account");
@@ -497,6 +544,7 @@ SPOOL_TEST_MAIN("provider-registry")
         require(observed == 42 && published == 0, "already-finished staging yields before checking admission");
     }
     credentialRecordRestore();
+    credentialSaveFailureSurfacesError();
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
     stage("legacy migration, sign-in and source calls");
