@@ -33,6 +33,9 @@ public:
     int offlineSocketRequests = 0;
     int offlineProgressRequests = 0;
     int offlinePreferenceRequests = 0;
+    // Each authenticated request refused while new requests are unavailable:
+    // method, path and when it arrived. Never query strings or headers.
+    QStringList offlineRequests;
     int playbackNegotiations = 0;
     int mediaRequests = 0;
     qint64 mediaBytes = 0;
@@ -57,11 +60,20 @@ public:
     void setEpisodeDetailsHeld(bool held);
     bool sendRemotePlay(qint64 positionTicks);
     void setLibraryBrowseHeld(bool held);
+    // While unavailable, every library listing fails as an overloaded server's does.
+    void setLibraryListingAvailable(bool available)
+    {
+        libraryListingAvailable = available;
+    }
     bool sendLibraryChanged();
     // Existing idle event transport survives; every new authenticated request is rejected.
     void setNewRequestsAvailable(bool available)
     {
         newRequestsAvailable = available;
+        if (available)
+            offlineClock.invalidate();
+        else
+            offlineClock.start();
     }
     qint64 mediaSize() const
     {
@@ -76,14 +88,17 @@ private:
     void accept();
     bool upgradeWebSocket(QTcpSocket *socket);
     void handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body);
+    void refuseOffline(QTcpSocket *socket, const QByteArray& method, const QString& path);
     QTcpServer server;
     QWebSocketServer webSockets;
     QByteArray media;
     QByteArray artwork;
     QMap<QString, QJsonObject> documents;
     bool newRequestsAvailable = true;
+    QElapsedTimer offlineClock;
     bool episodeDetailsHeld = false;
     bool libraryBrowseHeld = false;
+    bool libraryListingAvailable = true;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingBrowse;
     QList<std::pair<QPointer<QTcpSocket>, QByteArray>> pendingDetails;
     QElapsedTimer heldDetailsClock;

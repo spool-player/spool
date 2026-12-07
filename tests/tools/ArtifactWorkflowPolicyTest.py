@@ -164,7 +164,8 @@ class InfrastructureRetry(unittest.TestCase):
         classifier = runpy.run_path(str(ROOT / "tools/ci/infra-failure.py"))
         text = (WORKFLOWS / "retry-infrastructure.yml").read_text()
         documented = set(re.findall(r"^#   ([a-z0-9-]+) {2,}\S", text, re.MULTILINE))
-        self.assertEqual(documented, set(classifier["LOG_SIGNATURES"]) | set(classifier["ANNOTATION_SIGNATURES"]))
+        self.assertEqual(documented, set(classifier["LOG_SIGNATURES"]) | set(classifier["ACTIONS_SERVICE_SIGNATURES"])
+                         | set(classifier["ANNOTATION_SIGNATURES"]))
 
 
 class MergeQueue(unittest.TestCase):

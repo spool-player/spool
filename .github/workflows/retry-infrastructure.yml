@@ -12,11 +12,17 @@ name: Retry infrastructure failures
 #   simulator-control-plane   "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
 #                             (simctl stopped answering, still after its in-job retry)
 #   download-http-5xx-6xx     "The requested URL returned error: 5xx|6xx"
+#   actions-service-network   GitHub artifact or cache action request error with ENOTFOUND, ECONNRESET,
+#                             ETIMEDOUT, EAI_AGAIN or ECONNREFUSED
+#   actions-service-5xx       GitHub artifact or cache action request error with a service HTTP 5xx
 #   maven-http-429-5xx        Gradle "Could not GET '…'. Received status code 429|5xx from server"
 #   chocolatey-5xx            community.chocolatey.org "… does not indicate success: 5xx"
 #   runner-shutdown           "The runner has received a shutdown signal"
 #   runner-not-acquired       never-started job annotated "The job was not acquired by Runner
 #                             of type hosted even after multiple attempts"
+#
+# The Actions service signatures require every logged error to match in an
+# actions/upload-artifact, actions/download-artifact or actions/cache step.
 #
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
 # start-failed|interrupted", a crash or timeout without its infrastructure line,

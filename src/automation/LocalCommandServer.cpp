@@ -1,5 +1,6 @@
 #include "LocalCommandServer.h"
 #include "LocalControlProtocol.h"
+#include "SceneQuery.h"
 #include "app/AppController.h"
 #include "app/DownloadManager.h"
 #include "app/RouterController.h"
@@ -395,10 +396,14 @@ QJsonObject LocalCommandServer::state() const
     // Deliberate allowlist: no URLs, provider properties, credentials, logs or arbitrary QML values.
     return { { QStringLiteral("instance"), m_instance }, { QStringLiteral("pid"), QCoreApplication::applicationPid() },
         { QStringLiteral("initialized"), m_app->initialized() }, { QStringLiteral("route"), m_router->route() },
+        { QStringLiteral("routeItemId"), m_router->args().value(QStringLiteral("itemId")).toString() },
         { QStringLiteral("canBack"), m_router->canPop() }, { QStringLiteral("busy"), m_app->property("busy").toBool() },
         { QStringLiteral("appError"), !m_app->property("errorText").toString().isEmpty() },
         { QStringLiteral("browseLoading"), m_app->browse()->loadingMore() },
         { QStringLiteral("homeLoading"), m_app->home()->loading() },
+        { QStringLiteral("libraries"), int(m_app->libraries()->libraries().size()) },
+        { QStringLiteral("libraryRetries"), m_app->libraryRetries() },
+        { QStringLiteral("accounts"), QJsonArray::fromVariantList(m_sources->accountStatus()) },
         { QStringLiteral("visual"), QJsonObject::fromVariantMap(m_window->automationVisualState()) },
         { QStringLiteral("focus"), focusState() },
         { QStringLiteral("source"), QJsonObject::fromVariantMap(m_app->streamingQualitySource()) },
@@ -596,6 +601,46 @@ QJsonObject LocalCommandServer::captureStatus() const
         { QStringLiteral("rendered"), m_capture.rendered }, { QStringLiteral("saved"), m_capture.saved },
         { QStringLiteral("stopReason"), m_capture.stopReason },
         { QStringLiteral("elapsedMs"), m_capture.clock.isValid() ? double(m_capture.clock.elapsed()) : 0.0 },
+        { QStringLiteral("route"), m_router->route() } };
+}
+
+// Pointer input goes through the window like a platform event. A click's
+// press and release are delivered back to back in this one call, so no timer
+// (long-press, press-and-hold) can fire between them however slow the host.
+void LocalCommandServer::deliverPointer(const QString& action, const QPointF& local)
+{
+    const QPointF global(m_window->mapToGlobal(local.toPoint()));
+    QMouseEvent move(QEvent::MouseMove, local, global, Qt::NoButton, m_pointerButtons, Qt::NoModifier);
+    move.setTimestamp(ulong(m_inputClock.elapsed()));
+    QCoreApplication::sendEvent(m_window, &move);
+    if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
+        || action == QStringLiteral("press")) {
+        const auto button = action == QStringLiteral("right-click") ? Qt::RightButton : Qt::LeftButton;
+        m_pointerButtons = button;
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, button, m_pointerButtons, Qt::NoModifier);
+        press.setTimestamp(ulong(m_inputClock.elapsed()));
+        QCoreApplication::sendEvent(m_window, &press);
+    }
+    if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
+        || action == QStringLiteral("release")) {
+        const auto button = m_pointerButtons.testFlag(Qt::RightButton) ? Qt::RightButton : Qt::LeftButton;
+        m_pointerButtons = Qt::NoButton;
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, button, m_pointerButtons, Qt::NoModifier);
+        release.setTimestamp(ulong(m_inputClock.elapsed()));
+        QCoreApplication::sendEvent(m_window, &release);
+    }
+}
+
+QJsonObject LocalCommandServer::idleState() const
+{
+    QJsonArray pending = SceneQuery::pendingWork(m_window);
+    if (m_app->property("busy").toBool())
+        pending.append(QStringLiteral("app-busy"));
+    if (m_app->browse()->loadingMore())
+        pending.append(QStringLiteral("browse-loading"));
+    if (m_pointerButtons != Qt::NoButton)
+        pending.append(QStringLiteral("pointer-held"));
+    return { { QStringLiteral("idle"), pending.isEmpty() }, { QStringLiteral("pending"), pending },
         { QStringLiteral("route"), m_router->route() } };
 }
 
@@ -872,31 +917,12 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Pointer action must be move/click/press/release/right-click within the window"));
             return;
         }
-        const QPointF local(x, y);
-        const QPointF global(m_window->mapToGlobal(local.toPoint()));
-        QMouseEvent move(QEvent::MouseMove, local, global, Qt::NoButton, m_pointerButtons, Qt::NoModifier);
-        move.setTimestamp(ulong(m_inputClock.elapsed()));
-        QCoreApplication::sendEvent(m_window, &move);
-        if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
-            || action == QStringLiteral("press")) {
-            const auto button = action == QStringLiteral("right-click") ? Qt::RightButton : Qt::LeftButton;
-            if (m_pointerButtons != Qt::NoButton) {
-                invalid(QStringLiteral("Release the held pointer button before another press"));
-                return;
-            }
-            m_pointerButtons = button;
-            QMouseEvent press(QEvent::MouseButtonPress, local, global, button, m_pointerButtons, Qt::NoModifier);
-            press.setTimestamp(ulong(m_inputClock.elapsed()));
-            QCoreApplication::sendEvent(m_window, &press);
+        if (action != QStringLiteral("release") && action != QStringLiteral("move")
+            && m_pointerButtons != Qt::NoButton) {
+            invalid(QStringLiteral("Release the held pointer button before another press"));
+            return;
         }
-        if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
-            || action == QStringLiteral("release")) {
-            const auto button = m_pointerButtons.testFlag(Qt::RightButton) ? Qt::RightButton : Qt::LeftButton;
-            m_pointerButtons = Qt::NoButton;
-            QMouseEvent release(QEvent::MouseButtonRelease, local, global, button, m_pointerButtons, Qt::NoModifier);
-            release.setTimestamp(ulong(m_inputClock.elapsed()));
-            QCoreApplication::sendEvent(m_window, &release);
-        }
+        deliverPointer(action, QPointF(x, y));
         done(state());
     } else if (command == QStringLiteral("settings-list")) {
         QJsonArray rows;
@@ -1021,6 +1047,48 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
     } else if (command == QStringLiteral("capture-stop")) {
         stopCapture(QStringLiteral("stopped"));
         done(captureStatus());
+    } else if (command == QStringLiteral("idle")) {
+        done(idleState());
+    } else if (command == QStringLiteral("find") || command == QStringLiteral("activate")) {
+        const auto selector = SceneQuery::Selector::fromJson(args);
+        const QString button = args.value(QStringLiteral("button")).toString(QStringLiteral("left"));
+        if (selector.empty() || (button != QStringLiteral("left") && button != QStringLiteral("right"))) {
+            invalid(QStringLiteral("Select by objectName, itemId or label (optionally within an objectName); "
+                                   "button is left or right"));
+            return;
+        }
+        const auto matches = SceneQuery::find(m_window, selector);
+        QJsonArray described;
+        QList<SceneQuery::Match> inView;
+        for (const auto& match : matches) {
+            described.append(SceneQuery::describe(match));
+            if (match.inView())
+                inView.append(match);
+        }
+        if (command == QStringLiteral("find")) {
+            done({ { QStringLiteral("count"), matches.size() }, { QStringLiteral("inView"), inView.size() },
+                { QStringLiteral("matches"), described }, { QStringLiteral("idle"), idleState() } });
+            return;
+        }
+        if (inView.size() != 1) {
+            reject(socket, id, inView.isEmpty() ? QStringLiteral("not_found") : QStringLiteral("ambiguous"),
+                QStringLiteral("Activation needs exactly one shown, unclipped match; %1 in view of %2")
+                    .arg(inView.size())
+                    .arg(matches.size()));
+            return;
+        }
+        if (!inView.first().item->isEnabled()) {
+            reject(socket, id, QStringLiteral("disabled"), QStringLiteral("The selected control is disabled"));
+            return;
+        }
+        if (m_pointerButtons != Qt::NoButton) {
+            invalid(QStringLiteral("Release the held pointer button before another press"));
+            return;
+        }
+        QJsonObject target = SceneQuery::describe(inView.first());
+        deliverPointer(button == QStringLiteral("right") ? QStringLiteral("right-click") : QStringLiteral("click"),
+            inView.first().visible.center());
+        done({ { QStringLiteral("activated"), target }, { QStringLiteral("state"), state() } });
     } else if (command == QStringLiteral("open")) {
         // Opens an item through the shell, with the same route, model and
         // snapshot a person's selection would use.
