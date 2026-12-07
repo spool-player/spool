@@ -105,6 +105,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -116,6 +117,9 @@
 #endif
 #ifdef SPOOL_ANDROID
 #include <android/log.h>
+#endif
+#ifdef SPOOL_APPLE_MOBILE
+#include <os/log.h>
 #endif
 
 namespace {
@@ -173,10 +177,45 @@ FILE *g_logFile = nullptr;
 QByteArray g_logPath;
 QElapsedTimer g_startupTimer;
 std::mutex g_logMutex;
+std::atomic_flag g_inTerminate {};
 
-void writeStandardError(const QByteArray& line)
+#ifdef SPOOL_APPLE_MOBILE
+os_log_t appleAppLog()
+{
+    static const os_log_t log = os_log_create(kAppId, "app");
+    return log;
+}
+
+os_log_type_t appleOsLogType(QtMsgType level)
+{
+    switch (level) {
+    case QtFatalMsg:
+        return OS_LOG_TYPE_FAULT;
+    case QtCriticalMsg:
+        return OS_LOG_TYPE_ERROR;
+    case QtWarningMsg:
+    case QtInfoMsg:
+    case QtDebugMsg:
+        // OS_LOG_TYPE_DEFAULT persists in unified log stores captured by
+        // `log show`, unlike INFO/DEBUG which are dropped by default.
+        return OS_LOG_TYPE_DEFAULT;
+    }
+    return OS_LOG_TYPE_DEFAULT;
+}
+
+void writeAppleOsLog(QtMsgType level, const QByteArray& line)
+{
+    QByteArray message = line;
+    while (message.endsWith('\n'))
+        message.chop(1);
+    os_log_with_type(appleAppLog(), appleOsLogType(level), "%{public}s", message.constData());
+}
+#endif
+
+void writeStandardError(const QByteArray& line, QtMsgType level = QtInfoMsg)
 {
 #ifdef Q_OS_WIN
+    Q_UNUSED(level);
     // GUI-subsystem processes do not reliably have a CRT stderr descriptor.
     // Write through the Win32 handle so a missing console cannot trigger the
     // UCRT invalid-parameter fast-fail.
@@ -186,6 +225,7 @@ void writeStandardError(const QByteArray& line)
     DWORD written = 0;
     WriteFile(handle, line.constData(), static_cast<DWORD>(line.size()), &written, nullptr);
 #elif defined(SPOOL_ANDROID)
+    Q_UNUSED(level);
     // Android discards a process's stderr, so logcat is the only place these
     // lines can be read from a device or an emulator.
     QByteArray message = line;
@@ -194,6 +234,15 @@ void writeStandardError(const QByteArray& line)
     __android_log_write(ANDROID_LOG_INFO, "Spool", message.constData());
 #else
     fwrite(line.constData(), 1, static_cast<size_t>(line.size()), stderr);
+    fflush(stderr);
+#ifdef SPOOL_APPLE_MOBILE
+    // iOS/tvOS simulator launches without --console discard stderr; mirror
+    // sanitized lines to os_log so `log show --predicate 'process == "Spool"'`
+    // retains startup milestones and qFatal/abort messages.
+    writeAppleOsLog(level, line);
+#else
+    Q_UNUSED(level);
+#endif
 #endif
 }
 
@@ -314,15 +363,12 @@ void configurePersistentRhiPipelineCache(QQuickWindow& window, const QString& ca
     window.setGraphicsConfiguration(graphicsConfig);
 }
 
-void logLine(const char *fmt, ...)
+void logLineWithLevel(QtMsgType level, const char *fmt, va_list ap)
 {
     const std::lock_guard lock(g_logMutex);
     const long long elapsedMs = g_startupTimer.isValid() ? static_cast<long long>(g_startupTimer.elapsed()) : 0;
 
-    va_list ap;
-    va_start(ap, fmt);
     const QString formatted = QString::vasprintf(fmt, ap);
-    va_end(ap);
     const QByteArray message = Spool::sanitizedLogMessage(formatted).toUtf8();
     const QByteArray line = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7)
         + QByteArrayLiteral(" ms] ") + message + '\n';
@@ -331,7 +377,54 @@ void logLine(const char *fmt, ...)
         fwrite(line.constData(), 1, static_cast<size_t>(line.size()), g_logFile);
         fflush(g_logFile);
     }
-    writeStandardError(line);
+    writeStandardError(line, level);
+}
+
+void logLine(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    logLineWithLevel(QtInfoMsg, fmt, ap);
+    va_end(ap);
+}
+
+void logFormattedLine(QtMsgType level, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    logLineWithLevel(level, fmt, ap);
+    va_end(ap);
+}
+
+[[noreturn]] void terminateHandler()
+{
+    if (!g_inTerminate.test_and_set()) {
+        QByteArray reason;
+        if (const std::exception_ptr current = std::current_exception()) {
+            try {
+                std::rethrow_exception(current);
+            } catch (const std::exception& error) {
+                reason = QByteArrayLiteral("[fatal] std::terminate: ")
+                    + Spool::sanitizedLogMessage(QString::fromUtf8(error.what()), false).toUtf8();
+            } catch (...) {
+                reason = QByteArrayLiteral("[fatal] std::terminate: unknown C++ exception");
+            }
+        } else {
+            reason = QByteArrayLiteral("[fatal] std::terminate called without active exception");
+        }
+        const long long elapsedMs = g_startupTimer.isValid() ? static_cast<long long>(g_startupTimer.elapsed()) : 0;
+        const QByteArray line = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7)
+            + QByteArrayLiteral(" ms] ") + reason + '\n';
+        if (g_logMutex.try_lock()) {
+            if (g_logFile) {
+                fwrite(line.constData(), 1, static_cast<size_t>(line.size()), g_logFile);
+                fflush(g_logFile);
+            }
+            g_logMutex.unlock();
+        }
+        writeStandardError(line, QtFatalMsg);
+    }
+    std::abort();
 }
 
 #ifdef SPOOL_WEBOS
@@ -457,9 +550,9 @@ void qtMessageHandler(QtMsgType type, const QMessageLogContext& context, const Q
     recordWebOSPlaybackDiagnostic(local);
 #endif
     if (context.category && context.category[0])
-        logLine("[qt:%s] %s: %s", level, context.category, local.constData());
+        logFormattedLine(type, "[qt:%s] %s: %s", level, context.category, local.constData());
     else
-        logLine("[qt:%s] %s", level, local.constData());
+        logFormattedLine(type, "[qt:%s] %s", level, local.constData());
 
     if (type == QtFatalMsg)
         abort();
@@ -589,6 +682,7 @@ int main(int argc, char **argv)
 #endif
     const Spool::ProcessStartupTiming processStartupTiming = Spool::captureProcessStartupTiming();
     g_startupTimer.start();
+    std::set_terminate(terminateHandler);
     QElapsedTimer& startupTimer = g_startupTimer;
     bool launchTest = false;
     int automationPort = -1;
@@ -660,6 +754,8 @@ int main(int argc, char **argv)
         return 1;
 
     g_logFile = openAppLogFile(appRootPath);
+    qInstallMessageHandler(qtMessageHandler);
+    QLoggingCategory::setFilterRules(QStringLiteral("qt.*.debug=false\nqt.*.info=false"));
     logLine("%s starting", kAppId);
 #ifdef SPOOL_WEBOS
     recordWebOSPlaybackDiagnostic("webOS playback diagnostics ready");
@@ -701,9 +797,6 @@ int main(int argc, char **argv)
     logLine("QML2_IMPORT_PATH=%s", qgetenv("QML2_IMPORT_PATH").constData());
     if (!qgetenv("QT_IM_MODULE").isEmpty())
         logLine("QT_IM_MODULE=%s", qgetenv("QT_IM_MODULE").constData());
-
-    qInstallMessageHandler(qtMessageHandler);
-    QLoggingCategory::setFilterRules(QStringLiteral("qt.*.debug=false\nqt.*.info=false"));
 
     // Graphics startup reads the persisted backend before QGuiApplication.
     // Establish the settings-store identity first; these setters are static.
