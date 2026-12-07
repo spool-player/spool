@@ -48,6 +48,8 @@ export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
 cd "$SRC_DIR"
 describe_parallel_jobs "$WEBOS_BUILD_JOBS" "FFmpeg" "$WEBOS_BUILD_MEMORY_PER_JOB_MIB" "$WEBOS_BUILD_MEMORY_RESERVE_MIB"
 python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" validate
+python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
+  audit-source --platform webos "$SRC_DIR"
 mapfile -t FFMPEG_FEATURE_FLAGS < <(
   python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
     configure --platform webos
@@ -78,6 +80,8 @@ mapfile -t FFMPEG_FEATURE_FLAGS < <(
 
 python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
   audit-config --platform webos ffbuild/config.log config_components.h
+python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
+  audit-components --platform webos config_components.h
 cp -f ffbuild/config.log "$BUILD_DIR/config.log"
 
 grep -q "^license='LGPL version 2.1 or later'$" ffbuild/config.log || {

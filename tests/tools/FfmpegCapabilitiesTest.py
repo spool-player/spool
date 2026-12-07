@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,9 @@ def main() -> int:
         "--disable-nonfree",
         "--disable-autodetect",
     }
-    for platform in ("linux", "macos", "webos", "windows", "android"):
+    always_on_filters = {"abuffer", "abuffersink", "buffer", "buffersink"}
+    all_platforms = ("android", "ios", "linux", "macos", "tvos", "webos", "windows")
+    for platform in all_platforms:
         flags = set(run(script, manifest, "configure", "--platform", platform).stdout.splitlines())
         assert required <= flags, (platform, required - flags)
         # The app is MPL-2.0 and nothing in the component set is GPL-only, so
@@ -49,6 +52,10 @@ def main() -> int:
         assert "--enable-decoder=mjpeg" not in flags, platform
         assert "--enable-decoder=png" not in flags, platform
         assert "--enable-decoder=webp" not in flags, platform
+        # FFmpeg's four always-on graph endpoint filters have no --enable-filter
+        # configure option and no CONFIG_*_FILTER macro.
+        for endpoint in always_on_filters:
+            assert f"--enable-filter={endpoint}" not in flags, (platform, endpoint)
         # Night mode needs both the compressor and libavfilter's automatic PCM format conversion.
         assert {"--enable-filter=acompressor", "--enable-filter=aresample"} <= flags, platform
         # lavf's HLS demuxer resolves segment URLs by protocol name before mpv's
@@ -77,6 +84,8 @@ def main() -> int:
             text = "".join(f"#define CONFIG_{name.upper()}_PROTOCOL 1\n" for name in names)
             for key, suffix in (("bitstreamFilters", "BSF"), ("filters", "FILTER"), ("hardwareAccelerators", "HWACCEL")):
                 values = set(manifest_data.get(key, [])) | set(manifest_data["platforms"][platform].get(key, []))
+                if key == "filters":
+                    values -= always_on_filters
                 text += "".join(f"#define CONFIG_{name.upper()}_{suffix} 1\n" for name in sorted(values))
             return text
 
@@ -102,9 +111,12 @@ def main() -> int:
         run(script, manifest, "cpp-header", "--platform", "macos", "--output", str(lgpl_header))
         assert "inline constexpr bool kGplEnabled = false;" in lgpl_header.read_text(encoding="utf-8")
         run(script, manifest, "audit-config", "--platform", "webos", str(config), str(components))
-        windows_components = Path(directory) / "config_components_windows.h"
-        windows_components.write_text("#define CONFIG_H264_DECODER 1\n" + protocol_defines("windows"), encoding="utf-8")
-        run(script, manifest, "audit-components", "--platform", "windows", str(windows_components))
+        for platform in all_platforms:
+            platform_components = Path(directory) / f"config_components_{platform}.h"
+            platform_components.write_text(
+                "#define CONFIG_H264_DECODER 1\n" + protocol_defines(platform), encoding="utf-8"
+            )
+            run(script, manifest, "audit-components", "--platform", platform, str(platform_components))
         without_fel = Path(directory) / "without_fel.h"
         without_fel.write_text(protocol_defines("windows").replace("#define CONFIG_DOVI_SPLIT_BSF 1\n", ""))
         missing_fel = run(script, manifest, "audit-components", "--platform", "windows", str(without_fel), expected=1)
@@ -121,11 +133,59 @@ def main() -> int:
         fresh_binary = Path(directory) / "libavfilter-fresh.so"
         fresh_binary.write_bytes(b"\x7fELF\x00" + " ".join(webos_flags).encode("utf-8") + b"\x00trailing")
         run(script, manifest, "audit-binary", "--platform", "webos", str(fresh_binary))
+        legacy_binary = Path(directory) / "libavfilter-legacy-endpoints.so"
+        legacy_flags = webos_flags + [f"--enable-filter={name}" for name in sorted(always_on_filters)]
+        legacy_binary.write_bytes(b"\x7fELF\x00" + " ".join(legacy_flags).encode("utf-8") + b"\x00trailing")
+        run(script, manifest, "audit-binary", "--platform", "webos", str(legacy_binary))
         stale_binary = Path(directory) / "libavfilter-stale.so"
         stale_flags = [flag for flag in webos_flags if flag not in ("--enable-filter=aformat", "--enable-filter=volume")]
         stale_binary.write_bytes(b"\x7fELF\x00" + " ".join(stale_flags).encode("utf-8") + b"\x00trailing")
         stale_result = run(script, manifest, "audit-binary", "--platform", "webos", str(stale_binary), expected=1)
         assert "missing filter: aformat, volume" in stale_result.stderr
+        # Verify audit-source enforces FFmpeg's find_filters_extern() rule:
+        # every filter emitted/audited must be a single-spaced selectable extern
+        # in libavfilter/allfilters.c, never a double-spaced always-on endpoint.
+        fake_allfilters = Path(directory) / "allfilters.c"
+        selectable_lines = [
+            f"extern const FFFilter ff_{'vf' if name == 'bwdif' else 'af'}_{name};"
+            for name in sorted(set(manifest_data["filters"]) - always_on_filters)
+        ]
+        endpoint_lines = [
+            "extern  const FFFilter ff_asrc_abuffer;",
+            "extern  const FFFilter ff_vsrc_buffer;",
+            "extern  const FFFilter ff_asink_abuffer;",
+            "extern  const FFFilter ff_vsink_buffer;",
+        ]
+        fake_allfilters.write_text("\n".join(selectable_lines + endpoint_lines) + "\n", encoding="utf-8")
+        for platform in all_platforms:
+            run(script, manifest, "audit-source", "--platform", platform, str(fake_allfilters))
+        bogus_manifest = Path(directory) / "ffmpeg-capabilities-bogus-filter.json"
+        bogus_data = json.loads(manifest.read_text(encoding="utf-8"))
+        bogus_data["filters"] = sorted(set(bogus_data["filters"]) | {"not_a_real_filter"})
+        bogus_manifest.write_text(json.dumps(bogus_data), encoding="utf-8")
+        bogus_result = run(script, bogus_manifest, "audit-source", "--platform", "windows", str(fake_allfilters), expected=1)
+        assert "not_a_real_filter" in bogus_result.stderr
+        non_selectable_allfilters = Path(directory) / "allfilters-double-space.c"
+        non_selectable_allfilters.write_text(
+            fake_allfilters.read_text(encoding="utf-8").replace(
+                "extern const FFFilter ff_af_aformat;", "extern  const FFFilter ff_af_aformat;"
+            ),
+            encoding="utf-8",
+        )
+        non_selectable_result = run(
+            script, manifest, "audit-source", "--platform", "windows", str(non_selectable_allfilters), expected=1
+        )
+        assert "aformat" in non_selectable_result.stderr
+        # When an extracted FFmpeg source tree is present, validate directly against it.
+        source_candidates = [
+            Path(os.environ["FFMPEG_SOURCE_DIR"]) if "FFMPEG_SOURCE_DIR" in os.environ else None,
+            manifest.resolve().parents[2] / "build" / "ffmpeg-src",
+        ]
+        for candidate in source_candidates:
+            if candidate and (candidate / "libavfilter" / "allfilters.c").is_file():
+                for platform in all_platforms:
+                    run(script, manifest, "audit-source", "--platform", platform, str(candidate))
+                break
         # A build that quietly drops https keeps playing direct streams and
         # fails every transcode, so the audit has to reject it as loudly as it
         # rejects a feature nobody asked for.
