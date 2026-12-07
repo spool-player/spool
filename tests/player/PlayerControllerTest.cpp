@@ -3,6 +3,7 @@
 #include "TestRequire.h"
 #include "app/UserItemStateController.h"
 #include "platform/NativeAppWindow.h"
+#include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
 #include "providers/local/LocalProvider.h"
 
@@ -38,6 +39,35 @@ extern "C" {
 
 namespace Spool {
 struct PlayerControllerTestAccess {
+    static void runAudioDeviceContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        const auto pulse = QStringLiteral("pulse/alsa_output.usb-speaker");
+        const auto pipewire = QStringLiteral("pipewire/alsa_output.usb-speaker");
+        const auto name = QStringLiteral("USB speaker");
+        player.setPlatformAudioRoute(pulse, name, true);
+        const auto idle = player.audioFilterOutput();
+        require(!idle.isEmpty(), "resolve the system default sink before mpv starts playback");
+        auto profile = AudioFilters::defaults();
+        profile.outputs[idle] = { name, { { QString::fromLatin1(AudioFilters::G2Id), true } } };
+        const auto expected = AudioFilters::activeChain(profile, idle);
+        player.m_mpvAudioDriver = QStringLiteral("pipewire");
+        require(player.audioFilterOutput() == idle,
+            "opening the AO must not drop the default while enumeration catches up");
+        player.m_mpvAudioDevices = { { pipewire, name } };
+        require(AudioFilters::activeChain(profile, player.audioFilterOutput()) == expected
+                && player.audioFilterOutputs().size() == 1,
+            "the idle override survives PipeWire negotiation and the picker has just one sink");
+        player.m_mpvAudioDevice = pipewire;
+        require(player.audioFilterOutput() == idle, "an explicit mpv device uses the same stable key");
+        player.m_mpvAudioDevice.clear();
+        player.setPlatformAudioRoute(QStringLiteral("pulse/other"), QStringLiteral("Other"), true);
+        player.m_mpvAudioDevices.insert(QStringLiteral("pipewire/other"), QStringLiteral("Other"));
+        require(AudioFilters::activeChain(profile, player.audioFilterOutput()).isEmpty(),
+            "an output change selects the new sink's default stack");
+    }
+
     static void runResumeEofContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -747,6 +777,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)

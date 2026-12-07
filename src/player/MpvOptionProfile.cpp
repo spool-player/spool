@@ -533,6 +533,9 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         // long rather than mpv's 60 s, which outlasts any demuxer cache.
         { "network-timeout", "15" },
         { "force-window", "no" },
+        // A matrix with unit absolute row sums cannot amplify already limited
+        // PCM when the AO negotiates a layout unknown to the user filter graph.
+        { "audio-normalize-downmix", "yes" },
     };
     if (!needsVideoSurface) {
         // vid=no includes attached pictures; vo=null also keeps explicit track
@@ -540,6 +543,8 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         options.push_back({ "vid", "no" });
         options.push_back({ "audio-display", "no" });
     }
+    if (fixedStereoOutput(platform))
+        options.push_back({ "audio-channels", "stereo" });
     if (!certificateBundlePath.isEmpty())
         options.push_back({ "tls-ca-file", certificateBundlePath });
     if (!webOS) {
@@ -575,7 +580,6 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         }
         if (!starfishAudio)
             options.push_back({ "video-sync", "display-resample" });
-        options.push_back({ "audio-channels", "stereo" });
         options.push_back({ "audio-format", starfishAudio ? "s16" : "s32" });
         options.push_back({ "audio-samplerate", starfishAudio ? "192000" : "48000" });
         if (!starfishAudio) {

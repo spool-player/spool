@@ -3,8 +3,8 @@
 ## Output stacks
 
 Open **Playback → Audio filters** and choose an output. Every output follows the
-default stack until you customize it. Customizing copies the default order and
-flags into an independent stack. An empty stack or a stack with every chain
+default stack until you edit it or use the quick Night mode control on that
+output. The first change copies the default order and flags into an independent stack. An empty stack or a stack with every chain
 disabled plays without the Spool graph. **Use default stack for this output**
 discards the override.
 
@@ -17,10 +17,13 @@ quick Night mode control selects the first night preset in the stack, with
 Standard available as a fallback.
 
 An output assignment uses mpv’s device name with its description for display.
-When mpv uses the system default, Linux resolves the PulseAudio default sink
-and matches the PipeWire device name when that driver is active. macOS and
+When mpv uses the system default, Linux follows the PulseAudio default sink.
+PulseAudio and PipeWire aliases with the same sink name share one stored key,
+including while mpv is idle. Old PipeWire-only overrides are migrated; when
+both aliases already have an override, the PulseAudio entry wins. macOS and
 Windows use the current CoreAudio or WASAPI default. Apple mobile uses the
-AVAudioSession port type and UID. Android uses the media output type and product
+AVAudioSession port type and UID, and pauses when the active output is removed.
+Android uses the media output type and product
 name on API 33 and newer when the system reports one route. webOS uses the
 route reported by LS2. Unidentified outputs follow the default stack.
 Spool swaps a single labeled mpv filter when the effective graph changes.
@@ -30,10 +33,10 @@ The graph stays out of codec passthrough and the app keeps the saved stack.
 
 | Preset | Processing |
 | --- | --- |
-| Light | Gentle linked peak compression with low CPU cost. |
-| Standard | Firmer linked compression and slower release with low CPU cost. |
-| Strong | Rumble cut, a centre-channel presence lift where FC exists, two-band compression, and slow linked levelling at moderate cost. |
-| Maximum | Rumble cut, stronger centre-channel presence, four-band compression, and slow levelling at the highest cost. |
+| Light | Gentle, slow RMS compression with low CPU cost. |
+| Standard | Independent bass and mid/treble compression at moderate cost. |
+| Strong | Rumble cut, a centre-channel presence lift where FC exists, stronger two-band compression at moderate cost. |
+| Maximum | Rumble cut, stronger centre-channel presence, four-band compression with slow bass release at the highest cost. Not recommended on webOS. |
 | Living-room speaker EQ | Rumble cut and room correction from the original Night mode. |
 | G2 speakers | Optional G2 3 speaker equalization with approximations to its bass enhancer, exciter and limiter. |
 
@@ -44,10 +47,15 @@ after the EQ. The built-in G2 chain starts outside every stack.
 Composition runs the main chains in stack order, then their finalizers in
 the same order. Each nonempty graph runs in floating point and ends in a
 lookahead limiter with headroom. The limiter catches transients from compressor
-makeup gain and accumulated boosts. Existing definitions with `speechnorm`
+makeup gain and accumulated boosts. On webOS, the fixed stereo fold-down runs
+before the finalizers and safety limiter. Where mpv negotiates an output layout
+at runtime, its PCM remix is normalized so the matrix does not amplify
+already-limited audio. This does not control external mixers or receivers.
+Existing definitions with `speechnorm`
 retain their edit and share text. Playback substitutes a continuous compressor
-that passes audio after silent or muted intervals. The night presets use
-compression and conservative makeup to avoid levelling every phrase in music.
+that passes audio after silent or muted intervals. Light follows slower
+changes in average level. The other night presets compress separate bands and
+do not add a broadband leveller after them.
 
 ## Import and validation
 
@@ -67,7 +75,10 @@ bass enhancer, equalizer, exciter and limiter sequence. Its EQ is verified
 independently of the nonlinear effects. The test checks both channels at every
 band centre, including a fixture with deliberately different left and right EQ.
 It also renders stereo, 5.1 and 7.1 test signals through each bundled chain,
-checks 4× true peak and reports loudness range, latency and processing time.
+checks 4× true peak, including 5.1 and 7.1 folded to stereo, and reports
+loudness range, latency and processing time. Night presets must also keep
+gain modulation at or below 1 dB on a steady 1 kHz pad over a repeating
+60 Hz kick.
 
 The validator bounds numeric options, step count, gain and total store size
 for edits, sync, shares and EasyEffects files. It permits one quoted
@@ -81,7 +92,8 @@ The format-2 store saves library definitions, default stack, and output
 assignments in one atomic local setting. Format 1 profiles keep their chain
 order and enabled flags in the default stack. Migration of the bundled legacy
 Night mode separates room EQ from dynamics. The original standalone Night mode
-switch also migrates into the default stack. Output-specific overrides transfer
+switch also migrates into the default stack. Stock Night mode processing is
+updated on load; customized processing stays as saved. Output-specific overrides transfer
 with the store and apply where the destination reports the same identifier.
 
 Settings Sync sends the store through the selected account’s

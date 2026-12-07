@@ -33,7 +33,7 @@ SPOOL_TEST_MAIN("audio-filters")
     const auto standardId = QString::fromLatin1(NightModeId);
     const auto speakerId = QString::fromLatin1(SpeakerEqId);
     require(validateProfile(initial).isEmpty() && initial.filters.size() == 6 && initial.find(standardId)->starred
-            && activeChain(initial).isEmpty(),
+            && activeChain(initial).isEmpty() && activeChain(initial, {}, true).isEmpty(),
         "defaults must validate and bypass audio");
 
     QString error;
@@ -55,6 +55,18 @@ SPOOL_TEST_MAIN("audio-filters")
     const auto decoded = decodeProfile(encodeProfile(*migrated), error);
     require(decoded && encodeProfile(*decoded) == encodeProfile(*migrated), "the store must round-trip exactly");
 
+    auto previousPresets = defaults();
+    previousPresets.filters[1].version = QStringLiteral("2");
+    previousPresets.filters[1].chain = QStringLiteral(
+        "acompressor=threshold=0.08:ratio=2.7:attack=7:release=420:makeup=1.35:detection=peak:link=maximum");
+    const auto updatedPresets = decodeProfile(encodeProfile(previousPresets), error);
+    require(updatedPresets && updatedPresets->find(standardId)->chain == initial.find(standardId)->chain,
+        "stock night presets are retuned even when already saved");
+    previousPresets.filters[1].chain += QStringLiteral(",volume=0.5");
+    const auto customPresets = decodeProfile(encodeProfile(previousPresets), error);
+    require(customPresets && customPresets->find(standardId)->chain == previousPresets.find(standardId)->chain,
+        "updating a stock preset does not replace customized processing");
+
     auto devices = defaults(true);
     devices.outputs.insert(
         QStringLiteral("pulse/headphones"), { QStringLiteral("Headphones"), { { speakerId, true } } });
@@ -64,6 +76,15 @@ SPOOL_TEST_MAIN("audio-filters")
             && activeChain(devices, QStringLiteral("unrecognized")) == activeChain(devices)
             && activeChain(devices).contains(devices.find(standardId)->chain),
         "live route lookups must distinguish an override, explicit bypass, and default fallback");
+    devices.outputs.insert(QStringLiteral("pipewire/dock"), { QStringLiteral("Dock"), { { speakerId, true } } });
+    devices.outputs.insert(QStringLiteral("pipewire/usb"), { QStringLiteral("USB audio"), { { speakerId, true } } });
+    const auto migratedDevices = decodeProfile(encodeProfile(devices), error);
+    require(migratedDevices && !migratedDevices->outputs.contains(QStringLiteral("pipewire/dock"))
+            && activeChain(*migratedDevices, QStringLiteral("pulse/dock")).contains(devices.find(speakerId)->chain),
+        "a saved PipeWire override must work both before and during playback");
+    require(!migratedDevices->outputs.contains(QStringLiteral("pipewire/usb"))
+            && activeChain(*migratedDevices, QStringLiteral("pipewire/usb")).isEmpty(),
+        "alias conflicts retain the existing Pulse override, including explicit bypass");
     devices.defaultStack.entries.swapItemsAt(0, 1);
     require(chainSteps(activeChain(devices)).at(1) == chainSteps(devices.find(speakerId)->chain).first(),
         "moving chains changes execution order");

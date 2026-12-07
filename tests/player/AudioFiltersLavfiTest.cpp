@@ -1,5 +1,6 @@
 #include "app/AudioFilterSharing.h"
 #include "player/AudioFilters.h"
+#include "player/MpvOptionProfile.h"
 
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -24,6 +25,7 @@ extern "C" {
 #include <complex>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -54,7 +56,8 @@ void avCheck(int status, const char *context)
     }
 }
 
-std::vector<float> render(const std::vector<float>& input, Layout layout, QString chain, double *bufferedMs = nullptr)
+std::vector<float> render(const std::vector<float>& input, Layout layout, QString chain, double *bufferedMs = nullptr,
+    std::optional<Layout> target = std::nullopt)
 {
     auto freeGraph = [](AVFilterGraph *graph) { avfilter_graph_free(&graph); };
     auto freeFrame = [](AVFrame *frame) { av_frame_free(&frame); };
@@ -85,6 +88,7 @@ std::vector<float> render(const std::vector<float>& input, Layout layout, QStrin
     avCheck(parsed, chain.toUtf8().constData());
     avCheck(avfilter_graph_config(graph.get(), nullptr), "configure audio graph");
 
+    const int outputChannels = target.value_or(layout).channels;
     std::vector<float> output;
     const auto drain = [&] {
         while (true) {
@@ -92,10 +96,10 @@ std::vector<float> render(const std::vector<float>& input, Layout layout, QStrin
             if (result == AVERROR(EAGAIN) || result == AVERROR_EOF)
                 break;
             avCheck(result, "read audio output");
-            require(frame->ch_layout.nb_channels == layout.channels && frame->format == AV_SAMPLE_FMT_FLT,
-                "the graph must retain the speaker layout and produce packed float samples");
+            require(frame->ch_layout.nb_channels == outputChannels && frame->format == AV_SAMPLE_FMT_FLT,
+                "the graph must match the expected speaker layout and produce packed float samples");
             const auto *samples = reinterpret_cast<const float *>(frame->data[0]);
-            output.insert(output.end(), samples, samples + frame->nb_samples * layout.channels);
+            output.insert(output.end(), samples, samples + frame->nb_samples * outputChannels);
             av_frame_unref(frame.get());
         }
     };
@@ -113,7 +117,7 @@ std::vector<float> render(const std::vector<float>& input, Layout layout, QStrin
         avCheck(av_buffersrc_add_frame_flags(source, frame.get(), 0), "write audio frame");
         drain();
         if (bufferedMs) {
-            const auto pending = offset + size - static_cast<int64_t>(output.size() / layout.channels);
+            const auto pending = offset + size - static_cast<int64_t>(output.size() / outputChannels);
             *bufferedMs = std::max(*bufferedMs, pending * 1000. / Rate);
         }
     }
@@ -223,6 +227,34 @@ std::vector<float> edgeSignal(Layout layout)
     return signal;
 }
 
+double pumpingDepth(Layout layout, const QString& chain)
+{
+    constexpr int Length = 8 * Rate;
+    constexpr int Window = Rate / 20;
+    std::vector<float> input(Length * layout.channels);
+    for (int n = 0; n < Length; ++n) {
+        const double seconds = static_cast<double>(n) / Rate;
+        const double beat = std::fmod(seconds, 0.5);
+        const double kick = 0.60 * std::min(1., beat / 0.015) * std::exp(-beat / 0.08) * std::sin(2 * Pi * 60 * beat);
+        const double pad = 0.075 * std::sin(2 * Pi * 1000 * seconds);
+        for (int c : { 0, 1 })
+            input[n * layout.channels + c] = static_cast<float>(pad + kick);
+    }
+    const auto output = render(input, layout, chain);
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -lo;
+    for (int start = 2 * Rate; start + Window <= Length; start += Window) {
+        std::complex<double> pad;
+        for (int n = 0; n < Window; ++n)
+            pad += static_cast<double>(output[(start + n) * layout.channels])
+                * std::polar(1., 2 * Pi * 1000 * n / Rate);
+        const double level = db(2 * std::abs(pad) / Window);
+        lo = std::min(lo, level);
+        hi = std::max(hi, level);
+    }
+    return hi - lo;
+}
+
 double truePeak(const std::vector<float>& output, Layout layout)
 {
     // 4× interpolated peak, including intersample overshoot.
@@ -285,6 +317,10 @@ SPOOL_TEST_MAIN("audio-filters-lavfi")
 {
     QCoreApplication app(argc, argv);
     auto profile = defaults();
+    const auto options = Spool::MpvOptionProfile::applicationOptions(
+        Spool::MpvOptionProfile::Platform::Desktop, false, {}, {}, {}, {}, {}, false, {});
+    const bool aoNormalizes = std::any_of(options.cbegin(), options.cend(),
+        [](const auto& option) { return option.name == "audio-normalize-downmix" && option.value == "yes"; });
     for (const auto layout : Layouts) {
         const auto mix = listeningSignal(layout);
         const auto edges = edgeSignal(layout);
@@ -309,7 +345,31 @@ SPOOL_TEST_MAIN("audio-filters-lavfi")
             require(peak <= -0.1, "true peak must remain at or below -0.1 dBTP");
             require(buffering <= 20 && std::abs(latency) <= 20, "filter latency must be within 20 ms");
             require(meanSquare(transient, layout, 0, 2.7, 2.9) > 1e-5, "audio must resume after unmute");
+            if (layout.channels > 2) {
+                // Model the actual mpv/libswresample matrix after the limited surround graph.
+                const auto matrix
+                    = QStringLiteral("aresample=ochl=stereo:rematrix_maxval=%1").arg(aoNormalizes ? 1 : 1000);
+                const auto output = render(transient, layout, matrix, nullptr, Stereo);
+                const auto foldedProgram = render(program, layout, matrix, nullptr, Stereo);
+                const double outputPeak = std::max(truePeak(output, Stereo), truePeak(foldedProgram, Stereo));
+                require(outputPeak <= -0.1, "the true-peak ceiling must survive the negotiated stereo output mix");
+                const auto fixedGraph = activeChain(
+                    profile, {}, Spool::MpvOptionProfile::fixedStereoOutput(Spool::MpvOptionProfile::Platform::WebOS));
+                double fixedBuffering = 0;
+                const auto fixedStereo = render(edges, layout, fixedGraph, &fixedBuffering, Stereo);
+                const auto fixedProgram = render(mix, layout, fixedGraph, nullptr, Stereo);
+                const double fixedPeak = std::max(truePeak(fixedStereo, Stereo), truePeak(fixedProgram, Stereo));
+                std::cout << "  Stereo AO: " << outputPeak << " dBTP, fixed stereo graph: " << fixedPeak << " dBTP"
+                          << std::endl;
+                require(fixedPeak <= -0.1, "a fixed stereo output folds surround before its final limiter");
+                require(fixedBuffering <= 20 && fixedStereo.size() / 2 == edges.size() / layout.channels,
+                    "fixed-stereo conversion stays within the buffering bound and preserves length");
+            }
             if (filter.tags.contains(QStringLiteral("night"))) {
+                require(pumpingDepth(layout, QStringLiteral("volume=1")) <= 0.25, "the dry music pad is steady");
+                const double pumping = pumpingDepth(layout, chain);
+                std::cout << "  Music envelope modulation: " << pumping << " dB" << std::endl;
+                require(pumping <= 1.0, "the steady music pad must not pump more than 1 dB under a repeating kick");
                 require(lra < previous - 0.25, "each Night preset must reduce the loudness range further");
                 previous = lra;
             }

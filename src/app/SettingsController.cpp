@@ -3,6 +3,7 @@
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
 #include "../diagnostics/InputLatencyMonitor.h"
+#include "../platform/PlatformPlaybackSurface.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "../player/MpvOptionProfile.h"
 #include "../player/PlayerController.h"
@@ -1052,8 +1053,11 @@ bool SettingsController::hasAudioFilterStack(const QString& output) const
 
 void SettingsController::refreshAudioFilterChain()
 {
-    if (m_player)
-        m_player->setAudioFilterChain(AudioFilters::activeChain(m_audioFilters, currentAudioFilterOutput()).toLatin1());
+    if (m_player) {
+        m_player->setAudioFilterChain(AudioFilters::activeChain(
+            m_audioFilters, currentAudioFilterOutput(), MpvOptionProfile::fixedStereoOutput(platformMpvOptionProfile()))
+                .toLatin1());
+    }
 }
 
 QStringList SettingsController::activeAudioFilterNames() const

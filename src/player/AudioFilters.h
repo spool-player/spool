@@ -56,6 +56,7 @@ QString validateProfile(const Profile& profile);
 Profile defaults(bool legacyNightMode = false);
 QString encodeProfile(const Profile& profile);
 std::optional<Profile> decodeProfile(const QString& json, QString& error);
-QString activeChain(const Profile& profile, const QString& output = {});
+QString outputKey(const QString& device);
+QString activeChain(const Profile& profile, const QString& output = {}, bool stereoOutput = false);
 
 } // namespace Spool::AudioFilters

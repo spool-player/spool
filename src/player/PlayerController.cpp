@@ -11,6 +11,7 @@
 #include "../platform/PlatformPlaybackSurface.h"
 #include "../platform/PlatformSystemProbes.h"
 #include "../provider/PlaybackSource.h"
+#include "AudioFilters.h"
 #include "MpvOptionProfile.h"
 #include "MpvVideoItem.h"
 #include "PlaybackFailurePolicy.h"
@@ -2694,21 +2695,23 @@ void PlayerController::setPlatformAudioRoute(QString id, QString description, bo
 QString PlayerController::audioFilterOutput() const
 {
     if (!m_followPlatformDefaultAudioRoute)
-        return m_platformAudioRoute.isEmpty() ? m_mpvAudioDevice : m_platformAudioRoute;
+        return AudioFilters::outputKey(m_platformAudioRoute.isEmpty() ? m_mpvAudioDevice : m_platformAudioRoute);
     if (!m_mpvAudioDevice.isEmpty() || m_platformAudioRoute.isEmpty())
-        return m_mpvAudioDevice;
-    if (m_mpvAudioDriver == QLatin1String("pipewire") && m_platformAudioRoute.startsWith(QLatin1String("pulse/"))) {
-        const auto id = QStringLiteral("pipewire/") + m_platformAudioRoute.sliced(6);
-        return m_mpvAudioDevices.contains(id) ? id : QString();
-    }
-    return m_mpvAudioDriver.isEmpty() || m_platformAudioRoute.startsWith(m_mpvAudioDriver + u'/') ? m_platformAudioRoute
-                                                                                                  : QString();
+        return AudioFilters::outputKey(m_mpvAudioDevice);
+    // Use the platform's default-sink notification for both PipeWire AOs,
+    // even while opening the device and before mpv has refreshed its list.
+    const auto driverPrefix = AudioFilters::outputKey(m_mpvAudioDriver + u'/');
+    const auto route = AudioFilters::outputKey(m_platformAudioRoute);
+    return m_mpvAudioDriver.isEmpty() || route.startsWith(driverPrefix) ? route : QString();
 }
 
 QVariantMap PlayerController::audioFilterOutputs() const
 {
-    auto outputs = m_platformAudioRoutes;
-    outputs.insert(m_mpvAudioDevices);
+    QVariantMap outputs;
+    for (const auto& devices : { &m_platformAudioRoutes, &m_mpvAudioDevices }) {
+        for (auto it = devices->cbegin(); it != devices->cend(); ++it)
+            outputs.insert(AudioFilters::outputKey(it.key()), it.value());
+    }
     return outputs;
 }
 

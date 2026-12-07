@@ -409,9 +409,17 @@ std::optional<Filter> Filter::fromDefinition(const QJsonObject& object, QString&
     return result;
 }
 
+QString outputKey(const QString& device)
+{
+    // PulseAudio and PipeWire expose the same sink/node name on pipewire-pulse.
+    // Keep the existing Pulse spelling as the persistent key, not as an AO choice.
+    constexpr auto PipeWire = QLatin1StringView("pipewire/");
+    return device.startsWith(PipeWire) ? QStringLiteral("pulse/") + device.sliced(PipeWire.size()) : device;
+}
+
 const Stack& Profile::stack(const QString& output) const
 {
-    const auto match = outputs.constFind(output);
+    const auto match = outputs.constFind(outputKey(output));
     return match == outputs.cend() ? defaultStack : match.value();
 }
 
@@ -472,34 +480,31 @@ Profile defaults(bool legacyNightMode)
     Profile profile;
     profile.filters = {
         { QStringLiteral("f550763b-cc6d-493f-b5df-fac39ab83fe5"), message("Night mode · Light"),
-            message("Gentle peak compression and a limiter, with low CPU cost."), QStringLiteral("Spool"),
-            QStringLiteral("1"), { QStringLiteral("night") },
-            QStringLiteral(
-                "acompressor=threshold=0.14:ratio=1.7:attack=9:release=300:makeup=1.1:detection=peak:link=maximum"),
+            message("Gentle slow RMS compression and a limiter, with low CPU cost."), QStringLiteral("Spool"),
+            QStringLiteral("2"), { QStringLiteral("night") },
+            QStringLiteral("acompressor=threshold=0.10:ratio=1.4:attack=650:release=1600:makeup=1.1:detection=rms"),
             {} },
         { QString::fromLatin1(NightModeId), message("Night mode · Standard"),
-            message("Firmer compression and a slow release for mixed viewing, with low CPU cost."),
-            QStringLiteral("Spool"), QStringLiteral("2"), { QStringLiteral("night") },
+            message("Separate bass and mid/treble compression for mixed viewing, with moderate CPU cost."),
+            QStringLiteral("Spool"), QStringLiteral("3"), { QStringLiteral("night") },
             QStringLiteral(
-                "acompressor=threshold=0.08:ratio=2.7:attack=7:release=420:makeup=1.35:detection=peak:link=maximum"),
+                "mcompand=args='0.018,0.55 5 -80/-80,-24/-24,0/-10 320|0.024,0.5 5 -80/-80,-28/-28,0/-12 0'"),
             {}, true },
         { QStringLiteral("90eaeace-84ee-47b7-827f-bfca3d70ca8f"), message("Night mode · Strong"),
             message("Rumble cut, centre-channel presence, and two-band compression, with moderate CPU cost."),
-            QStringLiteral("Spool"), QStringLiteral("1"), { QStringLiteral("night") },
+            QStringLiteral("Spool"), QStringLiteral("2"), { QStringLiteral("night") },
             QStringLiteral(
                 "highpass=f=32:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=2:c=FC,"
-                "mcompand=args='0.012,0.55 5 -80/-80,-32/-32,0/-19 320|0.007,0.35 5 -80/-80,-34/-34,0/-20 0',"
-                "acompressor=threshold=0.05:ratio=3:attack=15:release=650:makeup=1.6:detection=peak:link=maximum"),
+                "mcompand=args='0.012,0.55 5 -80/-80,-32/-32,0/-19 320|0.020,0.48 5 -80/-80,-34/-34,0/-20 0'"),
             {} },
         { QStringLiteral("c532e7a9-3872-4179-8522-e392efcf5eb5"), message("Night mode · Maximum"),
-            message("Rumble cut, centre-channel presence, four-band compression, and slow levelling, with the highest "
+            message("Rumble cut, centre-channel presence, four-band compression with slow bass release, at the highest "
                     "CPU cost."),
-            QStringLiteral("Spool"), QStringLiteral("1"), { QStringLiteral("night") },
+            QStringLiteral("Spool"), QStringLiteral("2"), { QStringLiteral("night") },
             QStringLiteral(
                 "highpass=f=40:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=4:c=FC,"
                 "mcompand=args='0.014,0.74 5 -80/-80,-39/-39,0/-27 150|0.009,0.58 5 -80/-80,-42/-42,0/-30 500|"
-                "0.006,0.44 5 -80/-80,-43/-43,0/-31 3200|0.005,0.36 5 -80/-80,-40/-40,0/-29 0',"
-                "acompressor=threshold=0.028:ratio=5:attack=10:release=800:makeup=2:detection=peak:link=maximum"),
+                "0.035,0.58 5 -80/-80,-43/-43,0/-31 3200|0.025,0.44 5 -80/-80,-40/-40,0/-29 0'"),
             {} },
         { QString::fromLatin1(SpeakerEqId), message("Living-room speaker EQ"),
             message("Rumble cut and equalization from the old Night mode, for the original living-room speakers."),
@@ -544,6 +549,43 @@ namespace {
             stack.entries.append({ id.toString(), enabled.toBool() });
         }
         return true;
+    }
+
+    void refreshFactoryNightPresets(Profile& profile)
+    {
+        // The store contains full editable definitions. Replace only the previous
+        // factory processing text, never a custom chain or finalizer.
+        static constexpr struct {
+            const char *id;
+            const char *chain;
+        } PreviousPresets[] {
+            { "f550763b-cc6d-493f-b5df-fac39ab83fe5",
+                "acompressor=threshold=0.14:ratio=1.7:attack=9:release=300:makeup=1.1:detection=peak:link=maximum" },
+            { NightModeId,
+                "acompressor=threshold=0.08:ratio=2.7:attack=7:release=420:makeup=1.35:detection=peak:link=maximum" },
+            { "90eaeace-84ee-47b7-827f-bfca3d70ca8f",
+                "highpass=f=32:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=2:c=FC,"
+                "mcompand=args='0.012,0.55 5 -80/-80,-32/-32,0/-19 320|0.007,0.35 5 -80/-80,-34/-34,0/-20 0',"
+                "acompressor=threshold=0.05:ratio=3:attack=15:release=650:makeup=1.6:detection=peak:link=maximum" },
+            { "c532e7a9-3872-4179-8522-e392efcf5eb5",
+                "highpass=f=40:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=4:c=FC,"
+                "mcompand=args='0.014,0.74 5 -80/-80,-39/-39,0/-27 150|0.009,0.58 5 -80/-80,-42/-42,0/-30 500|"
+                "0.006,0.44 5 -80/-80,-43/-43,0/-31 3200|0.005,0.36 5 -80/-80,-40/-40,0/-29 0',"
+                "acompressor=threshold=0.028:ratio=5:attack=10:release=800:makeup=2:detection=peak:link=maximum" },
+        };
+        const auto builtins = defaults();
+        for (auto& filter : profile.filters) {
+            for (const auto& previous : PreviousPresets) {
+                if (filter.id == QLatin1String(previous.id) && filter.chain == QLatin1String(previous.chain)
+                    && filter.finalizer.isEmpty()) {
+                    const auto *replacement = builtins.find(filter.id);
+                    filter.chain = replacement->chain;
+                    filter.description = replacement->description;
+                    filter.version = replacement->version;
+                    break;
+                }
+            }
+        }
     }
 
     void migrateBuiltins(Profile& profile)
@@ -672,11 +714,28 @@ std::optional<Profile> decodeProfile(const QString& json, QString& error)
             profile.outputs.insert(it.key(), std::move(stack));
         }
         error = validateProfile(profile);
+        if (error.isEmpty()) {
+            for (const auto& device : profile.outputs.keys()) {
+                const auto key = outputKey(device);
+                if (key == device)
+                    continue;
+                auto stack = profile.outputs.take(device);
+                // If the aliases had separate overrides, keep the one already saved under the canonical key.
+                if (!profile.outputs.contains(key))
+                    profile.outputs.insert(key, std::move(stack));
+            }
+        }
     }
-    return error.isEmpty() ? std::optional(std::move(profile)) : std::nullopt;
+    if (!error.isEmpty())
+        return std::nullopt;
+    auto refreshed = profile;
+    refreshFactoryNightPresets(refreshed);
+    // Upgrading Standard adds one crossover to the processing budget. A store
+    // already at its limit is still valid with its existing processing text.
+    return validateProfile(refreshed).isEmpty() ? std::move(refreshed) : std::move(profile);
 }
 
-QString activeChain(const Profile& profile, const QString& output)
+QString activeChain(const Profile& profile, const QString& output, bool stereoOutput)
 {
     QStringList main;
     QStringList finalizers;
@@ -700,6 +759,9 @@ QString activeChain(const Profile& profile, const QString& output)
     if (main.isEmpty())
         return {};
     main.prepend(QStringLiteral("aformat=sample_fmts=dblp"));
+    // Force the fixed stereo output before the bus limiters, not afterwards.
+    if (stereoOutput)
+        main.append(QStringLiteral("aresample=ochl=stereo"));
     main.append(finalizers);
     main.append(QString::fromLatin1(HeadroomLimiter));
     return main.join(u',');
