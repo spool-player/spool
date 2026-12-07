@@ -237,6 +237,7 @@ void credentialRecordRestore()
     }
 }
 
+#if !defined(SPOOL_APPLE_MOBILE) && !defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
 QVariantMap row(const ProviderRegistry& registry, const QString& id);
 
 void credentialSaveFailureSurfacesError()
@@ -283,6 +284,7 @@ void credentialSaveFailureSurfacesError()
             == QStringLiteral("alice-saved"),
         "the recovered credential store persists the updated configuration");
 }
+#endif
 
 void networkProfileCleanupDuringRestore()
 {
@@ -544,7 +546,10 @@ SPOOL_TEST_MAIN("provider-registry")
         require(observed == 42 && published == 0, "already-finished staging yields before checking admission");
     }
     credentialRecordRestore();
+#if !defined(SPOOL_APPLE_MOBILE) && !defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+    // AppleCredentialStore uses Keychain directly on iOS/tvOS and ignores SPOOL_CREDENTIAL_STORE_DIR.
     credentialSaveFailureSurfacesError();
+#endif
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
     stage("legacy migration, sign-in and source calls");
