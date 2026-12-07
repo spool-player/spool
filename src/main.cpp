@@ -1320,6 +1320,14 @@ int main(int argc, char **argv)
     QObject::connect(
         &app, &QCoreApplication::aboutToQuit, router.get(), [router = router.get()] { router->markCleanShutdown(); });
 
+#if defined(SPOOL_ANDROID)
+    // Hand the launch screen over on the first frame Qt swaps. Register before
+    // QML loads and prepareForUiSurface() shows the window so the matching Qt
+    // splash takes over on that frame.
+    QObject::connect(
+        &window, &QQuickWindow::frameSwapped, &app, [] { QNativeInterface::QAndroidApplication::hideSplashScreen(); },
+        Qt::SingleShotConnection);
+#endif
     {
         Spool::Diagnostics::Phase phase(QStringLiteral("startup"), QStringLiteral("load_qml"));
         // Load through the module registry so AOT QML units are used and
@@ -1331,15 +1339,6 @@ int main(int argc, char **argv)
         return 1;
     }
 #if defined(SPOOL_ANDROID)
-    // Hand the launch screen over the moment Qt has actually drawn one. The
-    // shell's first frame is the same picture the system frame is showing --
-    // same mark, same size, same black -- so this swaps one for the other with
-    // nothing on screen changing, and the shell then holds it until a page has
-    // painted. Waiting any longer than the first frame only leaves a launch
-    // screen Qt could already have taken over.
-    QObject::connect(
-        &window, &QQuickWindow::frameSwapped, &app, [] { QNativeInterface::QAndroidApplication::hideSplashScreen(); },
-        Qt::SingleShotConnection);
     if (!window.prepareForUiSurface()) {
         logLine("failed to initialize the native UI surface");
         return 1;
