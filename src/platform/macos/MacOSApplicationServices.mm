@@ -81,6 +81,21 @@ struct PlatformApplicationServices::PlatformData : QObject {
         detach();
     }
 
+    void listenForAudioRoutes()
+    {
+        if (!audioListener) {
+            const QPointer<PlatformData> platform(this);
+            audioListener = ^(UInt32, const AudioObjectPropertyAddress*) {
+                if (platform)
+                    platform->syncAudioRoute();
+            };
+            if (AudioObjectAddPropertyListenerBlock(
+                    kAudioObjectSystemObject, &DefaultOutput, dispatch_get_main_queue(), audioListener) != noErr)
+                audioListener = nil;
+        }
+        syncAudioRoute();
+    }
+
     void syncAudioRoute()
     {
         AudioDeviceID device = kAudioObjectUnknown;
@@ -148,17 +163,6 @@ PlatformApplicationServices::~PlatformApplicationServices() = default;
 
 void PlatformApplicationServices::start()
 {
-    if (!m_platform->audioListener) {
-        const QPointer<PlatformData> platform(m_platform.get());
-        m_platform->audioListener = ^(UInt32, const AudioObjectPropertyAddress*) {
-            if (platform)
-                platform->syncAudioRoute();
-        };
-        if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutput,
-                dispatch_get_main_queue(), m_platform->audioListener) != noErr)
-            m_platform->audioListener = nil;
-    }
-    m_platform->syncAudioRoute();
     auto *data = m_platform.get();
     if (!data->hooks.settings || QGuiApplication::platformName() != QStringLiteral("cocoa"))
         return;
@@ -169,6 +173,7 @@ void PlatformApplicationServices::start()
     syncMenu();
 
     if (auto *player = data->hooks.player) {
+        data->listenForAudioRoutes();
         data->mediaControls = std::make_unique<AppleSystemMediaControls>(data->hooks);
         QObject::connect(player, &PlayerController::sessionActiveChanged, data->mediaControls.get(),
             &AppleSystemMediaControls::updateNowPlaying);
