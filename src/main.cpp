@@ -87,12 +87,10 @@
 #include <QQmlPropertyMap>
 #include <QQuickGraphicsConfiguration>
 #include <QQuickWindow>
+#include <QSaveFile>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QSysInfo>
-#ifdef SPOOL_WEBOS
-#include <QSaveFile>
-#endif
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -119,6 +117,7 @@
 #include <android/log.h>
 #endif
 #ifdef SPOOL_APPLE_MOBILE
+#include <TargetConditionals.h>
 #include <os/log.h>
 #endif
 
@@ -177,7 +176,9 @@ FILE *g_logFile = nullptr;
 QByteArray g_logPath;
 QElapsedTimer g_startupTimer;
 std::mutex g_logMutex;
+thread_local bool g_inLogLine = false;
 std::atomic_flag g_inTerminate {};
+std::terminate_handler g_previousTerminateHandler = nullptr;
 
 #ifdef SPOOL_APPLE_MOBILE
 os_log_t appleAppLog()
@@ -203,19 +204,24 @@ os_log_type_t appleOsLogType(QtMsgType level)
     return OS_LOG_TYPE_DEFAULT;
 }
 
-void writeAppleOsLog(QtMsgType level, const QByteArray& line)
+void writeAppleOsLog(QtMsgType level, const QByteArray& redactedLine)
 {
-    QByteArray message = line;
+#if !TARGET_OS_SIMULATOR
+    if (level != QtFatalMsg && level != QtCriticalMsg)
+        return;
+#endif
+    QByteArray message = redactedLine;
     while (message.endsWith('\n'))
         message.chop(1);
     os_log_with_type(appleAppLog(), appleOsLogType(level), "%{public}s", message.constData());
 }
 #endif
 
-void writeStandardError(const QByteArray& line, QtMsgType level = QtInfoMsg)
+void writeStandardError(const QByteArray& line, QtMsgType level = QtInfoMsg, const QByteArray& redactedLine = {})
 {
 #ifdef Q_OS_WIN
     Q_UNUSED(level);
+    Q_UNUSED(redactedLine);
     // GUI-subsystem processes do not reliably have a CRT stderr descriptor.
     // Write through the Win32 handle so a missing console cannot trigger the
     // UCRT invalid-parameter fast-fail.
@@ -226,6 +232,7 @@ void writeStandardError(const QByteArray& line, QtMsgType level = QtInfoMsg)
     WriteFile(handle, line.constData(), static_cast<DWORD>(line.size()), &written, nullptr);
 #elif defined(SPOOL_ANDROID)
     Q_UNUSED(level);
+    Q_UNUSED(redactedLine);
     // Android discards a process's stderr, so logcat is the only place these
     // lines can be read from a device or an emulator.
     QByteArray message = line;
@@ -237,13 +244,36 @@ void writeStandardError(const QByteArray& line, QtMsgType level = QtInfoMsg)
     fflush(stderr);
 #ifdef SPOOL_APPLE_MOBILE
     // iOS/tvOS simulator launches without --console discard stderr; mirror
-    // sanitized lines to os_log so `log show --predicate 'process == "Spool"'`
-    // retains startup milestones and qFatal/abort messages.
-    writeAppleOsLog(level, line);
+    // strictly redacted lines to os_log so `log show --predicate 'process == "Spool"'`
+    // retains startup milestones and qFatal/abort messages without ever exposing
+    // --unredacted-urls to the system log.
+    writeAppleOsLog(level, redactedLine.isEmpty() ? line : redactedLine);
 #else
     Q_UNUSED(level);
+    Q_UNUSED(redactedLine);
 #endif
 #endif
+}
+
+void writeLaunchTestMarker(const QString& cachePath, const QString& nonce, const char *status, bool rendered)
+{
+    if (cachePath.isEmpty())
+        return;
+    QDir().mkpath(cachePath);
+    QJsonObject payload {
+        { QStringLiteral("format"), 1 },
+        { QStringLiteral("pid"), QCoreApplication::applicationPid() },
+        { QStringLiteral("status"), QString::fromLatin1(status) },
+        { QStringLiteral("rendered"), rendered },
+    };
+    if (!nonce.isEmpty())
+        payload.insert(QStringLiteral("nonce"), nonce);
+    const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
+    QSaveFile marker(QDir(cachePath).filePath(QStringLiteral("launch-test-result.json")));
+    if (marker.open(QIODevice::WriteOnly) && marker.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        && marker.write(bytes) == bytes.size()) {
+        marker.commit();
+    }
 }
 
 FILE *openRotatedLogFile(const QByteArray& path)
@@ -366,18 +396,34 @@ void configurePersistentRhiPipelineCache(QQuickWindow& window, const QString& ca
 void logLineWithLevel(QtMsgType level, const char *fmt, va_list ap)
 {
     const std::lock_guard lock(g_logMutex);
+    struct InLogGuard {
+        InLogGuard()
+        {
+            g_inLogLine = true;
+        }
+        ~InLogGuard()
+        {
+            g_inLogLine = false;
+        }
+    } const inLogGuard;
     const long long elapsedMs = g_startupTimer.isValid() ? static_cast<long long>(g_startupTimer.elapsed()) : 0;
 
     const QString formatted = QString::vasprintf(fmt, ap);
+    const QByteArray prefix
+        = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7) + QByteArrayLiteral(" ms] ");
     const QByteArray message = Spool::sanitizedLogMessage(formatted).toUtf8();
-    const QByteArray line = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7)
-        + QByteArrayLiteral(" ms] ") + message + '\n';
+    const QByteArray line = prefix + message + '\n';
+#ifdef SPOOL_APPLE_MOBILE
+    const QByteArray redactedLine = prefix + Spool::sanitizedLogMessage(formatted, false).toUtf8() + '\n';
+#else
+    const QByteArray redactedLine;
+#endif
 
     if (g_logFile) {
         fwrite(line.constData(), 1, static_cast<size_t>(line.size()), g_logFile);
         fflush(g_logFile);
     }
-    writeStandardError(line, level);
+    writeStandardError(line, level, redactedLine);
 }
 
 void logLine(const char *fmt, ...)
@@ -407,7 +453,7 @@ void logFormattedLine(QtMsgType level, const char *fmt, ...)
                 reason = QByteArrayLiteral("[fatal] std::terminate: ")
                     + Spool::sanitizedLogMessage(QString::fromUtf8(error.what()), false).toUtf8();
             } catch (...) {
-                reason = QByteArrayLiteral("[fatal] std::terminate: unknown C++ exception");
+                reason = QByteArrayLiteral("[fatal] std::terminate: non-std exception");
             }
         } else {
             reason = QByteArrayLiteral("[fatal] std::terminate called without active exception");
@@ -415,15 +461,20 @@ void logFormattedLine(QtMsgType level, const char *fmt, ...)
         const long long elapsedMs = g_startupTimer.isValid() ? static_cast<long long>(g_startupTimer.elapsed()) : 0;
         const QByteArray line = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7)
             + QByteArrayLiteral(" ms] ") + reason + '\n';
-        if (g_logMutex.try_lock()) {
+        if (!g_inLogLine) {
+            const std::lock_guard lock(g_logMutex);
             if (g_logFile) {
                 fwrite(line.constData(), 1, static_cast<size_t>(line.size()), g_logFile);
                 fflush(g_logFile);
             }
-            g_logMutex.unlock();
         }
-        writeStandardError(line, QtFatalMsg);
+        writeStandardError(line, QtFatalMsg, line);
     }
+    // Chain to the previously installed terminate handler (e.g. libobjc's
+    // _objc_terminate on Apple platforms or libc++abi's default handler) so
+    // uncaught NSException hooks and crash-report abort messages are preserved.
+    if (g_previousTerminateHandler)
+        g_previousTerminateHandler();
     std::abort();
 }
 
@@ -682,9 +733,10 @@ int main(int argc, char **argv)
 #endif
     const Spool::ProcessStartupTiming processStartupTiming = Spool::captureProcessStartupTiming();
     g_startupTimer.start();
-    std::set_terminate(terminateHandler);
+    g_previousTerminateHandler = std::set_terminate(terminateHandler);
     QElapsedTimer& startupTimer = g_startupTimer;
     bool launchTest = false;
+    QString launchTestNonce;
     int automationPort = -1;
     QString dataDirectory;
     for (int i = 1; i < argc; ++i) {
@@ -697,6 +749,11 @@ int main(int argc, char **argv)
         if (strcmp(argv[i], "--unredacted-urls") == 0)
             Spool::setDiagnosticUrlsUnredacted(true);
         const QByteArray argument(argv[i]);
+        if (argument == "--launch-test-nonce" && i + 1 < argc) {
+            launchTestNonce = QString::fromUtf8(argv[++i]);
+        } else if (argument.startsWith("--launch-test-nonce=")) {
+            launchTestNonce = QString::fromUtf8(argument.mid(sizeof("--launch-test-nonce=") - 1));
+        }
         if (argument == "--automation-port" || argument.startsWith("--automation-port=")) {
             QByteArray value;
             if (argument == "--automation-port") {
@@ -755,7 +812,6 @@ int main(int argc, char **argv)
 
     g_logFile = openAppLogFile(appRootPath);
     qInstallMessageHandler(qtMessageHandler);
-    QLoggingCategory::setFilterRules(QStringLiteral("qt.*.debug=false\nqt.*.info=false"));
     logLine("%s starting", kAppId);
 #ifdef SPOOL_WEBOS
     recordWebOSPlaybackDiagnostic("webOS playback diagnostics ready");
@@ -790,6 +846,8 @@ int main(int argc, char **argv)
 
     const QString cachePath = Spool::startupCacheRoot(appRootPath);
     configurePersistentStartupCaches(cachePath);
+    if (launchTest)
+        writeLaunchTestMarker(cachePath, launchTestNonce, "starting", false);
 
     logLine("app root: %s", qPrintable(appRootPath));
     logLine("QT_QPA_PLATFORM=%s", qgetenv("QT_QPA_PLATFORM").constData());
@@ -797,6 +855,11 @@ int main(int argc, char **argv)
     logLine("QML2_IMPORT_PATH=%s", qgetenv("QML2_IMPORT_PATH").constData());
     if (!qgetenv("QT_IM_MODULE").isEmpty())
         logLine("QT_IM_MODULE=%s", qgetenv("QT_IM_MODULE").constData());
+
+    // Keep setFilterRules after configurePlatformEnvironment: QLoggingRegistry
+    // reads QT_LOGGING_RULES once on first creation, so SPOOL_VERBOSE_QT and
+    // webOS's unsetenv("QT_LOGGING_RULES") must run first.
+    QLoggingCategory::setFilterRules(QStringLiteral("qt.*.debug=false\nqt.*.info=false"));
 
     // Graphics startup reads the persisted backend before QGuiApplication.
     // Establish the settings-store identity first; these setters are static.
@@ -1505,12 +1568,12 @@ int main(int argc, char **argv)
     if (launchTest) {
         QObject::connect(
             &window, &QQuickWindow::frameSwapped, &app,
-            [&app, &window] {
+            [&app, &window, cachePath, launchTestNonce] {
                 // frameSwapped may be emitted by the render thread. Return to
                 // the GUI thread before inspecting QML or beginning shutdown.
                 QMetaObject::invokeMethod(
                     &app,
-                    [&app, &window] {
+                    [&app, &window, cachePath, launchTestNonce] {
                         QObject *rootObject = window.rootObject();
                         QObject *contentLayer = rootObject
                             ? rootObject->findChild<QObject *>(QStringLiteral("shellContentLayer"))
@@ -1536,6 +1599,7 @@ int main(int argc, char **argv)
                             && routeY + routeHeight <= contentHeight + 1.0 && navY + navHeight <= contentHeight + 1.0
                             && (navAtTop || navAtBottom);
                         if (!shellGeometryValid) {
+                            writeLaunchTestMarker(cachePath, launchTestNonce, "invalid_shell", false);
                             logLine("launch test: invalid shell geometry content=%.1fx%.1f nav=%.1f@%.1f "
                                     "route=%.1fx%.1f@%.1f",
                                 contentWidth, contentHeight, navHeight, navY, routeWidth, routeHeight, routeY);
@@ -1543,6 +1607,7 @@ int main(int argc, char **argv)
                             app.exit(1);
                             return;
                         }
+                        writeLaunchTestMarker(cachePath, launchTestNonce, "rendered", true);
                         logLine("launch test: application UI rendered");
                         Spool::Diagnostics::setInstanceState(QStringLiteral("launch_test_rendered"));
                         app.exit(0);
@@ -1550,7 +1615,8 @@ int main(int argc, char **argv)
                     Qt::QueuedConnection);
             },
             directSingleShot);
-        QTimer::singleShot(30'000, &app, [&app] {
+        QTimer::singleShot(30'000, &app, [&app, cachePath, launchTestNonce] {
+            writeLaunchTestMarker(cachePath, launchTestNonce, "timeout", false);
             logLine("launch test: application UI did not render within 30 seconds");
             app.exit(1);
         });
