@@ -1178,7 +1178,7 @@ class JourneyOwner:
             if self.platform in ("tvos", "ios") and self.launches and self.launches[-1]["pid"] is None:
                 self.launches[-1]["pid"] = self.process["pid"]
                 self.persist_launches()
-            return {"pid": self.process["pid"], "epoch": epoch, **launch_logs}
+            return {"pid": self.process["pid"], "epoch": epoch}
         if operation == "forward":
             if self.platform != "android" or self.process is None:
                 raise RuntimeError("forwarding requires an owned Android production process")
@@ -1774,11 +1774,13 @@ def main():
 
 
 def journey_diagnostic_options(attempt_directory, fallback_since):
+    # Keep raw host-controller-private.log private (safe-export/attempt.log
+    # already exports its allowlisted lines). Product stdout/stderr go through
+    # diagnostics.export_safe_log so tokens, URLs and paths never enter the
+    # uploaded diagnostics artifact.
     options = {"since": fallback_since, "screenshot": True, "wait_for_reports": True}
     extra = []
-    controller_log = attempt_directory / "host-controller-private.log"
-    if controller_log.is_file() and not controller_log.is_symlink():
-        extra.append((controller_log, "host-controller.log"))
+    product_logs = []
     for shot in (*attempt_directory.glob("app-journey-*/mobile-default-startup.png"),
                  *(attempt_directory / "journey-images").glob("app-journey-*/mobile-default-startup.png")):
         if shot.is_file() and not shot.is_symlink():
@@ -1801,13 +1803,15 @@ def journey_diagnostic_options(attempt_directory, fallback_since):
                 for stream in ("stdout", "stderr"):
                     path = item.get(stream)
                     if isinstance(path, str) and path:
-                        extra.append((Path(path), f"product-launch-{index}-{stream}.log"))
+                        product_logs.append((Path(path), f"product-launch-{index}-{stream}.log"))
             if launches:
                 last = launches[-1]
                 if type(last.get("pid")) is int and last["pid"] > 0:
                     options["pid"] = last["pid"]
                 if type(last.get("started")) in (int, float):
                     options["since"] = min(fallback_since, last["started"])
+    if product_logs:
+        options["product_logs"] = tuple(product_logs)
     if extra:
         options["extra_files"] = tuple(extra)
     return options

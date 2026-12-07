@@ -565,7 +565,9 @@ public:
 #if defined(Q_OS_MACOS)
         if (kind == "ios" || kind == "tvos") {
             const auto outcome = appleLaunchdOutcome();
-            if (outcome.signal > 0) {
+            // Do not classify external SIGKILL (jetsam, runningboard, harness)
+            // as an OS product crash without an .ips report.
+            if (outcome.signal > 0 && outcome.signal != SIGKILL) {
                 const QJsonObject evidence { { "platform", kind }, { "pid", processPid },
                     { "signal", outcome.signal } };
                 QSaveFile file(QFileInfo(hostDescriptor).dir().filePath("mobile-crash-evidence.json"));
@@ -821,39 +823,12 @@ private:
         }
         return outcome;
     }
-    static void dumpTailToPrivateLog(const char *label, const QString& path)
-    {
-        if (path.isEmpty())
-            return;
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly))
-            return;
-        constexpr qint64 kTailBytes = 16 * 1024;
-        if (file.size() > kTailBytes)
-            file.seek(file.size() - kTailBytes);
-        const QByteArray text = file.read(kTailBytes);
-        if (!text.isEmpty())
-            std::cerr << "--- " << label << " ---\n" << text.constData() << "\n--- end " << label << " ---\n";
-    }
 #endif
     QString describeProductExit(const char *baseMessage)
     {
         QString detail;
 #if defined(Q_OS_MACOS)
         if (kind == "ios" || kind == "tvos") {
-            dumpTailToPrivateLog("product-stderr", productStderr);
-            if (!container.isEmpty())
-                dumpTailToPrivateLog("app-spool-log", container + QStringLiteral("/Library/Caches/logs/spool.log"));
-            try {
-                const QByteArray appLog = runTool({ "spawn", device, "log", "show", "--last", "60s", "--style",
-                    "compact", "--predicate", QStringLiteral("process == \"Spool\"") });
-                if (!appLog.isEmpty()) {
-                    const QByteArray tail = appLog.right(16 * 1024);
-                    std::cerr << "--- simulator-app-log ---\n"
-                              << tail.constData() << "\n--- end simulator-app-log ---\n";
-                }
-            } catch (const std::runtime_error&) {
-            }
             const auto outcome = appleLaunchdOutcome();
             if (!outcome.signalName.isEmpty())
                 detail = QStringLiteral("crashed (signal %1)").arg(outcome.signalName);
@@ -870,7 +845,6 @@ private:
         const auto launched = ownership("launch", { { "arguments", QJsonArray::fromStringList(arguments) } });
         processPid = launched["pid"].toInteger();
         deviceLaunchEpoch = launched["epoch"].toInteger();
-        productStderr = launched["stderr"].toString();
         require(processPid > 0, "actual mobile product launch did not expose its OS process identity");
     }
     void stopProduct()
@@ -1017,7 +991,6 @@ private:
     QString bundle;
     QString container;
     QString remoteScreenshot;
-    QString productStderr;
     qint64 processPid = 0;
     QDateTime launchTime;
     qint64 deviceLaunchEpoch = 0;

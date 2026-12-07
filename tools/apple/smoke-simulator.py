@@ -115,6 +115,16 @@ def launch_failure_outcome(process, *, timed_out=None, called_error=None, elapse
     if process is not None:
         if match := re.search(r"launch test: application UI did not render within (\d+) seconds", process.stdout):
             return f"no UI after {match[1]}s"
+    # Prefer the app's own exit record from launchd/RunningBoard over simctl's
+    # wrapper exit code when diagnostics captured it.
+    for fact in termination_facts:
+        if match := re.search(r"\b(SIG[A-Z0-9]{2,10})\b", fact):
+            return f"crashed (signal {match[1]})"
+    for fact in termination_facts:
+        if match := re.search(r"launchd: (?:exit\((-?[0-9]+)\)|exit code (-?[0-9]+))", fact):
+            code = int(match[1] if match[1] is not None else match[2])
+            return "exited (code 0, no UI render marker)" if code == 0 else f"exited (code {code})"
+    if process is not None:
         if process.returncode < 0:
             return f"crashed (signal {signal_name(-process.returncode)})"
         if process.returncode > 128:
@@ -125,9 +135,6 @@ def launch_failure_outcome(process, *, timed_out=None, called_error=None, elapse
                 return f"crashed (signal {signal.Signals(sig).name})"
             except ValueError:
                 pass
-        for fact in termination_facts:
-            if match := re.search(r"\b(SIG[A-Z0-9]{2,10})\b", fact):
-                return f"crashed (signal {match[1]})"
         if process.returncode == 0:
             return "exited (code 0, no UI render marker)"
         return f"exited (code {process.returncode})"
@@ -157,16 +164,27 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
     metadata = plistlib.loads((app / "Info.plist").read_bytes())
     bundle = metadata["CFBundleIdentifier"]
     passed = False
+    verified_via_marker = False
     process = None
     timed_out = None
     called_error = None
     console_output = ""
+    launch_nonce = uuid.uuid4().hex
     launch_started = time.time()
     try:
         installed = simulator.container(bundle, "app")
-        process = simulator.launch(bundle, installed / metadata["CFBundleExecutable"], ["--launch-test"], 90)
+        process = simulator.launch(bundle, installed / metadata["CFBundleExecutable"],
+                                   ["--launch-test", f"--launch-test-nonce={launch_nonce}"], 90)
         console_output = process.stdout
-        passed = process.returncode == 0 and "launch test: application UI rendered" in process.stdout
+        if process.returncode == 0:
+            if "launch test: application UI rendered" in process.stdout:
+                passed = True
+            else:
+                launch_pid = parse_launch_pid(process.stdout, bundle)
+                if diagnostics.verify_launch_test_marker(
+                        simulator.device, bundle, nonce=launch_nonce, pid=launch_pid) is True:
+                    passed = True
+                    verified_via_marker = True
     except subprocess.TimeoutExpired as error:
         timed_out = error
         console_output = error.output or ""
@@ -183,6 +201,8 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
     screenshot = output / "simulator.png"
     if passed:
         simulator.call("io", "screenshot", str(screenshot))
+        if verified_via_marker:
+            print("application UI launch: console marker missing; verified via durable launch receipt", flush=True)
         print("application UI launch: passed", flush=True)
     else:
         try:
