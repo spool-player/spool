@@ -93,21 +93,20 @@ QJsonObject JellyfinFixture::episode() const
         { "SeriesId", "journey-series" }, { "SeriesName", "Journey Series" }, { "SeasonId", "journey-season" },
         { "ParentIndexNumber", 1 }, { "IndexNumber", 1 }, { "MediaSources", QJsonArray { source() } } };
 }
-void JellyfinFixture::setEpisodeDetailsHeld(bool held)
+void JellyfinFixture::releaseEpisodeDetails()
 {
-    episodeDetailsHeld = held;
-    if (held)
-        return;
+    episodeDetailsHeld = false;
     if (heldDetailsClock.isValid())
         releasedDetailsHeldMs = heldDetailsClock.elapsed();
     heldDetailsClock.invalidate();
     for (const auto& [socket, snapshot] : std::exchange(pendingDetails, decltype(pendingDetails) {})) {
-        if (!socket)
+        if (!socket || socket->state() != QAbstractSocket::ConnectedState)
             continue;
         socket->setProperty("heldDetails", false);
         respond(socket, 200, snapshot);
         ++detailResponses;
         ++episodeDetailResponses;
+        ++releasedEpisodeDetails;
     }
 }
 void JellyfinFixture::setLibraryBrowseHeld(bool held)
@@ -554,11 +553,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         report.insert("endpoint", path);
         reports.append(report);
         json(QJsonObject {});
-        // Deliver held details the moment the app has reported its stop: a
-        // pre-stop snapshot now lands after the newer stop, while the app's
-        // own request deadline still has it waiting for the answer.
+        // Release pre-stop snapshots after the newer stop. A details refresh
+        // can already have cancelled an older request by this point.
         if (path == "/Sessions/Playing/Stopped" && report["ItemId"] == episodeId && episodeDetailsHeld)
-            setEpisodeDetailsHeld(false);
+            releaseEpisodeDetails();
     } else if (method == "POST" && (path == "/Sessions/Capabilities/Full" || path == "/Sessions/Logout")) {
         json(QJsonObject {});
     } else {
