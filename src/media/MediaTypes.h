@@ -221,6 +221,7 @@ struct MovieItem {
     Q_PROPERTY(QString episodeLabel MEMBER episodeLabel)
     Q_PROPERTY(QString mediaFileId MEMBER mediaFileId)
     Q_PROPERTY(QStringList coveredItemIds MEMBER coveredItemIds)
+    Q_PROPERTY(QStringList playedCoveredItemIds MEMBER playedCoveredItemIds)
     Q_PROPERTY(qint64 resumeTicks MEMBER resumeTicks)
     Q_PROPERTY(qint64 runtimeTicks MEMBER runtimeTicks)
     Q_PROPERTY(QString dateCreated MEMBER dateCreated)
@@ -283,6 +284,7 @@ public:
     QString episodeLabel;
     QString mediaFileId;
     QStringList coveredItemIds;
+    QStringList playedCoveredItemIds;
     qint64 resumeTicks = 0;
     qint64 runtimeTicks = 0;
     QString dateCreated;
@@ -330,6 +332,7 @@ int effectiveEpisodeEnd(const MovieItem& item);
 bool isMultiEpisode(const MovieItem& item);
 QStringList itemCoveredIds(const MovieItem& item);
 bool itemCoversId(const MovieItem& item, const QString& itemId);
+bool setItemPlayedState(MovieItem& item, const QString& itemId, bool played);
 bool itemsShareMediaFile(const MovieItem& left, const MovieItem& right);
 MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& other);
 std::vector<MovieItem> collapseMultiEpisodeItems(std::vector<MovieItem> items);

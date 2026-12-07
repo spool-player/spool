@@ -147,6 +147,8 @@ namespace {
             return false;
         if (!itemsShareMediaFile(existing, incoming))
             return false;
+        if (existing.seasonNumber != incoming.seasonNumber)
+            return false;
         if (existing.id != incoming.id)
             return true;
         return existing.playlistItemId.isEmpty() && incoming.playlistItemId.isEmpty();
@@ -505,10 +507,8 @@ bool PlayQueueController::updatePlayed(const QString& itemId, bool played)
     bool updated = false;
     for (int row = 0; row < rowCount(); ++row) {
         MovieItem& item = m_entries[static_cast<size_t>(row)];
-        if (!itemCoversId(item, itemId) || (item.played == played && item.resumeTicks == 0))
+        if (!setItemPlayedState(item, itemId, played))
             continue;
-        item.played = played;
-        item.resumeTicks = 0;
         updated = true;
         const QModelIndex changed = index(row);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole });
@@ -924,9 +924,13 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
                 return;
             m_successorItemId.clear();
             auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
-                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id)
-                    || itemsShareMediaFile(candidate, episode);
+                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });
+            if (current == episodes.end()) {
+                current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                    return candidate.seasonNumber == episode.seasonNumber && itemsShareMediaFile(candidate, episode);
+                });
+            }
             if (current == episodes.end()) {
                 emit successorLookupFinished(false);
                 return;

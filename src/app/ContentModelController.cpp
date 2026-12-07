@@ -130,6 +130,8 @@ void ContentModelController::loadDetailRows(
                                 m_detailItem.episodeNumber = current->episodeNumber;
                                 m_detailItem.episodeNumberEnd = current->episodeNumberEnd;
                                 m_detailItem.coveredItemIds = current->coveredItemIds;
+                                m_detailItem.playedCoveredItemIds = current->playedCoveredItemIds;
+                                m_detailItem.played = current->played;
                                 if (!current->title.isEmpty())
                                     m_detailItem.title = current->title;
                                 m_detailCache.insert(m_detailItem.id, m_detailItem);
@@ -271,6 +273,8 @@ void ContentModelController::loadItemDetail(const QString& itemId)
                     item.episodeNumber = collapsed->episodeNumber;
                     item.episodeNumberEnd = collapsed->episodeNumberEnd;
                     item.coveredItemIds = collapsed->coveredItemIds;
+                    item.playedCoveredItemIds = collapsed->playedCoveredItemIds;
+                    item.played = collapsed->played;
                     if (!collapsed->title.isEmpty())
                         item.title = collapsed->title;
                 }
@@ -490,11 +494,8 @@ void ContentModelController::updatePlayed(const QString& itemId, bool played)
         return;
     if (m_api)
         m_api->recordLocalPlayed(itemId, played);
-    if (itemCoversId(m_detailItem, itemId) && (m_detailItem.played != played || m_detailItem.resumeTicks != 0)) {
-        m_detailItem.played = played;
-        m_detailItem.resumeTicks = 0;
+    if (setItemPlayedState(m_detailItem, itemId, played))
         emit detailItemChanged();
-    }
     m_linkedItems.updatePlayed(itemId, played);
     m_detailSeasons.updatePlayed(itemId, played);
     m_detailSeasonOptions.updatePlayed(itemId, played);

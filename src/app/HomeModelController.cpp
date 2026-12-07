@@ -57,12 +57,12 @@ namespace {
         return latestRowPrefersLandscape(library, items) ? QStringLiteral("landscape") : QStringLiteral("poster");
     }
 
-    void removeItem(MovieGridModel& model, const QString& itemId)
+    void removePlayedItem(MovieGridModel& model, const QString& itemId)
     {
         std::vector<MovieItem> items = model.movies();
         const auto oldSize = items.size();
-        items.erase(
-            std::remove_if(items.begin(), items.end(), [&itemId](const MovieItem& item) { return item.id == itemId; }),
+        items.erase(std::remove_if(items.begin(), items.end(),
+                        [&itemId](const MovieItem& item) { return itemCoversId(item, itemId) && item.played; }),
             items.end());
         if (items.size() == oldSize)
             return;
@@ -733,10 +733,9 @@ void HomeModelController::updatePlayed(const QString& itemId, bool played)
         m_locallyPlayed.remove(itemId);
     m_resumeItems.updatePlayed(itemId, played);
     m_resumeItems.removeUnresumable();
+    m_nextUpItems.updatePlayed(itemId, played);
     if (played)
-        removeItem(m_nextUpItems, itemId);
-    else
-        m_nextUpItems.updatePlayed(itemId, played);
+        removePlayedItem(m_nextUpItems, itemId);
     for (LatestLibrarySection& section : m_latestLibrarySections) {
         if (section.model)
             section.model->updatePlayed(itemId, played);

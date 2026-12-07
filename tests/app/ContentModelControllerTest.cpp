@@ -1017,6 +1017,7 @@ SPOOL_TEST_MAIN("content-model-controller")
         public:
             QList<std::pair<QString, bool>> playedWrites;
             QStringList clearedProgress;
+            QSet<QString> failPlayedIds;
             bool signedIn() const override
             {
                 return true;
@@ -1027,7 +1028,9 @@ SPOOL_TEST_MAIN("content-model-controller")
             }
             QCoro::Task<void> setItemPlayed(QString itemId, bool played) override
             {
-                playedWrites.append({ std::move(itemId), played });
+                playedWrites.append({ itemId, played });
+                if (failPlayedIds.contains(itemId))
+                    throw std::runtime_error("simulated_played_failure");
                 co_return;
             }
             QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64) override
@@ -1096,6 +1099,32 @@ SPOOL_TEST_MAIN("content-model-controller")
         require(sink.playedWrites[0] == std::pair(QStringLiteral("plex:101"), false)
                 && sink.playedWrites[1] == std::pair(QStringLiteral("plex:102"), false),
             "manual setPlayed must write every covered episode ID");
+        require(!multiContent.detailSeasons()->get(0).played && !multiContent.detailItem().played,
+            "manual unwatched toggle clears local played state on the collapsed row");
+
+        // Partial fan-out failure (manual setPlayed): one write succeeds, one fails -> row must stay unplayed.
+        int stateErrors = 0;
+        QObject::connect(&multiState, &Spool::UserItemStateController::errorOccurred, &multiState,
+            [&](const QString&) { ++stateErrors; });
+        sink.playedWrites.clear();
+        sink.failPlayedIds = { QStringLiteral("plex:102") };
+        multiState.setPlayed(ep1.id, true, ep1.coveredItemIds);
+        waitUntil([&] { return sink.playedWrites.size() == 2 && stateErrors == 1; },
+            "manual partial watched failure did not settle");
+        require(!multiContent.detailSeasons()->get(0).played && !multiContent.detailItem().played,
+            "partial manual watched fan-out failure must not claim the whole file is watched");
+
+        // Partial fan-out failure (playback completion): optimistic watched rolls back when a covered write fails.
+        sink.playedWrites.clear();
+        multiState.recordPlaybackStopped(ep1, ep1.id, ep1.runtimeTicks, true, ep3, 55);
+        require(multiContent.detailSeasons()->get(0).played && multiContent.detailItem().played,
+            "playback completion sets optimistic watched state before persistence completes");
+        multiState.persistPlaybackWatched(ep1.id, 55);
+        waitUntil([&] { return sink.playedWrites.size() == 2 && stateErrors == 2; },
+            "playback completion partial watched failure did not settle");
+        require(!multiContent.detailSeasons()->get(0).played && !multiContent.detailItem().played,
+            "partial playback-completion watched failure must roll back local watched state");
+        sink.failPlayedIds.clear();
 
         // Home latest grouping treats [E01-E02, E03] as contiguous E01-E03.
         const LibraryItem showLib

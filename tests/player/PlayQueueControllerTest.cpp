@@ -660,9 +660,49 @@ SPOOL_TEST_MAIN("play-queue-controller")
         require(multiQueue.playNext(ep2) && multiQueue.count() == 2,
             "playNext deduplicates an episode sharing mediaFileId with an existing queue entry");
 
-        // Played updates targeting a covered sibling ID update the collapsed row.
-        require(multiQueue.updatePlayed(ep2.id, true) && multiQueue.itemAt(0).played,
-            "updatePlayed matches a covered episode ID on the collapsed queue row");
+        // Played updates on a collapsed row require every covered episode ID to be played.
+        require(multiQueue.updatePlayed(ep2.id, true) && !multiQueue.itemAt(0).played,
+            "marking only one covered episode played leaves the collapsed queue row unplayed");
+        require(multiQueue.updatePlayed(ep1.id, true) && multiQueue.itemAt(0).played
+                && multiQueue.itemAt(0).resumeTicks == 0,
+            "marking all covered episodes played marks the collapsed queue row played");
+        require(multiQueue.updatePlayed(ep2.id, false) && !multiQueue.itemAt(0).played,
+            "unwatching a covered episode marks the collapsed queue row unplayed");
+
+        // Cross-season split items sharing a file stay separate rows and next-episode never skips S02E02..S02E10.
+        MovieItem s01e10 = item(QStringLiteral("acc:s1e10"), QStringLiteral("Season 1 Finale"));
+        s01e10.seriesId = QStringLiteral("acc:cross");
+        s01e10.seasonNumber = 1;
+        s01e10.episodeNumber = 10;
+        s01e10.mediaFileId = QStringLiteral("acc:file:cross-season");
+
+        MovieItem s02e01 = s01e10;
+        s02e01.id = QStringLiteral("acc:s2e01");
+        s02e01.seasonNumber = 2;
+        s02e01.episodeNumber = 1;
+        s02e01.title = QStringLiteral("Season 2 Premiere");
+
+        MovieItem s02e02 = s02e01;
+        s02e02.id = QStringLiteral("acc:s2e02");
+        s02e02.episodeNumber = 2;
+        s02e02.title = QStringLiteral("Season 2 Episode 2");
+        s02e02.mediaFileId = QStringLiteral("acc:file:s2e02");
+
+        MovieItem s02e11 = s02e02;
+        s02e11.id = QStringLiteral("acc:s2e11");
+        s02e11.episodeNumber = 11;
+        s02e11.title = QStringLiteral("Season 2 Episode 11");
+        s02e11.mediaFileId = QStringLiteral("acc:file:s2e11");
+
+        require(
+            multiQueue.playNow({ s01e10, s02e01, s02e02, s02e11 }, 0), "playNow accepts cross-season split episodes");
+        require(multiQueue.count() == 4 && multiQueue.itemAt(0).episodeCode() == QStringLiteral("S01E10")
+                && multiQueue.itemAt(1).episodeCode() == QStringLiteral("S02E01"),
+            "cross-season split episodes stay separate queue rows instead of forming S02E01-E10");
+        require(multiQueue.nextUnplayedEpisode(s01e10).id == s02e02.id,
+            "nextUnplayedEpisode after S01E10 skips the shared-file S02E01 without skipping S02E02");
+        require(multiQueue.nextUnplayedEpisode(s02e01).id == s02e02.id,
+            "nextUnplayedEpisode after S02E01 advances directly to S02E02");
 
         // Jellyfin-style single item with episodeNumberEnd skips past covered numbers
         // even if a stray item for E02 exists in the queue.

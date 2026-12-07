@@ -190,6 +190,38 @@ void testEpisodeFormatting()
     require(collapsed[1].id == epThree.id && collapsed[1].episodeNumber == 3 && collapsed[1].episodeNumberEnd == 0,
         "distinct files remain separate episodes");
 
+    // Cross-season items sharing a mediaFileId must never collapse into a bogus range.
+    MovieItem s01e10 = partOne;
+    s01e10.id = QStringLiteral("plex:s1e10");
+    s01e10.seasonNumber = 1;
+    s01e10.episodeNumber = 10;
+    s01e10.title = QStringLiteral("Season One Finale");
+    s01e10.mediaFileId = QStringLiteral("plex:file:cross-season");
+
+    MovieItem s02e01 = s01e10;
+    s02e01.id = QStringLiteral("plex:s2e01");
+    s02e01.seasonNumber = 2;
+    s02e01.episodeNumber = 1;
+    s02e01.title = QStringLiteral("Season Two Premiere");
+
+    const auto crossSeason = collapseMultiEpisodeItems({ s01e10, s02e01 });
+    require(crossSeason.size() == 2 && crossSeason[0].episodeCode() == QStringLiteral("S01E10")
+            && crossSeason[1].episodeCode() == QStringLiteral("S02E01"),
+        "cross-season split items sharing mediaFileId stay separate rows");
+    const MovieItem refusedMerge = mergeMultiEpisodeItems(s01e10, s02e01);
+    require(refusedMerge.seasonNumber == 1 && refusedMerge.episodeNumber == 10 && refusedMerge.episodeNumberEnd == 0,
+        "mergeMultiEpisodeItems refuses to fabricate a cross-season episode range");
+
+    // Collapsed played state uses AND semantics across every covered episode ID.
+    MovieItem tracked = collapsed[0];
+    require(!tracked.played, "merged unplayed episodes start unplayed");
+    require(setItemPlayedState(tracked, partOne.id, true) && !tracked.played,
+        "marking one of two covered episodes played leaves the collapsed row unplayed");
+    require(setItemPlayedState(tracked, partTwo.id, true) && tracked.played && tracked.resumeTicks == 0,
+        "marking all covered episodes played marks the collapsed row played and clears resume");
+    require(setItemPlayedState(tracked, partOne.id, false) && !tracked.played,
+        "unwatching one covered episode clears the collapsed row's played state");
+
     item.itemType = QStringLiteral("Season");
     require(item.subtitle() == QStringLiteral("Season") && itemDisplaySubtitle(item) == item.subtitle()
             && itemEpisodeCode(item).isEmpty(),

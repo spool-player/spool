@@ -613,6 +613,44 @@ bool itemCoversId(const MovieItem& item, const QString& itemId)
     return item.id == itemId || item.coveredItemIds.contains(itemId);
 }
 
+bool setItemPlayedState(MovieItem& item, const QString& itemId, bool played)
+{
+    if (!itemCoversId(item, itemId))
+        return false;
+
+    const QStringList covered = itemCoveredIds(item);
+    if (covered.size() <= 1) {
+        const bool clearsResume = item.resumeTicks != 0;
+        if (item.played == played && !clearsResume)
+            return false;
+        item.played = played;
+        item.resumeTicks = 0;
+        item.playedCoveredItemIds.clear();
+        return true;
+    }
+
+    QStringList playedIds = item.playedCoveredItemIds;
+    if (item.played && playedIds.isEmpty())
+        playedIds = covered;
+
+    const bool hadId = playedIds.contains(itemId);
+    if (played && !hadId)
+        playedIds.append(itemId);
+    else if (!played && hadId)
+        playedIds.removeAll(itemId);
+
+    const bool allPlayed = std::all_of(
+        covered.cbegin(), covered.cend(), [&playedIds](const QString& id) { return playedIds.contains(id); });
+    const qint64 nextResume = (allPlayed || !played) ? 0 : item.resumeTicks;
+    if (item.played == allPlayed && item.resumeTicks == nextResume && item.playedCoveredItemIds == playedIds)
+        return false;
+
+    item.playedCoveredItemIds = std::move(playedIds);
+    item.played = allPlayed;
+    item.resumeTicks = nextResume;
+    return true;
+}
+
 bool itemsShareMediaFile(const MovieItem& left, const MovieItem& right)
 {
     return !left.mediaFileId.isEmpty() && left.mediaFileId == right.mediaFileId;
@@ -673,8 +711,15 @@ namespace {
 
 MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& other)
 {
-    const bool otherFirst
-        = other.episodeNumber > 0 && (primary.episodeNumber <= 0 || other.episodeNumber < primary.episodeNumber);
+    if (primary.seasonNumber > 0 && other.seasonNumber > 0 && primary.seasonNumber != other.seasonNumber)
+        return primary;
+
+    const auto orderOf = [](const MovieItem& entry) {
+        const int season = entry.seasonNumber > 0 ? entry.seasonNumber : std::numeric_limits<int>::max();
+        const int episode = entry.episodeNumber > 0 ? entry.episodeNumber : std::numeric_limits<int>::max();
+        return std::pair(season, episode);
+    };
+    const bool otherFirst = orderOf(other) < orderOf(primary);
     const MovieItem& base = otherFirst ? other : primary;
     const MovieItem& tail = otherFirst ? primary : other;
 
@@ -706,8 +751,29 @@ MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& othe
     }
     merged.coveredItemIds = covered.size() > 1 ? covered : QStringList {};
 
+    const auto playedIdsOf = [](const MovieItem& entry) -> QStringList {
+        const QStringList entryCovered = itemCoveredIds(entry);
+        if (entryCovered.size() <= 1)
+            return entry.played && !entry.id.isEmpty() ? QStringList { entry.id } : QStringList {};
+        if (entry.played && entry.playedCoveredItemIds.isEmpty())
+            return entryCovered;
+        return entry.playedCoveredItemIds;
+    };
+    QStringList playedIds;
+    for (const QString& id : playedIdsOf(base)) {
+        if (covered.contains(id) && !playedIds.contains(id))
+            playedIds.append(id);
+    }
+    for (const QString& id : playedIdsOf(tail)) {
+        if (covered.contains(id) && !playedIds.contains(id))
+            playedIds.append(id);
+    }
+    merged.playedCoveredItemIds = covered.size() > 1 ? playedIds : QStringList {};
+
     merged.runtimeTicks = std::max(base.runtimeTicks, tail.runtimeTicks);
-    merged.played = base.played && tail.played;
+    merged.played = !covered.isEmpty()
+        && std::all_of(
+            covered.cbegin(), covered.cend(), [&playedIds](const QString& id) { return playedIds.contains(id); });
     if (merged.played) {
         merged.resumeTicks = 0;
     } else {
@@ -729,7 +795,8 @@ std::vector<MovieItem> collapseMultiEpisodeItems(std::vector<MovieItem> items)
     QHash<QString, size_t> fileIndex;
     for (MovieItem& item : items) {
         if (item.itemType == QStringLiteral("Episode") && !item.mediaFileId.isEmpty()) {
-            const QString key = item.seriesId + QLatin1Char('\n') + item.mediaFileId;
+            const QString key = item.seriesId + QLatin1Char('\n') + QString::number(item.seasonNumber)
+                + QLatin1Char('\n') + item.mediaFileId;
             const auto existing = fileIndex.constFind(key);
             if (existing != fileIndex.cend()) {
                 collapsed[*existing] = mergeMultiEpisodeItems(collapsed[*existing], item);

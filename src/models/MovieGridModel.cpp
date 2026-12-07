@@ -337,12 +337,9 @@ bool MovieGridModel::updatePlayed(const QString& itemId, bool played)
     bool updated = false;
     for (int slot = 0; slot < loadedCount(); ++slot) {
         auto& movie = m_movies[static_cast<size_t>(slot)];
-        const bool clearsResume = !played && movie.resumeTicks != 0;
-        if (!itemCoversId(movie, itemId) || (movie.played == played && !clearsResume))
+        if (!setItemPlayedState(movie, itemId, played))
             continue;
 
-        movie.played = played;
-        movie.resumeTicks = 0;
         const QModelIndex changed = index(rowOfSlot(slot), 0);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole, PlayActionLabelRole });
         updated = true;

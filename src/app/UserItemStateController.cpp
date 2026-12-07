@@ -193,8 +193,8 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     auto pending = m_pendingWrites.find(itemId);
     if (pending == m_pendingWrites.end())
         return;
-    const bool publish = write.publish
-        && (write.kind == WriteKind::Favorite || pending->playbackRevision.isCurrent(write.playbackRevision));
+    const bool revisionCurrent = pending->playbackRevision.isCurrent(write.playbackRevision);
+    const bool publish = write.publish && (write.kind == WriteKind::Favorite || revisionCurrent);
     pending->requests.dequeue();
     const bool more = !pending->requests.isEmpty();
     if (!more)
@@ -202,6 +202,10 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
 
     QPointer<UserItemStateController> guard(this);
     if (error) {
+        // Roll back an optimistic completion write that the server rejected so a
+        // collapsed multi-episode row never claims every covered item is watched.
+        if (!write.publish && write.kind == WriteKind::Played && write.value && revisionCurrent)
+            applyPlayed(itemId, false);
         emit errorOccurred(exceptionMessage(error));
     } else if (publish) {
         if (write.kind == WriteKind::Favorite) {

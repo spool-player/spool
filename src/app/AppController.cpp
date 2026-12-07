@@ -1535,10 +1535,14 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             for (MovieItem& item : episodes)
                 m_catalog->applyLocalPlaybackState(item);
-            const auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
-                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id)
-                    || itemsShareMediaFile(candidate, episode);
+            auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
             });
+            if (current == episodes.end()) {
+                current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                    return candidate.seasonNumber == episode.seasonNumber && itemsShareMediaFile(candidate, episode);
+                });
+            }
             if (current == episodes.end()) {
                 setBusy(false);
                 if (direction == 0)
