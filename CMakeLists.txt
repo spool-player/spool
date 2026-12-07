@@ -993,6 +993,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-qml-cache tests/providers/ProviderQmlCacheTest.cpp
         provider-package-unpack tests/providers/ProviderPackageTest.cpp
         stream-quality-control tests/providers/StreamQualityControlTest.cpp
+        multi-episode-providers tests/providers/MultiEpisodeTest.cpp
         live-jellyfin tests/providers/LiveJellyfinTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1148,7 +1149,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     target_compile_definitions(spool-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         SPOOL_TEST_RUNNER=1)
     target_link_libraries(spool-tests PRIVATE spool-core Threads::Threads ${SPOOL_PROVIDER_BUNDLE_TARGET})
-    target_sources(spool-tests PRIVATE sdk/provider-contract-runner.cpp ${SPOOL_TEST_PLATFORM_SOURCES})
+    target_sources(spool-tests PRIVATE sdk/provider-contract-runner.cpp tests/e2e/JellyfinFixture.cpp
+        ${SPOOL_TEST_PLATFORM_SOURCES})
     if(TARGET spoolet)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
             tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp

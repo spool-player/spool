@@ -129,6 +129,67 @@ void testEpisodeFormatting()
         "mixed-direction extended titles are preserved without truncation or placeholder expansion");
     require(itemEpisodeCode(item) == QStringLiteral("S02E07"), "custom labels do not change the numeric episode code");
 
+    MovieItem multi;
+    multi.id = QStringLiteral("ep-1");
+    multi.itemType = QStringLiteral("Episode");
+    multi.seriesId = QStringLiteral("show-1");
+    multi.seasonNumber = 1;
+    multi.episodeNumber = 1;
+    multi.episodeNumberEnd = 2;
+    multi.title = QStringLiteral("Part One / Part Two");
+    require(isMultiEpisode(multi) && effectiveEpisodeEnd(multi) == 2,
+        "multi-episode helpers report inclusive ending episode number");
+    require(multi.subtitle() == QStringLiteral("S01:E01\u2013E02")
+            && itemEpisodeCode(multi) == QStringLiteral("S01E01\u2013E02")
+            && multi.episodeCode() == QStringLiteral("S01E01\u2013E02")
+            && itemDisplaySubtitle(multi) == QStringLiteral("S01:E01\u2013E02 · Part One / Part Two"),
+        "multi-episode formatting shows the episode range across subtitle and code");
+    multi.seasonNumber = 0;
+    require(multi.subtitle() == QStringLiteral("Episodes 1\u20132") && itemEpisodeCode(multi).isEmpty(),
+        "seasonless multi-episode items format as an episode range");
+    multi.seasonNumber = 1;
+    multi.title = QStringLiteral("Episode 1 / Episode 2");
+    require(isGenericEpisodeTitle(multi), "joined generic episode titles count as generic");
+    multi.title = QStringLiteral("Episodes 1\u20132");
+    require(isGenericEpisodeTitle(multi), "range generic episode titles count as generic");
+    multi.title = QStringLiteral("Part One / Part Two");
+    require(!isGenericEpisodeTitle(multi), "real multi-episode titles are not treated as generic");
+
+    MovieItem partOne;
+    partOne.id = QStringLiteral("plex:101");
+    partOne.itemType = QStringLiteral("Episode");
+    partOne.seriesId = QStringLiteral("plex:show");
+    partOne.seasonNumber = 1;
+    partOne.episodeNumber = 1;
+    partOne.title = QStringLiteral("Part One");
+    partOne.mediaFileId = QStringLiteral("plex:file:abc");
+    partOne.runtimeTicks = 2700 * ticksPerSecond;
+    partOne.resumeTicks = 600 * ticksPerSecond;
+
+    MovieItem partTwo = partOne;
+    partTwo.id = QStringLiteral("plex:102");
+    partTwo.episodeNumber = 2;
+    partTwo.title = QStringLiteral("Part Two");
+    partTwo.resumeTicks = 0;
+
+    MovieItem epThree = partOne;
+    epThree.id = QStringLiteral("plex:103");
+    epThree.episodeNumber = 3;
+    epThree.title = QStringLiteral("Aftermath");
+    epThree.mediaFileId = QStringLiteral("plex:file:def");
+    epThree.resumeTicks = 0;
+
+    const auto collapsed = collapseMultiEpisodeItems({ partOne, partTwo, epThree });
+    require(collapsed.size() == 2, "episodes sharing mediaFileId collapse into one multi-episode entry");
+    require(collapsed[0].id == partOne.id && collapsed[0].episodeNumber == 1 && collapsed[0].episodeNumberEnd == 2
+            && collapsed[0].title == QStringLiteral("Part One / Part Two")
+            && collapsed[0].episodeCode() == QStringLiteral("S01E01\u2013E02")
+            && collapsed[0].coveredItemIds == QStringList({ partOne.id, partTwo.id })
+            && collapsed[0].resumeTicks == partOne.resumeTicks && itemCoversId(collapsed[0], partTwo.id),
+        "collapsed multi-episode entry preserves range, joined titles, resume state and covered IDs");
+    require(collapsed[1].id == epThree.id && collapsed[1].episodeNumber == 3 && collapsed[1].episodeNumberEnd == 0,
+        "distinct files remain separate episodes");
+
     item.itemType = QStringLiteral("Season");
     require(item.subtitle() == QStringLiteral("Season") && itemDisplaySubtitle(item) == item.subtitle()
             && itemEpisodeCode(item).isEmpty(),

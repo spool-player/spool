@@ -232,4 +232,31 @@ TestCase {
         verify(!overlay.visible)
         verify(returnFocus.activeFocus)
     }
+
+    function test_multiEpisodeRangeCode() {
+        const rangedOverlay = createTemporaryObject(overlayComponent, testCase, {
+                                                        item: {
+                                                            movieId: "ep-1-2",
+                                                            itemType: "Episode",
+                                                            title: "Part One / Part Two",
+                                                            seasonNumber: 1,
+                                                            episodeNumber: 1,
+                                                            episodeNumberEnd: 2
+                                                        }
+                                                    })
+        verify(rangedOverlay)
+        compare(rangedOverlay.episodeCode(), "S01E01–E02")
+        compare(rangedOverlay.titleMetadata(), "S01E01–E02")
+
+        const fallbackOverlay = createTemporaryObject(overlayComponent, testCase, {
+                                                          item: {
+                                                              movieId: "ep-3-4",
+                                                              itemType: "Episode",
+                                                              title: "Finale",
+                                                              subtitle: "S02:E03–E04"
+                                                          }
+                                                      })
+        verify(fallbackOverlay)
+        compare(fallbackOverlay.episodeCode(), "S02E03–E04")
+    }
 }

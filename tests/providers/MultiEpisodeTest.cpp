@@ -1,0 +1,338 @@
+#include "../e2e/JellyfinFixture.h"
+#include "TestAwait.h"
+#include "TestMain.h"
+#include "TestRequire.h"
+#include "app/UserItemStateController.h"
+#include "cache/DatabaseManager.h"
+#include "player/PlayQueueController.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/ProviderUiContext.h"
+#include "provider/SourceHub.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSet>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QUrl>
+#include <QUrlQuery>
+
+using namespace Spool;
+using SpoolTests::awaitCall;
+using SpoolTests::require;
+
+namespace {
+
+void waitFor(const std::function<bool()>& condition, const char *message)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition() && timer.elapsed() < 10000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(2);
+    }
+    require(condition(), message);
+}
+
+class PlexMultiEpisodeFixture final {
+public:
+    PlexMultiEpisodeFixture()
+    {
+        QObject::connect(&m_server, &QTcpServer::newConnection, &m_server, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection())
+                accept(socket);
+        });
+        require(m_server.listen(QHostAddress::LocalHost, 0), "start loopback Plex multi-episode fixture");
+    }
+
+    QString origin() const
+    {
+        return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort());
+    }
+
+    QSet<QString> scrobbled;
+
+private:
+    static void respondJson(QTcpSocket *socket, int status, const QJsonObject& mediaContainer)
+    {
+        const QByteArray payload = QJsonDocument(
+            QJsonObject { { QStringLiteral("MediaContainer"),
+                mediaContainer } }).toJson(QJsonDocument::Compact);
+        const QByteArray statusText = status == 200 ? "OK" : status == 401 ? "Unauthorized" : "Not Found";
+        socket->write("HTTP/1.1 " + QByteArray::number(status) + ' ' + statusText
+            + "\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(payload.size())
+            + "\r\nConnection: close\r\n\r\n" + payload);
+        socket->disconnectFromHost();
+    }
+
+    QJsonObject episodeJson(
+        const QString& key, int index, const QString& title, int partId, const QString& file, int durationMs) const
+    {
+        return QJsonObject {
+            { QStringLiteral("ratingKey"), key },
+            { QStringLiteral("type"), QStringLiteral("episode") },
+            { QStringLiteral("title"), title },
+            { QStringLiteral("index"), index },
+            { QStringLiteral("parentIndex"), 1 },
+            { QStringLiteral("parentRatingKey"), QStringLiteral("11") },
+            { QStringLiteral("grandparentRatingKey"), QStringLiteral("10") },
+            { QStringLiteral("grandparentTitle"), QStringLiteral("Split Series") },
+            { QStringLiteral("duration"), durationMs },
+            { QStringLiteral("viewCount"), scrobbled.contains(key) ? 1 : 0 },
+            { QStringLiteral("Media"),
+                QJsonArray { QJsonObject {
+                    { QStringLiteral("id"), partId },
+                    { QStringLiteral("container"), QStringLiteral("mkv") },
+                    { QStringLiteral("videoCodec"), QStringLiteral("h264") },
+                    { QStringLiteral("bitrate"), 500 },
+                    { QStringLiteral("width"), 1280 },
+                    { QStringLiteral("height"), 720 },
+                    { QStringLiteral("duration"), durationMs },
+                    { QStringLiteral("Part"),
+                        QJsonArray { QJsonObject {
+                            { QStringLiteral("id"), partId },
+                            { QStringLiteral("key"), QStringLiteral("/library/parts/%1/ep.mkv").arg(partId) },
+                            { QStringLiteral("file"), file },
+                            { QStringLiteral("size"), 1024000 },
+                            { QStringLiteral("container"), QStringLiteral("mkv") },
+                        } } },
+                } } },
+        };
+    }
+
+    void accept(QTcpSocket *socket)
+    {
+        auto buffer = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer] {
+            buffer->append(socket->readAll());
+            const qsizetype headerEnd = buffer->indexOf("\r\n\r\n");
+            if (headerEnd < 0)
+                return;
+            const QList<QByteArray> lines = buffer->left(headerEnd).split('\n');
+            const QList<QByteArray> requestLine = lines.value(0).trimmed().split(' ');
+            const QUrl target(QString::fromLatin1(requestLine.value(1)));
+            const QString path = target.path();
+            const QUrlQuery query(target);
+
+            QByteArray token;
+            for (int i = 1; i < lines.size(); ++i) {
+                const QByteArray line = lines[i].trimmed();
+                const qsizetype colon = line.indexOf(':');
+                if (colon > 0 && line.left(colon).toLower() == "x-plex-token")
+                    token = line.mid(colon + 1).trimmed();
+            }
+
+            const QJsonObject machine {
+                { QStringLiteral("machineIdentifier"), QStringLiteral("plex-multi-fixture") },
+                { QStringLiteral("version"), QStringLiteral("1.43.5.11079-b3b13e506") },
+                { QStringLiteral("claimed"), false },
+            };
+            if (path == QLatin1String("/identity")) {
+                respondJson(socket, 200, machine);
+                return;
+            }
+            if (token != "fixture-token") {
+                respondJson(socket, 401, {});
+                return;
+            }
+            if (path == QLatin1String("/")) {
+                respondJson(socket, 200, machine);
+                return;
+            }
+            if (path == QLatin1String("/library/sections")) {
+                respondJson(socket, 200,
+                    { { QStringLiteral("Directory"),
+                        QJsonArray { QJsonObject { { QStringLiteral("key"), QStringLiteral("2") },
+                            { QStringLiteral("type"), QStringLiteral("show") },
+                            { QStringLiteral("title"), QStringLiteral("TV Shows") } } } } });
+                return;
+            }
+            const QJsonObject ep1 = episodeJson(QStringLiteral("101"), 1, QStringLiteral("Part One"), 101,
+                QStringLiteral("/tv/Split Series/Show - S01E01-E02.mkv"), 2700000);
+            const QJsonObject ep2 = episodeJson(QStringLiteral("102"), 2, QStringLiteral("Part Two"), 102,
+                QStringLiteral("/tv/Split Series/Show - S01E01-E02.mkv"), 2700000);
+            const QJsonObject ep3 = episodeJson(QStringLiteral("103"), 3, QStringLiteral("Aftermath"), 103,
+                QStringLiteral("/tv/Split Series/Show - S01E03.mkv"), 1350000);
+            if (path == QLatin1String("/library/metadata/11/children")
+                || path == QLatin1String("/library/metadata/10/allLeaves")) {
+                respondJson(socket, 200,
+                    { { QStringLiteral("size"), 3 }, { QStringLiteral("totalSize"), 3 },
+                        { QStringLiteral("Metadata"), QJsonArray { ep1, ep2, ep3 } } });
+                return;
+            }
+            if (path == QLatin1String("/library/metadata/101")) {
+                respondJson(socket, 200,
+                    { { QStringLiteral("size"), 1 }, { QStringLiteral("totalSize"), 1 },
+                        { QStringLiteral("Metadata"), QJsonArray { ep1 } } });
+                return;
+            }
+            if (path == QLatin1String("/library/metadata/102")) {
+                respondJson(socket, 200,
+                    { { QStringLiteral("size"), 1 }, { QStringLiteral("totalSize"), 1 },
+                        { QStringLiteral("Metadata"), QJsonArray { ep2 } } });
+                return;
+            }
+            if (path == QLatin1String("/library/metadata/103")) {
+                respondJson(socket, 200,
+                    { { QStringLiteral("size"), 1 }, { QStringLiteral("totalSize"), 1 },
+                        { QStringLiteral("Metadata"), QJsonArray { ep3 } } });
+                return;
+            }
+            if (path == QLatin1String("/:/scrobble")) {
+                scrobbled.insert(query.queryItemValue(QStringLiteral("key")));
+                respondJson(socket, 200, {});
+                return;
+            }
+            respondJson(socket, 404, {});
+        });
+    }
+
+    QTcpServer m_server;
+};
+
+void testJellyfinMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
+{
+    AppJourney::JellyfinFixture fixture(QByteArray(1024, '\0'));
+    require(fixture.listening(), "start Jellyfin multi-episode fixture");
+    const QUrl originUrl(fixture.origin(), QUrl::StrictMode);
+
+    auto *setup = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("spool.jellyfin")));
+    require(setup, "open bundled Jellyfin setup context");
+    awaitCall("jf allowSetupOrigin", registry.allowSetupOrigin(setup->sourceId(), originUrl));
+    const auto auth = awaitCall("jf login",
+        registry.callSource(setup->sourceId(), QStringLiteral("authenticate"),
+            { { QStringLiteral("server"), fixture.origin() }, { QStringLiteral("username"), QStringLiteral("journey") },
+                { QStringLiteral("password"), QStringLiteral("journey-password") } }));
+    require(!auth.value(QStringLiteral("account")).toString().isEmpty(), "authenticate against JellyfinFixture");
+
+    QString accountId;
+    const auto conn = QObject::connect(
+        &registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
+    setup->complete(auth);
+    waitFor([&] { return !accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(); },
+        "Jellyfin source becomes ready");
+    QObject::disconnect(conn);
+
+    const auto episodes = awaitCall(
+        "jf fetchEpisodes(multi)", hub.fetchEpisodes(hub.scoped(accountId, QStringLiteral("journey-multi-series"))));
+    require(episodes.size() == 2, "Jellyfin multi-episode series returns E1-E2 and E3");
+    const MovieItem& doubleEp = episodes[0];
+    const MovieItem& ep3 = episodes[1];
+    require(doubleEp.episodeNumber == 1 && doubleEp.episodeNumberEnd == 2
+            && doubleEp.episodeCode() == QStringLiteral("S01E01\u2013E02")
+            && doubleEp.subtitle() == QStringLiteral("S01:E01\u2013E02")
+            && itemDisplaySubtitle(doubleEp) == QStringLiteral("S01:E01\u2013E02 · Part One / Part Two")
+            && ep3.episodeNumber == 3 && ep3.episodeNumberEnd == 0,
+        "bundled Jellyfin provider parses IndexNumberEnd into Spool episode range labels");
+
+    PlayQueueController queue;
+    require(queue.playNow(episodes, 0) && queue.nextUnplayedEpisode(doubleEp).id == ep3.id,
+        "Jellyfin multi-episode item advances directly to E03");
+
+    UserItemStateController itemState(&hub, nullptr, nullptr, nullptr, nullptr);
+    itemState.recordPlaybackStopped(doubleEp, doubleEp.id, doubleEp.runtimeTicks, true, ep3, 7);
+    itemState.persistPlaybackWatched(doubleEp.id, 7);
+    waitFor([&] { return fixture.playedItems.contains(QStringLiteral("journey-multi-episode")); },
+        "finishing Jellyfin multi-episode file marks the ranged item watched");
+    require(fixture.unexpected.isEmpty(), "Jellyfin multi-episode flow generated no unexpected server requests");
+}
+
+void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
+{
+    PlexMultiEpisodeFixture fixture;
+    const QUrl originUrl(fixture.origin(), QUrl::StrictMode);
+
+    auto *setup = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("spool.plex")));
+    require(setup, "open bundled Plex setup context");
+    awaitCall("plex allowSetupOrigin", registry.allowSetupOrigin(setup->sourceId(), originUrl));
+    const auto identity = awaitCall("plex identify",
+        registry.callSource(
+            setup->sourceId(), QStringLiteral("identify"), { { QStringLiteral("address"), fixture.origin() } }));
+    const QString serverId = identity.value(QStringLiteral("id")).toString();
+    require(!serverId.isEmpty(), "identify local Plex multi-episode fixture");
+
+    const QVariantMap configuration { { QStringLiteral("server"), fixture.origin() },
+        { QStringLiteral("serverId"), serverId }, { QStringLiteral("token"), QStringLiteral("fixture-token") },
+        { QStringLiteral("userId"), QStringLiteral("fixture-user") },
+        { QStringLiteral("serverName"), QStringLiteral("Plex Multi Fixture") },
+        { QStringLiteral("userName"), QStringLiteral("Fixture viewer") }, { QStringLiteral("owned"), true } };
+    QString accountId;
+    const auto conn = QObject::connect(
+        &registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
+    setup->complete({ { QStringLiteral("account"), QStringLiteral("fixture-user@") + serverId },
+        { QStringLiteral("group"), serverId }, { QStringLiteral("label"), QStringLiteral("Fixture viewer") },
+        { QStringLiteral("configuration"), configuration } });
+    waitFor([&] { return !accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(); },
+        "Plex source becomes ready");
+    QObject::disconnect(conn);
+
+    // Verify raw split items produce identical opaque mediaFileId (without leaking Part.file).
+    const MovieItem rawEp1
+        = awaitCall("plex details(101)", hub.fetchItemDetails(hub.scoped(accountId, QStringLiteral("101"))));
+    const MovieItem rawEp2
+        = awaitCall("plex details(102)", hub.fetchItemDetails(hub.scoped(accountId, QStringLiteral("102"))));
+    const MovieItem rawEp3
+        = awaitCall("plex details(103)", hub.fetchItemDetails(hub.scoped(accountId, QStringLiteral("103"))));
+    require(!rawEp1.mediaFileId.isEmpty() && rawEp1.mediaFileId == rawEp2.mediaFileId
+            && rawEp1.mediaFileId != rawEp3.mediaFileId && !rawEp1.mediaFileId.contains(QLatin1String("/tv/")),
+        "bundled Plex provider emits identical opaque mediaFileId for split episodes sharing Part.file");
+
+    // Verify SourceHub collapses split episodes into one S01E01-E02 entry.
+    const auto episodes = awaitCall("plex fetchEpisodes(10, 11)",
+        hub.fetchEpisodes(hub.scoped(accountId, QStringLiteral("10")), hub.scoped(accountId, QStringLiteral("11"))));
+    require(episodes.size() == 2, "Plex split episodes sharing Part.file collapse into one range entry");
+    const MovieItem& merged = episodes[0];
+    const MovieItem& ep3 = episodes[1];
+    require(merged.episodeNumber == 1 && merged.episodeNumberEnd == 2
+            && merged.title == QStringLiteral("Part One / Part Two")
+            && merged.episodeCode() == QStringLiteral("S01E01\u2013E02")
+            && merged.coveredItemIds == QStringList({ rawEp1.id, rawEp2.id }) && ep3.id == rawEp3.id,
+        "collapsed Plex entry exposes merged range, joined title and both covered ratingKeys");
+
+    // Verify PlayQueueController deduplicates even if raw uncollapsed Plex items are passed directly.
+    PlayQueueController queue;
+    require(queue.playNow({ rawEp1, rawEp2, rawEp3 }, 1) && queue.count() == 2 && queue.currentIndex() == 0
+            && queue.nextUnplayedEpisode(queue.currentItem()).id == rawEp3.id,
+        "queue collapses raw Plex split items, starts on the merged file and advances to E03");
+
+    // Verify finishing playback scrobbles BOTH covered ratingKeys on the Plex server.
+    UserItemStateController itemState(&hub, nullptr, nullptr, nullptr, nullptr);
+    itemState.recordPlaybackStopped(merged, merged.id, merged.runtimeTicks, true, ep3, 9);
+    itemState.persistPlaybackWatched(merged.id, 9);
+    waitFor([&] { return fixture.scrobbled == QSet<QString> { QStringLiteral("101"), QStringLiteral("102") }; },
+        "finishing a Plex multi-episode file scrobbles every covered episode item");
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("multi-episode-providers")
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir directory;
+    require(directory.isValid(), "create private multi-episode provider test directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "open private database");
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+    registry.setRuntimeEnvironment(
+        { { QStringLiteral("id"), QStringLiteral("spool-multi-ep-test") },
+            { QStringLiteral("name"), QStringLiteral("Spool multi-episode") },
+            { QStringLiteral("app"), QStringLiteral("Spool") }, { QStringLiteral("version"), QStringLiteral("0.0.0") },
+            { QStringLiteral("platform"), QStringLiteral("linux") },
+            { QStringLiteral("locale"), QStringLiteral("en") } },
+        {});
+    registry.loadModules();
+    SourceHub hub(&registry);
+    awaitCall("restore registry", registry.restore());
+
+    testJellyfinMultiEpisode(registry, hub);
+    testPlexMultiEpisode(registry, hub);
+    return 0;
+}

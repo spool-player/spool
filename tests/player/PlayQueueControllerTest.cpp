@@ -617,5 +617,90 @@ SPOOL_TEST_MAIN("play-queue-controller")
             "manual stop, clear, or replacement prevents late episode context from restarting playback");
     }
 
+    // Multi-episode range & shared-file deduplication in PlayQueueController.
+    {
+        EpisodeSource multiSource;
+        PlayQueueController multiQueue(&multiSource);
+
+        MovieItem ep1 = item(QStringLiteral("acc:ep-1"), QStringLiteral("Part One"));
+        ep1.seriesId = QStringLiteral("acc:series");
+        ep1.seasonNumber = 1;
+        ep1.episodeNumber = 1;
+        ep1.mediaFileId = QStringLiteral("acc:file:1-2");
+        ep1.runtimeTicks = 2'000'000'000;
+
+        MovieItem ep2 = ep1;
+        ep2.id = QStringLiteral("acc:ep-2");
+        ep2.episodeNumber = 2;
+        ep2.title = QStringLiteral("Part Two");
+
+        MovieItem ep3 = ep1;
+        ep3.id = QStringLiteral("acc:ep-3");
+        ep3.episodeNumber = 3;
+        ep3.title = QStringLiteral("Aftermath");
+        ep3.mediaFileId = QStringLiteral("acc:file:3");
+
+        // Starting playback on the second split item collapses E1+E2 into one
+        // queue row and lands directly on it, followed by E3 (no replay).
+        require(multiQueue.playNow({ ep1, ep2, ep3 }, 1), "playNow should collapse split shared-file episodes");
+        require(multiQueue.count() == 2 && multiQueue.currentIndex() == 0,
+            "shared-file episodes collapse to one queue row and map startIndex to it");
+        const MovieItem collapsed = multiQueue.currentItem();
+        require(collapsed.episodeNumber == 1 && collapsed.episodeNumberEnd == 2
+                && collapsed.coveredItemIds == QStringList({ ep1.id, ep2.id })
+                && multiQueue.get(0).value(QStringLiteral("episodeCode")).toString()
+                    == QStringLiteral("S01E01\u2013E02"),
+            "collapsed queue row exposes the episode range and covered IDs");
+        require(multiQueue.nextUnplayedEpisode(collapsed).id == ep3.id,
+            "nextUnplayedEpisode advances past the full multi-episode range to E03");
+
+        // Queuing another split item for the same file must not duplicate the row.
+        require(multiQueue.addToQueue(ep2) && multiQueue.count() == 2,
+            "addToQueue deduplicates an episode sharing mediaFileId with an existing queue entry");
+        require(multiQueue.playNext(ep2) && multiQueue.count() == 2,
+            "playNext deduplicates an episode sharing mediaFileId with an existing queue entry");
+
+        // Played updates targeting a covered sibling ID update the collapsed row.
+        require(multiQueue.updatePlayed(ep2.id, true) && multiQueue.itemAt(0).played,
+            "updatePlayed matches a covered episode ID on the collapsed queue row");
+
+        // Jellyfin-style single item with episodeNumberEnd skips past covered numbers
+        // even if a stray item for E02 exists in the queue.
+        MovieItem jfRange = item(QStringLiteral("jf:ep-1-2"), QStringLiteral("Double Premiere"));
+        jfRange.seriesId = QStringLiteral("jf:series");
+        jfRange.seasonNumber = 1;
+        jfRange.episodeNumber = 1;
+        jfRange.episodeNumberEnd = 2;
+        MovieItem strayE2 = item(QStringLiteral("jf:ep-2"), QStringLiteral("Stray Two"));
+        strayE2.seriesId = jfRange.seriesId;
+        strayE2.seasonNumber = 1;
+        strayE2.episodeNumber = 2;
+        MovieItem jfE3 = item(QStringLiteral("jf:ep-3"), QStringLiteral("Episode Three"));
+        jfE3.seriesId = jfRange.seriesId;
+        jfE3.seasonNumber = 1;
+        jfE3.episodeNumber = 3;
+        require(multiQueue.playNow({ jfRange, strayE2, jfE3 }, 0), "queue accepts ranged and follow-up episodes");
+        require(multiQueue.nextUnplayedEpisode(jfRange).id == jfE3.id,
+            "nextUnplayedEpisode skips past episodeNumberEnd to the first episode after the range");
+
+        // Successor expansion also skips past covered range and deduplicates shared files.
+        int multiReady = 0;
+        QObject::connect(&multiQueue, &PlayQueueController::successorLookupFinished, &multiQueue,
+            [&](bool available) { multiReady += available; });
+        require(multiQueue.playNow(jfRange), "isolated ranged episode starts without successors");
+        multiQueue.enqueueEpisodeSuccessors(jfRange);
+        multiSource.reply({ jfRange, strayE2, jfE3 });
+        require(multiReady == 1 && multiQueue.count() == 1 && multiQueue.currentItem().id == jfE3.id,
+            "enqueueEpisodeSuccessors skips covered episodes and advances to E03");
+
+        // Explicit playlists with repeated occurrences of the same item ID (distinct entryIds) stay intact.
+        MovieItem repeatA = ep1;
+        repeatA.playlistItemId = QStringLiteral("pl-1");
+        MovieItem repeatB = ep1;
+        repeatB.playlistItemId = QStringLiteral("pl-2");
+        require(multiQueue.playNow({ repeatA, repeatB }, 0) && multiQueue.count() == 2,
+            "distinct playlist occurrences of the same item ID are preserved");
+    }
+
     return EXIT_SUCCESS;
 }
