@@ -447,7 +447,7 @@ public:
     }
 
     void call(const QString& id, const QString& method, const QVariantMap& args, const QString& scope,
-        const std::shared_ptr<ScriptResultSink>& sink)
+        const std::shared_ptr<ScriptResultSink>& sink, std::shared_ptr<void> inFlightGuard)
     {
         const auto source = m_sources.find(id);
         if (!m_engine || m_engine->isInterrupted() || source == m_sources.end())
@@ -471,7 +471,7 @@ public:
             = new ScriptOperation(source->host->access(), sink, scope, this, method == QStringLiteral("activate"));
         source->operations.insert(operation);
         ++m_activeOperations;
-        connect(operation, &QObject::destroyed, this, [this, id, operation] {
+        connect(operation, &QObject::destroyed, this, [this, id, operation, inFlightGuard = std::move(inFlightGuard)] {
             --m_activeOperations;
             if (const auto found = m_sources.find(id); found != m_sources.end())
                 found->operations.remove(operation);
@@ -604,6 +604,7 @@ struct ScriptRuntime::Private {
     QThread thread;
     ScriptWorker *worker = nullptr;
     std::atomic<int> queued = 0;
+    std::shared_ptr<std::atomic<int>> inFlight = std::make_shared<std::atomic<int>>(0);
     QHash<QString, quint64> sourceGenerations;
     quint64 nextGeneration = 0;
 
@@ -618,13 +619,16 @@ struct ScriptRuntime::Private {
             fail(promise, "queue_limit");
             return awaitResult(std::move(future));
         }
+        inFlight->fetch_add(1, std::memory_order_relaxed);
+        std::shared_ptr<void> inFlightGuard(
+            inFlight.get(), [counter = inFlight](void *) { counter->fetch_sub(1, std::memory_order_relaxed); });
         auto sink = std::make_shared<TypedSink<T, Decoder>>(promise, std::move(decoder));
         QMetaObject::invokeMethod(
             worker,
             [this, sourceId = std::move(sourceId), method = std::move(method), arguments = std::move(arguments),
-                scope = std::move(scope), sink] {
+                scope = std::move(scope), sink, inFlightGuard = std::move(inFlightGuard)]() mutable {
                 --queued;
-                worker->call(sourceId, method, arguments, scope, sink);
+                worker->call(sourceId, method, arguments, scope, sink, std::move(inFlightGuard));
             },
             Qt::QueuedConnection);
         return awaitResult(std::move(future));
@@ -772,6 +776,11 @@ void ScriptRuntime::removeSource(const QString& sourceId)
     d->sourceGenerations.remove(sourceId);
     QMetaObject::invokeMethod(
         d->worker, [worker = d->worker, sourceId] { worker->remove(sourceId); }, Qt::QueuedConnection);
+}
+
+int ScriptRuntime::inFlightOperations() const
+{
+    return d->inFlight->load(std::memory_order_relaxed);
 }
 
 } // namespace Spool

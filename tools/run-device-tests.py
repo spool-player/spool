@@ -25,7 +25,7 @@ import threading
 import uuid
 
 from apple import diagnostics
-from apple.simulator import Simulator, control_plane_timeout, failure_detail
+from apple.simulator import CONTROL_PLANE_TIMEOUT, Simulator, control_plane_timeout, failure_detail
 
 
 class SelectorCrash(RuntimeError):
@@ -233,7 +233,6 @@ NATIVE_DIAGNOSTIC_NAME = "native-crash-diagnostic.json"
 # Printed after a selector's status; tools/ci/infra-failure.py matches each.
 STARTUP_KILLED = "infrastructure: killed before runner entry"
 RUNNER_ENTRY_KILLED = "infrastructure: killed right after runner entry"
-CONTROL_PLANE_TIMEOUT = "infrastructure: CoreSimulator control plane timed out"
 # A launch that ended at runner-entry alone is a kill only this soon after it
 # started; recorded kills took 0.9-6.2 s from `simctl launch`.
 RUNNER_ENTRY_KILL_SECONDS = 10
@@ -963,6 +962,7 @@ class JourneyOwner:
         self.mappings = []
         self.app_path = None
         self.artifact_failure = False
+        self.cleanup_timeout = None
         if platform in ("tvos", "ios"):
             simulator = Simulator(self.device, platform, self.tool)
             self.app_path = str(simulator.container(self.bundle, "app"))
@@ -970,8 +970,21 @@ class JourneyOwner:
         self.persist()
 
     def call(self, *arguments, **options):
-        prefix = [self.tool, "-s", self.device] if self.platform == "android" else [self.tool, "simctl"]
-        return command([*prefix, *arguments], **options)
+        if self.platform == "android":
+            return command([self.tool, "-s", self.device, *arguments], **options)
+        argv = [self.tool, "simctl", *arguments]
+        try:
+            return command(argv, **options)
+        except subprocess.TimeoutExpired as error:
+            # A journey can already own a live app. Retry without rebooting it.
+            print(f"Apple simulator: {failure_detail(error)}; retrying journey simctl call", flush=True)
+        try:
+            return command(argv, **options)
+        except subprocess.TimeoutExpired as error:
+            # The journey's launch has no --console. This deadline measures the
+            # simctl request, even when the app has already started.
+            error.control_plane = True
+            raise
 
     def persist(self):
         # Intent is durable BEFORE each mutating OS command, including its exact
@@ -1084,8 +1097,12 @@ class JourneyOwner:
             self.recover_launch()
             pid = self.process["pid"] if self.process else None
             self.stop_product()
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            errors.append("product-stop")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            if control_plane_timeout(error):
+                self.cleanup_timeout = error
+                errors.append("product-stop-control-plane-timeout")
+            else:
+                errors.append("product-stop")
         for mapping in list(self.mappings):
             try:
                 rows = self.mappings_now(mapping["kind"])
@@ -1109,6 +1126,12 @@ class JourneyOwner:
         except OSError:
             errors.append("journal-write")
         return result
+
+    def artifact_source(self, directory):
+        source = Path(directory).resolve()
+        if source.parent != self.directory.resolve() or not source.name.startswith("app-journey-"):
+            raise RuntimeError("journey image source escaped its private attempt")
+        return source
 
     def dispatch(self, operation, value):
         if operation == "prepare":
@@ -1174,12 +1197,15 @@ class JourneyOwner:
         if operation == "stop":
             self.stop_product()
             return {}
+        if operation == "startup-screenshot":
+            if self.platform == "android" or self.process is None:
+                raise RuntimeError("simulator screenshot requires an owned production process")
+            screenshot = self.artifact_source(value["directory"]) / "mobile-default-startup.png"
+            self.call("io", self.device, "screenshot", "--type=png", str(screenshot))
+            return {}
         if operation == "cleanup":
             try:
-                source = Path(value["artifacts"]).resolve()
-                if (source.parent != self.directory.resolve() or
-                        not source.name.startswith("app-journey-")):
-                    raise RuntimeError("journey image source escaped its private attempt")
+                source = self.artifact_source(value["artifacts"])
                 retained = self.directory / "journey-images" / source.name
                 retained.mkdir(parents=True, exist_ok=True, mode=0o700)
                 for name in ("frame.png", "library-text.png", "mobile-default-startup.png", "download-failure.png"):
@@ -1200,6 +1226,8 @@ class JourneyOwner:
             except (KeyError, OSError, RuntimeError):
                 self.artifact_failure = True
             result = self.cleanup()
+            if self.cleanup_timeout is not None:
+                raise self.cleanup_timeout
             if result["errors"]:
                 raise RuntimeError("adapter could not retire every journey resource")
             return result
@@ -1228,6 +1256,7 @@ class JourneyOwner:
 class JourneyService(socketserver.TCPServer):
     def __init__(self, owner):
         self.owner = owner
+        self.control_plane_error = None
         self.token = uuid.uuid4().hex + uuid.uuid4().hex
         self.regression_peer = None
         self.incomplete_frame = threading.Event()
@@ -1274,6 +1303,8 @@ class JourneyRequest(socketserver.StreamRequestHandler):
             response = {"ok": True, "result": result}
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             # Exception text/argv and OS output may contain private values.
+            if control_plane_timeout(error) and request.get("operation") != "cleanup":
+                self.server.control_plane_error = error
             response = {"ok": False, "error": type(error).__name__}
         try:
             self.wfile.write(json.dumps(response).encode() + b"\n")
@@ -1412,6 +1443,12 @@ def app_journey(platform, output, timeout, regression=None):
         thread.join()
         service.server_close()
         cleanup = owner.cleanup()
+        journey_timeout = service.control_plane_error
+        if active_error is None and report["status"] == "passed":
+            # A cleanup timeout can fail a passed journey. Preserve a real
+            # test failure when the control plane only stalled during cleanup.
+            journey_timeout = journey_timeout or owner.cleanup_timeout
+        active_error = journey_timeout or active_error
         if active_error is not None:
             active_error.cleanup = cleanup
         if log is not None:
@@ -1433,6 +1470,8 @@ def app_journey(platform, output, timeout, regression=None):
             write_journal(output / "cleanup-result.json", cleanup)
         except OSError:
             cleanup["errors"].append("journal-write")
+        if journey_timeout is not None:
+            raise journey_timeout
     if cleanup["errors"]:
         error = RuntimeError("adapter could not retire every journey resource")
         error.cleanup = cleanup
@@ -1582,7 +1621,7 @@ def safe_result(value):
         result["status"] = value["status"]
     if isinstance(value.get("errors"), list):
         result["errors"] = [error for error in value["errors"]
-                            if error in ("product-stop", "mapping-remove", "journal-write",
+                            if error in ("product-stop", "product-stop-control-plane-timeout", "mapping-remove", "journal-write",
                                          "capability-unlink", "artifact-retain")]
     for key in ("cleanup", "failure"):
         if isinstance(value.get(key), dict):
@@ -1738,7 +1777,8 @@ def main():
         code = run_phase(args, output, state_path, results)
     except subprocess.TimeoutExpired as error:
         if control_plane_timeout(error) and infrastructure_only(results):
-            write_journal(marker, {"phase": args.phase, "failure": failure_detail(error)})
+            write_journal(marker, {"phase": args.phase, "failure": CONTROL_PLANE_TIMEOUT,
+                                   "detail": failure_detail(error)})
         if args.platform != "android":
             diagnostics.capture(output / "diagnostics" / f"{args.phase}-infrastructure-{int(time.time())}",
                                 device=os.environ.get("SPOOL_TVOS_DEVICE"),
@@ -1862,7 +1902,9 @@ def run_phase(args, output, state_path, results):
             cleanup_path = attempt_directory / "cleanup-result.json"
             if "cleanup" not in result and cleanup_path.exists():
                 result["cleanup"] = json.loads(cleanup_path.read_text())
-            if result.get("cleanup", {}).get("errors"):
+            cleanup_errors = result.get("cleanup", {}).get("errors")
+            if cleanup_errors and not (result.get("controlPlaneTimeout") and
+                                       cleanup_errors == ["product-stop-control-plane-timeout"]):
                 result["diagnosticFailure"] = True
             result.update(started=started, finished=time.time())
             result["attempts"] = attempts + [dict(result)]
@@ -1924,7 +1966,9 @@ def run_phase(args, output, state_path, results):
             # once more; assertions and crashes after a breadcrumb never rerun.
             kind = ("startup-killed" if result.get("startupKilled") else
                     "control-plane-timeout" if result.get("controlPlaneTimeout") else None)
-            if kind is None or infrastructure_retry is not None:
+            # A new journey cannot safely start with unresolved ownership
+            # from its previous attempt. The phase driver can replace the device.
+            if kind is None or infrastructure_retry is not None or cleanup_errors:
                 break
             infrastructure_retry = kind
             result["infrastructureRetry"] = result["attempts"][-1]["infrastructureRetry"] = kind
