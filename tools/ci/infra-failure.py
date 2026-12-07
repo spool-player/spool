@@ -48,6 +48,25 @@ ANNOTATION_SIGNATURES = {
     "runner-not-acquired": re.compile(r"^The job was not acquired by Runner of type hosted even after multiple attempts"),
     "runner-shutdown": LOG_SIGNATURES["runner-shutdown"],
 }
+# Aggregate ci-gate job whose only failure is needs already classified as
+# infrastructure in the same run.
+GATE_SIGNATURE = "gate-follows-infra"
+GATE_JOB = re.compile(r"^ci-gate(?: \([^()]+\))?$")
+GATE_RESULT = re.compile(r"^(?P<need>[A-Za-z_][A-Za-z0-9_-]*): (?P<result>[a-z_-]+)(?P<rejected>  <- not accepted)?$")
+# Map each `ci-gate` need key in build-artifacts.yml to its Actions job name(s).
+GATE_NEEDS = {
+    "toolchain": re.compile(r"^Toolchain versions$"),
+    "lint": re.compile(r"^Lint scripts$"),
+    "linux-sanitizers": re.compile(r"^Linux real decoder and package consumer ASan/UBSan$"),
+    "linux-packages": re.compile(r"^Linux packages$"),
+    "macos-dmg": re.compile(r"^macOS DMG \(.+\)$"),
+    "ios": re.compile(r"^iOS / "),
+    "tvos": re.compile(r"^tvos / "),
+    "webos-ipk": re.compile(r"^webOS IPK$"),
+    "android-apks": re.compile(r"^Android (?!universal ).+ APK$"),
+    "android-universal-apk": re.compile(r"^Android universal APK$"),
+    "windows-x64": re.compile(r"^Windows x64 portable and installer$"),
+}
 # A person or a newer run cancelled it; never undo that.
 ANNOTATION_VETOES = (re.compile(r"^The run was canceled by "),
                      re.compile(r"^Canceling since a higher priority waiting request"))
@@ -149,18 +168,85 @@ def read(path):
         return ""
 
 
+def is_gate_job(name):
+    return GATE_JOB.fullmatch(name) is not None
+
+
+def gate_not_accepted(rows):
+    """Return the not-accepted needs of a ci-gate step, or None if it failed another way."""
+    errors = [index for index, row in enumerate(rows) if row.startswith("##[error]")]
+    if len(errors) != 1 or rows[errors[0]] != "##[error]Process completed with exit code 1.":
+        return None
+    step = failing_step(rows)
+    if not step or step[-1] != "##[error]Process completed with exit code 1.":
+        return None
+    body = step[:-1]
+    if body and body[0].startswith("##[group]Run "):
+        body = body[1:]
+        if "##[endgroup]" in body:
+            body = body[body.index("##[endgroup]") + 1:]
+    if not body:
+        return None
+    rejected = []
+    for row in body:
+        match = GATE_RESULT.fullmatch(row)
+        if not match:
+            return None
+        if match["rejected"]:
+            rejected.append(match["need"])
+    return rejected or None
+
+
+def need_matches_job(need, job_name):
+    if job_name == need or job_name.startswith(f"{need} / "):
+        return True
+    pattern = GATE_NEEDS.get(need)
+    return pattern is not None and pattern.search(job_name) is not None
+
+
 def decide(jobs, evidence):
     failed = [job for job in jobs if job.get("conclusion") in ("failure", "cancelled", "timed_out")]
     if not failed:
         print("no failed or cancelled jobs")
         return False
+    logs = {}
+    results = {}
+    for job in failed:
+        job_id = job["id"]
+        if job.get("conclusion") == "timed_out":
+            results[job_id] = (False, "job timed out")
+        else:
+            log_text = read(evidence / f"{job_id}.log")
+            logs[job_id] = log_text
+            results[job_id] = classify(log_text, read(evidence / f"{job_id}.annotations"))
+
+    non_gate_failed = [job for job in failed if not is_gate_job(job.get("name", ""))]
+    for job in failed:
+        job_id = job["id"]
+        name = job.get("name", "")
+        infrastructure, detail = results[job_id]
+        if infrastructure or not is_gate_job(name) or detail != "no infrastructure signature in the failing step":
+            continue
+        rejected = gate_not_accepted(lines(logs.get(job_id, "")))
+        if not rejected:
+            continue
+        missing, non_infra = [], []
+        for need in rejected:
+            matched = [other for other in non_gate_failed if need_matches_job(need, other.get("name", ""))]
+            if not matched:
+                missing.append(need)
+            elif not all(results[other["id"]][0] for other in matched):
+                non_infra.append(need)
+        if not missing and not non_infra:
+            results[job_id] = (True, GATE_SIGNATURE)
+        elif missing:
+            results[job_id] = (False, f"gate need not in failed jobs: {', '.join(missing)}")
+        else:
+            results[job_id] = (False, f"gate waits on non-infrastructure failure: {', '.join(non_infra)}")
+
     retry = True
     for job in failed:
-        if job.get("conclusion") == "timed_out":
-            infrastructure, detail = False, "job timed out"
-        else:
-            infrastructure, detail = classify(read(evidence / f"{job['id']}.log"),
-                                              read(evidence / f"{job['id']}.annotations"))
+        infrastructure, detail = results[job["id"]]
         print(f"{job.get('name', job['id'])}: {'infrastructure' if infrastructure else 'not retried'} ({detail})")
         retry &= infrastructure
     return retry

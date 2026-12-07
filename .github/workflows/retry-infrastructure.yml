@@ -21,9 +21,16 @@ name: Retry infrastructure failures
 #   runner-shutdown           "The runner has received a shutdown signal"
 #   runner-not-acquired       never-started job annotated "The job was not acquired by Runner
 #                             of type hosted even after multiple attempts"
+#   gate-follows-infra        aggregate ci-gate job whose failing step printed only
+#                             "<need>: <result>[  <- not accepted]" lines and every
+#                             not-accepted need failed on infrastructure in the same run
 #
 # The Actions service signatures require every logged error to match in an
 # actions/upload-artifact, actions/download-artifact or actions/cache step.
+# The gate signature applies only when every not-accepted need in ci-gate is in
+# the failed set and classified as infrastructure in the same run; a ci-gate
+# failing on its own, for any other reason, or on a non-infrastructure or
+# unfailed need is never retried.
 #
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
 # start-failed|interrupted", a crash or timeout without its infrastructure line,

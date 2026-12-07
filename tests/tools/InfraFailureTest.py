@@ -189,6 +189,13 @@ class Signatures(unittest.TestCase):
         self.assert_not_retried(log(UPLOAD_STEP, upload.replace("(503)", "(403)")))
 
 
+GATE_STEP = "##[group]Run python3 - <<'PY'"
+
+
+def gate_log(*rows, error=FAILED):
+    return log(GATE_STEP, "python3 - <<'PY'", "shell: /usr/bin/bash -e {0}", "##[endgroup]", *rows, error)
+
+
 class Decision(unittest.TestCase):
     STALLED = log(STEP, STALL, FAILED)
     JOBS = [{"id": 1, "name": "iOS", "conclusion": "failure"},
@@ -240,6 +247,108 @@ class Decision(unittest.TestCase):
             result = run(stalled, real)
             self.assertEqual(result.returncode, 1)
             self.assertIn("real.log: not retried (test outcome", result.stdout)
+
+    def test_gate_follows_infrastructure_failure(self):
+        # PR #66 run 47777914458 attempt 1: tvOS simulator never got a runner,
+        # which caused ci-gate to fail with `tvos: abandoned  <- not accepted`.
+        pr_jobs = [
+            {"id": 1, "name": "tvos / tvOS (appletvsimulator arm64)", "conclusion": "cancelled"},
+            {"id": 2, "name": "tvos / tvOS (appletvos arm64)", "conclusion": "success"},
+            {"id": 3, "name": "Linux packages", "conclusion": "success"},
+            {"id": 4, "name": "ci-gate", "conclusion": "failure"},
+        ]
+        pr_gate = gate_log("linux-packages: success", "tvos: abandoned  <- not accepted")
+        result = self.run_cli(pr_jobs, {1: ("", NOT_ACQUIRED), 4: (pr_gate, "")})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("tvos / tvOS (appletvsimulator arm64): infrastructure (runner-not-acquired)", result.stdout)
+        self.assertIn("ci-gate: infrastructure (gate-follows-infra)", result.stdout)
+
+        # Push runs name the gate `ci-gate (push)` and may have multiple infra failures.
+        push_jobs = [
+            {"id": 1, "name": "iOS / iOS (iphonesimulator arm64)", "conclusion": "failure"},
+            {"id": 2, "name": "macOS DMG (arm64)", "conclusion": "cancelled"},
+            {"id": 3, "name": "ci-gate (push)", "conclusion": "failure"},
+        ]
+        push_gate = gate_log("ios: failure  <- not accepted", "macos-dmg: cancelled  <- not accepted",
+                             "webos-ipk: skipped")
+        push_result = self.run_cli(push_jobs, {1: (self.STALLED, ""), 2: ("", NOT_ACQUIRED), 3: (push_gate, "")})
+        self.assertEqual(push_result.returncode, 0, push_result.stdout + push_result.stderr)
+        self.assertIn("ci-gate (push): infrastructure (gate-follows-infra)", push_result.stdout)
+
+    def test_real_failure_plus_gate_is_not_retried(self):
+        real = log(STEP, "traditional/ranged-download: failed", FAILED)
+        jobs = [
+            {"id": 1, "name": "tvos / tvOS (appletvsimulator arm64)", "conclusion": "failure"},
+            {"id": 2, "name": "ci-gate", "conclusion": "failure"},
+        ]
+        gate = gate_log("linux-packages: success", "tvos: failure  <- not accepted")
+        result = self.run_cli(jobs, {1: (real, ""), 2: (gate, "")})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("ci-gate: not retried (gate waits on non-infrastructure failure: tvos)", result.stdout)
+
+        # A matrix need with one infrastructure leg and one real failure stays not retried.
+        matrix_jobs = [
+            {"id": 1, "name": "macOS DMG (arm64)", "conclusion": "cancelled"},
+            {"id": 2, "name": "macOS DMG (x86_64)", "conclusion": "failure"},
+            {"id": 3, "name": "ci-gate", "conclusion": "failure"},
+        ]
+        matrix_gate = gate_log("macos-dmg: failure  <- not accepted")
+        matrix_result = self.run_cli(matrix_jobs, {1: ("", NOT_ACQUIRED), 2: (real, ""), 3: (matrix_gate, "")})
+        self.assertEqual(matrix_result.returncode, 1, matrix_result.stdout + matrix_result.stderr)
+        self.assertIn("ci-gate: not retried (gate waits on non-infrastructure failure: macos-dmg)", matrix_result.stdout)
+
+    def test_gate_failing_alone_or_for_other_reasons_is_not_retried(self):
+        gate = gate_log("linux-packages: success", "tvos: failure  <- not accepted")
+        # Dry-run classification of a gate log alone never marks it infrastructure.
+        self.assertEqual(classify(gate), (False, "no infrastructure signature in the failing step"))
+
+        # Gate failing alone in a run is never retried.
+        alone_jobs = [
+            {"id": 1, "name": "Linux packages", "conclusion": "success"},
+            {"id": 2, "name": "ci-gate", "conclusion": "failure"},
+        ]
+        alone = self.run_cli(alone_jobs, {2: (gate, "")})
+        self.assertEqual(alone.returncode, 1, alone.stdout + alone.stderr)
+        self.assertIn("ci-gate: not retried (gate need not in failed jobs: tvos)", alone.stdout)
+
+        # Gate failing for another reason stays a real failure even alongside an infra job.
+        infra_jobs = [
+            {"id": 1, "name": "tvos / tvOS (appletvsimulator arm64)", "conclusion": "cancelled"},
+            {"id": 2, "name": "ci-gate", "conclusion": "failure"},
+        ]
+        bad_gate_logs = (
+            gate_log("Traceback (most recent call last):", "KeyError: 'NEEDS'"),
+            gate_log("tvos: abandoned  <- not accepted", "unexpected stderr line"),
+            gate_log("linux-packages: success", "tvos: success"),
+            gate_log("tvos: abandoned  <- not accepted", error="##[error]Process completed with exit code 2."),
+            "",
+        )
+        for bad_log in bad_gate_logs:
+            with self.subTest(bad_log=bad_log):
+                result = self.run_cli(infra_jobs, {1: ("", NOT_ACQUIRED), 2: (bad_log, "")})
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("ci-gate: not retried (no infrastructure signature in the failing step)", result.stdout)
+
+        # Manual cancellation on ci-gate still vetoes retry.
+        cancelled = self.run_cli(infra_jobs, {1: ("", NOT_ACQUIRED),
+                                              2: (gate, "The run was canceled by @maintainer.\n")})
+        self.assertEqual(cancelled.returncode, 1, cancelled.stdout + cancelled.stderr)
+        self.assertIn("ci-gate: not retried (cancelled:", cancelled.stdout)
+
+    def test_gate_naming_a_need_not_in_failed_set_is_not_retried(self):
+        jobs = [
+            {"id": 1, "name": "tvos / tvOS (appletvsimulator arm64)", "conclusion": "cancelled"},
+            {"id": 2, "name": "webOS IPK", "conclusion": "skipped"},
+            {"id": 3, "name": "ci-gate", "conclusion": "failure"},
+        ]
+        for rejected in (
+            ("tvos: abandoned  <- not accepted", "webos-ipk: skipped  <- not accepted"),
+            ("tvos: success", "webos-ipk: skipped  <- not accepted"),
+        ):
+            with self.subTest(rejected=rejected):
+                result = self.run_cli(jobs, {1: ("", NOT_ACQUIRED), 3: (gate_log(*rejected), "")})
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("ci-gate: not retried (gate need not in failed jobs: webos-ipk)", result.stdout)
 
 
 if __name__ == "__main__":
