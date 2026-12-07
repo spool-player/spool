@@ -168,6 +168,14 @@ public:
     };
     QCoro::Task<LibraryListing> fetchLibraryListing();
 
+    // Resolved items across accounts, and whether any running account's lookup
+    // threw: those accounts are unreachable rather than authoritatively empty.
+    struct ItemLookup {
+        std::vector<MovieItem> items;
+        bool hadTransientFailures = false;
+    };
+    QCoro::Task<ItemLookup> fetchItemLookup(QStringList itemIds);
+
     // Catalog
     bool signedIn() const override;
     QString libraryScopeKey() const override;

@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 using namespace Spool;
@@ -54,13 +55,13 @@ void testPersistence()
         item(QStringLiteral("0123abcd:a"), QStringLiteral("Duplicate A"), QStringLiteral("duplicate-a")),
         item(QStringLiteral("0123abcd:c"), QStringLiteral("C")),
     };
-    const auto resolve = [entries](QStringList ids) -> QCoro::Task<std::vector<MovieItem>> {
+    const auto resolve = [entries](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         std::vector<MovieItem> found;
         for (const MovieItem& entry : entries) {
             if (ids.contains(entry.id))
                 found.push_back(entry);
         }
-        co_return found;
+        co_return PlayQueueController::ResolvedItems { std::move(found), false };
     };
     QString saved;
     int savedIndex = -1;
@@ -158,9 +159,9 @@ void testPersistence()
     database.saveSetting(key, QString::fromUtf8(QJsonDocument(pruneSnapshot).toJson()));
     PlayQueueController pruned;
     pruned.setPersistenceDatabase(&database);
-    QCoro::waitFor(pruned.restorePersistedQueue([&](QStringList) -> QCoro::Task<std::vector<MovieItem>> {
+    QCoro::waitFor(pruned.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         // One removed account and a deleted item from a remaining account.
-        co_return std::vector<MovieItem> { entries[0] };
+        co_return PlayQueueController::ResolvedItems { { entries[0] }, false };
     }));
     require(pruned.count() == 2 && pruned.itemAt(0).playlistItemId == QStringLiteral("entry-a")
             && pruned.itemAt(1).playlistItemId == QStringLiteral("duplicate-a") && pruned.currentIndex() == 0
@@ -175,9 +176,40 @@ void testPersistence()
     database.saveSetting(key, saved);
     PlayQueueController empty;
     empty.setPersistenceDatabase(&database);
-    QCoro::waitFor(empty.restorePersistedQueue(
-        [](QStringList) -> QCoro::Task<std::vector<MovieItem>> { co_return std::vector<MovieItem> {}; }));
+    QCoro::waitFor(empty.restorePersistedQueue([](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        co_return PlayQueueController::ResolvedItems {};
+    }));
     require(empty.count() == 0 && stored().isEmpty(), "all-unavailable queues are discarded");
+
+    database.saveSetting(key, saved);
+    PlayQueueController offlineEmpty;
+    offlineEmpty.setPersistenceDatabase(&database);
+    QCoro::waitFor(
+        offlineEmpty.restorePersistedQueue([](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            co_return PlayQueueController::ResolvedItems { {}, true };
+        }));
+    require(offlineEmpty.count() == 0 && stored() == saved,
+        "transient failure with zero resolved items keeps the snapshot and leaves the queue empty");
+    PlayQueueController offlinePartial;
+    offlinePartial.setPersistenceDatabase(&database);
+    QCoro::waitFor(
+        offlinePartial.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            co_return PlayQueueController::ResolvedItems { { entries[0] }, true };
+        }));
+    require(offlinePartial.count() == 0 && stored() == saved,
+        "transient failure with some resolved items keeps the snapshot unpruned");
+    PlayQueueController throwing;
+    throwing.setPersistenceDatabase(&database);
+    QCoro::waitFor(throwing.restorePersistedQueue([](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        throw std::runtime_error("network_error");
+        co_return PlayQueueController::ResolvedItems {};
+    }));
+    require(throwing.count() == 0 && stored() == saved, "a throwing resolver keeps the snapshot untouched");
+    PlayQueueController recovered;
+    recovered.setPersistenceDatabase(&database);
+    QCoro::waitFor(recovered.restorePersistedQueue(resolve));
+    require(recovered.count() == 4 && recovered.currentIndex() == savedIndex && stored() == saved,
+        "a snapshot preserved across transient failures restores cleanly on the next launch");
 
     QJsonObject malformedOrder = QJsonDocument::fromJson(saved.toUtf8()).object();
     malformedOrder.insert(QStringLiteral("order"), QJsonArray { 0, 0, 2, 3 });
@@ -213,11 +245,11 @@ void testPersistence()
         database.saveSetting(key, saved);
         PlayQueueController pending;
         pending.setPersistenceDatabase(&database);
-        QPromise<std::vector<MovieItem>> promise;
+        QPromise<PlayQueueController::ResolvedItems> promise;
         promise.start();
         bool requested = false;
         bool finished = false;
-        auto task = pending.restorePersistedQueue([&](QStringList) -> QCoro::Task<std::vector<MovieItem>> {
+        auto task = pending.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
             requested = true;
             co_return co_await promise.future();
         });
@@ -235,7 +267,7 @@ void testPersistence()
             pending.setPersistenceEnabled(false);
         else
             pending.discardPersistedQueue();
-        promise.addResult(entries);
+        promise.addResult(PlayQueueController::ResolvedItems { entries, false });
         promise.finish();
         while (!finished && timeout.elapsed() < 5000)
             QCoreApplication::processEvents();

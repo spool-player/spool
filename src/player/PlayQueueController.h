@@ -82,7 +82,11 @@ public:
     void setPersistenceEnabled(bool enabled);
     void flushPersistence();
     void discardPersistedQueue();
-    using ItemResolver = std::function<QCoro::Task<std::vector<MovieItem>>(QStringList)>;
+    struct ResolvedItems {
+        std::vector<MovieItem> items;
+        bool hadTransientFailures = false;
+    };
+    using ItemResolver = std::function<QCoro::Task<ResolvedItems>(QStringList)>;
     QCoro::Task<void> restorePersistedQueue(ItemResolver resolve);
 
     PlayQueueOutlineModel *outline() const

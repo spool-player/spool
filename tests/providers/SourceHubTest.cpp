@@ -166,6 +166,19 @@ SPOOL_TEST_MAIN("source-hub")
     require(
         byIds.size() == 3 && byIds[0].id == remoteItem && byIds[1].id == latest[1].id && byIds[2].id == latest[0].id,
         "lookups across accounts keep the order asked for");
+    const auto offlineLookup = QCoro::waitFor(
+        hub.fetchItemLookup({ remoteItem, latest[1].id, hub.scoped(offline, QStringLiteral("gone")), latest[0].id }));
+    require(offlineLookup.hadTransientFailures && offlineLookup.items.size() == 3
+            && offlineLookup.items[0].id == remoteItem && offlineLookup.items[1].id == latest[1].id
+            && offlineLookup.items[2].id == latest[0].id,
+        "a failing running account flags transient failure while preserving resolved items");
+    const auto allOfflineLookup = QCoro::waitFor(hub.fetchItemLookup({ hub.scoped(offline, QStringLiteral("gone")) }));
+    require(allOfflineLookup.hadTransientFailures && allOfflineLookup.items.empty(),
+        "a lookup hitting only a failing running account flags transient failure with zero items");
+    const auto removedLookup = QCoro::waitFor(hub.fetchItemLookup({ remoteItem, latest[1].id,
+        SourceHub::scoped(QStringLiteral("removed-account"), QStringLiteral("gone")), latest[0].id }));
+    require(!removedLookup.hadTransientFailures && removedLookup.items.size() == 3,
+        "a non-running or removed account is authoritative and does not flag transient failure");
 
     require(QCoro::waitFor(hub.fetchSimilarItems(remoteItem)).empty()
             && QCoro::waitFor(hub.fetchLibraryFilterOptions(hub.scoped(remote, QStringLiteral("lib")))).isEmpty(),

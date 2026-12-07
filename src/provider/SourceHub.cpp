@@ -1702,6 +1702,11 @@ QCoro::Task<QVariantMap> SourceHub::fetchLibraryFilterOptions(QString libraryId,
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchItemsByIds(QStringList itemIds)
 {
+    co_return (co_await fetchItemLookup(std::move(itemIds))).items;
+}
+
+QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemIds)
+{
     const QPointer<SourceHub> guard(this);
     QHash<QString, QStringList> byAccount;
     for (const QString& id : std::as_const(itemIds))
@@ -1711,32 +1716,33 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchItemsByIds(QStringList itemI
         if (Provider *provider = source(it.key()))
             pending.emplace_back(it.key(), provider->catalog()->fetchItemsByIds(it.value()));
     }
+    ItemLookup lookup;
     QHash<QString, MovieItem> found;
     for (auto& [accountId, task] : pending) {
         try {
             auto items = co_await std::move(task);
             if (!guard)
-                co_return {};
+                co_return ItemLookup { {}, true };
             for (MovieItem& item : scopedItems(std::move(items), accountId)) {
                 const QString id = item.id;
                 found.insert(id, std::move(item));
             }
         } catch (const std::exception&) {
             qWarning() << "hub: items unavailable from one account";
+            lookup.hadTransientFailures = true;
         }
     }
-    std::vector<MovieItem> ordered;
-    ordered.reserve(itemIds.size());
+    lookup.items.reserve(itemIds.size());
     for (const QString& id : std::as_const(itemIds)) {
         const auto it = found.constFind(id);
         if (it != found.cend())
-            ordered.push_back(*it);
+            lookup.items.push_back(*it);
     }
     if (!guard)
-        co_return {};
-    for (MovieItem& item : ordered)
+        co_return ItemLookup { {}, true };
+    for (MovieItem& item : lookup.items)
         applyLocalPlaybackState(item);
-    co_return ordered;
+    co_return lookup;
 }
 
 QCoro::Task<std::vector<SourceHub::SearchTarget>> SourceHub::searchPlan()

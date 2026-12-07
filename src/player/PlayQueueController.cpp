@@ -260,16 +260,20 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
         discardPersistedQueue();
         co_return;
     }
-    std::vector<MovieItem> resolved;
+    ResolvedItems resolved;
     try {
         resolved = co_await resolve(snapshot->ids);
     } catch (...) {
-        // Unresolvable sources and items are dropped, never turned into stale rows.
+        resolved.hadTransientFailures = true;
     }
     if (!guard || generation != m_persistenceGeneration)
         co_return;
+    if (resolved.hadTransientFailures) {
+        qWarning() << "play queue: keeping saved queue snapshot after transient lookup failure";
+        co_return;
+    }
     QHash<QString, MovieItem> byId;
-    for (const MovieItem& item : resolved) {
+    for (const MovieItem& item : resolved.items) {
         if (isQueueable(item))
             byId.insert(item.id, item);
     }
