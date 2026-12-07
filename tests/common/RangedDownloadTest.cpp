@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 using Spool::RangedDownload;
@@ -34,9 +35,17 @@ void require(bool condition, const char *message)
         throw std::runtime_error(message);
 }
 
+// The server is on loopback, so a lane that receives nothing for this long has
+// stalled. RangedDownload's watchdog then retries it from its first missing
+// byte, as it would on a real network, instead of the product default of 30 s.
+constexpr int kFixtureStallMs = 10000;
+// Only bounds a hang. It outlasts a lane's every retry after a fixture stall,
+// so a download that can settle reports its own outcome instead of this.
+constexpr int kHangGuardMs = 60000;
+
 template <typename Predicate> void waitUntil(Predicate condition, const char *message)
 {
-    require(SpoolTests::waitForEvent(condition, 10000), message);
+    require(SpoolTests::waitForEvent(condition, kHangGuardMs), message);
 }
 
 // HTTP/1.1, one response per connection. Honours "bytes=a-b" and "bytes=a-"
@@ -75,6 +84,15 @@ public:
     QUrl url() const
     {
         return QUrl(QStringLiteral("http://127.0.0.1:%1/file").arg(serverPort()));
+    }
+
+    QByteArray describe() const
+    {
+        QByteArrayList asked;
+        for (const QByteArray& range : ranges)
+            asked.append(range.isEmpty() ? QByteArrayLiteral("whole") : range);
+        return "requests=" + QByteArray::number(requests.size()) + " closed=" + QByteArray::number(closed) + " ranges=["
+            + asked.join(", ") + ']';
     }
 
 private:
@@ -160,8 +178,8 @@ struct Outcome {
     QNetworkReply::NetworkError networkError;
 };
 
-Outcome fetch(
-    FileServer& server, const QString& path, int lanes, qint64 expected, int stallMs = 0, QByteArray credential = {})
+Outcome fetch(FileServer& server, const QString& path, int lanes, qint64 expected, int stallMs = kFixtureStallMs,
+    QByteArray credential = {})
 {
     auto networkError = QNetworkReply::NoError;
     QNetworkAccessManager network;
@@ -179,8 +197,24 @@ Outcome fetch(
         download.setExpectedBytes(expected);
     std::optional<QString> result;
     QObject::connect(&download, &RangedDownload::finished, [&](const QString& error) { result = error; });
+    QElapsedTimer clock;
+    qint64 progressedMs = -1;
+    QObject::connect(&download, &RangedDownload::progress, [&] { progressedMs = clock.elapsed(); });
+    clock.start();
     download.start();
-    waitUntil([&] { return result.has_value(); }, "download never finished");
+    const bool settled = SpoolTests::waitForEvent([&] { return result.has_value(); }, kHangGuardMs);
+    const auto state = [&] {
+        return std::to_string(clock.elapsed()) + " ms: " + std::to_string(download.receivedBytes()) + " of "
+            + std::to_string(download.totalBytes()) + " bytes, last progress at " + std::to_string(progressedMs)
+            + " ms, " + server.describe().toStdString();
+    };
+    if (!settled) {
+        std::cerr << "download never finished after " << state() << '\n';
+        require(false, "download never finished");
+    }
+    // Loopback transfers take milliseconds; one this slow recovered from a stall.
+    if (clock.elapsed() >= kFixtureStallMs)
+        std::cerr << "slow download recovered after " << state() << '\n';
     if (!result->isEmpty())
         return { *result, {}, networkError };
     QFile file(path);
@@ -324,7 +358,7 @@ try {
     {
         FileServer server("abcd");
         server.firstStatus = 403;
-        const Outcome outcome = fetch(server, path, 1, 4, 0, "fixture-secret");
+        const Outcome outcome = fetch(server, path, 1, 4, kFixtureStallMs, "fixture-secret");
         require(outcome.error == QStringLiteral("HTTP 403") && server.requests.size() == 1,
             "permanent failure settles once with a status and no server text");
     }
@@ -332,7 +366,7 @@ try {
         FileServer target("abcd");
         FileServer origin("abcd");
         origin.redirect = target.url().toEncoded();
-        const Outcome outcome = fetch(origin, path, 1, 4, 0, "fixture-secret");
+        const Outcome outcome = fetch(origin, path, 1, 4, kFixtureStallMs, "fixture-secret");
         require(!outcome.error.isEmpty() && !outcome.error.contains("fixture-secret") && target.requests.isEmpty(),
             "a foreign origin receives no request carrying provider credentials");
     }

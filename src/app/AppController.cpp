@@ -211,17 +211,21 @@ AppController::AppController(
                     QStringLiteral("This provider could not synchronize the playback queue. Playback continues."));
         });
     connect(provider, &SourceHub::streamingQualityChanged, this, &AppController::streamingQualityChanged);
-    // Probes must not compete with playback or foreground catalogue requests.
+    // Probes and background library prefetches must not compete with playback or foreground catalogue requests.
     const auto updateProbeActivity = [this] {
-        m_provider->setPlaybackActive(m_busy || m_playbackTransition || m_player->sessionActive()
-            || m_browse->loadingMore() || m_search->busy() || m_search->suggestionsBusy() || m_home->loading()
-            || m_content->detailRowsBusy() || m_content->personItemsBusy());
+        const bool active = m_busy || m_playbackTransition || m_player->sessionActive() || m_browse->loadingMore()
+            || m_search->busy() || m_search->suggestionsBusy() || m_home->loading() || m_content->detailRowsBusy()
+            || m_content->personItemsBusy();
+        m_provider->setPlaybackActive(active);
+        m_prefetch->setPaused(active);
     };
     connect(this, &AppController::busyChanged, this, updateProbeActivity);
     connect(this, &AppController::playbackTransitionChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
-        if (!m_player->sessionActive())
+        if (m_player->sessionActive())
+            m_browse->cancelPendingRetries();
+        else
             m_playingAccountId.clear();
     });
     connect(m_browse, &BrowseSessionController::pagingChanged, this, updateProbeActivity);
@@ -634,6 +638,7 @@ void AppController::goHome()
     qInfo() << "app: go home viewKind=" << m_browse->viewKind();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
+    m_browse->cancelPendingRetries();
     m_catalog->cancelRequests(BrowseScope);
     setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())

@@ -32,6 +32,16 @@ normal `./build-ipk.sh` pipeline; no manual shared-Qt build is needed.
 - Defines `MT_TOOL_PALM` for the evdev touch handler: Qt 6.12 rejects palms,
   and the webOS SDK's kernel headers predate the constant.
 
+`qtbase-6.12-regex-nametable-type.patch`
+- Backports qtbase 16442559307a (QTBUG-152864): `pcre2_pattern_info` writes a
+  `PCRE2_SPTR` for `PCRE2_INFO_NAMETABLE`, but Qt declared a `PCRE2_SPTR16 *`.
+  Under LTCG, GCC sees through the bundled PCRE2, drops the call as a
+  non-aliasing store and reads the uninitialised pointer, so every named
+  capture lookup (`QRegularExpressionMatch::capturedView(u"name")`) crashes.
+- The target qtbase prefix records its patch-set hash, so a cached prefix built
+  before a qtbase patch changed is rebuilt rather than reused.
+- Drop it once the pinned Qt release contains the upstream fix.
+
 `qtbase-6.12-webos-wayland-no-opengl-forward-decl.patch`
 - Moves the `QPlatformOpenGLContext` forward declaration out of the
   `QT_CONFIG(opengl)` guard so the non-OpenGL webOS Wayland build compiles.

@@ -1,4 +1,5 @@
 #include "provider/ScriptRuntime.h"
+#include "TestAwait.h"
 #include "TestMain.h"
 #include "provider/ScriptBridge.h"
 
@@ -157,6 +158,7 @@ IdleWorker holdIdleWorker()
 
 SPOOL_TEST_MAIN("script-runtime")
 {
+    using SpoolTests::awaitCall;
     QCoreApplication app(argc, argv);
     checkRetiredOperation();
     checkResolveFailuresSettle();
@@ -300,6 +302,8 @@ SPOOL_TEST_MAIN("script-runtime")
                     require(start >= 0 && end >= start && end < 4 * 1024 * 1024,
                         "media samples stay within the declared minimum resource size");
                     require(request.contains("Authorization: a-token"), "media ranges use account authentication");
+                    socket->setProperty("speedActive", true);
+                    ++speedActive;
                     const int bytes = end - start + 1;
                     QByteArray responseRange = "bytes " + range + "/8388608";
                     if (target.path() == QStringLiteral("/range-wrong"))
@@ -308,8 +312,11 @@ SPOOL_TEST_MAIN("script-runtime")
                         responseRange = "bytes " + range + '/' + QByteArray::number(end);
                     const QByteArray status
                         = target.path() == QStringLiteral("/range-ignored") ? "200 OK" : "206 Partial Content";
-                    socket->write("HTTP/1.1 " + status + "\r\nContent-Range: " + responseRange
-                        + "\r\nContent-Length: " + QByteArray::number(bytes) + "\r\nConnection: close\r\n\r\n");
+                    QByteArray headers = "HTTP/1.1 " + status + "\r\nContent-Range: " + responseRange
+                        + "\r\nContent-Length: " + QByteArray::number(bytes) + "\r\n";
+                    if (target.path() == QStringLiteral("/range-h3"))
+                        headers += "Alt-Svc: h3=\":443\"; ma=86400\r\n";
+                    socket->write(headers + "Connection: close\r\n\r\n");
                     socket->write(QByteArray(bytes, 'm'));
                     socket->disconnectFromHost();
                     return;
@@ -355,6 +362,8 @@ SPOOL_TEST_MAIN("script-runtime")
                         cancelSlow();
                         return;
                     }
+                    if (target.path() == QStringLiteral("/speed-stall"))
+                        return; // Leave the request open with no headers or body.
                     if (target.path() == QStringLiteral("/speed-peer-error") && bytes == 2 * 1024 * 1024) {
                         failingRound.append(socket);
                         if (failingRound.size() == 2) {
@@ -392,14 +401,9 @@ SPOOL_TEST_MAIN("script-runtime")
                         responseBytes *= 2;
                     // Warmup is quick enough to exercise adaptive larger batches;
                     // measured larger samples still have a real parallel benefit.
-                    const bool advertiseH3 = target.path() == QStringLiteral("/speed-h3");
-                    QTimer::singleShot(20 + bytes / (32 * 1024), socket, [socket, responseBytes, advertiseH3] {
-                        QByteArray headers = "HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(responseBytes)
-                            + "\r\nSet-Cookie: speed=private\r\n";
-                        if (advertiseH3)
-                            headers += "Alt-Svc: h3=\":443\"; ma=86400\r\n";
-                        headers += "Connection: close\r\n\r\n";
-                        socket->write(headers);
+                    QTimer::singleShot(20 + bytes / (32 * 1024), socket, [socket, responseBytes] {
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(responseBytes)
+                            + "\r\nSet-Cookie: speed=private\r\nConnection: close\r\n\r\n");
                         socket->write(QByteArray(responseBytes, 'x'));
                         socket->disconnectFromHost();
                     });
@@ -569,7 +573,7 @@ SPOOL_TEST_MAIN("script-runtime")
     QTimer speedResponsiveness;
     QObject::connect(&speedResponsiveness, &QTimer::timeout, &app, [&] { ++speedGuiTurns; });
     speedResponsiveness.start(10);
-    const auto measurement = QCoro::waitFor(runtime->call("a", "speedTest"));
+    const auto measurement = awaitCall("generated speed probe", runtime->call("a", "speedTest"));
     speedResponsiveness.stop();
     waitForSpeedAbort();
     require(measurement.value("bitrate").toLongLong() > 0, "successful benchmark returns a usable streaming ceiling");
@@ -610,19 +614,20 @@ SPOOL_TEST_MAIN("script-runtime")
     require(speedSizes.front() == 512 * 1024 && probeBytes <= 512 * 1024 + curve.size() * 64 * 1024 * 1024,
         "warmup and adaptive complete-curve measurements have a bounded total byte budget");
     require(speedMaximum >= 4 && speedGuiTurns >= 5, "lane requests overlap without blocking GUI events");
-    const auto h3Advertised = QCoro::waitFor(runtime->call("a", "speedTest", { { "path", "speed-h3" } }));
+    // Check Alt-Svc on the existing immediate range fixture. The artificial
+    // pacing used to measure parallelism only adds deadline risk to this check.
+    const auto ranged = awaitCall("ranged speed probe with Alt-Svc",
+        runtime->call("a", "speedTest", { { "url", origin + "/range-h3" }, { "range", true } }));
     waitForSpeedAbort();
-    require(h3Advertised.value("h3-advertised").toBool() && h3Advertised.value("http-version").toInt() == 11,
+    require(ranged.value("h3-advertised").toBool() && ranged.value("http-version").toInt() == 11,
         "speed probe detects Alt-Svc h3 advertisement while reporting negotiated protocol");
     require(received.back().contains("Authorization: a-token"), "benchmark passes source authentication headers");
-    const auto overlapping = QCoro::waitFor(runtime->call("a", "overlappingSpeedTests"));
+    require(ranged.value("bitrate").toLongLong() >= 1000000,
+        "an authenticated media resource yields a native throughput ceiling without URL placeholders");
+    const auto overlapping = awaitCall("overlapping speed probes", runtime->call("a", "overlappingSpeedTests"));
     require(overlapping.value("error") == "request_denied" && overlapping.value("bitrate").toLongLong() >= 1000000,
         "overlapping benchmark cannot multiply the operation's request budget");
     waitForSpeedAbort();
-    const auto ranged
-        = QCoro::waitFor(runtime->call("a", "speedTest", { { "url", origin + "/range" }, { "range", true } }));
-    require(ranged.value("bitrate").toLongLong() >= 1000000,
-        "an authenticated media resource yields a native throughput ceiling without URL placeholders");
     require(speedCode({ { "url", origin + "/range-ignored" }, { "range", true } }) == "http_200",
         "a server ignoring Range cannot benchmark a full media download");
     require(speedCode({ { "url", origin + "/range-wrong" }, { "range", true } }) == "invalid_sample",
@@ -650,6 +655,9 @@ SPOOL_TEST_MAIN("script-runtime")
     require(!speedCode({ { "path", "speed-truncated" } }).isEmpty(), "incomplete samples cannot yield a bitrate");
     require(speedCode({ { "path", "speed-oversized" } }) == "response_limit", "benchmark bounds streamed bytes");
     require(speedCode({ { "path", "speed-peer-error" } }) == "http_401", "one failed lane rejects its whole round");
+    waitForSpeedAbort();
+    require(speedCode({ { "path", "speed-stall" } }) == "network_error",
+        "a benchmark that receives no bytes rejects with a network error");
     waitForSpeedAbort();
     cancelSlow = [&] { runtime->cancelScope("a", "speed-cancel"); };
     rejects(runtime->call("a", "speedTest", { { "path", "speed-slow" } }, "speed-cancel"),

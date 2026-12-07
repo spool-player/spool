@@ -450,6 +450,7 @@ QJsonObject LocalCommandServer::state() const
         { QStringLiteral("homeLoading"), m_app->home()->loading() },
         { QStringLiteral("libraries"), int(m_app->libraries()->libraries().size()) },
         { QStringLiteral("libraryRetries"), m_app->libraryRetries() },
+        { QStringLiteral("inFlightRequests"), m_sources->inFlightRequests() },
         { QStringLiteral("accounts"), QJsonArray::fromVariantList(m_sources->accountStatus()) },
         { QStringLiteral("visual"), QJsonObject::fromVariantMap(m_window->automationVisualState()) },
         { QStringLiteral("focus"), focusState() },
