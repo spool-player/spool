@@ -293,7 +293,8 @@ public:
     // while the session plays.
     void setQueueState(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     void setAudioFilterChain(AudioFilters::ActiveChain chain);
-    void setPlatformAudioRoute(QString id, QString description, bool defaultOnly = false);
+    void setPlatformAudioRoute(
+        QString id, QString description, bool defaultOnly = false, QMap<QString, QString> mixerLayouts = {});
     QString audioFilterOutput() const;
     QVariantMap audioFilterOutputs() const;
     Q_INVOKABLE void setToneMappingVisualizationEnabled(bool enabled);
@@ -693,12 +694,14 @@ private:
     int m_mpvEndError = 0;
     QString m_mediaKind = QStringLiteral("none");
     AudioFilters::ActiveChain m_audioFilterChain;
+    MpvOptionProfile::Platform m_mpvOptionPlatform;
     std::optional<QString> m_audioFilterOutputLayout;
     QString m_mpvAudioDevice;
     QString m_mpvAudioDriver;
     QVariantMap m_mpvAudioDevices;
     QString m_platformAudioRoute;
     QVariantMap m_platformAudioRoutes;
+    QMap<QString, QString> m_platformMixerLayouts;
     bool m_followPlatformDefaultAudioRoute = false;
     bool m_audioPassthroughEnabled = false;
     QByteArray m_appliedAudioFilter;

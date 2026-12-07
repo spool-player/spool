@@ -61,7 +61,8 @@ struct ActiveChain {
     QString processing;
     QString finalizers;
 
-    QString graph(const QString& mpvOutputLayout = {}) const;
+    QString graph(
+        const QString& mpvOutputLayout = {}, const std::optional<QString>& mixerOutputLayout = std::nullopt) const;
     bool operator==(const ActiveChain&) const = default;
 };
 

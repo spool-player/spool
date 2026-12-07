@@ -431,6 +431,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     , m_api(api)
     , m_reporter(api, this)
     , m_mpvLogLevel(defaultMpvLogLevel())
+    , m_mpvOptionPlatform(platformMpvOptionProfile())
     , m_tlsTrust(tlsTrust)
     , m_subtitleFontsPath(QFile::encodeName(subtitleFontsPath))
 {
@@ -708,7 +709,7 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         return;
     destroyIdleMpv("output profile change");
     auto preparation = std::make_shared<MpvPreparation>();
-    preparation->platform = platformMpvOptionProfile();
+    preparation->platform = m_mpvOptionPlatform;
     preparation->logLevel = m_mpvLogLevel;
     preparation->retiringCore = m_retiringMpv;
     preparation->trustBundleDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -2858,16 +2859,21 @@ void PlayerController::setAudioFilterChain(AudioFilters::ActiveChain chain)
     refreshAudioFilters();
 }
 
-void PlayerController::setPlatformAudioRoute(QString id, QString description, bool defaultOnly)
+void PlayerController::setPlatformAudioRoute(
+    QString id, QString description, bool defaultOnly, QMap<QString, QString> mixerLayouts)
 {
-    if (id == m_platformAudioRoute && defaultOnly == m_followPlatformDefaultAudioRoute
-        && (id.isEmpty() || m_platformAudioRoutes.value(id) == description))
+    const bool routeChanged = id != m_platformAudioRoute || defaultOnly != m_followPlatformDefaultAudioRoute
+        || (!id.isEmpty() && m_platformAudioRoutes.value(id) != description);
+    if (!routeChanged && m_platformMixerLayouts == mixerLayouts)
         return;
     m_followPlatformDefaultAudioRoute = defaultOnly;
     m_platformAudioRoute = std::move(id);
+    m_platformMixerLayouts = std::move(mixerLayouts);
     if (!m_platformAudioRoute.isEmpty())
         m_platformAudioRoutes.insert(m_platformAudioRoute, std::move(description));
-    emit audioFilterOutputChanged();
+    if (routeChanged)
+        emit audioFilterOutputChanged();
+    refreshAudioFilters();
 }
 
 QString PlayerController::audioFilterOutput() const
@@ -2942,13 +2948,29 @@ void PlayerController::refreshAudioFilterOutputs()
 
 QByteArray PlayerController::desiredAudioFilter(bool passthroughEnabled) const
 {
-    // Keep the dry path during initial AO negotiation. Keep the last layout
-    // through temporary unavailability while replacing a live graph.
-    const auto outputLayout = MpvOptionProfile::fixedStereoOutput(platformMpvOptionProfile())
-        ? std::optional(QStringLiteral("stereo"))
-        : m_audioFilterOutputLayout;
-    return outputLayout
-        ? MpvOptionProfile::audioFilter(m_audioFilterChain.graph(*outputLayout).toLatin1(), passthroughEnabled)
+    if (passthroughEnabled || m_audioFilterChain.processing.isEmpty())
+        return {};
+
+    const auto stereo = QStringLiteral("stereo");
+    auto outputLayout = m_audioFilterOutputLayout;
+    std::optional<QString> mixerLayout;
+    if (MpvOptionProfile::fixedStereoOutput(m_mpvOptionPlatform)) {
+        outputLayout = stereo;
+    } else if (m_mpvAudioDriver == QLatin1String("pulse") || m_mpvAudioDriver == QLatin1String("pipewire")
+        || m_mpvAudioDriver == QLatin1String("audiotrack") || m_mpvAudioDriver == QLatin1String("aaudio")) {
+        // These drivers can open multichannel streams on stereo routes. The
+        // route stays authoritative even after our graph changes mpv's layout.
+        mixerLayout = m_platformMixerLayouts.value(audioFilterOutput());
+    } else if (m_mpvAudioDriver == QLatin1String("opensles")) {
+        // OpenSL ES in mpv cannot carry more than two channels.
+        const auto route = m_platformMixerLayouts.value(audioFilterOutput());
+        outputLayout = route == QLatin1String("mono") ? route : stereo;
+    } else if (m_mpvOptionPlatform == MpvOptionProfile::Platform::Android && m_mpvAudioDriver.isEmpty()) {
+        outputLayout = stereo;
+    }
+    return outputLayout || mixerLayout
+        ? MpvOptionProfile::audioFilter(
+              m_audioFilterChain.graph(outputLayout.value_or(QString()), mixerLayout).toLatin1(), passthroughEnabled)
         : QByteArray();
 }
 
@@ -4037,7 +4059,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         if (property
             && (strcmp(property->name, "audio-device") == 0 || strcmp(property->name, "audio-device-list") == 0
                 || strcmp(property->name, "current-ao") == 0)) {
-            postMpvEvent(generation, [this] { refreshAudioFilterOutputs(); });
+            postMpvEvent(generation, [this] {
+                refreshAudioFilterOutputs();
+                refreshAudioFilters();
+            });
             break;
         }
         if (property && strcmp(property->name, "audio-spdif") == 0) {

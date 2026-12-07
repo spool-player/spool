@@ -823,14 +823,17 @@ static QString lavfiChannelLayout(const QString& mpvLayout)
     return QString(mpvLayout.toUpper()).replace(u'-', u'+');
 }
 
-QString ActiveChain::graph(const QString& mpvOutputLayout) const
+QString ActiveChain::graph(const QString& mpvOutputLayout, const std::optional<QString>& mixerOutputLayout) const
 {
     if (processing.isEmpty())
         return {};
     QString chain = QStringLiteral("aformat=sample_fmts=dblp,") + processing;
     if (!finalizers.isEmpty())
         chain += u',' + finalizers;
-    if (const auto outputLayout = lavfiChannelLayout(mpvOutputLayout); !outputLayout.isEmpty())
+    auto outputLayout = lavfiChannelLayout(mixerOutputLayout ? *mixerOutputLayout : mpvOutputLayout);
+    if (mixerOutputLayout && outputLayout.isEmpty())
+        outputLayout = QStringLiteral("stereo");
+    if (!outputLayout.isEmpty())
         chain += QStringLiteral(",aresample=ochl=") + outputLayout + QStringLiteral(":rematrix_maxval=1000");
     chain += u',' + QLatin1String(HeadroomLimiter);
     return chain;

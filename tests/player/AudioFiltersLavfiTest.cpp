@@ -277,6 +277,29 @@ double truePeak(const std::vector<float>& output, Layout layout)
     return db(std::max(magnitude(output), magnitude(render(output, layout, QStringLiteral("aresample=192000")))));
 }
 
+void checkStereoMixerPeak(Profile profile)
+{
+    // PipeWire's unnormalised stereo matrix, with mix-lfe enabled. Missing
+    // channels contribute zero, so the same matrix also checks a stereo graph.
+    const auto fold = QStringLiteral("pan=stereo|FL=FL+0.707*FC+0.707*SL+0.707*BL+0.354*LFE"
+                                     "|FR=FR+0.707*FC+0.707*SR+0.707*BR+0.354*LFE");
+    for (const Layout layout : { Layout { "5.1(side)", 6 }, Layout { "7.1", 8 } }) {
+        auto input = edgeSignal(layout);
+        for (std::size_t i = 0; i < input.size(); i += layout.channels)
+            input[i + 3] = input[i];
+        for (const auto& filter : profile.filters) {
+            if (!filter.tags.contains(QStringLiteral("night")))
+                continue;
+            profile.defaultStack.entries = { { filter.id, true } };
+            const auto graph = composeStack(profile).graph(QString::fromLatin1(layout.name), QStringLiteral("stereo"));
+            const double peak = truePeak(render(input, layout, graph + u',' + fold, nullptr, Stereo), Stereo);
+            std::cout << layout.name << " | " << filter.name.toStdString() << " | stereo mixer: " << peak << " dBTP"
+                      << std::endl;
+            require(peak <= -0.1, "the downstream stereo mixer must remain at or below -0.1 dBTP");
+        }
+    }
+}
+
 double delayMs(const std::vector<float>& signal, Layout layout)
 {
     const auto start = static_cast<std::size_t>(Rate * 0.975 * layout.channels);
@@ -335,6 +358,7 @@ SPOOL_TEST_MAIN("audio-filters-lavfi")
     auto profile = defaults();
     using Options = Spool::MpvOptionProfile;
     const auto dryMatrix = QStringLiteral("aresample=ochl=stereo:rematrix_maxval=1000");
+    checkStereoMixerPeak(profile);
     for (const auto layout : Layouts) {
         if (layout.channels <= Stereo.channels)
             continue;

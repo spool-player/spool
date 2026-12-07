@@ -43,6 +43,8 @@ extern "C" {
 namespace Spool {
 struct PlayerControllerTestAccess {
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
+    static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
+    static void runPreparedWebOSAudioContract(NativeAppWindow& window);
 
     static void runAudioDeviceContract(NativeAppWindow& window)
     {
@@ -800,6 +802,7 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
 void Spool::PlayerControllerTestAccess::runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath)
 {
     PlayerController player(&window, nullptr, nullptr, {});
+    player.m_mpvOptionPlatform = MpvOptionProfile::Platform::Desktop;
     auto *handle = mpv_create();
     require(handle && mpv_set_option_string(handle, "config", "no") >= 0
             && mpv_set_option_string(handle, "vo", "null") >= 0 && mpv_set_option_string(handle, "ao", "null") >= 0
@@ -835,6 +838,74 @@ void Spool::PlayerControllerTestAccess::runAudioLayoutContract(NativeAppWindow& 
     profile.defaultStack.entries.first().enabled = false;
     player.setAudioFilterChain(AudioFilters::composeStack(profile));
     require(player.m_appliedAudioFilter.isEmpty(), "disabling the stack removes the internal mix");
+}
+
+void Spool::PlayerControllerTestAccess::runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_mpvOptionPlatform = MpvOptionProfile::Platform::Desktop;
+    auto *handle = mpv_create();
+    require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+            && mpv_set_option_string(handle, "vo", "null") >= 0 && mpv_set_option_string(handle, "ao", "null") >= 0
+            && mpv_set_option_string(handle, "audio-channels", "auto") >= 0
+            && mpv_set_option_string(handle, "loop-file", "inf") >= 0
+            && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
+        "initialize a silent output that accepts any layout");
+    require(player.m_mpvLifecycle.adopt(handle, [](mpv_event *) { }), "adopt the silent mixer fixture");
+    player.m_mpvAudioDriver = QStringLiteral("pipewire");
+    player.m_audioFilterOutputLayout = QStringLiteral("5.1");
+    player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
+    require(player.m_appliedAudioFilter.contains("aresample=ochl=stereo"), "an unknown mixer route folds to stereo");
+
+    const auto path = QFile::encodeName(mediaPath);
+    const char *load[] { "loadfile", path.constData(), nullptr };
+    require(mpv_command(handle, load) >= 0, "load surround PCM into the mixer fixture");
+    const auto layoutIs
+        = [&](const QByteArray& layout) { return mpvProperty(player, "audio-out-params/hr-channels") == layout; };
+    waitUntil([&] { return layoutIs("stereo"); }, "the unknown mixer receives stereo PCM");
+
+    const auto speakers = QStringLiteral("pulse/speakers");
+    const auto hdmi = QStringLiteral("pulse/hdmi");
+    const QMap<QString, QString> routes { { speakers, QStringLiteral("stereo") }, { hdmi, QStringLiteral("5.1") } };
+    player.setPlatformAudioRoute(hdmi, QStringLiteral("HDMI"), true, routes);
+    require(player.m_appliedAudioFilter.contains("aresample=ochl=5.1"), "a live route installs the surround graph");
+    require(mpv_set_property_string(handle, "pause", "no") >= 0, "resume the silent fixture to drain output");
+    waitUntil([&] { return layoutIs("5.1"); }, "a live stereo-to-surround route switch widens the active graph");
+    player.m_mpvAudioDevice = QStringLiteral("pipewire/hdmi");
+    player.setPlatformAudioRoute(speakers, QStringLiteral("Speakers"), true, routes);
+    require(player.m_appliedAudioFilter.contains("aresample=ochl=5.1"),
+        "an explicit PipeWire target uses its own PulseAudio map after the default changes");
+
+    auto updated = routes;
+    updated[hdmi] = QStringLiteral("stereo");
+    player.setPlatformAudioRoute(speakers, QStringLiteral("Speakers"), true, updated);
+    waitUntil([&] { return layoutIs("stereo"); }, "the current sink can change layout without changing its name");
+    require(player.desiredAudioFilter(true).isEmpty(), "passthrough keeps the mixer graph out of the chain");
+}
+
+void Spool::PlayerControllerTestAccess::runPreparedWebOSAudioContract(NativeAppWindow& window)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleStreamingMemoryTimer.stop();
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+    player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
+    player.prepareMpvAsync(false, true);
+    waitUntil([&] { return player.m_idleMpvHandle; }, "the webOS stereo core prepares with an active stack");
+    auto *prepared = player.m_idleMpvHandle;
+    char *filter = mpv_get_property_string(prepared, "af");
+    const QByteArray preparedGraph(filter);
+    mpv_free(filter);
+    require(preparedGraph.contains("volume=0.5") && preparedGraph.contains("aresample=ochl=stereo"),
+        "the prepared core has the original stack and stereo fold");
+
+    player.setAudioFilterChain({ QStringLiteral("volume=0.25"), {} });
+    require(player.ensureMpv(false, true) && player.m_mpvLifecycle.handle() == prepared,
+        "the same prepared webOS core is adopted after a stack change");
+    const auto adoptedGraph = mpvProperty(player, "af");
+    require(adoptedGraph.contains("volume=0.25") && adoptedGraph.contains("aresample=ochl=stereo")
+            && !adoptedGraph.contains("volume=0.5"),
+        "the adopted core replaces the stale graph with the current stack before loading media");
 }
 
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
@@ -1021,6 +1092,8 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);
     PlayerControllerTestAccess::runAudioLayoutContract(window, QUrl(surround.url).toLocalFile());
+    PlayerControllerTestAccess::runMixerLayoutContract(window, QUrl(surround.url).toLocalFile());
+    PlayerControllerTestAccess::runPreparedWebOSAudioContract(window);
     PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)

@@ -30,10 +30,10 @@ struct PlatformApplicationServices::PlatformData {
         const auto route = QJniObject::callStaticMethod<jobjectArray>("com/sachk/spool/SpoolActivity",
             "mediaAudioRoute", "(Landroid/content/Context;)[Ljava/lang/String;", context.object<jobject>());
         const QJniArray<QString> data(route);
-        if (route.isValid() && data.size() == 2) {
-            const auto type = data.at(0);
+        if (route.isValid() && data.size() == 3) {
             const auto name = data.at(1);
-            player->setPlatformAudioRoute(QStringLiteral("android/") + type + u'/' + name, name);
+            const auto id = QStringLiteral("android/") + data.at(0) + u'/' + name;
+            player->setPlatformAudioRoute(id, name, false, { { id, data.at(2) } });
         } else {
             player->setPlatformAudioRoute({}, {});
         }
