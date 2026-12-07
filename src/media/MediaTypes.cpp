@@ -3,6 +3,7 @@
 #include "../platform/PlatformSettingsPolicy.h"
 
 #include <QDate>
+#include <QHash>
 #include <QJsonValue>
 #include <QLocale>
 #include <QRegularExpression>
@@ -564,6 +565,11 @@ QString MovieItem::subtitle() const
     return itemSubtitle(*this);
 }
 
+QString MovieItem::episodeCode() const
+{
+    return itemEpisodeCode(*this);
+}
+
 bool isPlayableItem(const MovieItem& item)
 {
     if (item.isVirtualItem || item.locationType.compare(QStringLiteral("Virtual"), Qt::CaseInsensitive) == 0)
@@ -572,6 +578,168 @@ bool isPlayableItem(const MovieItem& item)
         || item.itemType == QStringLiteral("MusicVideo") || item.itemType == QStringLiteral("Video")
         || item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook")
         || item.itemType == QStringLiteral("Trailer");
+}
+
+int effectiveEpisodeEnd(const MovieItem& item)
+{
+    if (item.episodeNumber > 0 && item.episodeNumberEnd > item.episodeNumber)
+        return item.episodeNumberEnd;
+    return item.episodeNumber;
+}
+
+bool isMultiEpisode(const MovieItem& item)
+{
+    return item.itemType == QStringLiteral("Episode") && item.episodeNumber > 0
+        && item.episodeNumberEnd > item.episodeNumber;
+}
+
+QStringList itemCoveredIds(const MovieItem& item)
+{
+    QStringList ids;
+    const auto appendUnique = [&ids](const QString& candidate) {
+        if (!candidate.isEmpty() && !ids.contains(candidate))
+            ids.append(candidate);
+    };
+    appendUnique(item.id);
+    for (const QString& covered : item.coveredItemIds)
+        appendUnique(covered);
+    return ids;
+}
+
+bool itemCoversId(const MovieItem& item, const QString& itemId)
+{
+    if (itemId.isEmpty())
+        return false;
+    return item.id == itemId || item.coveredItemIds.contains(itemId);
+}
+
+bool itemsShareMediaFile(const MovieItem& left, const MovieItem& right)
+{
+    return !left.mediaFileId.isEmpty() && left.mediaFileId == right.mediaFileId;
+}
+
+namespace {
+
+    bool isGenericSingleEpisodeTitle(const QString& title, int number)
+    {
+        if (number <= 0)
+            return false;
+        const QString normalized = title.simplified();
+        constexpr QLatin1StringView prefix("Episode ");
+        if (!normalized.startsWith(prefix, Qt::CaseInsensitive))
+            return false;
+        bool validNumber = false;
+        const int titleNumber = normalized.sliced(prefix.size()).toInt(&validNumber);
+        return validNumber && titleNumber == number;
+    }
+
+    bool isGenericAnyEpisodeTitle(const QString& title)
+    {
+        const QString normalized = title.simplified();
+        static const QRegularExpression pattern(
+            QStringLiteral("^episodes?\\s+\\d+(?:\\s*[-\u2013]\\s*\\d+)?$"), QRegularExpression::CaseInsensitiveOption);
+        return pattern.match(normalized).hasMatch();
+    }
+
+    QString joinMultiEpisodeTitles(const MovieItem& first, const MovieItem& second)
+    {
+        QStringList parts;
+        const auto addParts = [&parts](const QString& rawTitle) {
+            const QStringList pieces = rawTitle.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
+            for (const QString& piece : pieces) {
+                const QString trimmed = piece.trimmed();
+                if (trimmed.isEmpty())
+                    continue;
+                const bool exists = std::any_of(parts.cbegin(), parts.cend(), [&trimmed](const QString& existing) {
+                    return existing.compare(trimmed, Qt::CaseInsensitive) == 0;
+                });
+                if (!exists)
+                    parts.append(trimmed);
+            }
+        };
+        addParts(first.title);
+        addParts(second.title);
+        if (parts.isEmpty())
+            return {};
+        const bool anyNonGeneric = std::any_of(
+            parts.cbegin(), parts.cend(), [](const QString& part) { return !isGenericAnyEpisodeTitle(part); });
+        if (anyNonGeneric) {
+            parts.erase(std::remove_if(parts.begin(), parts.end(), isGenericAnyEpisodeTitle), parts.end());
+        }
+        return parts.join(QStringLiteral(" / "));
+    }
+
+} // namespace
+
+MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& other)
+{
+    const bool otherFirst
+        = other.episodeNumber > 0 && (primary.episodeNumber <= 0 || other.episodeNumber < primary.episodeNumber);
+    const MovieItem& base = otherFirst ? other : primary;
+    const MovieItem& tail = otherFirst ? primary : other;
+
+    MovieItem merged = base;
+    if (base.episodeNumber > 0 && tail.episodeNumber > 0) {
+        merged.episodeNumber = std::min(base.episodeNumber, tail.episodeNumber);
+        const int maxEnd = std::max(effectiveEpisodeEnd(base), effectiveEpisodeEnd(tail));
+        merged.episodeNumberEnd = maxEnd > merged.episodeNumber ? maxEnd : 0;
+    } else {
+        merged.episodeNumber = std::max(base.episodeNumber, tail.episodeNumber);
+        const int maxEnd = std::max(base.episodeNumberEnd, tail.episodeNumberEnd);
+        merged.episodeNumberEnd = (merged.episodeNumber > 0 && maxEnd > merged.episodeNumber) ? maxEnd : 0;
+    }
+    if (merged.seasonNumber <= 0)
+        merged.seasonNumber = tail.seasonNumber;
+    if (merged.mediaFileId.isEmpty())
+        merged.mediaFileId = tail.mediaFileId;
+
+    merged.title = joinMultiEpisodeTitles(base, tail);
+    if (merged.overview.isEmpty())
+        merged.overview = tail.overview;
+    if (merged.mediaSources.isEmpty())
+        merged.mediaSources = tail.mediaSources;
+
+    QStringList covered = itemCoveredIds(base);
+    for (const QString& id : itemCoveredIds(tail)) {
+        if (!covered.contains(id))
+            covered.append(id);
+    }
+    merged.coveredItemIds = covered.size() > 1 ? covered : QStringList {};
+
+    merged.runtimeTicks = std::max(base.runtimeTicks, tail.runtimeTicks);
+    merged.played = base.played && tail.played;
+    if (merged.played) {
+        merged.resumeTicks = 0;
+    } else {
+        const qint64 resumeA = normalizedResumeTicks(base.resumeTicks, merged.runtimeTicks);
+        const qint64 resumeB = normalizedResumeTicks(tail.resumeTicks, merged.runtimeTicks);
+        merged.resumeTicks = std::max(resumeA, resumeB);
+    }
+    merged.favorite = base.favorite || tail.favorite;
+    merged.playCount = std::max(base.playCount, tail.playCount);
+    if (merged.episodeLabel.isEmpty())
+        merged.episodeLabel = tail.episodeLabel;
+    return merged;
+}
+
+std::vector<MovieItem> collapseMultiEpisodeItems(std::vector<MovieItem> items)
+{
+    std::vector<MovieItem> collapsed;
+    collapsed.reserve(items.size());
+    QHash<QString, size_t> fileIndex;
+    for (MovieItem& item : items) {
+        if (item.itemType == QStringLiteral("Episode") && !item.mediaFileId.isEmpty()) {
+            const QString key = item.seriesId + QLatin1Char('\n') + item.mediaFileId;
+            const auto existing = fileIndex.constFind(key);
+            if (existing != fileIndex.cend()) {
+                collapsed[*existing] = mergeMultiEpisodeItems(collapsed[*existing], item);
+                continue;
+            }
+            fileIndex.insert(key, collapsed.size());
+        }
+        collapsed.push_back(std::move(item));
+    }
+    return collapsed;
 }
 
 QString itemSubtitle(const MovieItem& item)
@@ -592,10 +760,18 @@ QString itemSubtitle(const MovieItem& item)
         if (!item.episodeLabel.isEmpty())
             return item.episodeLabel;
         if (item.seasonNumber > 0 && item.episodeNumber > 0) {
+            if (isMultiEpisode(item)) {
+                return QStringLiteral("S%1:E%2\u2013E%3")
+                    .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
+                    .arg(item.episodeNumber, 2, 10, QLatin1Char('0'))
+                    .arg(item.episodeNumberEnd, 2, 10, QLatin1Char('0'));
+            }
             return QStringLiteral("S%1:E%2")
                 .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
                 .arg(item.episodeNumber, 2, 10, QLatin1Char('0'));
         }
+        if (isMultiEpisode(item))
+            return QStringLiteral("Episodes %1\u2013%2").arg(item.episodeNumber).arg(item.episodeNumberEnd);
         return item.episodeNumber > 0 ? QStringLiteral("Episode %1").arg(item.episodeNumber)
                                       : QStringLiteral("Episode");
     }
@@ -614,6 +790,12 @@ QString itemEpisodeCode(const MovieItem& item)
 {
     if (item.itemType != QStringLiteral("Episode") || item.seasonNumber <= 0 || item.episodeNumber <= 0)
         return {};
+    if (isMultiEpisode(item)) {
+        return QStringLiteral("S%1E%2\u2013E%3")
+            .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
+            .arg(item.episodeNumber, 2, 10, QLatin1Char('0'))
+            .arg(item.episodeNumberEnd, 2, 10, QLatin1Char('0'));
+    }
     return QStringLiteral("S%1E%2")
         .arg(item.seasonNumber, 2, 10, QLatin1Char('0'))
         .arg(item.episodeNumber, 2, 10, QLatin1Char('0'));
@@ -623,13 +805,33 @@ bool isGenericEpisodeTitle(const MovieItem& item)
 {
     if (item.itemType != QStringLiteral("Episode") || item.episodeNumber <= 0)
         return false;
-    const QString title = item.title.simplified();
-    constexpr QLatin1StringView prefix("Episode ");
-    if (!title.startsWith(prefix, Qt::CaseInsensitive))
+    if (isGenericSingleEpisodeTitle(item.title, item.episodeNumber))
+        return true;
+    if (!isMultiEpisode(item))
         return false;
-    bool validNumber = false;
-    const int titleNumber = title.sliced(prefix.size()).toInt(&validNumber);
-    return validNumber && titleNumber == item.episodeNumber;
+    const QString normalized = item.title.simplified();
+    static const QRegularExpression rangePattern(
+        QStringLiteral("^episodes?\\s+(\\d+)\\s*[-\u2013]\\s*(\\d+)$"), QRegularExpression::CaseInsensitiveOption);
+    if (const auto match = rangePattern.match(normalized); match.hasMatch()) {
+        bool startOk = false;
+        bool endOk = false;
+        const int start = match.captured(1).toInt(&startOk);
+        const int end = match.captured(2).toInt(&endOk);
+        return startOk && endOk && start == item.episodeNumber && end == item.episodeNumberEnd;
+    }
+    const QStringList pieces = item.title.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
+    if (pieces.size() > 1) {
+        return std::all_of(pieces.cbegin(), pieces.cend(), [&item](const QString& piece) {
+            const QString trimmed = piece.simplified();
+            constexpr QLatin1StringView prefix("Episode ");
+            if (!trimmed.startsWith(prefix, Qt::CaseInsensitive))
+                return false;
+            bool ok = false;
+            const int n = trimmed.sliced(prefix.size()).toInt(&ok);
+            return ok && n >= item.episodeNumber && n <= item.episodeNumberEnd;
+        });
+    }
+    return false;
 }
 
 int episodicPlaybackStartIndex(const std::vector<MovieItem>& episodes)

@@ -1486,6 +1486,9 @@ MovieItem SourceHub::scopedItem(MovieItem item, const QString& accountId) const
     item.albumId = scoped(accountId, item.albumId);
     item.backdropItemId = scoped(accountId, item.backdropItemId);
     item.thumbItemId = scoped(accountId, item.thumbItemId);
+    item.mediaFileId = scoped(accountId, item.mediaFileId);
+    for (QString& coveredId : item.coveredItemIds)
+        coveredId = scoped(accountId, coveredId);
     for (PersonItem& person : item.people)
         person.id = scoped(accountId, person.id);
     applyLocalPlaybackState(item);
@@ -1561,6 +1564,13 @@ QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descrip
     if (!guard)
         throw std::runtime_error("source_changed");
     page.items = scopedItems(std::move(page.items), account);
+    if (descriptor.kind == BrowseKind::SeasonEpisodes) {
+        const size_t before = page.items.size();
+        page.items = collapseMultiEpisodeItems(std::move(page.items));
+        const int dropped = static_cast<int>(before - page.items.size());
+        if (dropped > 0 && page.totalRecordCount >= dropped)
+            page.totalRecordCount -= dropped;
+    }
     co_return page;
 }
 
@@ -1635,17 +1645,19 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchEpisodes(QString seriesId, Q
         co_return {};
     const QPointer<SourceHub> guard(this);
     auto items = co_await provider->catalog()->fetchEpisodes(rawId(seriesId), rawId(seasonId), std::move(scope));
-    co_return guard ? scopedItems(std::move(items), account) : std::vector<MovieItem> {};
+    co_return guard ? collapseMultiEpisodeItems(scopedItems(std::move(items), account)) : std::vector<MovieItem> {};
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchResumeItems(int limit)
 {
-    return gather([limit](Provider *p) { return p->catalog()->fetchResumeItems(limit); }, limit);
+    auto items = co_await gather([limit](Provider *p) { return p->catalog()->fetchResumeItems(limit); }, limit);
+    co_return collapseMultiEpisodeItems(std::move(items));
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchNextUpEpisodes(int limit)
 {
-    return gather([limit](Provider *p) { return p->catalog()->fetchNextUpEpisodes(limit); }, limit);
+    auto items = co_await gather([limit](Provider *p) { return p->catalog()->fetchNextUpEpisodes(limit); }, limit);
+    co_return collapseMultiEpisodeItems(std::move(items));
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchLatestItems(QString parentId, int limit)

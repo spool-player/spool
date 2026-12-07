@@ -217,7 +217,10 @@ struct MovieItem {
     Q_PROPERTY(int year MEMBER year)
     Q_PROPERTY(int seasonNumber MEMBER seasonNumber)
     Q_PROPERTY(int episodeNumber MEMBER episodeNumber)
+    Q_PROPERTY(int episodeNumberEnd MEMBER episodeNumberEnd)
     Q_PROPERTY(QString episodeLabel MEMBER episodeLabel)
+    Q_PROPERTY(QString mediaFileId MEMBER mediaFileId)
+    Q_PROPERTY(QStringList coveredItemIds MEMBER coveredItemIds)
     Q_PROPERTY(qint64 resumeTicks MEMBER resumeTicks)
     Q_PROPERTY(qint64 runtimeTicks MEMBER runtimeTicks)
     Q_PROPERTY(QString dateCreated MEMBER dateCreated)
@@ -227,6 +230,7 @@ struct MovieItem {
     Q_PROPERTY(bool playable READ isPlayable)
     Q_PROPERTY(QString playActionLabel READ playActionLabel)
     Q_PROPERTY(QString subtitle READ subtitle)
+    Q_PROPERTY(QString episodeCode READ episodeCode)
     Q_PROPERTY(bool favorite MEMBER favorite)
     Q_PROPERTY(bool played MEMBER played)
     Q_PROPERTY(QString backdropTag MEMBER backdropTag)
@@ -275,7 +279,10 @@ public:
     int year = 0;
     int seasonNumber = 0;
     int episodeNumber = 0;
+    int episodeNumberEnd = 0;
     QString episodeLabel;
+    QString mediaFileId;
+    QStringList coveredItemIds;
     qint64 resumeTicks = 0;
     qint64 runtimeTicks = 0;
     QString dateCreated;
@@ -308,6 +315,7 @@ public:
     bool isPlayable() const;
     QString playActionLabel() const;
     QString subtitle() const;
+    QString episodeCode() const;
 
     friend bool operator==(const MovieItem&, const MovieItem&) = default;
 };
@@ -318,6 +326,13 @@ struct PersonCredits {
 };
 
 bool isPlayableItem(const MovieItem& item);
+int effectiveEpisodeEnd(const MovieItem& item);
+bool isMultiEpisode(const MovieItem& item);
+QStringList itemCoveredIds(const MovieItem& item);
+bool itemCoversId(const MovieItem& item, const QString& itemId);
+bool itemsShareMediaFile(const MovieItem& left, const MovieItem& right);
+MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& other);
+std::vector<MovieItem> collapseMultiEpisodeItems(std::vector<MovieItem> items);
 QString itemSubtitle(const MovieItem& item);
 QString itemDisplaySubtitle(const MovieItem& item);
 QString itemEpisodeCode(const MovieItem& item);

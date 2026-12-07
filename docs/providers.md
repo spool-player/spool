@@ -342,8 +342,15 @@ all pages, with a 10,000-row ceiling. Every collector has a 256-page ceiling and
 Metadata lookup requests contain at most 50 unique IDs, with at most two requests in flight
 per account. Results restore the caller's order and duplicate occurrences, omitting missing IDs.
 Server-bound group and remote-play queues reject foreign account IDs with `mixed_source_queue`
-before invoking the provider. Media/container IDs are account-scoped; playlist entry IDs remain
+before invoking the provider. Media/container IDs, `mediaFileId`, and `coveredItemIds` are account-scoped; playlist entry IDs remain
 opaque within their container.
+
+Multi-episode files can be represented in two ways: a single `Episode` item with `episode` and an
+inclusive `episodeEnd` (e.g. Jellyfin/Emby `IndexNumber` + `IndexNumberEnd`), or separate `Episode`
+items sharing an opaque `mediaFileId` (e.g. Plex items backed by the same `Part.file`, hashed so
+server paths never leave the provider). Spool collapses split items sharing `mediaFileId` into one
+range entry for listings, playback, queues and downloads, advances past the covered range, and marks
+every covered item ID watched when playback completes or is toggled.
 
 Normal episode EOF advances the local queue unpaused. If no queued successor is
 available, Spool expands that episode's account-scoped series context and selects
