@@ -189,14 +189,16 @@ SPOOL_TEST_MAIN("source-hub")
              QStringLiteral("connection refused"), QStringLiteral("connection reset"), QStringLiteral("DNS failure"),
              QStringLiteral("Host example.com not found"), QStringLiteral("host not found"),
              QStringLiteral("server not found"), QStringLiteral("source_unavailable"),
-             QStringLiteral("action_cancelled"), QStringLiteral("provider_error"),
+             QStringLiteral("media_unavailable"), QStringLiteral("media unavailable"), QStringLiteral("file_not_found"),
+             QStringLiteral("file not found"), QStringLiteral("action_cancelled"), QStringLiteral("provider_error"),
              QStringLiteral("unexpected extension failure"), QStringLiteral("http_500"), QStringLiteral("http_503"),
              QStringLiteral("http_429"), QStringLiteral("offline") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Transient,
-            "transient, DNS host-not-found, source_unavailable and unknown/free-text errors classify as transient");
+            "transient, storage-unavailable, DNS host-not-found, source_unavailable and unknown/free-text errors "
+            "classify as transient");
     }
     for (const QString& code : { QStringLiteral("http_404"), QStringLiteral("http_410"), QStringLiteral("not_found"),
-             QStringLiteral("404 Not Found"), QStringLiteral("item_not_found") }) {
+             QStringLiteral("404 Not Found"), QStringLiteral("item_not_found"), QStringLiteral("item not found") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Authoritative,
             "404 and explicit item not-found errors classify as authoritative");
     }
@@ -244,6 +246,7 @@ SPOOL_TEST_MAIN("source-hub")
         for (const QString& transientCode : { QStringLiteral("operation_timeout"), QStringLiteral("connection_refused"),
                  QStringLiteral("connection_reset"), QStringLiteral("dns_failure"), QStringLiteral("host_not_found"),
                  QStringLiteral("Host example.com not found"), QStringLiteral("source_unavailable"),
+                 QStringLiteral("media_unavailable"), QStringLiteral("file_not_found"),
                  QStringLiteral("action_cancelled"), QStringLiteral("unexpected extension failure"),
                  QStringLiteral("http_503"), QStringLiteral("http_429"), QStringLiteral("network_error") }) {
             QCoro::waitFor(
@@ -255,8 +258,8 @@ SPOOL_TEST_MAIN("source-hub")
                     && transientFailed.authoritativeFailedAccounts.isEmpty()
                     && transientFailed.accountFailedAccounts.isEmpty() && transientFailed.items.size() == 1
                     && transientFailed.items[0].id == remoteItem,
-                "transient, DNS host-not-found, source_unavailable and unknown/free-text errors defer while returning "
-                "resolvable items");
+                "transient, storage-unavailable, DNS host-not-found, source_unavailable and unknown/free-text errors "
+                "defer while returning resolvable items");
         }
 
         // Mixed queue restore + in-session retry via SourceHub::sourceAvailable.

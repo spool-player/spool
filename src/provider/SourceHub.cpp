@@ -1748,12 +1748,12 @@ SourceHub::ItemLookupFailure SourceHub::classifyItemLookupFailure(const QString&
         || lower == QStringLiteral("provider_offline") || lower == QStringLiteral("rate_limited")
         || lower == QStringLiteral("too_many_requests") || lower == QStringLiteral("service_unavailable")
         || lower == QStringLiteral("temporarily_unavailable") || lower == QStringLiteral("operation_limit")
-        || lower == QStringLiteral("source_unavailable") || lower == QStringLiteral("http_408")
+        || lower == QStringLiteral("source_unavailable") || lower == QStringLiteral("media_unavailable")
+        || lower == QStringLiteral("file_not_found") || lower == QStringLiteral("http_408")
         || lower == QStringLiteral("http_429"))
         return ItemLookupFailure::Transient;
     if (lower == QStringLiteral("http_404") || lower == QStringLiteral("http_410")
-        || lower == QStringLiteral("not_found") || lower == QStringLiteral("item_not_found")
-        || lower == QStringLiteral("media_unavailable") || lower == QStringLiteral("file_not_found"))
+        || lower == QStringLiteral("not_found") || lower == QStringLiteral("item_not_found"))
         return ItemLookupFailure::Authoritative;
     if (lower == QStringLiteral("http_401") || lower == QStringLiteral("http_403")
         || lower == QStringLiteral("auth_required") || lower == QStringLiteral("invalid_token")
@@ -1769,15 +1769,15 @@ SourceHub::ItemLookupFailure SourceHub::classifyItemLookupFailure(const QString&
             .hasMatch();
     };
     // Check transient patterns first so DNS messages like "Host example.com not found"
-    // or "server not found" are deferred rather than misclassified as deleted items.
+    // or "server not found" and unmounted storage errors are deferred rather than pruned.
     if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:408|429|5[0-9]{2})\b|\b(?:timeout|timed_out|timed out|operation_timeout|request_timeout|gateway_timeout|etimedout|rate_limited|too_many_requests|offline|provider_offline|network_error|network_offline|connection_error|connection_failed|connection_refused|connection_reset|connection refused|connection reset|econnrefused|econnreset|server_unreachable|host_not_found|host not found|enotfound|eai_again|dns_error|dns_failed|dns_failure|dns failure|dns lookup|could not resolve|network is unreachable|couldn't connect|failed to connect|network request failed|no network|not connected|service_unavailable|temporarily_unavailable|operation_limit|source_unavailable)\b|\b(?:host|server)\b[^\r\n]{0,128}\bnot found\b)"))
+            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:408|429|5[0-9]{2})\b|\b(?:timeout|timed_out|timed out|operation_timeout|request_timeout|gateway_timeout|etimedout|rate_limited|too_many_requests|offline|provider_offline|network_error|network_offline|connection_error|connection_failed|connection_refused|connection_reset|connection refused|connection reset|econnrefused|econnreset|server_unreachable|host_not_found|host not found|enotfound|eai_again|dns_error|dns_failed|dns_failure|dns failure|dns lookup|could not resolve|network is unreachable|couldn't connect|failed to connect|network request failed|no network|not connected|service_unavailable|temporarily_unavailable|operation_limit|source_unavailable|media_unavailable|media unavailable|file_not_found|file not found)\b|\b(?:host|server)\b[^\r\n]{0,128}\bnot found\b)"))
         return ItemLookupFailure::Transient;
     if (matches(
             R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:401|403)\b|\b(?:401\s+unauthorized|403\s+forbidden|unauthorized|forbidden|permission_denied|permission denied|auth_required|invalid_token|invalid_config|account_locked|account locked|signed_out|signed out|not_signed_in|not signed in|logged_out|logged out|session expired|sign.in expired|expired authentication|expired sign.in)\b)"))
         return ItemLookupFailure::AccountLevel;
     if (matches(
-            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:404|410)\b|\b(?:404\s+not found|410\s+gone|not_found|item_not_found|item not found|media_unavailable|media unavailable|file_not_found|file not found)\b)"))
+            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:404|410)\b|\b(?:404\s+not found|410\s+gone|not_found|item_not_found|item not found)\b)"))
         return ItemLookupFailure::Authoritative;
     // Unrecognized or free-text errors default to transient so the saved queue
     // is never pruned without an authoritative or explicit account-level answer.
