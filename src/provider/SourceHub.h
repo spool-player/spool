@@ -168,12 +168,23 @@ public:
     };
     QCoro::Task<LibraryListing> fetchLibraryListing();
 
-    // Resolved items across accounts, and whether any running account's lookup
-    // threw: those accounts are unreachable rather than authoritatively empty.
+    enum class ItemLookupFailure {
+        Transient,
+        Authoritative,
+        AccountLevel,
+    };
+
+    // Resolved items across accounts, plus per-class failed account IDs so
+    // callers can defer transient outages while pruning authoritative misses
+    // and isolating account-level auth/lock failures.
     struct ItemLookup {
         std::vector<MovieItem> items;
+        QStringList transientFailedAccounts;
+        QStringList authoritativeFailedAccounts;
+        QStringList accountFailedAccounts;
         bool hadTransientFailures = false;
     };
+    static ItemLookupFailure classifyItemLookupFailure(const QString& detail);
     QCoro::Task<ItemLookup> fetchItemLookup(QStringList itemIds);
 
     // Catalog
@@ -241,6 +252,7 @@ public:
 
 signals:
     void startupSourcesReady();
+    void sourceAvailable(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
@@ -293,6 +305,8 @@ private:
     QHash<QString, Entry> m_entries; // by prefix
     QHash<QString, QString> m_homeAccountModules;
     QSet<QString> m_homeUnavailableAccounts;
+    QHash<QString, QString> m_accountConnectionStates;
+    QSet<QString> m_transientlyUnavailableAccounts;
     Capabilities m_capabilities;
     Playback *m_playback = nullptr;
     QTimer m_settled;

@@ -6,7 +6,9 @@
 #include "app/HomeModelController.h"
 #include "app/LibraryPrefetchController.h"
 #include "cache/DatabaseManager.h"
+#include "common/AsyncTask.h"
 #include "common/MetaJson.h"
+#include "player/PlayQueueController.h"
 #include "provider/PortableProvider.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -168,17 +170,148 @@ SPOOL_TEST_MAIN("source-hub")
         "lookups across accounts keep the order asked for");
     const auto offlineLookup = QCoro::waitFor(
         hub.fetchItemLookup({ remoteItem, latest[1].id, hub.scoped(offline, QStringLiteral("gone")), latest[0].id }));
-    require(offlineLookup.hadTransientFailures && offlineLookup.items.size() == 3
-            && offlineLookup.items[0].id == remoteItem && offlineLookup.items[1].id == latest[1].id
-            && offlineLookup.items[2].id == latest[0].id,
+    require(offlineLookup.hadTransientFailures && offlineLookup.transientFailedAccounts == QStringList { offline }
+            && offlineLookup.authoritativeFailedAccounts.isEmpty() && offlineLookup.accountFailedAccounts.isEmpty()
+            && offlineLookup.items.size() == 3 && offlineLookup.items[0].id == remoteItem
+            && offlineLookup.items[1].id == latest[1].id && offlineLookup.items[2].id == latest[0].id,
         "a failing running account flags transient failure while preserving resolved items");
     const auto allOfflineLookup = QCoro::waitFor(hub.fetchItemLookup({ hub.scoped(offline, QStringLiteral("gone")) }));
-    require(allOfflineLookup.hadTransientFailures && allOfflineLookup.items.empty(),
+    require(allOfflineLookup.hadTransientFailures && allOfflineLookup.transientFailedAccounts == QStringList { offline }
+            && allOfflineLookup.items.empty(),
         "a lookup hitting only a failing running account flags transient failure with zero items");
     const auto removedLookup = QCoro::waitFor(hub.fetchItemLookup({ remoteItem, latest[1].id,
         SourceHub::scoped(QStringLiteral("removed-account"), QStringLiteral("gone")), latest[0].id }));
-    require(!removedLookup.hadTransientFailures && removedLookup.items.size() == 3,
+    require(!removedLookup.hadTransientFailures && removedLookup.transientFailedAccounts.isEmpty()
+            && removedLookup.items.size() == 3,
         "a non-running or removed account is authoritative and does not flag transient failure");
+
+    for (const QString& code :
+        { QStringLiteral("network_error"), QStringLiteral("operation_timeout"), QStringLiteral("connection refused"),
+            QStringLiteral("connection reset"), QStringLiteral("DNS failure"), QStringLiteral("http_500"),
+            QStringLiteral("http_503"), QStringLiteral("http_429"), QStringLiteral("offline") }) {
+        require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Transient,
+            "transient errors classify as transient");
+    }
+    for (const QString& code : { QStringLiteral("http_404"), QStringLiteral("http_410"), QStringLiteral("not_found"),
+             QStringLiteral("404 Not Found"), QStringLiteral("item_not_found") }) {
+        require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Authoritative,
+            "404 and not-found errors classify as authoritative");
+    }
+    for (const QString& code :
+        { QStringLiteral("http_401"), QStringLiteral("http_403"), QStringLiteral("account_locked"),
+            QStringLiteral("signed_out"), QStringLiteral("invalid_token"), QStringLiteral("unsupported_capability") }) {
+        require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::AccountLevel,
+            "auth, permission, lock, sign-out and unsupported errors classify as account-level");
+    }
+
+    // Exercise authoritative (404), account-level (401/403/locked) and transient
+    // (network_error/503/429/timeout) failures plus in-session recovery against
+    // real JS providers behind SourceHub.
+    {
+        const QString deleted
+            = add("fixture.test", "deleted", { { QStringLiteral("failureCode"), QStringLiteral("http_404") } });
+        const QString expired
+            = add("fixture.test", "expired-items", { { QStringLiteral("failureCode"), QStringLiteral("http_401") } });
+        const QString flaky
+            = add("fixture.test", "flaky", { { QStringLiteral("failureCode"), QStringLiteral("network_error") } });
+        waitUntil([&] { return hub.source(deleted) && hub.source(expired) && hub.source(flaky); },
+            "failure-class fixture sources start");
+
+        const auto deletedOnly
+            = QCoro::waitFor(hub.fetchItemLookup({ remoteItem, hub.scoped(deleted, QStringLiteral("gone")) }));
+        require(!deletedOnly.hadTransientFailures && deletedOnly.authoritativeFailedAccounts == QStringList { deleted }
+                && deletedOnly.transientFailedAccounts.isEmpty() && deletedOnly.items.size() == 1
+                && deletedOnly.items[0].id == remoteItem,
+            "Plex-style batch http_404 is authoritative and does not flag transient failure");
+
+        for (const QString& accountCode : { QStringLiteral("http_401"), QStringLiteral("http_403"),
+                 QStringLiteral("account_locked"), QStringLiteral("signed_out") }) {
+            QCoro::waitFor(
+                hub.call(expired, QStringLiteral("setFailure"), { { QStringLiteral("code"), accountCode } }));
+            const auto accountFailed
+                = QCoro::waitFor(hub.fetchItemLookup({ remoteItem, hub.scoped(expired, QStringLiteral("item")) }));
+            require(!accountFailed.hadTransientFailures
+                    && accountFailed.accountFailedAccounts == QStringList { expired }
+                    && accountFailed.transientFailedAccounts.isEmpty() && accountFailed.items.size() == 1
+                    && accountFailed.items[0].id == remoteItem,
+                "account-level 401/403/locked/signed-out failures never block other accounts");
+        }
+        QCoro::waitFor(hub.call(
+            expired, QStringLiteral("setFailure"), { { QStringLiteral("code"), QStringLiteral("http_401") } }));
+
+        for (const QString& transientCode : { QStringLiteral("operation_timeout"), QStringLiteral("connection_refused"),
+                 QStringLiteral("connection_reset"), QStringLiteral("dns_failure"), QStringLiteral("http_503"),
+                 QStringLiteral("http_429"), QStringLiteral("network_error") }) {
+            QCoro::waitFor(
+                hub.call(flaky, QStringLiteral("setFailure"), { { QStringLiteral("code"), transientCode } }));
+            const auto transientFailed
+                = QCoro::waitFor(hub.fetchItemLookup({ remoteItem, hub.scoped(flaky, QStringLiteral("item")) }));
+            require(transientFailed.hadTransientFailures
+                    && transientFailed.transientFailedAccounts == QStringList { flaky }
+                    && transientFailed.items.size() == 1 && transientFailed.items[0].id == remoteItem,
+                "timeout, connection, DNS, 5xx and 429 failures classify as transient while returning resolvable "
+                "items");
+        }
+
+        // Mixed queue restore + in-session retry via SourceHub::sourceAvailable.
+        const QString flakyItem = hub.scoped(flaky, QStringLiteral("f1"));
+        const QString deletedItem = hub.scoped(deleted, QStringLiteral("d1"));
+        const QString expiredItem = hub.scoped(expired, QStringLiteral("e1"));
+        const auto makeQueueItem = [](QString id, QString title) {
+            MovieItem movie;
+            movie.id = std::move(id);
+            movie.title = std::move(title);
+            movie.itemType = QStringLiteral("Movie");
+            return movie;
+        };
+        DatabaseManager queueDb;
+        require(queueDb.initialize(directory.filePath(QStringLiteral("queue-retry.sqlite"))), "queue retry db opens");
+        {
+            PlayQueueController writer;
+            writer.setPersistenceDatabase(&queueDb);
+            require(writer.playNow({ makeQueueItem(remoteItem, QStringLiteral("Remote")),
+                                       makeQueueItem(deletedItem, QStringLiteral("Deleted")),
+                                       makeQueueItem(expiredItem, QStringLiteral("Expired")),
+                                       makeQueueItem(flakyItem, QStringLiteral("Flaky")) },
+                        0, true),
+                "mixed queue saves");
+            writer.flushPersistence();
+        }
+        const QString savedSnapshot = QCoro::waitFor(queueDb.loadSettingAsync(QStringLiteral("playback/localQueue")));
+        require(!savedSnapshot.isEmpty(), "mixed queue snapshot persisted");
+
+        PlayQueueController restored;
+        restored.setPersistenceDatabase(&queueDb);
+        QObject::connect(&hub, &SourceHub::sourceAvailable, &restored, [&](const QString& accountId) {
+            if (!restored.hasDeferredRestore())
+                return;
+            Async::runScoped(
+                &restored, restored.retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
+                "test retry local queue");
+        });
+        QCoro::waitFor(
+            restored.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+                auto lookup = co_await hub.fetchItemLookup(std::move(ids));
+                co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+                    std::move(lookup.transientFailedAccounts) };
+            }));
+        require(restored.count() == 1 && restored.itemAt(0).id == remoteItem && restored.hasDeferredRestore()
+                && QCoro::waitFor(queueDb.loadSettingAsync(QStringLiteral("playback/localQueue"))) == savedSnapshot,
+            "mixed queue restores resolvable items immediately and preserves snapshot while flaky account is offline");
+
+        // Bring the flaky account back online and run the existing library listing recovery.
+        QCoro::waitFor(hub.call(flaky, QStringLiteral("setFailure"), { { QStringLiteral("code"), QString() } }));
+        QCoro::waitFor(hub.fetchLibraryListing());
+        waitUntil([&] { return !restored.hasDeferredRestore() && restored.count() == 2; },
+            "in-session sourceAvailable retries deferred restore once flaky account recovers");
+        require(restored.itemAt(0).id == remoteItem && restored.itemAt(1).id == flakyItem,
+            "recovered restore brings back flaky items while pruning 404 and dropping 401 items");
+
+        for (const QString& extra : { deleted, expired, flaky }) {
+            registry.removeAccount(extra);
+            waitUntil([&] { return !hub.source(extra); }, "cleanup extra failure-class source");
+        }
+    }
 
     require(QCoro::waitFor(hub.fetchSimilarItems(remoteItem)).empty()
             && QCoro::waitFor(hub.fetchLibraryFilterOptions(hub.scoped(remote, QStringLiteral("lib")))).isEmpty(),

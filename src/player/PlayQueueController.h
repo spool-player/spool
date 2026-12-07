@@ -9,6 +9,7 @@
 #include <QAbstractListModel>
 #include <QCoroTask>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
@@ -85,9 +86,16 @@ public:
     struct ResolvedItems {
         std::vector<MovieItem> items;
         bool hadTransientFailures = false;
+        QStringList deferredAccounts;
     };
     using ItemResolver = std::function<QCoro::Task<ResolvedItems>(QStringList)>;
+    static constexpr int kMaxDeferredRestoreRetries = 5;
     QCoro::Task<void> restorePersistedQueue(ItemResolver resolve);
+    QCoro::Task<void> retryDeferredRestore(QString accountId = {});
+    bool hasDeferredRestore() const
+    {
+        return m_deferredRestorePending;
+    }
 
     PlayQueueOutlineModel *outline() const
     {
@@ -188,6 +196,11 @@ signals:
 
 private:
     static bool isQueueable(const MovieItem& item);
+    QCoro::Task<void> runRestore(ItemResolver resolve, bool isRetry);
+    void armDeferredRestore(ItemResolver resolve, const QStringList& deferredAccounts);
+    void clearDeferredRestore();
+    bool matchesRestoredState(const std::vector<MovieItem>& entries, const std::vector<bool>& userQueued,
+        const std::vector<int>& order, int orderIndex, bool shuffled, const QString& repeat) const;
     void rebuildNaturalOrder();
     void rebuildShuffledOrder(int currentNaturalIndex);
     void setCurrentOrderIndex(int orderIndex);
@@ -211,6 +224,13 @@ private:
     bool m_persistenceEnabled = true;
     bool m_localQueue = true;
     bool m_persistenceDirty = false;
+    bool m_restoreInFlight = false;
+    bool m_suppressPersistenceSave = false;
+    bool m_deferredRestorePending = false;
+    quint64 m_deferredRestoreGeneration = 0;
+    int m_deferredRetryAttempts = 0;
+    ItemResolver m_deferredResolver;
+    QSet<QString> m_deferredAccounts;
 };
 
 } // namespace Spool

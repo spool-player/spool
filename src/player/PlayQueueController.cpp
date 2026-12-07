@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <algorithm>
 #include <numeric>
 #include <optional>
@@ -183,7 +184,9 @@ PlayQueueController::PlayQueueController(PlaybackSource *api, QObject *parent)
     connect(&m_saveTimer, &QTimer::timeout, this, &PlayQueueController::flushPersistence);
     connect(this, &PlayQueueController::queueChanged, this, [this] {
         ++m_persistenceGeneration;
-        if (!m_database || !m_persistenceEnabled || !m_localQueue)
+        if (!m_suppressPersistenceSave)
+            clearDeferredRestore();
+        if (!m_database || !m_persistenceEnabled || !m_localQueue || m_suppressPersistenceSave)
             return;
         if (m_entries.empty())
             discardPersistedQueue();
@@ -205,6 +208,7 @@ void PlayQueueController::setPersistenceEnabled(bool enabled)
         return;
     flushPersistence();
     ++m_persistenceGeneration;
+    clearDeferredRestore();
     m_persistenceEnabled = enabled;
     if (!enabled)
         m_localQueue = false;
@@ -213,6 +217,7 @@ void PlayQueueController::setPersistenceEnabled(bool enabled)
 void PlayQueueController::discardPersistedQueue()
 {
     ++m_persistenceGeneration;
+    clearDeferredRestore();
     m_saveTimer.stop();
     m_persistenceDirty = false;
     if (m_database)
@@ -246,17 +251,89 @@ void PlayQueueController::flushPersistence()
         QString::fromLatin1(kQueueStateKey), QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
 }
 
+void PlayQueueController::clearDeferredRestore()
+{
+    m_deferredRestorePending = false;
+    m_deferredRestoreGeneration = 0;
+    m_deferredRetryAttempts = 0;
+    m_deferredResolver = {};
+    m_deferredAccounts.clear();
+}
+
+void PlayQueueController::armDeferredRestore(ItemResolver resolve, const QStringList& deferredAccounts)
+{
+    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
+        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
+        clearDeferredRestore();
+        return;
+    }
+    m_deferredResolver = std::move(resolve);
+    m_deferredAccounts = QSet<QString>(deferredAccounts.cbegin(), deferredAccounts.cend());
+    m_deferredRestorePending = true;
+    m_deferredRestoreGeneration = m_persistenceGeneration;
+}
+
+bool PlayQueueController::matchesRestoredState(const std::vector<MovieItem>& entries,
+    const std::vector<bool>& userQueued, const std::vector<int>& order, int orderIndex, bool shuffled,
+    const QString& repeat) const
+{
+    if (m_entries.size() != entries.size() || m_userQueued != userQueued || m_order != order
+        || m_orderIndex != orderIndex || m_shuffled != shuffled || m_repeatMode != repeat)
+        return false;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (m_entries[i].id != entries[i].id || m_entries[i].playlistItemId != entries[i].playlistItemId)
+            return false;
+    }
+    return true;
+}
+
 QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolve)
 {
-    if (!m_database || !m_persistenceEnabled || !m_entries.empty())
+    co_await runRestore(std::move(resolve), false);
+}
+
+QCoro::Task<void> PlayQueueController::retryDeferredRestore(QString accountId)
+{
+    if (!m_deferredRestorePending || !m_deferredResolver || m_restoreInFlight)
         co_return;
-    const quint64 generation = m_persistenceGeneration;
+    if (m_deferredRestoreGeneration != m_persistenceGeneration) {
+        clearDeferredRestore();
+        co_return;
+    }
+    if (!accountId.isEmpty() && !m_deferredAccounts.isEmpty() && !m_deferredAccounts.contains(accountId))
+        co_return;
+    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
+        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
+        clearDeferredRestore();
+        co_return;
+    }
+    ++m_deferredRetryAttempts;
+    ItemResolver resolver = m_deferredResolver;
+    co_await runRestore(std::move(resolver), true);
+}
+
+QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isRetry)
+{
+    if (!m_database || !m_persistenceEnabled || m_restoreInFlight || (!isRetry && !m_entries.empty()))
+        co_return;
+    if (!isRetry)
+        clearDeferredRestore();
     const QPointer<PlayQueueController> guard(this);
+    m_restoreInFlight = true;
+    const auto finishInFlight = qScopeGuard([guard] {
+        if (guard)
+            guard->m_restoreInFlight = false;
+    });
+    const quint64 generation = m_persistenceGeneration;
     const QString payload = co_await m_database->loadSettingAsync(QString::fromLatin1(kQueueStateKey));
-    if (!guard || generation != m_persistenceGeneration || payload.isEmpty())
+    if (!guard || generation != m_persistenceGeneration || payload.isEmpty()) {
+        if (guard && payload.isEmpty())
+            clearDeferredRestore();
         co_return;
+    }
     const auto snapshot = decodeQueue(payload);
     if (!snapshot) {
+        clearDeferredRestore();
         discardPersistedQueue();
         co_return;
     }
@@ -268,10 +345,6 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
     }
     if (!guard || generation != m_persistenceGeneration)
         co_return;
-    if (resolved.hadTransientFailures) {
-        qWarning() << "play queue: keeping saved queue snapshot after transient lookup failure";
-        co_return;
-    }
     QHash<QString, MovieItem> byId;
     for (const MovieItem& item : resolved.items) {
         if (isQueueable(item))
@@ -291,7 +364,26 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
         userQueued.push_back(snapshot->userQueued[static_cast<size_t>(i)]);
     }
     if (entries.empty()) {
+        if (resolved.hadTransientFailures) {
+            qWarning() << "play queue: keeping saved queue snapshot after transient lookup failure";
+            armDeferredRestore(std::move(resolve), resolved.deferredAccounts);
+            co_return;
+        }
+        clearDeferredRestore();
         discardPersistedQueue();
+        if (!m_entries.empty()) {
+            const int previousCurrent = currentIndex();
+            cancelEpisodeSuccessors();
+            beginResetModel();
+            m_entries.clear();
+            m_userQueued.clear();
+            m_order.clear();
+            m_orderIndex = -1;
+            m_shuffled = false;
+            m_repeatMode = QStringLiteral("RepeatNone");
+            endResetModel();
+            emitQueueStateChanged(previousCurrent);
+        }
         co_return;
     }
     std::vector<int> order;
@@ -309,6 +401,35 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
     }
     if (currentOrder < 0)
         currentOrder = static_cast<int>(order.size()) - 1;
+    if (resolved.hadTransientFailures) {
+        quint64 expectedGeneration = generation;
+        if (!matchesRestoredState(entries, userQueued, order, currentOrder, snapshot->shuffled, snapshot->repeat)) {
+            const int previousCurrent = currentIndex();
+            cancelEpisodeSuccessors();
+            m_suppressPersistenceSave = true;
+            const auto restoreSaveFlag = qScopeGuard([guard] {
+                if (guard)
+                    guard->m_suppressPersistenceSave = false;
+            });
+            beginResetModel();
+            m_entries = std::move(entries);
+            m_userQueued = std::move(userQueued);
+            m_order = std::move(order);
+            m_orderIndex = currentOrder;
+            m_shuffled = snapshot->shuffled;
+            m_repeatMode = snapshot->repeat;
+            m_localQueue = true;
+            endResetModel();
+            // Only model notifications: restoration never requests or starts playback.
+            emitQueueStateChanged(previousCurrent);
+            expectedGeneration = generation + 1;
+        }
+        qWarning() << "play queue: restored resolvable items and kept saved snapshot after transient lookup failure";
+        if (guard && m_persistenceGeneration == expectedGeneration)
+            armDeferredRestore(std::move(resolve), resolved.deferredAccounts);
+        co_return;
+    }
+    clearDeferredRestore();
     const int previousCurrent = currentIndex();
     cancelEpisodeSuccessors();
     beginResetModel();

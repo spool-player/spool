@@ -184,27 +184,88 @@ void testPersistence()
     database.saveSetting(key, saved);
     PlayQueueController offlineEmpty;
     offlineEmpty.setPersistenceDatabase(&database);
+    bool offlineAccountRecovered = false;
+    int emptyRetryCalls = 0;
     QCoro::waitFor(
-        offlineEmpty.restorePersistedQueue([](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
-            co_return PlayQueueController::ResolvedItems { {}, true };
+        offlineEmpty.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            ++emptyRetryCalls;
+            if (!offlineAccountRecovered)
+                co_return PlayQueueController::ResolvedItems { {}, true, { QStringLiteral("offline-account") } };
+            co_return co_await resolve(std::move(ids));
         }));
-    require(offlineEmpty.count() == 0 && stored() == saved,
-        "transient failure with zero resolved items keeps the snapshot and leaves the queue empty");
+    require(offlineEmpty.count() == 0 && stored() == saved && offlineEmpty.hasDeferredRestore(),
+        "transient failure with zero resolved items keeps the snapshot, leaves the queue empty and arms retry");
+    QCoro::waitFor(offlineEmpty.retryDeferredRestore(QStringLiteral("unrelated-account")));
+    require(emptyRetryCalls == 1 && offlineEmpty.count() == 0 && offlineEmpty.hasDeferredRestore(),
+        "an unrelated account availability signal does not trigger a deferred retry");
+    offlineAccountRecovered = true;
+    QCoro::waitFor(offlineEmpty.retryDeferredRestore(QStringLiteral("offline-account")));
+    require(emptyRetryCalls == 2 && offlineEmpty.count() == 4 && offlineEmpty.currentIndex() == savedIndex
+            && !offlineEmpty.hasDeferredRestore() && stored() == saved,
+        "in-session retry restores the full queue once the transiently failed account recovers");
+
+    database.saveSetting(key, saved);
     PlayQueueController offlinePartial;
     offlinePartial.setPersistenceDatabase(&database);
+    bool partialRecovered = false;
     QCoro::waitFor(
-        offlinePartial.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
-            co_return PlayQueueController::ResolvedItems { { entries[0] }, true };
+        offlinePartial.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            if (!partialRecovered)
+                co_return PlayQueueController::ResolvedItems { { entries[0] }, true,
+                    { QStringLiteral("offline-account") } };
+            co_return co_await resolve(std::move(ids));
         }));
-    require(offlinePartial.count() == 0 && stored() == saved,
-        "transient failure with some resolved items keeps the snapshot unpruned");
+    require(offlinePartial.count() == 2 && offlinePartial.itemAt(0).playlistItemId == QStringLiteral("entry-a")
+            && offlinePartial.itemAt(1).playlistItemId == QStringLiteral("duplicate-a") && stored() == saved
+            && offlinePartial.hasDeferredRestore(),
+        "transient failure with some resolved items restores resolvable items now while keeping the snapshot unpruned");
+    partialRecovered = true;
+    QCoro::waitFor(offlinePartial.retryDeferredRestore(QStringLiteral("offline-account")));
+    require(offlinePartial.count() == 4 && offlinePartial.currentIndex() == savedIndex
+            && !offlinePartial.hasDeferredRestore() && stored() == saved,
+        "in-session retry upgrades a partial restore once the offline account comes back");
+
+    database.saveSetting(key, saved);
+    PlayQueueController bounded;
+    bounded.setPersistenceDatabase(&database);
+    int boundedCalls = 0;
+    QCoro::waitFor(bounded.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        ++boundedCalls;
+        co_return PlayQueueController::ResolvedItems { {}, true, { QStringLiteral("flapping-account") } };
+    }));
+    for (int i = 0; i < PlayQueueController::kMaxDeferredRestoreRetries + 3; ++i)
+        QCoro::waitFor(bounded.retryDeferredRestore(QStringLiteral("flapping-account")));
+    require(boundedCalls == 1 + PlayQueueController::kMaxDeferredRestoreRetries && !bounded.hasDeferredRestore()
+            && stored() == saved,
+        "deferred in-session retries are strictly bounded and keep the snapshot for the next launch");
+
+    database.saveSetting(key, saved);
+    PlayQueueController userEdited;
+    userEdited.setPersistenceDatabase(&database);
+    int editedCalls = 0;
+    QCoro::waitFor(
+        userEdited.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            ++editedCalls;
+            co_return PlayQueueController::ResolvedItems { { entries[0] }, true,
+                { QStringLiteral("offline-account") } };
+        }));
+    require(userEdited.count() == 2 && userEdited.hasDeferredRestore(), "partial restore arms deferred retry");
+    userEdited.playNow(item(QStringLiteral("0123abcd:user-choice"), QStringLiteral("User choice")));
+    require(!userEdited.hasDeferredRestore(), "user queue mutation cancels deferred retry");
+    QCoro::waitFor(userEdited.retryDeferredRestore(QStringLiteral("offline-account")));
+    require(editedCalls == 1 && userEdited.count() == 1
+            && userEdited.itemAt(0).id == QStringLiteral("0123abcd:user-choice"),
+        "a deferred retry cannot overwrite the user's new queue");
+    database.saveSetting(key, saved);
+
     PlayQueueController throwing;
     throwing.setPersistenceDatabase(&database);
     QCoro::waitFor(throwing.restorePersistedQueue([](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         throw std::runtime_error("network_error");
         co_return PlayQueueController::ResolvedItems {};
     }));
-    require(throwing.count() == 0 && stored() == saved, "a throwing resolver keeps the snapshot untouched");
+    require(throwing.count() == 0 && stored() == saved && throwing.hasDeferredRestore(),
+        "a throwing resolver keeps the snapshot untouched and arms deferred retry");
     PlayQueueController recovered;
     recovered.setPersistenceDatabase(&database);
     QCoro::waitFor(recovered.restorePersistedQueue(resolve));
