@@ -155,9 +155,13 @@ if [[ ! -e "$PREFIX/lib/libcurl.so" ]]; then
   exit 1
 fi
 
-DOVI_LIB="$DOVI_TOOL_ROOT/dolby_vision/target/arm-unknown-linux-gnueabi/release/libdovi.a"
 DOVI_INC="$DOVI_TOOL_ROOT/dolby_vision/include"
-if [[ "${SPOOL_WEBOS_DEPENDENCIES_READY:-0}" == "1" && -f "$DOVI_LIB" ]]; then
+if [[ -n "${SPOOL_PREBUILT_DOVI_LIB:-}" ]]; then
+  DOVI_LIB="$SPOOL_PREBUILT_DOVI_LIB"
+  [[ -f "$DOVI_LIB" ]] || {
+    echo "error: SPOOL_PREBUILT_DOVI_LIB not found: $DOVI_LIB" >&2
+    exit 1
+  }
   echo "Reusing prebuilt libdovi at $DOVI_LIB"
 else
   echo "Building libdovi..."
@@ -188,6 +192,7 @@ else
       --target "$DOVI_RUST_TARGET" \
       --jobs "$WEBOS_BUILD_JOBS"
   )
+  DOVI_LIB="$DOVI_TOOL_ROOT/dolby_vision/target/arm-unknown-linux-gnueabi/release/libdovi.a"
 fi
 
 # Profiling tooling may opt into unwind tables explicitly. Canonical release
