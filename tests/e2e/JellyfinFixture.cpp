@@ -226,7 +226,7 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
     ++authenticatedRequests;
     if (!newRequestsAvailable) {
         ++offlineSocketRequests;
-        refuseOffline(socket, "GET", QStringLiteral("/socket"));
+        refuseOffline(socket, "GET", QUrl::fromEncoded(request[1]));
         return true;
     }
     socket->setProperty("websocket", true);
@@ -235,10 +235,46 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
     webSockets.handleConnection(socket);
     return true;
 }
-void JellyfinFixture::refuseOffline(QTcpSocket *socket, const QByteArray& method, const QString& path)
+QString JellyfinFixture::redactedOfflineTarget(const QUrl& url)
+{
+    QString path = url.path();
+    if (path.startsWith(QLatin1String("/Users/"))) {
+        const qsizetype nextSlash = path.indexOf(QLatin1Char('/'), 7);
+        const QString segment = nextSlash < 0 ? path.mid(7) : path.mid(7, nextSlash - 7);
+        if (!segment.isEmpty() && segment != QLatin1String("Public")
+            && segment != QLatin1String("AuthenticateByName")) {
+            path = QStringLiteral("/Users/<redacted>") + (nextSlash < 0 ? QString() : path.mid(nextSlash));
+        }
+    }
+    const QUrlQuery query(url);
+    if (query.isEmpty())
+        return path;
+    const auto sensitiveKey = [](const QString& key) {
+        QString compact = key.toLower();
+        compact.remove(QLatin1Char('_'));
+        compact.remove(QLatin1Char('-'));
+        return compact == QLatin1String("apikey") || compact == QLatin1String("key")
+            || compact.contains(QLatin1String("token")) || compact.contains(QLatin1String("secret"))
+            || compact.contains(QLatin1String("password")) || compact.contains(QLatin1String("auth"))
+            || compact.contains(QLatin1String("cookie")) || compact == QLatin1String("userid")
+            || compact == QLatin1String("user") || compact.endsWith(QLatin1String("userid"))
+            || compact == QLatin1String("deviceid") || compact == QLatin1String("device")
+            || compact.endsWith(QLatin1String("deviceid")) || compact.contains(QLatin1String("clientidentifier"));
+    };
+    QStringList parts;
+    const auto items = query.queryItems(QUrl::FullyDecoded);
+    parts.reserve(items.size());
+    for (const auto& [key, value] : items) {
+        const bool redact = sensitiveKey(key) || value.contains(QLatin1String("://"))
+            || value == QString::fromLatin1(token) || value == userId;
+        parts.append(key + QLatin1Char('=') + (redact ? QStringLiteral("<redacted>") : value));
+    }
+    return path + QLatin1Char('?') + parts.join(QLatin1Char('&'));
+}
+void JellyfinFixture::refuseOffline(QTcpSocket *socket, const QByteArray& method, const QUrl& url)
 {
     offlineRequests.append(QStringLiteral("%1 %2 at +%3 ms%4")
-            .arg(QString::fromLatin1(method), path)
+            .arg(QString::fromLatin1(method), redactedOfflineTarget(url))
             .arg(offlineClock.elapsed())
             .arg(socket->property("connectedOnline").toBool() ? QStringLiteral(", connected before the cutoff")
                                                               : QString()));
@@ -324,7 +360,7 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
             ++offlineProgressRequests;
         if (path.startsWith("/DisplayPreferences/") || path == "/Users/" + userId)
             ++offlinePreferenceRequests;
-        refuseOffline(socket, method, path);
+        refuseOffline(socket, method, url);
         return;
     }
     if (path == "/socket") {

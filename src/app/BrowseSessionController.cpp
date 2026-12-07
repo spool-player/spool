@@ -63,6 +63,16 @@ BrowseSessionController::BrowseSessionController(LibraryPrefetchController *pref
     // not queue a fetch for every block it passes.
     m_blockTimer.setSingleShot(true);
     connect(&m_blockTimer, &QTimer::timeout, this, &BrowseSessionController::pumpBlocks);
+    m_blockRetryTimer.setSingleShot(true);
+    connect(&m_blockRetryTimer, &QTimer::timeout, this, [this] {
+        if (m_blockRetryKey == m_cacheKey)
+            scheduleBlocks();
+    });
+    m_indexRetryTimer.setSingleShot(true);
+    connect(&m_indexRetryTimer, &QTimer::timeout, this, [this] {
+        if (m_indexRetryKey == m_cacheKey && alphabetical() && !m_index.exact())
+            emit indexRequested();
+    });
 }
 
 bool BrowseSessionController::alphabetical() const
@@ -181,6 +191,7 @@ void BrowseSessionController::beginRefresh()
     // The caller retires in-flight fetches, not the rows already on screen.
     // Keep loaded blocks and the index, but free slots owned by those fetches.
     m_blockTimer.stop();
+    cancelPendingRetries();
     m_pendingBlocks.clear();
     m_abandonedBlocks.clear();
     m_wantedBlocks.clear();
@@ -189,9 +200,18 @@ void BrowseSessionController::beginRefresh()
     setLoadingMore(true);
 }
 
+void BrowseSessionController::cancelPendingRetries()
+{
+    m_blockRetryTimer.stop();
+    m_indexRetryTimer.stop();
+    m_blockRetryKey.clear();
+    m_indexRetryKey.clear();
+}
+
 void BrowseSessionController::resetSparseState()
 {
     m_blockTimer.stop();
+    cancelPendingRetries();
     m_loadedBlocks.clear();
     m_pendingBlocks.clear();
     m_abandonedBlocks.clear();
@@ -356,11 +376,12 @@ void BrowseSessionController::blockFailed(int start)
     const bool onScreen = start + m_blockSize > m_viewFirst && start <= m_viewLast;
     if (onScreen && m_items.isSparse()) {
         const int attempt = ++m_blockFailures[start];
-        if (attempt <= kMaxFetchRetries)
-            QTimer::singleShot(kRetryDelayMs * attempt, this, [this, key = m_cacheKey] {
-                if (key == m_cacheKey)
-                    scheduleBlocks();
-            });
+        if (attempt <= kMaxFetchRetries) {
+            m_blockRetryKey = m_cacheKey;
+            const int delay = kRetryDelayMs * attempt;
+            if (!m_blockRetryTimer.isActive() || m_blockRetryTimer.remainingTime() > delay)
+                m_blockRetryTimer.start(delay);
+        }
     }
 }
 
@@ -369,10 +390,8 @@ void BrowseSessionController::indexFailed(const QString& cacheKey)
     if (cacheKey != m_cacheKey)
         return;
     if (++m_indexFailures < kMaxFetchRetries) {
-        QTimer::singleShot(kRetryDelayMs * m_indexFailures, this, [this, cacheKey] {
-            if (cacheKey == m_cacheKey && alphabetical() && !m_index.exact())
-                emit indexRequested();
-        });
+        m_indexRetryKey = cacheKey;
+        m_indexRetryTimer.start(kRetryDelayMs * m_indexFailures);
         return;
     }
     setExactIndex({}, cacheKey);

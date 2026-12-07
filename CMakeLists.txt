@@ -1298,6 +1298,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/JellyfinFixture.cpp)
     if(APPLE AND NOT SPOOL_APPLE_MOBILE)
         set_source_files_properties(tests/player/MpvFullscreenTest.cpp PROPERTIES LANGUAGE OBJCXX)
+        list(APPEND SPOOL_E2E_SOURCES src/platform/macos/MacOSPlatformStartup.cpp)
     endif()
     qt_add_executable(spool-e2e-tests ${SPOOL_E2E_SOURCES})
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/native-spool-e2e-path.txt"

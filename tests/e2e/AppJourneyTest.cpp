@@ -468,9 +468,8 @@ public:
             remoteScreenshot = "/data/user/0/" + bundle + "/cache/journey-frame.png";
         } else {
             require(this->kind == "tvos" || this->kind == "ios", "unknown mobile journey device");
-            device = qEnvironmentVariable("SPOOL_TVOS_DEVICE");
-            require(!device.isEmpty(), "Apple journey requires an explicit private simulator UUID");
-            tool = executable("SPOOL_E2E_XCRUN", QStandardPaths::findExecutable("xcrun"));
+            require(!qEnvironmentVariableIsEmpty("SPOOL_TVOS_DEVICE"),
+                "Apple journey requires an explicit private simulator UUID");
             bundle = qEnvironmentVariable("SPOOL_E2E_TVOS_BUNDLE", "com.sachk.spool");
             container = ownership("prepare").value("container").toString();
             require(QDir::isAbsolutePath(container) && QDir(container).exists(),
@@ -528,8 +527,9 @@ public:
             ownership("cleanup",
                 { { "artifacts", QFileInfo(hostDescriptor).absolutePath() },
                     { "failed", std::uncaught_exceptions() > 0 } });
-        } catch (const std::exception&) {
+        } catch (const std::exception& error) {
             // The adapter remains the authoritative owner after any host exit.
+            std::cerr << "app-journey: " << error.what() << '\n';
         }
     }
     void propagateObservedCrash()
@@ -784,7 +784,7 @@ private:
                         && file.write(bytes) == bytes.size() && file.commit(),
                     "actual normal Android UI screenshot could not be retained privately");
             } else {
-                runTool({ "io", device, "screenshot", "--type=png", screenshot });
+                ownership("startup-screenshot", { { "directory", QFileInfo(hostDescriptor).absolutePath() } });
                 require(QFile::setPermissions(screenshot, QFileDevice::ReadOwner | QFileDevice::WriteOwner),
                     "actual normal simulator UI screenshot could not be made private");
             }
@@ -865,16 +865,17 @@ private:
                 break;
         }
         const auto envelope = QJsonDocument::fromJson(response).object();
-        require(envelope["ok"].toBool(), "adapter rejected a mobile journey ownership operation");
+        if (!envelope["ok"].toBool()) {
+            const auto error = envelope["error"].toString();
+            require(!error.isEmpty(), "mobile journey adapter returned an invalid ownership response");
+            throw std::runtime_error(
+                QStringLiteral("mobile journey ownership %1 failed (%2)").arg(operation, error).toStdString());
+        }
         return envelope["result"].toObject();
     }
     QByteArray runTool(QStringList arguments)
     {
-        if (kind == "android")
-            arguments = QStringList { "-s", device } + arguments;
-        else
-            arguments.prepend("simctl");
-        return run(tool, arguments, environment, {}, 30000);
+        return run(tool, QStringList { "-s", device } + arguments, environment, {}, 30000);
     }
     QString kind;
     QProcessEnvironment environment;
@@ -2070,6 +2071,71 @@ QByteArray media(const QString& directory, const QProcessEnvironment& environmen
     require(bytes.size() > 1024, "finite media fixture is empty");
     return bytes;
 }
+QString redactOfflineLogLine(QString line, const QString& origin)
+{
+    static const QRegularExpression urlPattern(
+        QStringLiteral(R"(\b[a-z][a-z0-9+.-]*://[^\s"'<>]+)"), QRegularExpression::CaseInsensitiveOption);
+    line.replace(urlPattern, QStringLiteral("[redacted-url]"));
+    if (!origin.isEmpty())
+        line.replace(origin, QStringLiteral("[redacted-url]"), Qt::CaseInsensitive);
+    static const QRegularExpression bearerPattern(
+        QStringLiteral(R"(\bBearer\s+[^\s"',;]+)"), QRegularExpression::CaseInsensitiveOption);
+    line.replace(bearerPattern, QStringLiteral("Bearer <redacted>"));
+    static const QRegularExpression secretPattern(
+        QStringLiteral(
+            R"(((?:api[_-]?key|access[_-]?token|refresh[_-]?token|x-emby-token|x-plex-token|authorization|token|password|secret|cookie|user[_-]?id|device[_-]?id)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,&;]+))"),
+        QRegularExpression::CaseInsensitiveOption);
+    line.replace(secretPattern, QStringLiteral("\\1<redacted>"));
+    line.replace(QStringLiteral("journey-loopback-token"), QStringLiteral("<redacted>"));
+    return line.left(512);
+}
+void retainOfflineWindowLog(const QString& rootPath, qint64 offlineOffset, const QString& origin)
+{
+    const QDir dir(rootPath);
+    QFile source(dir.filePath(QStringLiteral("app.stderr.log")));
+    if (!source.exists() || !source.open(QIODevice::ReadOnly))
+        return;
+    const qint64 totalSize = source.size();
+    const qint64 safeOffset = std::clamp<qint64>(offlineOffset, 0, totalSize);
+    constexpr qint64 kPreWindowBytes = 4096;
+    constexpr qint64 kMaxWindowBytes = 64 * 1024;
+    QStringList lines;
+    if (safeOffset > 0) {
+        const qint64 preStart = std::max<qint64>(0, safeOffset - kPreWindowBytes);
+        source.seek(preStart);
+        QByteArray preBytes = source.read(safeOffset - preStart);
+        if (preStart > 0) {
+            const qsizetype firstNewline = preBytes.indexOf('\n');
+            if (firstNewline >= 0)
+                preBytes.remove(0, firstNewline + 1);
+        }
+        const QStringList preLines = QString::fromUtf8(preBytes).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const qsizetype keepPre = std::min<qsizetype>(20, preLines.size());
+        for (qsizetype i = preLines.size() - keepPre; i < preLines.size(); ++i)
+            lines.append(redactOfflineLogLine(preLines[i].trimmed(), origin));
+    }
+    lines.append(QStringLiteral("--- offline cutoff ---"));
+    const qint64 postStart = std::max(safeOffset, totalSize - kMaxWindowBytes);
+    source.seek(postStart);
+    QByteArray postBytes = source.read(totalSize - postStart);
+    if (postStart > safeOffset) {
+        const qsizetype firstNewline = postBytes.indexOf('\n');
+        if (firstNewline >= 0)
+            postBytes.remove(0, firstNewline + 1);
+    }
+    for (const QString& raw : QString::fromUtf8(postBytes).split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+        lines.append(redactOfflineLogLine(raw.trimmed(), origin));
+    const QByteArray payload = (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
+    QSaveFile output(dir.filePath(QStringLiteral("offline-window-app.log")));
+    const bool saved = output.open(QIODevice::WriteOnly)
+        && output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        && output.write(payload) == payload.size() && output.commit();
+    if (!saved)
+        std::cerr << "app-journey: offline window app log could not be retained\n";
+    const qsizetype echoStart = std::max<qsizetype>(0, lines.size() - 100);
+    for (qsizetype i = echoStart; i < lines.size(); ++i)
+        std::cerr << "app-journey-offline-log: " << lines[i].toStdString() << '\n';
+}
 QProcessEnvironment isolatedEnvironment(const QString& directory)
 {
     auto environment = QProcessEnvironment::systemEnvironment();
@@ -2227,6 +2293,32 @@ SPOOL_TEST_MAIN("app-journey")
                 std::cerr << "app-journey: private fixture rejection receipt could not be retained\n";
         });
         require(fixture.listening(), "isolated loopback fixture could not listen");
+        // Verify offline diagnostic redaction never leaks tokens, URLs, or user/device IDs.
+        {
+            const QString redactedTarget = AppJourney::JellyfinFixture::redactedOfflineTarget(QUrl(
+                QStringLiteral("/Users/journey-user/Items?ParentId=journey-library&StartIndex=0&Limit=100"
+                               "&api_key=secret-key&X-Emby-Token=secret-tok&UserId=journey-user&DeviceId=dev-123")));
+            require(redactedTarget.startsWith(QLatin1String("/Users/<redacted>/Items?"))
+                    && redactedTarget.contains(QLatin1String("ParentId=journey-library"))
+                    && redactedTarget.contains(QLatin1String("StartIndex=0"))
+                    && redactedTarget.contains(QLatin1String("Limit=100"))
+                    && redactedTarget.contains(QLatin1String("api_key=<redacted>"))
+                    && redactedTarget.contains(QLatin1String("X-Emby-Token=<redacted>"))
+                    && redactedTarget.contains(QLatin1String("UserId=<redacted>"))
+                    && redactedTarget.contains(QLatin1String("DeviceId=<redacted>"))
+                    && !redactedTarget.contains(QLatin1String("secret-"))
+                    && !redactedTarget.contains(QLatin1String("journey-user"))
+                    && !redactedTarget.contains(QLatin1String("dev-123")),
+                "fixture offline request redaction leaked credentials or dropped browse query");
+            const QString redactedLog = redactOfflineLogLine(
+                QStringLiteral("GET http://127.0.0.1:8096/Items?api_key=leak1 Authorization: Bearer leak2 "
+                               "token=journey-loopback-token"),
+                QStringLiteral("http://127.0.0.1:8096"));
+            require(!redactedLog.contains(QLatin1String("://")) && !redactedLog.contains(QLatin1String("leak1"))
+                    && !redactedLog.contains(QLatin1String("leak2"))
+                    && !redactedLog.contains(QLatin1String("journey-loopback-token")),
+                "offline app log redaction leaked server URL or token");
+        }
         Journey journey(control, environment, root.path());
         journey.launch(app, fixture.origin(), deviceKind);
         journey.label("Welcome to Spool");
@@ -2538,15 +2630,24 @@ SPOOL_TEST_MAIN("app-journey")
             },
             "the owed connection-speed probe did not finish before the server went offline");
         // A library listing the provider turned away (its operation limit, a
-        // deadline) is retried in the background. Let Home's listing finish,
-        // retries included, for the same reason.
+        // deadline) is retried in the background, and a download's source
+        // update also triggers a background browse refresh. Wait for Home,
+        // browse and every in-flight provider operation to settle before
+        // cutting off the server.
         journey.await(
             [&] {
                 const auto current = journey.state();
-                return current["libraryRetries"].toInt() == 0 && !current["homeLoading"].toBool();
+                return current["libraryRetries"].toInt() == 0 && !current["homeLoading"].toBool()
+                    && !current["browseLoading"].toBool() && current["inFlightRequests"].toInt() == 0;
             },
-            "Home's library listing did not finish before the server went offline");
+            "background provider requests did not settle before the server went offline");
         fixturePhase = QStringLiteral("movie-offline");
+        const qint64 offlineLogOffset = QFileInfo(root.filePath("app.stderr.log")).size();
+        bool movieOfflinePassed = false;
+        const auto retainOfflineLogOnFailure = qScopeGuard([&] {
+            if (!movieOfflinePassed && fixturePhase == QLatin1String("movie-offline"))
+                retainOfflineWindowLog(root.path(), offlineLogOffset, fixture.origin());
+        });
         // Every new authenticated request is unavailable, including playback
         // negotiation, metadata and media. The pre-existing idle event socket
         // cannot supply a playback plan or a stream.
@@ -2665,6 +2766,7 @@ SPOOL_TEST_MAIN("app-journey")
                     .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
                     .toStdString());
         }
+        movieOfflinePassed = true;
 
         fixture.setNewRequestsAvailable(true);
         // Keep server UserData at zero even after accepted stop reports. The

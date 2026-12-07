@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtCore/qtestsupport_core.h>
 #include <algorithm>
@@ -336,6 +337,25 @@ SPOOL_TEST_MAIN("test-supervisor")
             == QStringLiteral("timed-out"),
         "timeout is not a fabricated crash or pass");
     requireTreeStopped(treePids(timeoutTree));
+    {
+        QFile timedOutLog(journal(timeoutPath)
+                .value(QStringLiteral("results"))
+                .toObject()
+                .value(QStringLiteral("fixture-hang-tree"))
+                .toObject()
+                .value(QStringLiteral("log"))
+                .toString());
+        require(timedOutLog.open(QIODevice::ReadOnly), "read the timed-out selector's log");
+        const QByteArray evidence = timedOutLog.readAll();
+        const qsizetype section = evidence.indexOf("spool-test-watchdog: selector timed out; stacks of pid ");
+        require(section != -1, "a timed-out selector's log names the watchdog and its stacks");
+        // Where a stack tool attached, it did so before the kill: the hung
+        // fixture is still in its sleep loop.
+        static const QRegularExpression attached(QStringLiteral("spool-test-watchdog: \\S+:\\n"));
+        const QString stacks = QString::fromUtf8(evidence.mid(section));
+        require(!attached.match(stacks).hasMatch() || stacks.contains(QStringLiteral("sleep")),
+            "the watchdog's stacks are the live hung selector's");
+    }
 
     for (const bool retryInterrupted : { false, true }) {
         const QString interruptedPath = temporary.filePath(

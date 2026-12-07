@@ -283,7 +283,15 @@ export function createSource(config) {
         std::unique_ptr<QQuickImageResponse> response(service.requestImageResponse(id));
         bool finished = false;
         QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
-        waitUntil([&] { return finished; }, "native authenticated preview completes");
+        QElapsedTimer elapsed;
+        elapsed.start();
+        // TrickplayService gives a frame fetch 15 s without progress and aborts
+        // it at 30 s (src/app/TrickplayService.cpp), so only a hang reaches this.
+        if (!SpoolTests::waitForEvent([&] { return finished; }, 35000)) {
+            std::cerr << "native preview did not complete after " << elapsed.elapsed() << " ms requests=" << requests
+                      << " unauthorized=" << unauthorized << '\n';
+            std::exit(1);
+        }
         require(response->errorString().isEmpty() == success, "native preview reports account authorization");
         if (!success)
             return QImage();

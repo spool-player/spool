@@ -25,12 +25,23 @@ LOG_SIGNATURES = {
         r"^(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*: "
         r"infrastructure: killed (?:before|right after) runner entry$"),
     "simulator-control-plane": re.compile(
-        r"^(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*: infrastructure: CoreSimulator control plane timed out$"),
+        r"^(?:(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*|application UI launch): "
+        r"infrastructure: CoreSimulator control plane timed out$"),
     "download-http-5xx-6xx": re.compile(r"The requested URL returned error: [56][0-9]{2}\b"),
     "maven-http-429-5xx": re.compile(r"Could not GET '[^']+'\. Received status code (?:429|5[0-9]{2}) from server"),
     "chocolatey-5xx": re.compile(
         r"community\.chocolatey\.org.*Response status code does not indicate success: 5[0-9]{2}\b"),
     "runner-shutdown": re.compile(r"The runner has received a shutdown signal"),
+}
+ACTIONS_SERVICE_STEP = re.compile(
+    r"##\[group\]Run actions/(?:upload-artifact|download-artifact|cache(?:/restore|/save)?)@\S+")
+ACTIONS_SERVICE_SIGNATURES = {
+    "actions-service-network": re.compile(
+        r"(?:Unable to make request|Failed to (?:Create|Finalize)Artifact): "
+        r"(?:ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b"),
+    "actions-service-5xx": re.compile(
+        r"Failed request: \(5[0-9]{2}\)|Unexpected HTTP response from blob storage: 5[0-9]{2}\b|"
+        r"Unable to download artifact\. Unexpected status: 5[0-9]{2}\b"),
 }
 # Check-run annotations of a job; a job that never started has no log.
 ANNOTATION_SIGNATURES = {
@@ -71,6 +82,24 @@ def failing_step(rows):
     return rows[start:end + 1]
 
 
+def actions_service_failure(rows):
+    # A later step can fail before emitting a selector outcome. Require every
+    # error to match so an earlier service outage cannot hide that failure.
+    service_step = False
+    signature = None
+    for row in rows:
+        if row.startswith("##[group]Run "):
+            service_step = ACTIONS_SERVICE_STEP.fullmatch(row) is not None
+        elif row.startswith("##[error]"):
+            if not service_step:
+                return None
+            match = next((name for name, pattern in ACTIONS_SERVICE_SIGNATURES.items() if pattern.search(row)), None)
+            if not match:
+                return None
+            signature = signature or match
+    return signature
+
+
 def veto(rows):
     outcomes, explained = Counter(), Counter()
     for row in rows:
@@ -108,6 +137,8 @@ def classify(log="", annotations=""):
         for name, pattern in LOG_SIGNATURES.items():
             if pattern.search(row):
                 return True, name
+    if signature := actions_service_failure(rows):
+        return True, signature
     return False, "no infrastructure signature in the failing step"
 
 

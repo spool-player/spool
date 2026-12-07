@@ -17,6 +17,21 @@ STEP = '##[group]Run bash tools/apple/smoke-ios.sh "$APPLE_BUILD/install/Spool.a
 FAILED = "##[error]Process completed with exit code 1."
 STALL = "device test infrastructure failed: TimeoutExpired (simctl launch)"
 NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts\n"
+UPLOAD_STEP = "##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+ARTIFACT_DNS = "##[error]Failed to CreateArtifact: Unable to make request: ENOTFOUND"
+
+# spool-player/spool run 47533723934, iOS simulator job 145716653339.
+# Keep only the test summary and public action headers/errors from the API log.
+ARTIFACT_FAILURE = f"""2026-12-05T16:00:56.9207970Z | traditional | 83 | 2 | 116.2 | none |
+2026-12-05T16:00:56.9309670Z | e2e | 2 | 2 | 71.5 | none |
+2026-12-05T16:01:02.7199630Z application UI launch: passed
+2026-12-05T16:01:14.4853810Z {UPLOAD_STEP}
+2026-12-05T16:01:14.4865410Z ##[endgroup]
+2026-12-05T16:01:45.2505160Z {ARTIFACT_DNS}
+2026-12-05T16:01:45.3640950Z {UPLOAD_STEP}
+2026-12-05T16:01:45.3648060Z ##[endgroup]
+2026-12-05T16:02:15.8335610Z {ARTIFACT_DNS}
+"""
 
 
 def log(*rows, prefix="2026-11-30T16:36:03.4299750Z "):
@@ -102,6 +117,13 @@ class Signatures(unittest.TestCase):
                                     "entry", FAILED), reason="timed-out")
         self.assert_not_retried(log(STEP, "traditional/meta-json: crashed", stall, FAILED), reason="crashed")
 
+    def test_smoke_launch_control_plane_timeout_preserves_test_vetoes(self):
+        stall = "application UI launch: infrastructure: CoreSimulator control plane timed out"
+        self.assertEqual(classify(log(STEP, stall, FAILED)), (True, "simulator-control-plane"))
+        for outcome in ("application UI launch: FAILED", "e2e/app-journey: failed"):
+            with self.subTest(outcome=outcome):
+                self.assert_not_retried(log(STEP, outcome, stall, FAILED), reason=f"test outcome: {outcome}")
+
     def test_an_in_job_retry_that_passed_leaves_only_the_real_failure(self):
         crash = "traditional/meta-json: crashed"
         kill = "traditional/meta-json: infrastructure: killed before runner entry"
@@ -121,6 +143,50 @@ class Signatures(unittest.TestCase):
                         "##[group]Run cmake --build build", "error: use of undeclared identifier 'x'", FAILED)
         self.assert_not_retried(recovered, reason="no infrastructure signature")
         self.assert_not_retried("", reason="no infrastructure signature")
+
+    def test_ios_simulator_artifact_dns_failure_is_infrastructure(self):
+        self.assertEqual(classify(ARTIFACT_FAILURE), (True, "actions-service-network"))
+
+    def test_test_step_vetoes_the_ios_simulator_artifact_failure(self):
+        failed_test = log(STEP, "traditional/player-controller: failed", FAILED)
+        self.assert_not_retried(failed_test + ARTIFACT_FAILURE, reason="test outcome")
+        # A later test step can exit before its runner prints a selector outcome.
+        self.assert_not_retried(ARTIFACT_FAILURE + log(STEP, FAILED))
+
+    def test_service_network_messages_need_a_failed_actions_service_step(self):
+        for step in (STEP, "##[group]Run ./actions/upload-artifact@v7", "##[group]Run actions/checkout@v6"):
+            with self.subTest(step=step):
+                self.assert_not_retried(log(step, ARTIFACT_DNS), reason="no infrastructure signature")
+        warning = ARTIFACT_DNS.replace("##[error]", "##[warning]")
+        self.assert_not_retried(log(UPLOAD_STEP, warning, FAILED), reason="no infrastructure signature")
+        self.assert_not_retried(log(UPLOAD_STEP, "##[error]Unable to make request: EACCES"))
+
+    def test_actions_service_network_codes(self):
+        cases = (
+            ("actions/upload-artifact", "Failed to FinalizeArtifact: ", "ECONNRESET"),
+            ("actions/download-artifact", "Unable to download artifact(s): ", "ETIMEDOUT"),
+            ("actions/cache", "", "EAI_AGAIN"),
+            ("actions/cache/restore", "", "ECONNREFUSED"),
+            ("actions/cache/save", "", "ENOTFOUND"),
+        )
+        for action, prefix, code in cases:
+            with self.subTest(action=action, code=code):
+                text = log(f"##[group]Run {action}@v5", f"##[error]{prefix}Unable to make request: {code}")
+                self.assertEqual(classify(text), (True, "actions-service-network"))
+        self.assertEqual(classify(log(UPLOAD_STEP, "##[error]Failed to FinalizeArtifact: ECONNRESET")),
+                         (True, "actions-service-network"))
+
+    def test_actions_artifact_service_http_errors(self):
+        upload = "##[error]Failed to CreateArtifact: Failed to make request after 5 attempts: Failed request: (503)"
+        download = "##[group]Run actions/download-artifact@v8"
+        blob_storage = ("##[error]Unable to download artifact(s): Unable to download and extract artifact: "
+                        "Unexpected HTTP response from blob storage: 502 Bad Gateway")
+        unexpected_status = "##[error]Unable to download artifact(s): Unable to download artifact. Unexpected status: 500"
+        for step, error in ((UPLOAD_STEP, upload), (download, blob_storage), (download, unexpected_status)):
+            with self.subTest(step=step):
+                self.assertEqual(classify(log(step, error)), (True, "actions-service-5xx"))
+                self.assert_not_retried(log(STEP, error))
+        self.assert_not_retried(log(UPLOAD_STEP, upload.replace("(503)", "(403)")))
 
 
 class Decision(unittest.TestCase):
@@ -155,6 +221,13 @@ class Decision(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if retried else 1, result.stdout + result.stderr)
         self.assertIn("iOS: infrastructure (simctl-timeout)",
                       self.run_cli(self.JOBS, {1: (self.STALLED, ""), 2: never_started}).stdout)
+
+    def test_new_service_signature_still_requires_every_failed_job_to_be_infrastructure(self):
+        other_job = log(STEP, "traditional/player-controller: failed", FAILED)
+        evidence = {1: (ARTIFACT_FAILURE, ""), 2: (other_job, "")}
+        result = self.run_cli(self.JOBS, evidence)
+        self.assertIn("iOS: infrastructure (actions-service-network)", result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
     def test_saved_logs_dry_run(self):
         with tempfile.TemporaryDirectory() as directory:
