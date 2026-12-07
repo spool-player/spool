@@ -1036,6 +1036,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp)
         endif()
     endif()
+    if(WIN32)
+        list(APPEND SPOOL_TESTS_platform
+            windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp
+        )
+    endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")
     set_property(CACHE SPOOL_TEST_RENDER_BACKEND PROPERTY STRINGS all opengl)
     if(NOT SPOOL_TEST_RENDER_BACKEND MATCHES "^(all|opengl)$")
