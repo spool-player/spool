@@ -576,6 +576,7 @@ FocusScope {
             }
             TextFieldRow {
                 id: password
+                objectName: "signInPassword"
                 Layout.fillWidth: true
                 visible: root.step === "account"
                 accessibleName: "Password"
