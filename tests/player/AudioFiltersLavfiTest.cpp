@@ -81,7 +81,9 @@ std::vector<float> render(const std::vector<float>& input, Layout layout, QStrin
     outputs->filter_ctx = source;
     inputs->name = av_strdup("out");
     inputs->filter_ctx = sink;
-    chain += QStringLiteral(",aformat=sample_fmts=flt");
+    if (!chain.isEmpty())
+        chain += u',';
+    chain += QStringLiteral("aformat=sample_fmts=flt");
     const auto parsed = avfilter_graph_parse_ptr(graph.get(), chain.toUtf8().constData(), &inputs, &outputs, nullptr);
     avfilter_inout_free(&inputs);
     avfilter_inout_free(&outputs);
@@ -141,7 +143,7 @@ double db(double amplitude)
     return 20 * std::log10(amplitude);
 }
 
-double loudnessRange(const std::vector<float>& samples, Layout layout)
+double loudnessRange(const std::vector<float>& samples, Layout layout, double *integrated = nullptr)
 {
     // BS.1770 K-weighting at 48 kHz and three-second short-term windows,
     // with the EBU Tech 3342 absolute and relative gates.
@@ -168,6 +170,20 @@ double loudnessRange(const std::vector<float>& samples, Layout layout)
             blocks.push_back(energy / Block);
             energy = 0;
         }
+    }
+    if (integrated) {
+        // The fixture stays above the absolute gate. Apply the BS.1770
+        // relative gate to overlapping 400 ms K-weighted blocks.
+        std::vector<double> gated;
+        for (std::size_t i = 4; i <= blocks.size(); ++i) {
+            const double power = std::accumulate(blocks.begin() + i - 4, blocks.begin() + i, 0.) / 4;
+            if (power > std::pow(10., (-70 + 0.691) / 10.))
+                gated.push_back(power);
+        }
+        require(!gated.empty(), "dialogue crosses the loudness gate");
+        const double relative = 0.1 * std::accumulate(gated.begin(), gated.end(), 0.) / gated.size();
+        std::erase_if(gated, [relative](double power) { return power < relative; });
+        *integrated = -0.691 + 10 * std::log10(std::accumulate(gated.begin(), gated.end(), 0.) / gated.size());
     }
     std::vector<double> windows;
     constexpr std::size_t WindowBlocks = 30;
@@ -317,12 +333,39 @@ SPOOL_TEST_MAIN("audio-filters-lavfi")
 {
     QCoreApplication app(argc, argv);
     auto profile = defaults();
-    const auto options = Spool::MpvOptionProfile::applicationOptions(
-        Spool::MpvOptionProfile::Platform::Desktop, false, {}, {}, {}, {}, {}, false, {});
-    const bool aoNormalizes = std::any_of(options.cbegin(), options.cend(),
-        [](const auto& option) { return option.name == "audio-normalize-downmix" && option.value == "yes"; });
+    using Options = Spool::MpvOptionProfile;
+    const auto dryMatrix = QStringLiteral("aresample=ochl=stereo:rematrix_maxval=1000");
+    for (const auto layout : Layouts) {
+        if (layout.channels <= Stereo.channels)
+            continue;
+        const auto probe = listeningSignal(layout);
+        const auto masterPcm = render(probe, layout, dryMatrix, nullptr, Stereo);
+        const auto bypass = composeStack(defaults()).graph(QStringLiteral("stereo"));
+        require(Options::audioFilter(bypass.toUtf8(), false).isEmpty(), "an empty stack never installs an mpv graph");
+        for (const auto platform :
+            { Options::Platform::Desktop, Options::Platform::Android, Options::Platform::WebOS }) {
+            const auto options = Options::applicationOptions(platform, false, {}, {}, {}, {}, {}, false, {});
+            const bool normalizes = std::any_of(options.cbegin(), options.cend(),
+                [](const auto& option) { return option.name == "audio-normalize-downmix" && option.value == "yes"; });
+            const auto matrix = QStringLiteral("aresample=ochl=stereo:rematrix_maxval=%1").arg(normalizes ? 1 : 1000);
+            require(render(probe, layout, matrix, nullptr, Stereo) == masterPcm,
+                "bypass must be sample-exact against the master downmix");
+        }
+    }
     for (const auto layout : Layouts) {
         const auto mix = listeningSignal(layout);
+        const auto speechBand = QStringLiteral("highpass=f=300,lowpass=f=3400");
+        const auto dryDialogue = render(mix, layout, speechBand);
+        double dialogueInput = 0;
+        loudnessRange(dryDialogue, layout, &dialogueInput);
+        const int dialogueChannel = layout.channels == 2 ? 0 : 2;
+        const double quietInput = meanSquare(dryDialogue, layout, dialogueChannel, 0.5, 3.5);
+        std::vector<float> dryStereoDialogue;
+        double stereoDialogueInput = 0;
+        if (layout.channels > Stereo.channels) {
+            dryStereoDialogue = render(mix, layout, dryMatrix + u',' + speechBand, nullptr, Stereo);
+            loudnessRange(dryStereoDialogue, Stereo, &stereoDialogueInput);
+        }
         const auto edges = edgeSignal(layout);
         const double baseline = loudnessRange(mix, layout);
         double previous = baseline;
@@ -345,27 +388,41 @@ SPOOL_TEST_MAIN("audio-filters-lavfi")
             require(peak <= -0.1, "true peak must remain at or below -0.1 dBTP");
             require(buffering <= 20 && std::abs(latency) <= 20, "filter latency must be within 20 ms");
             require(meanSquare(transient, layout, 0, 2.7, 2.9) > 1e-5, "audio must resume after unmute");
-            if (layout.channels > 2) {
-                // Model the actual mpv/libswresample matrix after the limited surround graph.
-                const auto matrix
-                    = QStringLiteral("aresample=ochl=stereo:rematrix_maxval=%1").arg(aoNormalizes ? 1 : 1000);
-                const auto output = render(transient, layout, matrix, nullptr, Stereo);
-                const auto foldedProgram = render(program, layout, matrix, nullptr, Stereo);
-                const double outputPeak = std::max(truePeak(output, Stereo), truePeak(foldedProgram, Stereo));
-                require(outputPeak <= -0.1, "the true-peak ceiling must survive the negotiated stereo output mix");
-                const auto fixedGraph = activeChain(
-                    profile, {}, Spool::MpvOptionProfile::fixedStereoOutput(Spool::MpvOptionProfile::Platform::WebOS));
+            const bool night = filter.tags.contains(QStringLiteral("night"));
+            if (layout.channels > Stereo.channels) {
+                const auto fixedGraph = composeStack(profile).graph(QStringLiteral("stereo"));
                 double fixedBuffering = 0;
                 const auto fixedStereo = render(edges, layout, fixedGraph, &fixedBuffering, Stereo);
                 const auto fixedProgram = render(mix, layout, fixedGraph, nullptr, Stereo);
                 const double fixedPeak = std::max(truePeak(fixedStereo, Stereo), truePeak(fixedProgram, Stereo));
-                std::cout << "  Stereo AO: " << outputPeak << " dBTP, fixed stereo graph: " << fixedPeak << " dBTP"
-                          << std::endl;
+                std::cout << "  Stereo output graph: " << fixedPeak << " dBTP" << std::endl;
                 require(fixedPeak <= -0.1, "a fixed stereo output folds surround before its final limiter");
                 require(fixedBuffering <= 20 && fixedStereo.size() / 2 == edges.size() / layout.channels,
                     "fixed-stereo conversion stays within the buffering bound and preserves length");
+                if (night) {
+                    double stereoDialogueOutput = 0;
+                    const auto foldedDialogue = render(fixedProgram, Stereo, speechBand);
+                    loudnessRange(foldedDialogue, Stereo, &stereoDialogueOutput);
+                    std::cout << "  Folded dialogue: " << stereoDialogueOutput - stereoDialogueInput << " LU change"
+                              << std::endl;
+                    require(
+                        stereoDialogueOutput >= stereoDialogueInput && stereoDialogueOutput <= stereoDialogueInput + 3,
+                        "dialogue stays at least as loud after the stereo fold");
+                    require(meanSquare(foldedDialogue, Stereo, 0, 0.5, 3.5)
+                            > meanSquare(dryStereoDialogue, Stereo, 0, 0.5, 3.5),
+                        "quiet dialogue is lifted at the stereo output");
+                }
             }
-            if (filter.tags.contains(QStringLiteral("night"))) {
+            if (night) {
+                double dialogueOutput = 0;
+                const auto dialogue = render(program, layout, speechBand);
+                loudnessRange(dialogue, layout, &dialogueOutput);
+                require(meanSquare(dialogue, layout, dialogueChannel, 0.5, 3.5) > quietInput,
+                    "night mode lifts quiet dialogue");
+                std::cout << "  Dialogue-band loudness: " << dialogueOutput - dialogueInput << " LU change"
+                          << std::endl;
+                require(dialogueOutput >= dialogueInput && dialogueOutput <= dialogueInput + 3,
+                    "night mode keeps dialogue at least as loud, with no more than 3 LU of boost");
                 require(pumpingDepth(layout, QStringLiteral("volume=1")) <= 0.25, "the dry music pad is steady");
                 const double pumping = pumpingDepth(layout, chain);
                 std::cout << "  Music envelope modulation: " << pumping << " dB" << std::endl;

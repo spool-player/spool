@@ -47,15 +47,16 @@ after the EQ. The built-in G2 chain starts outside every stack.
 Composition runs the main chains in stack order, then their finalizers in
 the same order. Each nonempty graph runs in floating point and ends in a
 lookahead limiter with headroom. The limiter catches transients from compressor
-makeup gain and accumulated boosts. On webOS, the fixed stereo fold-down runs
-before the finalizers and safety limiter. Where mpv negotiates an output layout
-at runtime, its PCM remix is normalized so the matrix does not amplify
-already-limited audio. This does not control external mixers or receivers.
+makeup gain and accumulated boosts. An active stack converts to mpv’s
+negotiated speaker layout after chain finalizers and before the safety
+limiter. webOS uses its fixed stereo layout. With an empty stack, mpv
+handles any downmix using its normal settings.
 Existing definitions with `speechnorm`
 retain their edit and share text. Playback substitutes a continuous compressor
 that passes audio after silent or muted intervals. Light follows slower
-changes in average level. The other night presets compress separate bands and
-do not add a broadband leveller after them.
+changes in average level. Standard, Strong and Maximum compress separate
+bands. Each preset uses fixed makeup gain before the limiter to lift quiet
+dialogue without adding a fast broadband gain stage.
 
 ## Import and validation
 
@@ -76,9 +77,11 @@ independently of the nonlinear effects. The test checks both channels at every
 band centre, including a fixture with deliberately different left and right EQ.
 It also renders stereo, 5.1 and 7.1 test signals through each bundled chain,
 checks 4× true peak, including 5.1 and 7.1 folded to stereo, and reports
-loudness range, latency and processing time. Night presets must also keep
-gain modulation at or below 1 dB on a steady 1 kHz pad over a repeating
-60 Hz kick.
+loudness range, latency and processing time. The tests compare bypass output
+sample for sample with the original downmix, and verify that each Night preset
+lifts quiet dialogue and maintains dialogue-band integrated loudness. Night
+presets must also keep gain modulation at or below 1 dB on a steady 1 kHz
+pad over a repeating 60 Hz kick.
 
 The validator bounds numeric options, step count, gain and total store size
 for edits, sync, shares and EasyEffects files. It permits one quoted

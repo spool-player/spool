@@ -533,9 +533,6 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         // long rather than mpv's 60 s, which outlasts any demuxer cache.
         { "network-timeout", "15" },
         { "force-window", "no" },
-        // A matrix with unit absolute row sums cannot amplify already limited
-        // PCM when the AO negotiates a layout unknown to the user filter graph.
-        { "audio-normalize-downmix", "yes" },
     };
     if (!needsVideoSurface) {
         // vid=no includes attached pictures; vo=null also keeps explicit track

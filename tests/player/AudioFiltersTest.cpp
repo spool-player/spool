@@ -33,7 +33,7 @@ SPOOL_TEST_MAIN("audio-filters")
     const auto standardId = QString::fromLatin1(NightModeId);
     const auto speakerId = QString::fromLatin1(SpeakerEqId);
     require(validateProfile(initial).isEmpty() && initial.filters.size() == 6 && initial.find(standardId)->starred
-            && activeChain(initial).isEmpty() && activeChain(initial, {}, true).isEmpty(),
+            && activeChain(initial).isEmpty() && composeStack(initial).graph(QStringLiteral("stereo")).isEmpty(),
         "defaults must validate and bypass audio");
 
     QString error;
@@ -62,6 +62,11 @@ SPOOL_TEST_MAIN("audio-filters")
     const auto updatedPresets = decodeProfile(encodeProfile(previousPresets), error);
     require(updatedPresets && updatedPresets->find(standardId)->chain == initial.find(standardId)->chain,
         "stock night presets are retuned even when already saved");
+    const auto standardSteps = chainSteps(initial.find(standardId)->chain);
+    previousPresets.filters[1].chain = standardSteps.first();
+    const auto previousTuning = decodeProfile(encodeProfile(previousPresets), error);
+    require(previousTuning && previousTuning->find(standardId)->chain == initial.find(standardId)->chain,
+        "makeup gain is added to the recently saved stock processing");
     previousPresets.filters[1].chain += QStringLiteral(",volume=0.5");
     const auto customPresets = decodeProfile(encodeProfile(previousPresets), error);
     require(customPresets && customPresets->find(standardId)->chain == previousPresets.find(standardId)->chain,
@@ -85,6 +90,12 @@ SPOOL_TEST_MAIN("audio-filters")
     require(!migratedDevices->outputs.contains(QStringLiteral("pipewire/usb"))
             && activeChain(*migratedDevices, QStringLiteral("pipewire/usb")).isEmpty(),
         "alias conflicts retain the existing Pulse override, including explicit bypass");
+    const auto graph = composeStack(devices, QStringLiteral("pulse/headphones"));
+    require(graph.graph(QStringLiteral("fl-fr-bc")).contains(QStringLiteral(",aresample=ochl=FL+FR+BC:"))
+            && graph.graph(QStringLiteral("6.1(top)"))
+                .contains(QStringLiteral(",aresample=ochl=FL+FR+FC+LFE+BL+BR+TC:"))
+            && graph.graph(QStringLiteral("unknown2")) == graph.graph(),
+        "convert known mpv speaker maps and leave positional audio to the AO");
     devices.defaultStack.entries.swapItemsAt(0, 1);
     require(chainSteps(activeChain(devices)).at(1) == chainSteps(devices.find(speakerId)->chain).first(),
         "moving chains changes execution order");

@@ -11,7 +11,6 @@
 #include "../platform/PlatformPlaybackSurface.h"
 #include "../platform/PlatformSystemProbes.h"
 #include "../provider/PlaybackSource.h"
-#include "AudioFilters.h"
 #include "MpvOptionProfile.h"
 #include "MpvVideoItem.h"
 #include "PlaybackFailurePolicy.h"
@@ -633,6 +632,7 @@ void PlayerController::teardownMpv(bool async)
     m_contentPlaybackFile.close();
 #endif
     m_appliedAudioFilter.clear();
+    m_audioFilterOutputLayout.reset();
     if (std::exchange(m_audioPassthroughEnabled, false))
         emit audioPassthroughEnabledChanged();
     m_embeddedVideoOutput = false;
@@ -1008,6 +1008,7 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "audio-device", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "audio-device-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "current-ao", MPV_FORMAT_STRING);
+    mpv_observe_property(handle, 0, "audio-out-params/hr-channels", MPV_FORMAT_STRING);
     mpv_observe_property(handle, 0, "track-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "chapter-list", MPV_FORMAT_NODE);
     mpv_observe_property(handle, 0, "chapter", MPV_FORMAT_INT64);
@@ -2671,7 +2672,7 @@ void PlayerController::setWatchedThresholdPercent(int percent)
     m_watchedThresholdPercent = std::clamp(percent, 50, 100);
 }
 
-void PlayerController::setAudioFilterChain(QByteArray chain)
+void PlayerController::setAudioFilterChain(AudioFilters::ActiveChain chain)
 {
     if (m_audioFilterChain == chain)
         return;
@@ -2775,7 +2776,14 @@ void PlayerController::refreshAudioFilters()
     mpv_free(codecs);
     const bool passthroughChanged = std::exchange(m_audioPassthroughEnabled, passthroughEnabled) != passthroughEnabled;
 
-    const QByteArray filter = MpvOptionProfile::audioFilter(m_audioFilterChain, passthroughEnabled);
+    // Keep the dry path during initial AO negotiation. Keep the last layout
+    // through temporary unavailability while replacing a live graph.
+    const auto outputLayout = MpvOptionProfile::fixedStereoOutput(platformMpvOptionProfile())
+        ? std::optional(QStringLiteral("stereo"))
+        : m_audioFilterOutputLayout;
+    const auto filter = outputLayout
+        ? MpvOptionProfile::audioFilter(m_audioFilterChain.graph(*outputLayout).toLatin1(), passthroughEnabled)
+        : QByteArray();
     if (filter != m_appliedAudioFilter) {
         const char *command[] = { "af", filter.isEmpty() ? "remove" : "add",
             filter.isEmpty() ? MpvOptionProfile::audioFilterLabel : filter.constData(), nullptr };
@@ -3849,6 +3857,16 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         if (!property || !property->data)
             break;
+        if (strcmp(property->name, "audio-out-params/hr-channels") == 0 && property->format == MPV_FORMAT_STRING) {
+            const auto layout = QString::fromLatin1(*static_cast<const char **>(property->data));
+            postMpvEvent(generation, [this, layout] {
+                if (layout.isEmpty() || m_audioFilterOutputLayout == layout)
+                    return;
+                m_audioFilterOutputLayout = layout;
+                refreshAudioFilters();
+            });
+            break;
+        }
         if ((strcmp(property->name, "demuxer-cache-duration") == 0 || strcmp(property->name, "video-bitrate") == 0
                 || strcmp(property->name, "audio-bitrate") == 0)
             && property->format == MPV_FORMAT_DOUBLE) {

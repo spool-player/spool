@@ -57,6 +57,15 @@ Profile defaults(bool legacyNightMode = false);
 QString encodeProfile(const Profile& profile);
 std::optional<Profile> decodeProfile(const QString& json, QString& error);
 QString outputKey(const QString& device);
-QString activeChain(const Profile& profile, const QString& output = {}, bool stereoOutput = false);
+struct ActiveChain {
+    QString processing;
+    QString finalizers;
+
+    QString graph(const QString& mpvOutputLayout = {}) const;
+    bool operator==(const ActiveChain&) const = default;
+};
+
+ActiveChain composeStack(const Profile& profile, const QString& output = {});
+QString activeChain(const Profile& profile, const QString& output = {});
 
 } // namespace Spool::AudioFilters

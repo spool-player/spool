@@ -4,6 +4,7 @@
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
 #include "../platform/PlatformSystemProbes.h"
+#include "AudioFilters.h"
 #include "MediaSegmentTracker.h"
 #include "MpvLifecycle.h"
 #include "MpvOptionProfile.h"
@@ -290,7 +291,7 @@ public:
     // Keeps progress reports truthful about the queue, repeat and shuffle
     // while the session plays.
     void setQueueState(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
-    void setAudioFilterChain(QByteArray chain);
+    void setAudioFilterChain(AudioFilters::ActiveChain chain);
     void setPlatformAudioRoute(QString id, QString description, bool defaultOnly = false);
     QString audioFilterOutput() const;
     QVariantMap audioFilterOutputs() const;
@@ -662,7 +663,8 @@ private:
     int m_mpvEndReason = -1;
     int m_mpvEndError = 0;
     QString m_mediaKind = QStringLiteral("none");
-    QByteArray m_audioFilterChain;
+    AudioFilters::ActiveChain m_audioFilterChain;
+    std::optional<QString> m_audioFilterOutputLayout;
     QString m_mpvAudioDevice;
     QString m_mpvAudioDriver;
     QVariantMap m_mpvAudioDevices;

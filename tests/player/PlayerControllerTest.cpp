@@ -39,6 +39,8 @@ extern "C" {
 
 namespace Spool {
 struct PlayerControllerTestAccess {
+    static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
+
     static void runAudioDeviceContract(NativeAppWindow& window)
     {
         using SpoolTests::require;
@@ -265,7 +267,7 @@ void processFor(int milliseconds)
     }
 }
 
-PlaybackSession audioSession(const QString& directory, const QString& id, int seconds)
+PlaybackSession audioSession(const QString& directory, const QString& id, int seconds, quint16 channels = 1)
 {
     const QString path = directory + QLatin1Char('/') + id + QStringLiteral(".wav");
     QFile file(path);
@@ -273,11 +275,12 @@ PlaybackSession audioSession(const QString& directory, const QString& id, int se
     QDataStream stream(&file);
     stream.setByteOrder(QDataStream::LittleEndian);
     constexpr quint32 sampleRate = 8000;
-    const quint32 bytes = sampleRate * seconds * 2;
+    const quint16 frameBytes = channels * 2;
+    const quint32 bytes = sampleRate * seconds * frameBytes;
     stream.writeRawData("RIFF", 4);
     stream << quint32(36 + bytes);
     stream.writeRawData("WAVEfmt ", 8);
-    stream << quint32(16) << quint16(1) << quint16(1) << sampleRate << quint32(sampleRate * 2) << quint16(2)
+    stream << quint32(16) << quint16(1) << channels << sampleRate << quint32(sampleRate * frameBytes) << frameBytes
            << quint16(16);
     stream.writeRawData("data", 4);
     stream << bytes;
@@ -758,6 +761,46 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
 #endif
 } // namespace
 
+void Spool::PlayerControllerTestAccess::runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    auto *handle = mpv_create();
+    require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+            && mpv_set_option_string(handle, "vo", "null") >= 0 && mpv_set_option_string(handle, "ao", "null") >= 0
+            && mpv_set_option_string(handle, "audio-channels", "stereo,mono") >= 0
+            && mpv_set_option_string(handle, "ad-lavc-downmix", "no") >= 0
+            && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
+        "initialize a silent mpv output limited to stereo");
+    player.observeMpvProperties(handle);
+    const quint64 generation = player.m_mpvEventGeneration;
+    require(player.m_mpvLifecycle.adopt(handle,
+                [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
+        "connect real mpv output events to the player");
+    player.m_sessionActive = true;
+    auto profile = AudioFilters::defaults();
+    profile.defaultStack.entries.first().enabled = true;
+    player.setAudioFilterChain(AudioFilters::composeStack(profile));
+    require(player.m_appliedAudioFilter.isEmpty(), "desktop waits for the AO's layout before installing a stack");
+    const auto path = QFile::encodeName(mediaPath);
+    const char *load[] { "loadfile", path.constData(), nullptr };
+    require(mpv_command(handle, load) >= 0, "load surround PCM into mpv");
+    const auto negotiatedLayout = [&] {
+        char *value = mpv_get_property_string(handle, "audio-out-params/hr-channels");
+        const auto layout = QByteArray(value);
+        mpv_free(value);
+        return layout;
+    };
+    waitUntil([&] { return negotiatedLayout() == "stereo"; }, "mpv negotiates stereo for the surround fixture");
+    waitUntil([&] { return player.m_appliedAudioFilter.contains("aresample=ochl=stereo"); },
+        "the negotiated stereo AO folds inside the active graph");
+    require(mpv_set_property_string(handle, "audio-channels", "mono") >= 0, "narrow the output to mono live");
+    waitUntil([&] { return player.m_appliedAudioFilter.contains("aresample=ochl=mono"); },
+        "AO reconfiguration replaces the stereo mix with a mono mix during the same session");
+    profile.defaultStack.entries.first().enabled = false;
+    player.setAudioFilterChain(AudioFilters::composeStack(profile));
+    require(player.m_appliedAudioFilter.isEmpty(), "disabling the stack removes the internal mix");
+}
+
 SPOOL_TEST_MAIN("player-controller")
 {
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
@@ -778,6 +821,8 @@ SPOOL_TEST_MAIN("player-controller")
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     PlayerControllerTestAccess::runAudioDeviceContract(window);
+    const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);
+    PlayerControllerTestAccess::runAudioLayoutContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
