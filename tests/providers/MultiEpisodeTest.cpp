@@ -2,6 +2,7 @@
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "player/PlayQueueController.h"
@@ -14,13 +15,16 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QUrl>
 #include <QUrlQuery>
+
+#include <iostream>
+#include <string>
 
 using namespace Spool;
 using SpoolTests::awaitCall;
@@ -30,13 +34,106 @@ namespace {
 
 void waitFor(const std::function<bool()>& condition, const char *message)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < 10000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(2);
+    require(SpoolTests::waitForEvent(condition), message);
+}
+
+QVariantMap accountRow(const ProviderRegistry& registry, const QString& accountId)
+{
+    if (accountId.isEmpty())
+        return {};
+    for (const QVariant& entry : registry.accounts()) {
+        const QVariantMap map = entry.toMap();
+        if (map.value(QStringLiteral("id")).toString() == accountId)
+            return map;
     }
-    require(condition(), message);
+    return {};
+}
+
+QString completeSetupAndWaitReady(ProviderRegistry& registry, SourceHub& hub, ProviderUiContext *setup,
+    const QVariantMap& result, const QString& moduleId, const char *readyMessage)
+{
+    QString pendingAccountId;
+    QString accountId;
+    bool selectionFailed = false;
+    QStringList problems;
+    QString providerError;
+
+    const QMetaObject::Connection connections[] = {
+        QObject::connect(&registry, &ProviderRegistry::accountSetupStarted, &registry,
+            [&](const QString& id) { pendingAccountId = id; }),
+        QObject::connect(&registry, &ProviderRegistry::accountAdded, &registry,
+            [&](const QString& id) {
+                if (pendingAccountId.isEmpty() || id == pendingAccountId)
+                    accountId = id;
+            }),
+        QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished, &registry,
+            [&](const QString& id, bool selected) {
+                if ((pendingAccountId.isEmpty() || id == pendingAccountId) && !selected)
+                    selectionFailed = true;
+            }),
+        QObject::connect(&registry, &ProviderRegistry::problem, &registry,
+            [&](const QString& message, bool) { problems.append(message); }),
+        QObject::connect(&hub, &Provider::errorOccurred, &hub,
+            [&](const QString& message) {
+                if (providerError.isEmpty())
+                    providerError = message;
+            }),
+        // Wake waitForEvent immediately when startup commits or fails.
+        QObject::connect(&registry, &ProviderRegistry::sourceStarted, &registry, [](Provider *) {}),
+        QObject::connect(&registry, &ProviderRegistry::accountsChanged, &registry, [] {}),
+    };
+    const auto disconnectAll = qScopeGuard([&] {
+        for (const auto& connection : connections)
+            QObject::disconnect(connection);
+    });
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    setup->complete(result);
+
+    if (pendingAccountId.isEmpty()) {
+        std::cerr << readyMessage << " rejected before setup started"
+                  << (problems.isEmpty() ? std::string() : ": " + problems.join(QStringLiteral("; ")).toStdString())
+                  << '\n';
+        require(false, readyMessage);
+    }
+
+    const auto isReady
+        = [&] { return !accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(); };
+    const auto hasFailed = [&] {
+        if (selectionFailed || !problems.isEmpty() || !providerError.isEmpty())
+            return true;
+        if (const ProviderModule *mod = registry.module(moduleId); mod && mod->failed)
+            return true;
+        const QVariantMap row = accountRow(registry, pendingAccountId);
+        const QString state = row.value(QStringLiteral("connectionState")).toString();
+        return state == QLatin1String("failed") || state == QLatin1String("locked")
+            || !row.value(QStringLiteral("errorText")).toString().isEmpty();
+    };
+
+    const bool settled = SpoolTests::waitForEvent([&] { return isReady() || hasFailed(); });
+    if (isReady())
+        return accountId;
+
+    const QVariantMap row = accountRow(registry, pendingAccountId);
+    const QString state = row.value(QStringLiteral("connectionState")).toString();
+    const QString errorText = row.value(QStringLiteral("errorText")).toString();
+    const ProviderModule *mod = registry.module(moduleId);
+    const bool moduleFailed = mod && mod->failed;
+    std::cerr << readyMessage << (settled ? " failed" : " timed out") << " after " << elapsed.elapsed()
+              << " ms (state=" << (state.isEmpty() ? "missing" : state.toStdString())
+              << ", accountAdded=" << (!accountId.isEmpty() ? "true" : "false")
+              << ", hasSource=" << (hub.source(pendingAccountId) != nullptr ? "true" : "false")
+              << ", moduleFailed=" << (moduleFailed ? "true" : "false") << ')';
+    if (!errorText.isEmpty())
+        std::cerr << " errorText=" << errorText.toStdString();
+    if (!providerError.isEmpty())
+        std::cerr << " providerError=" << providerError.toStdString();
+    if (!problems.isEmpty())
+        std::cerr << " problems=" << problems.join(QStringLiteral("; ")).toStdString();
+    std::cerr << '\n';
+    require(false, readyMessage);
+    return {};
 }
 
 class PlexMultiEpisodeFixture final {
@@ -210,13 +307,11 @@ void testJellyfinMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
                 { QStringLiteral("password"), QStringLiteral("journey-password") } }));
     require(!auth.value(QStringLiteral("account")).toString().isEmpty(), "authenticate against JellyfinFixture");
 
-    QString accountId;
-    const auto conn = QObject::connect(
-        &registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
-    setup->complete(auth);
-    waitFor([&] { return !accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(); },
-        "Jellyfin source becomes ready");
-    QObject::disconnect(conn);
+    // Deliver any queued host.emit('configuration', ...) from authenticate
+    // before finishSetup snapshots draft.pendingConfiguration.
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
+    const QString accountId = completeSetupAndWaitReady(
+        registry, hub, setup, auth, QStringLiteral("spool.jellyfin"), "Jellyfin source becomes ready");
 
     const auto episodes = awaitCall(
         "jf fetchEpisodes(multi)", hub.fetchEpisodes(hub.scoped(accountId, QStringLiteral("journey-multi-series"))));
@@ -239,7 +334,13 @@ void testJellyfinMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
     itemState.persistPlaybackWatched(doubleEp.id, 7);
     waitFor([&] { return fixture.playedItems.contains(QStringLiteral("journey-multi-episode")); },
         "finishing Jellyfin multi-episode file marks the ranged item watched");
+    SpoolTests::waitUntil(
+        [&] { return registry.inFlightOperations() == 0; }, "Jellyfin watched write settles before teardown");
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
     require(fixture.unexpected.isEmpty(), "Jellyfin multi-episode flow generated no unexpected server requests");
+    // Stop the Jellyfin source and its websocket before tearing down the fixture
+    // and starting the Plex test.
+    registry.setAccountEnabled(accountId, false);
 }
 
 void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
@@ -261,15 +362,11 @@ void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
         { QStringLiteral("userId"), QStringLiteral("fixture-user") },
         { QStringLiteral("serverName"), QStringLiteral("Plex Multi Fixture") },
         { QStringLiteral("userName"), QStringLiteral("Fixture viewer") }, { QStringLiteral("owned"), true } };
-    QString accountId;
-    const auto conn = QObject::connect(
-        &registry, &ProviderRegistry::accountAdded, &registry, [&](const QString& id) { accountId = id; });
-    setup->complete({ { QStringLiteral("account"), QStringLiteral("fixture-user@") + serverId },
-        { QStringLiteral("group"), serverId }, { QStringLiteral("label"), QStringLiteral("Fixture viewer") },
-        { QStringLiteral("configuration"), configuration } });
-    waitFor([&] { return !accountId.isEmpty() && hub.source(accountId) && hub.source(accountId)->ready(); },
-        "Plex source becomes ready");
-    QObject::disconnect(conn);
+    const QString accountId = completeSetupAndWaitReady(registry, hub, setup,
+        { { QStringLiteral("account"), QStringLiteral("fixture-user@") + serverId },
+            { QStringLiteral("group"), serverId }, { QStringLiteral("label"), QStringLiteral("Fixture viewer") },
+            { QStringLiteral("configuration"), configuration } },
+        QStringLiteral("spool.plex"), "Plex source becomes ready");
 
     // Verify raw split items produce identical opaque mediaFileId (without leaking Part.file).
     const MovieItem rawEp1
@@ -306,6 +403,10 @@ void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
     itemState.persistPlaybackWatched(merged.id, 9);
     waitFor([&] { return fixture.scrobbled == QSet<QString> { QStringLiteral("101"), QStringLiteral("102") }; },
         "finishing a Plex multi-episode file scrobbles every covered episode item");
+    SpoolTests::waitUntil(
+        [&] { return registry.inFlightOperations() == 0; }, "Plex scrobble writes settle before teardown");
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
+    registry.setAccountEnabled(accountId, false);
 }
 
 } // namespace
@@ -342,6 +443,8 @@ SPOOL_TEST_MAIN("multi-episode-providers")
             && moduleVersion(QStringLiteral("spool.plex")) == QStringLiteral("0.2.4"),
         "bundled Jellyfin, Emby and Plex providers expose their bumped versions");
     SourceHub hub(&registry);
+    // Suppress idle 64 MB loopback bitrate probes during multi-episode tests.
+    hub.setPlaybackActive(true);
     awaitCall("restore registry", registry.restore());
 
     testJellyfinMultiEpisode(registry, hub);
