@@ -774,13 +774,12 @@ SPOOL_TEST_MAIN("source-hub")
             "removing the final authorized Home source immediately empties the homepage");
 
         // Replacing an existing local source keeps homeScopeKey stable without flapping through an absent state.
-        auto localA
-            = std::make_unique<LocalProvider>(QStringLiteral("spool-downloads"), QStringList { directory.path() });
+        auto localA = std::make_unique<LocalProvider>(QStringLiteral("spool-downloads"), QStringList { fixtures });
         homeHub.addSource(localA.get());
         const QString scopeBefore = homeHub.homeScopeKey({});
         int browseChanges = 0;
         bool sawAbsent = false;
-        QObject::connect(&homeHub, &SourceHub::browseSourcesChanged, [&] {
+        const auto browseWatch = QObject::connect(&homeHub, &SourceHub::browseSourcesChanged, [&] {
             ++browseChanges;
             if (!homeHub.source(QStringLiteral("spool-downloads")))
                 sawAbsent = true;
@@ -788,10 +787,10 @@ SPOOL_TEST_MAIN("source-hub")
         std::unique_ptr<LocalProvider> localB;
         homeHub.replaceSource(QStringLiteral("spool-downloads"), [&]() -> Provider * {
             localA.reset();
-            localB
-                = std::make_unique<LocalProvider>(QStringLiteral("spool-downloads"), QStringList { directory.path() });
+            localB = std::make_unique<LocalProvider>(QStringLiteral("spool-downloads"), QStringList { fixtures });
             return localB.get();
         });
+        QObject::disconnect(browseWatch);
         require(browseChanges == 1 && !sawAbsent && homeHub.homeScopeKey({}) == scopeBefore,
             "replaceSource updates a source atomically without an intermediate absent scope");
         homeHub.removeSource(QStringLiteral("spool-downloads"));
@@ -800,8 +799,17 @@ SPOOL_TEST_MAIN("source-hub")
     // inFlightRequests tracks live script operations and returns to zero once settled.
     {
         waitUntil([&] { return hub.inFlightRequests() == 0; }, "idle hub settles to zero in-flight requests");
-        auto pending = hub.call(remote, QStringLiteral("reportStats"));
+        auto pending = hub.call(
+            remote, QStringLiteral("awaitPage"), { { QStringLiteral("id"), QStringLiteral("in-flight-check") } });
         require(hub.inFlightRequests() > 0, "submitted script operation is counted as in-flight");
+        waitUntil(
+            [&] {
+                return QCoro::waitFor(hub.call(remote, QStringLiteral("releasePage"),
+                                          { { QStringLiteral("id"), QStringLiteral("in-flight-check") } }))
+                    .value(QStringLiteral("released"))
+                    .toBool();
+            },
+            "held script operation releases");
         QCoro::waitFor(std::move(pending));
         waitUntil([&] { return hub.inFlightRequests() == 0; }, "settled script operation clears in-flight count");
     }
