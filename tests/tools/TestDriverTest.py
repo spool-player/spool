@@ -1241,7 +1241,7 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
 
             real_exists = Path.exists
             with (patch.object(Path, "home", return_value=fake_home),
-                  patch.object(Path, "exists", lambda self: True if str(self) == "/usr/bin/vm_stat" else real_exists(self)),
+                  patch.object(Path, "exists", lambda self: True if self.as_posix() == "/usr/bin/vm_stat" else real_exists(self)),
                   patch.object(subprocess, "run", side_effect=fake_run),
                   redirect_stdout(io.StringIO()) as log):
                 result = diagnostics.capture(

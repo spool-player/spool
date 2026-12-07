@@ -87,7 +87,22 @@ def parse_launch_pid(text, bundle):
     return int(matches.pop()) if len(matches) == 1 else None
 
 
+DARWIN_SIGNALS = {
+    4: "SIGILL",
+    5: "SIGTRAP",
+    6: "SIGABRT",
+    8: "SIGFPE",
+    9: "SIGKILL",
+    10: "SIGBUS",
+    11: "SIGSEGV",
+    12: "SIGSYS",
+    15: "SIGTERM",
+}
+
+
 def signal_name(number):
+    if number in DARWIN_SIGNALS:
+        return DARWIN_SIGNALS[number]
     try:
         return signal.Signals(number).name
     except ValueError:
@@ -103,8 +118,11 @@ def launch_failure_outcome(process, *, timed_out=None, called_error=None, elapse
         if process.returncode < 0:
             return f"crashed (signal {signal_name(-process.returncode)})"
         if process.returncode > 128:
+            sig = process.returncode - 128
+            if sig in DARWIN_SIGNALS:
+                return f"crashed (signal {DARWIN_SIGNALS[sig]})"
             try:
-                return f"crashed (signal {signal.Signals(process.returncode - 128).name})"
+                return f"crashed (signal {signal.Signals(sig).name})"
             except ValueError:
                 pass
         for fact in termination_facts:
