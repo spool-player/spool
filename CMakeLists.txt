@@ -60,7 +60,7 @@ if(SPOOL_DEV_BUILD)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 endif()
 
-if(NOT MSVC AND (SPOOL_DEV_BUILD OR "$ENV{CI}" STREQUAL "true"))
+if(NOT MSVC)
     find_program(CCACHE_PROGRAM ccache)
     if(CCACHE_PROGRAM)
         foreach(language IN ITEMS C CXX)

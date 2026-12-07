@@ -62,7 +62,11 @@ SDK_ROOT="${WEBOS_SDK_ROOT:-$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-bu
 SYSROOT="$SDK_ROOT/arm-webos-linux-gnueabi/sysroot"
 PREFIX="$SYSROOT/usr/local/webos-native"
 MPV_SRC="${MPV_SRC:-$ROOT/mpv}"
-MPV_BUILD="${MPV_BUILD:-$MPV_SRC/build/webos-libmpv}"
+if [[ -n "${SPOOL_PREBUILT_WEBOS_MPV_DIR:-}" ]]; then
+  MPV_BUILD="$SPOOL_PREBUILT_WEBOS_MPV_DIR"
+else
+  MPV_BUILD="${MPV_BUILD:-$MPV_SRC/build/webos-libmpv}"
+fi
 WEBOS_CROSS_FILE="${WEBOS_CROSS_FILE:-$ROOT/build/webos-thirdparty-build/webos.cross.ini}"
 FFMPEG_CAPABILITY_MANIFEST="${FFMPEG_CAPABILITY_MANIFEST:-$ROOT/tools/manifests/ffmpeg-capabilities.json}"
 QT_VERSION="$(toolchain_field "$ROOT" qt.version)"
@@ -151,36 +155,40 @@ if [[ ! -e "$PREFIX/lib/libcurl.so" ]]; then
   exit 1
 fi
 
-echo "Building libdovi..."
-(
-  cd "$DOVI_TOOL_ROOT/dolby_vision"
-  DOVI_RUST_TOOLCHAIN="${DOVI_RUST_TOOLCHAIN:-1.89.0}"
-  DOVI_RUST_TARGET="arm-unknown-linux-gnueabi"
-  export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABI_LINKER="$SDK_ROOT/bin/arm-webos-linux-gnueabi-gcc"
-  export CC_arm_unknown_linux_gnueabi="$SDK_ROOT/bin/arm-webos-linux-gnueabi-gcc"
-  export CXX_arm_unknown_linux_gnueabi="$SDK_ROOT/bin/arm-webos-linux-gnueabi-g++"
-  export AR_arm_unknown_linux_gnueabi="$SDK_ROOT/bin/arm-webos-linux-gnueabi-ar"
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$WEBOS_BUILD_JOBS}"
-
-  CARGO_CMD=(cargo)
-  if command -v rustup >/dev/null 2>&1; then
-    if ! rustup run "$DOVI_RUST_TOOLCHAIN" cargo --version >/dev/null 2>&1; then
-      echo "Repairing incomplete Rust $DOVI_RUST_TOOLCHAIN toolchain..."
-      rustup toolchain uninstall "$DOVI_RUST_TOOLCHAIN" || true
-    fi
-    rustup toolchain install "$DOVI_RUST_TOOLCHAIN" \
-      --profile minimal \
-      --target "$DOVI_RUST_TARGET"
-    CARGO_CMD=(rustup run "$DOVI_RUST_TOOLCHAIN" cargo)
-  fi
-  "${CARGO_CMD[@]}" build \
-    --release \
-    --features capi,serde \
-    --target "$DOVI_RUST_TARGET" \
-    --jobs "$WEBOS_BUILD_JOBS"
-)
 DOVI_LIB="$DOVI_TOOL_ROOT/dolby_vision/target/arm-unknown-linux-gnueabi/release/libdovi.a"
 DOVI_INC="$DOVI_TOOL_ROOT/dolby_vision/include"
+if [[ "${SPOOL_WEBOS_DEPENDENCIES_READY:-0}" == "1" && -f "$DOVI_LIB" ]]; then
+  echo "Reusing prebuilt libdovi at $DOVI_LIB"
+else
+  echo "Building libdovi..."
+  (
+    cd "$DOVI_TOOL_ROOT/dolby_vision"
+    DOVI_RUST_TOOLCHAIN="${DOVI_RUST_TOOLCHAIN:-1.89.0}"
+    DOVI_RUST_TARGET="arm-unknown-linux-gnueabi"
+    export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABI_LINKER="$SDK_ROOT/bin/arm-webos-linux-gnueabi-gcc"
+    export CC_arm_unknown_linux_gnueabi="$SDK_ROOT/bin/arm-webos-linux-gnueabi-gcc"
+    export CXX_arm_unknown_linux_gnueabi="$SDK_ROOT/bin/arm-webos-linux-gnueabi-g++"
+    export AR_arm_unknown_linux_gnueabi="$SDK_ROOT/bin/arm-webos-linux-gnueabi-ar"
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$WEBOS_BUILD_JOBS}"
+
+    CARGO_CMD=(cargo)
+    if command -v rustup >/dev/null 2>&1; then
+      if ! rustup run "$DOVI_RUST_TOOLCHAIN" cargo --version >/dev/null 2>&1; then
+        echo "Repairing incomplete Rust $DOVI_RUST_TOOLCHAIN toolchain..."
+        rustup toolchain uninstall "$DOVI_RUST_TOOLCHAIN" || true
+      fi
+      rustup toolchain install "$DOVI_RUST_TOOLCHAIN" \
+        --profile minimal \
+        --target "$DOVI_RUST_TARGET"
+      CARGO_CMD=(rustup run "$DOVI_RUST_TOOLCHAIN" cargo)
+    fi
+    "${CARGO_CMD[@]}" build \
+      --release \
+      --features capi,serde \
+      --target "$DOVI_RUST_TARGET" \
+      --jobs "$WEBOS_BUILD_JOBS"
+  )
+fi
 
 # Profiling tooling may opt into unwind tables explicitly. Canonical release
 # builds leave them out.
@@ -201,55 +209,63 @@ export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
 # parser errors for intentionally invalid QML files.
 unset QML_IMPORT_PATH QML2_IMPORT_PATH NIXPKGS_QT6_QML_IMPORT_PATH
 
-if [[ ! -x "$GCC_AR_BIN" || ! -x "$GCC_RANLIB_BIN" ]]; then
-  echo "error: gcc-ar/gcc-ranlib are required for mpv LTO under $SDK_ROOT/bin" >&2
-  exit 1
-fi
-mkdir -p "$(dirname "$MPV_LTO_CROSS_FILE")"
-cat > "$MPV_LTO_CROSS_FILE" <<EOF
+if [[ -n "${SPOOL_PREBUILT_WEBOS_MPV_DIR:-}" ]]; then
+  [[ -f "$MPV_BUILD/libmpv.so" ]] || {
+    echo "error: SPOOL_PREBUILT_WEBOS_MPV_DIR missing libmpv.so: $MPV_BUILD" >&2
+    exit 1
+  }
+  echo "Reusing prebuilt webOS libmpv at $MPV_BUILD"
+else
+  if [[ ! -x "$GCC_AR_BIN" || ! -x "$GCC_RANLIB_BIN" ]]; then
+    echo "error: gcc-ar/gcc-ranlib are required for mpv LTO under $SDK_ROOT/bin" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$MPV_LTO_CROSS_FILE")"
+  cat > "$MPV_LTO_CROSS_FILE" <<EOF
 [binaries]
 ar = '$GCC_AR_BIN'
 ranlib = '$GCC_RANLIB_BIN'
 EOF
 
-native_mpv_args /usr/local release webos
-MPV_SETUP_ARGS=(
-  --cross-file "$WEBOS_CROSS_FILE"
-  --cross-file "$MPV_LTO_CROSS_FILE"
-  "${MPV_NATIVE_ARGS[@]}"
-  "-Dc_link_args=-L$(dirname "$DOVI_LIB") -ldovi $MPV_PGO_FLAGS"
-  "-Dcpp_link_args=-L$(dirname "$DOVI_LIB") -ldovi $MPV_PGO_FLAGS"
-  # Explicit c_args/cpp_args: meson --reconfigure does not re-read CFLAGS env,
-  # so pass the tuning + opt-in heaptrack/PGO flags here too.
-  "-Dc_args=$WEBOS_TUNE_CFLAGS_EXPANDED $HEAPTRACK_UNWIND_FLAGS $MPV_PGO_FLAGS $MPV_IMAGE_SUBTITLE_DIAGNOSTICS_FLAG"
-  "-Dcpp_args=$WEBOS_TUNE_CFLAGS_EXPANDED $HEAPTRACK_UNWIND_FLAGS $MPV_PGO_FLAGS $MPV_IMAGE_SUBTITLE_DIAGNOSTICS_FLAG"
-)
+  native_mpv_args /usr/local release webos
+  MPV_SETUP_ARGS=(
+    --cross-file "$WEBOS_CROSS_FILE"
+    --cross-file "$MPV_LTO_CROSS_FILE"
+    "${MPV_NATIVE_ARGS[@]}"
+    "-Dc_link_args=-L$(dirname "$DOVI_LIB") -ldovi $MPV_PGO_FLAGS"
+    "-Dcpp_link_args=-L$(dirname "$DOVI_LIB") -ldovi $MPV_PGO_FLAGS"
+    # Explicit c_args/cpp_args: meson --reconfigure does not re-read CFLAGS env,
+    # so pass the tuning + opt-in heaptrack/PGO flags here too.
+    "-Dc_args=$WEBOS_TUNE_CFLAGS_EXPANDED $HEAPTRACK_UNWIND_FLAGS $MPV_PGO_FLAGS $MPV_IMAGE_SUBTITLE_DIAGNOSTICS_FLAG"
+    "-Dcpp_args=$WEBOS_TUNE_CFLAGS_EXPANDED $HEAPTRACK_UNWIND_FLAGS $MPV_PGO_FLAGS $MPV_IMAGE_SUBTITLE_DIAGNOSTICS_FLAG"
+  )
 
-if [[ -f "$MPV_BUILD/build.ninja" ]] && grep -Fq "$PREFIX/lib/libcurl.a" "$MPV_BUILD/build.ninja"; then
-  echo "Removing mpv build cache tied to obsolete static curl"
-  rm -rf "$MPV_BUILD"
-fi
+  if [[ -f "$MPV_BUILD/build.ninja" ]] && grep -Fq "$PREFIX/lib/libcurl.a" "$MPV_BUILD/build.ninja"; then
+    echo "Removing mpv build cache tied to obsolete static curl"
+    rm -rf "$MPV_BUILD"
+  fi
 
-# mpv links FFmpeg by soname, and meson has no reason to relink when the
-# library underneath it changes major version -- nothing it tracks has moved.
-# The stale libmpv then reaches staging asking for a soname the package no
-# longer carries, and the ELF audit is what finds out. Key the build directory
-# on the FFmpeg pin instead, so the version moving is what rebuilds it.
-MPV_FFMPEG_STAMP="$MPV_BUILD/.spool-ffmpeg-source"
-MPV_FFMPEG_PIN="$(toolchain_field "$ROOT" ffmpeg.sha256)"
-if [[ -f "$MPV_BUILD/build.ninja" ]] \
-    && { [[ ! -f "$MPV_FFMPEG_STAMP" ]] || [[ "$(<"$MPV_FFMPEG_STAMP")" != "$MPV_FFMPEG_PIN" ]]; }; then
-  echo "Removing mpv build cache built against a different FFmpeg"
-  rm -rf "$MPV_BUILD"
-fi
+  # mpv links FFmpeg by soname, and meson has no reason to relink when the
+  # library underneath it changes major version -- nothing it tracks has moved.
+  # The stale libmpv then reaches staging asking for a soname the package no
+  # longer carries, and the ELF audit is what finds out. Key the build directory
+  # on the FFmpeg pin instead, so the version moving is what rebuilds it.
+  MPV_FFMPEG_STAMP="$MPV_BUILD/.spool-ffmpeg-source"
+  MPV_FFMPEG_PIN="$(toolchain_field "$ROOT" ffmpeg.sha256)"
+  if [[ -f "$MPV_BUILD/build.ninja" ]] \
+      && { [[ ! -f "$MPV_FFMPEG_STAMP" ]] || [[ "$(<"$MPV_FFMPEG_STAMP")" != "$MPV_FFMPEG_PIN" ]]; }; then
+    echo "Removing mpv build cache built against a different FFmpeg"
+    rm -rf "$MPV_BUILD"
+  fi
 
-if [[ -f "$MPV_BUILD/build.ninja" ]]; then
-  meson setup --reconfigure "$MPV_BUILD" "$MPV_SRC" "${MPV_SETUP_ARGS[@]}"
-else
-  meson setup "$MPV_BUILD" "$MPV_SRC" "${MPV_SETUP_ARGS[@]}"
+  if [[ -f "$MPV_BUILD/build.ninja" ]]; then
+    meson setup --reconfigure "$MPV_BUILD" "$MPV_SRC" "${MPV_SETUP_ARGS[@]}"
+  else
+    meson setup "$MPV_BUILD" "$MPV_SRC" "${MPV_SETUP_ARGS[@]}"
+  fi
+  meson compile -C "$MPV_BUILD" -j "$WEBOS_BUILD_JOBS"
+  printf '%s' "$MPV_FFMPEG_PIN" >"$MPV_FFMPEG_STAMP"
 fi
-meson compile -C "$MPV_BUILD" -j "$WEBOS_BUILD_JOBS"
-printf '%s' "$MPV_FFMPEG_PIN" >"$MPV_FFMPEG_STAMP"
 
 if [[ -n "$APP_PGO_FLAGS" ]]; then
   export CFLAGS="$CFLAGS $APP_PGO_FLAGS"
@@ -268,6 +284,8 @@ cmake -S "$ROOT" -B "$CMAKE_BUILD_DIR" -GNinja \
   -DCMAKE_PREFIX_PATH="$QT6_PREFIX;$QT6_PREFIX/lib/cmake" \
   -DQt6_DIR="$QT6_PREFIX/lib/cmake/Qt6" \
   -DQT_HOST_PATH="$QT6_HOST_PREFIX" \
+  -DMPV_SOURCE_DIR="$MPV_SRC" \
+  -DMPV_WEBOS_BUILD_DIR="$MPV_BUILD" \
   -DCMAKE_INSTALL_PREFIX=/usr/palm/applications/com.sachk.spool \
   -DSPOOL_IMAGE_SUBTITLE_DIAGNOSTICS="$CMAKE_IMAGE_SUBTITLE_DIAGNOSTICS" \
   -DSPOOL_PROVIDER_SOURCES="${SPOOL_PROVIDER_SOURCES:-open}" \
