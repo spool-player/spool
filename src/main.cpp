@@ -1321,8 +1321,9 @@ int main(int argc, char **argv)
         &app, &QCoreApplication::aboutToQuit, router.get(), [router = router.get()] { router->markCleanShutdown(); });
 
 #if defined(SPOOL_ANDROID)
-    // QML loading can swap the first frame before it returns. Register the
-    // handover first so the matching Qt splash takes over on that frame.
+    // Hand the launch screen over on the first frame Qt swaps. Register before
+    // QML loads and prepareForUiSurface() shows the window so the matching Qt
+    // splash takes over on that frame.
     QObject::connect(
         &window, &QQuickWindow::frameSwapped, &app, [] { QNativeInterface::QAndroidApplication::hideSplashScreen(); },
         Qt::SingleShotConnection);
