@@ -329,6 +329,18 @@ SPOOL_TEST_MAIN("multi-episode-providers")
             { QStringLiteral("locale"), QStringLiteral("en") } },
         {});
     registry.loadModules();
+    const auto moduleVersion = [&](const QString& id) {
+        for (const QVariant& entry : registry.modules()) {
+            const QVariantMap map = entry.toMap();
+            if (map.value(QStringLiteral("id")).toString() == id)
+                return map.value(QStringLiteral("version")).toString();
+        }
+        return QString();
+    };
+    require(moduleVersion(QStringLiteral("spool.jellyfin")) == QStringLiteral("0.2.17")
+            && moduleVersion(QStringLiteral("spool.emby")) == QStringLiteral("0.1.12")
+            && moduleVersion(QStringLiteral("spool.plex")) == QStringLiteral("0.2.4"),
+        "bundled Jellyfin, Emby and Plex providers expose their bumped versions");
     SourceHub hub(&registry);
     awaitCall("restore registry", registry.restore());
 
