@@ -96,6 +96,7 @@ private:
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void consume(const std::shared_ptr<Job>& job);
     void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
+    void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     bool persist();
     void restore();
     static QString defaultDestination();
