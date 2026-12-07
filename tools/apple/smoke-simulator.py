@@ -11,7 +11,8 @@ import tempfile
 import uuid
 
 import diagnostics
-from simulator import Simulator, command, failure_detail, restart_service, retry_timeout, timeout_detail
+from simulator import (CONTROL_PLANE_TIMEOUT, Simulator, command, control_plane_timeout, failure_detail,
+                       restart_service, retry_timeout, timeout_detail)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +80,24 @@ def infrastructure_phases(output, build_dir):
     return ()
 
 
+def container_lookup_stalled(simulator, output, phases):
+    # A failed lookup alone could mean the bundle is missing. If a phase on
+    # this device timed out, check whether the app registry itself still fails.
+    for phase in phases:
+        try:
+            marker = json.loads((output / f"{phase}-infrastructure.json").read_text())
+            if marker["failure"] != CONTROL_PLANE_TIMEOUT:
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        try:
+            simulator.call("listapps", timeout=15)
+        except subprocess.SubprocessError:
+            return True
+        return False
+    return False
+
+
 def run_smoke(simulator, app, output, build_dir, fresh=None):
     prepare(simulator, app)
     tests = run_phases(simulator, output, build_dir)
@@ -98,24 +117,31 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
     metadata = plistlib.loads((app / "Info.plist").read_bytes())
     bundle = metadata["CFBundleIdentifier"]
     passed = False
+    stalled = False
+    installed = None
     try:
         installed = simulator.container(bundle, "app")
         process = simulator.launch(bundle, installed / metadata["CFBundleExecutable"], ["--launch-test"], 90)
         passed = process.returncode == 0 and "launch test: application UI rendered" in process.stdout
     except subprocess.TimeoutExpired as error:
+        stalled = control_plane_timeout(error)
         print(f"Apple simulator application UI launch failed: {timeout_detail(error)}", file=sys.stderr)
-        try:
-            simulator.call("terminate", bundle, check=False, timeout=10)
-        except subprocess.TimeoutExpired as error:
-            print(f"Apple simulator cleanup failed: {timeout_detail(error)}", file=sys.stderr)
+        if not stalled:
+            try:
+                simulator.call("terminate", bundle, check=False, timeout=10)
+            except subprocess.TimeoutExpired as error:
+                print(f"Apple simulator cleanup failed: {timeout_detail(error)}", file=sys.stderr)
     except subprocess.CalledProcessError as error:
         print(f"Apple simulator application UI launch failed: {failure_detail(error)}", file=sys.stderr)
+        stalled = installed is None and container_lookup_stalled(simulator, output, retry or PHASES)
     (output / "launch-result.json").write_text(json.dumps({"application-ui-rendered": passed}, indent=2) + "\n")
-    print("application UI launch: " + ("passed" if passed else "FAILED"), flush=True)
+    outcome = CONTROL_PLANE_TIMEOUT if stalled else ("passed" if passed else "FAILED")
+    print(f"application UI launch: {outcome}", flush=True)
     if not passed:
         diagnostics.capture(output / "diagnostics" / "application-ui-launch", device=simulator.device,
-                            reason="application UI launch failed")
-    simulator.call("io", "screenshot", str(output / "simulator.png"))
+                            reason=CONTROL_PLANE_TIMEOUT if stalled else "application UI launch failed")
+    if not stalled:
+        simulator.call("io", "screenshot", str(output / "simulator.png"))
     return int(tests != 0 or not passed)
 
 

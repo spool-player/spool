@@ -117,6 +117,13 @@ class Signatures(unittest.TestCase):
                                     "entry", FAILED), reason="timed-out")
         self.assert_not_retried(log(STEP, "traditional/meta-json: crashed", stall, FAILED), reason="crashed")
 
+    def test_smoke_launch_control_plane_timeout_preserves_test_vetoes(self):
+        stall = "application UI launch: infrastructure: CoreSimulator control plane timed out"
+        self.assertEqual(classify(log(STEP, stall, FAILED)), (True, "simulator-control-plane"))
+        for outcome in ("application UI launch: FAILED", "e2e/app-journey: failed"):
+            with self.subTest(outcome=outcome):
+                self.assert_not_retried(log(STEP, outcome, stall, FAILED), reason=f"test outcome: {outcome}")
+
     def test_an_in_job_retry_that_passed_leaves_only_the_real_failure(self):
         crash = "traditional/meta-json: crashed"
         kill = "traditional/meta-json: infrastructure: killed before runner entry"
