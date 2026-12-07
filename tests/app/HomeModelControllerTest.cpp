@@ -56,14 +56,19 @@ public:
     bool failResume = false;
     bool failNext = false;
     bool failLatest = false;
+    bool failBrowse = false;
     int resumeRequests = 0;
     int nextRequests = 0;
     int latestRequests = 0;
+    int browseRequests = 0;
+    QStringList browseRequestedIds;
+    QStringList cancelledScopes;
     std::vector<MovieItem> resume { movie(QStringLiteral("r0")), movie(QStringLiteral("r1")) };
     std::vector<MovieItem> next { movie(QStringLiteral("n0")), movie(QStringLiteral("n1")) };
     QHash<QString, std::vector<MovieItem>> latest;
     std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingResume;
     QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
+    std::shared_ptr<QPromise<PagedMovieItems>> pendingBrowse;
 
     QString id() const override
     {
@@ -137,9 +142,21 @@ public:
         co_return latest.value(parent);
     }
     QCoro::Task<PagedMovieItems> fetchBrowsePage(
-        BrowseDescriptor, int, int, QVariantMap, std::optional<QString>, QString) override
+        BrowseDescriptor descriptor, int, int, QVariantMap, std::optional<QString>, QString) override
     {
+        ++browseRequests;
+        browseRequestedIds.append(descriptor.id);
+        if (failBrowse)
+            throw std::runtime_error("fixture browse failure");
+        if (auto pending = pendingBrowse) {
+            auto future = pending->future();
+            co_return co_await qCoro(future).takeResult();
+        }
         co_return PagedMovieItems {};
+    }
+    void cancelRequests(const QString& scope) override
+    {
+        cancelledScopes.append(scope);
     }
     QCoro::Task<MovieItem> fetchItemDetails(QString id, QString) override
     {
@@ -484,6 +501,72 @@ void testPlaybackReconciliation()
             && home.resumeItems()->get(0).resumeTicks == 90 * 10'000'000LL,
         "superseded empty response cannot erase newly recorded local resume progress");
 }
+
+void testLibraryPrefetchBehavior()
+{
+    auto waitMs = [](int ms) {
+        QEventLoop loop;
+        QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+
+    // Storing a page removes its queued prefetch so browse and prefetch never double-fetch.
+    {
+        HomeCatalog catalog;
+        LibraryPrefetchController prefetch(&catalog);
+        prefetch.setIdleDelayMs(20);
+        prefetch.setStepDelayMs(20);
+        const LibraryItem libA = library(QStringLiteral("lib-a"), QStringLiteral("Movies"));
+        const LibraryItem libB = library(QStringLiteral("lib-b"), QStringLiteral("Shows"));
+        prefetch.schedule({ libA, libB }, {});
+        prefetch.storePage(libA.id, PagedMovieItems { { movie(QStringLiteral("m1")) }, 1, 0, 100 });
+        waitMs(80);
+        require(catalog.browseRequestedIds == QStringList { QStringLiteral("lib-b") },
+            "storing a page removes it from pending prefetch so only uncached libraries fetch");
+    }
+
+    // Pausing stops pending timers and cancels in-flight prefetch requests.
+    {
+        HomeCatalog catalog;
+        LibraryPrefetchController prefetch(&catalog);
+        prefetch.setIdleDelayMs(20);
+        prefetch.setStepDelayMs(20);
+        const LibraryItem libA = library(QStringLiteral("lib-a"), QStringLiteral("Movies"));
+        prefetch.setPaused(true);
+        prefetch.schedule({ libA }, {});
+        waitMs(60);
+        require(catalog.browseRequests == 0, "paused prefetch must not start while playback or foreground work runs");
+
+        auto gateBrowse = std::make_shared<QPromise<PagedMovieItems>>();
+        gateBrowse->start();
+        catalog.pendingBrowse = gateBrowse;
+        prefetch.setPaused(false);
+        waitMs(60);
+        require(catalog.browseRequests == 1, "resuming idle starts pending uncached prefetch");
+        prefetch.setPaused(true);
+        require(catalog.cancelledScopes.contains(QStringLiteral("library-prefetch")),
+            "pausing cancels an active library prefetch scope");
+        gateBrowse->addResult(PagedMovieItems {});
+        gateBrowse->finish();
+        catalog.pendingBrowse.reset();
+        waitMs(60);
+        require(catalog.browseRequests == 1, "cancelled prefetch does not resume while still paused");
+    }
+
+    // A failed prefetch stops the queue instead of retrying remaining libraries while offline.
+    {
+        HomeCatalog catalog;
+        catalog.failBrowse = true;
+        LibraryPrefetchController prefetch(&catalog);
+        prefetch.setIdleDelayMs(20);
+        prefetch.setStepDelayMs(20);
+        prefetch.schedule({ library(QStringLiteral("lib-a"), QStringLiteral("A")),
+                              library(QStringLiteral("lib-b"), QStringLiteral("B")) },
+            {});
+        waitMs(100);
+        require(catalog.browseRequests == 1, "failed library prefetch stops instead of polling remaining libraries");
+    }
+}
 }
 
 SPOOL_TEST_MAIN("home-model-controller")
@@ -497,5 +580,6 @@ SPOOL_TEST_MAIN("home-model-controller")
     testSupersededRequests();
     testDiskCache(temporary.filePath("payload.sqlite"));
     testPlaybackReconciliation();
+    testLibraryPrefetchBehavior();
     return 0;
 }

@@ -514,6 +514,7 @@ jobs:
             build/linux-release/app/*-results.json*
             build/linux-release/app/test-phases.json
             build/linux-release/app/test-artifacts/app-journey-*/*.png
+            build/linux-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -942,6 +943,7 @@ jobs:
             build/macos/app/test-phases.json
             build/macos/app/Testing/Temporary/LastTest.log
             build/macos/app/test-artifacts/app-journey-*/frame.png
+            build/macos/app/test-artifacts/app-journey-*/offline-window-app.log
             build/macos/app/crash-reports/*
           if-no-files-found: warn
           retention-days: 7
@@ -1743,6 +1745,7 @@ jobs:
             build/windows-release/app/*-results.json.*.log
             build/windows-release/app/test-phases.json
             build/windows-release/app/Testing/Temporary/LastTest.log
+            build/windows-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: warn
           retention-days: 7
 

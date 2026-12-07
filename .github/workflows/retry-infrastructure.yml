@@ -10,6 +10,7 @@ name: Retry infrastructure failures
 #                             (the selector was killed before any test code ran: no breadcrumb,
 #                             or runner-entry alone within seconds of the launch)
 #   simulator-control-plane   "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
+#                             or "application UI launch: infrastructure: CoreSimulator control plane timed out"
 #                             (simctl stopped answering, still after its in-job retry)
 #   download-http-5xx-6xx     "The requested URL returned error: 5xx|6xx"
 #   actions-service-network   GitHub artifact or cache action request error with ENOTFOUND, ECONNRESET,

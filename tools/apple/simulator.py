@@ -8,6 +8,9 @@ import tempfile
 import time
 
 
+CONTROL_PLANE_TIMEOUT = "infrastructure: CoreSimulator control plane timed out"
+
+
 class SimulatorStateError(RuntimeError):
     """A safe diagnostic about the owned simulator state."""
 
@@ -72,6 +75,13 @@ def control_plane_timeout(error):
 def recovery_notice(operation, error):
     detail = timeout_detail(error) if isinstance(error, subprocess.TimeoutExpired) else failure_detail(error)
     print(f"Apple simulator: {operation}: {detail}; recovering CoreSimulator", flush=True)
+
+
+def fail_control_plane(timeout, cause):
+    detail = timeout_detail(cause) if isinstance(cause, subprocess.TimeoutExpired) else failure_detail(cause)
+    print(f"Apple simulator recovery failed: {detail}", flush=True)
+    timeout.control_plane = True
+    raise timeout from cause
 
 
 def wait_for_probe(argv, deadline, *, timeout, ready=lambda _: True, max_delay=1):
@@ -198,12 +208,27 @@ class Simulator:
             if isinstance(error, subprocess.CalledProcessError) and not self.is_owned_and_shutdown():
                 raise
             recovery_notice("simctl get_app_container", error)
-            self.recover()
-            result = self.call("get_app_container", bundle, kind)
+            try:
+                self.recover()
+                result = self.call("get_app_container", bundle, kind)
+            except (SimulatorStateError, subprocess.SubprocessError) as failure:
+                if isinstance(error, subprocess.TimeoutExpired):
+                    fail_control_plane(error, failure)
+                raise
         path = Path(result.stdout.strip())
         if not path.is_absolute() or not path.is_dir():
             raise SimulatorStateError("installed simulator bundle container is unavailable")
         return path
+
+    def unresponsive_launch_probe(self, bundle):
+        try:
+            self.call("get_app_container", bundle, "app", timeout=15)
+        except subprocess.TimeoutExpired as error:
+            return error
+        except subprocess.CalledProcessError as rejection:
+            if self.is_owned_and_shutdown():
+                return rejection
+        return None
 
     def launch(self, bundle, executable, arguments, timeout, *, observed=lambda: False, progress=None, env=None):
         argv = [*self.prefix, "launch", "--console", "--terminate-running-process", self.device, bundle, *arguments]
@@ -219,21 +244,16 @@ class Simulator:
                 raise
             # Only retry if the control plane also timed out or the owned device
             # is confirmed shut down. A missing bundle on a booted device is not recoverable.
-            cause = error
+            cause = self.unresponsive_launch_probe(bundle)
+            if cause is None or observed() or consumer_seen(executable, started):
+                raise
+            recovery_notice("simctl launch", error if isinstance(cause, subprocess.TimeoutExpired) else cause)
             try:
-                self.call("get_app_container", bundle, "app", timeout=15)
-            except subprocess.TimeoutExpired:
-                pass
-            except subprocess.CalledProcessError as rejection:
-                if not self.is_owned_and_shutdown():
-                    raise error from None
-                cause = rejection
-            else:
-                raise
-            if observed() or consumer_seen(executable, started):
-                raise
-            recovery_notice("simctl launch", cause)
-            self.recover()
+                self.recover()
+            except (SimulatorStateError, subprocess.SubprocessError) as failure:
+                if observed() or consumer_seen(executable, started):
+                    raise error from failure
+                fail_control_plane(error, failure)
             # A launch queued in CoreSimulator may have reached the app just
             # as recovery started. Preserve any late receipt or crash report.
             if observed() or consumer_seen(executable, started):
@@ -242,6 +262,7 @@ class Simulator:
             return run()
         except subprocess.TimeoutExpired as error:
             error.control_plane = not (getattr(error, "consumer_started", False) or error.output or
+                                       self.unresponsive_launch_probe(bundle) is None or
                                        observed() or consumer_seen(executable, started))
             raise
 

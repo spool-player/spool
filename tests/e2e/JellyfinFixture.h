@@ -8,6 +8,7 @@
 #include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUrl>
 #include <QWebSocket>
 #include <QWebSocketServer>
 
@@ -34,8 +35,9 @@ public:
     int offlineProgressRequests = 0;
     int offlinePreferenceRequests = 0;
     // Each authenticated request refused while new requests are unavailable:
-    // method, path and when it arrived. Never query strings or headers.
+    // method, path with redacted query, and when it arrived. Never headers or credentials.
     QStringList offlineRequests;
+    static QString redactedOfflineTarget(const QUrl& url);
     int playbackNegotiations = 0;
     int mediaRequests = 0;
     qint64 mediaBytes = 0;
@@ -88,7 +90,7 @@ private:
     void accept();
     bool upgradeWebSocket(QTcpSocket *socket);
     void handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body);
-    void refuseOffline(QTcpSocket *socket, const QByteArray& method, const QString& path);
+    void refuseOffline(QTcpSocket *socket, const QByteArray& method, const QUrl& url);
     QTcpServer server;
     QWebSocketServer webSockets;
     QByteArray media;
