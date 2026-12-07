@@ -159,6 +159,9 @@ def analyse(job, log, annotations):
     if not keys:
         keys = [row for row in tail if row.startswith("##[error]")][:3] or notes[:1]
 
+    # tools/apple/runner-health.sh: the runner's worst load, memory and simctl latency.
+    health = next((dict(pair.split("=", 1) for pair in row.split()[1:] if "=" in pair)
+                   for row in reversed(tail) if row.startswith("runner-health: ")), None)
     base = platform(job["name"])
     text = "\n".join(tail + notes)
     if base == "gate":
@@ -179,7 +182,7 @@ def analyse(job, log, annotations):
         family = f"{base}: step {step or 'unknown'}"
     return {
         "family": family, "infrastructure": infrastructure, "classifier": detail, "step": step,
-        "selectors": selectors[:10], "key_lines": [redact(row.strip())[:220] for row in keys],
+        "selectors": selectors[:10], "runner_health": health, "key_lines": [redact(row.strip())[:220] for row in keys],
     }
 
 

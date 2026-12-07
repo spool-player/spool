@@ -25,11 +25,13 @@ class FailureCensusTest(unittest.TestCase):
         self.assertEqual(redact("tests/e2e/AppJourneyTest.cpp:865 Spool.app"), "tests/e2e/AppJourneyTest.cpp:865 Spool.app")
 
     def test_simctl_stall_is_an_apple_simulator_family(self):
-        log = f"{STEP}\ndevice test infrastructure failed: TimeoutExpired (simctl launch)\n{FAILED}\n"
+        log = (f"{STEP}\ndevice test infrastructure failed: TimeoutExpired (simctl launch)\n{FAILED}\n"
+               "runner-health: samples=9 max_load1=580 min_free_pct=3 max_simctl_ms=31000\n")
         record = analyse(IOS, log, "")
         self.assertTrue(record["infrastructure"])
         self.assertEqual(record["family"], "Apple simulator/control plane")
         self.assertIn("TimeoutExpired (simctl launch)", record["key_lines"][0])
+        self.assertEqual(record["runner_health"]["max_load1"], "580")
 
     def test_journey_phase_and_reason_are_kept(self):
         log = (f"{STEP}\ne2e/app-journey: failed\napp-journey: failure phase login\n"
