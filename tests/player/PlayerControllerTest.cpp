@@ -45,6 +45,7 @@ struct PlayerControllerTestAccess {
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
+    static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
 
     static void runAudioDeviceContract(NativeAppWindow& window)
     {
@@ -908,6 +909,68 @@ void Spool::PlayerControllerTestAccess::runPreparedWebOSAudioContract(NativeAppW
         "the adopted core replaces the stale graph with the current stack before loading media");
 }
 
+void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
+    NativeAppWindow& window, const QString& mediaPath)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+    auto *handle = mpv_create();
+    require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+            && mpv_set_option_string(handle, "vo", "null") >= 0 && mpv_set_option_string(handle, "ao", "null") >= 0
+            && mpv_set_option_string(handle, "audio-channels", "stereo") >= 0
+            && mpv_set_option_string(handle, "loop-file", "inf") >= 0 && mpv_initialize(handle) >= 0,
+        "initialize a silent webOS-like mpv handle");
+    mpv_request_log_messages(handle, "warn");
+    player.observeMpvProperties(handle);
+    const quint64 generation = player.m_mpvEventGeneration;
+    require(player.m_mpvLifecycle.adopt(handle,
+                [&player, generation, handle](mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
+        "adopt mpv handle for audio filter fallback test");
+    player.m_sessionActive = true;
+
+#ifdef TEST_SOURCE_DIR
+    // Pre-install an unparseable filter graph before video+audio media loads,
+    // matching prepared-core startup on webOS when a lavfi filter is missing.
+    player.setAudioFilterChain({ QStringLiteral("no_such_webos_filter=1"), {} });
+    require(!player.m_appliedAudioFilter.isEmpty(), "idle af add succeeds before audio stream initialization");
+
+    const QByteArray avPath = QFile::encodeName(QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4"));
+    const char *loadAv[] { "loadfile", avPath.constData(), nullptr };
+    require(mpv_command(handle, loadAv) >= 0, "load video+audio fixture with broken pre-installed filter");
+    waitUntil(
+        [&] {
+            return player.m_appliedAudioFilter.isEmpty() && player.audioFilterBypassed()
+                && !mpvProperty(player, "af").contains("spool-audio")
+                && mpvProperty(player, "audio-out-params/hr-channels") == "stereo";
+        },
+        "a failing pre-installed audio filter graph must be dropped and audio must recover");
+#else
+    const auto path = QFile::encodeName(mediaPath);
+    const char *load[] { "loadfile", path.constData(), nullptr };
+    require(mpv_command(handle, load) >= 0, "load audio fixture for live filter fallback test");
+    waitUntil([&] { return mpvProperty(player, "audio-out-params/hr-channels") == "stereo"; },
+        "audio negotiates stereo before live filter fallback check");
+#endif
+    Q_UNUSED(mediaPath);
+
+    // Verify live runtime rejection while playing also falls back to unfiltered audio.
+    player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
+    require(player.m_appliedAudioFilter.contains("volume=0.5") && !player.audioFilterBypassed()
+            && mpvProperty(player, "af").contains("volume=0.5"),
+        "a valid filter graph applies during playback");
+    player.setAudioFilterChain({ QStringLiteral("no_such_live_filter=1"), {} });
+    require(player.m_appliedAudioFilter.isEmpty() && player.audioFilterBypassed()
+            && !mpvProperty(player, "af").contains("spool-audio"),
+        "a failing live filter graph drops the active filter instead of keeping stale or broken state");
+    player.refreshAudioFilters();
+    require(player.m_appliedAudioFilter.isEmpty() && player.audioFilterBypassed() && mpvProperty(player, "aid") != "no",
+        "rejected filter graph is not re-applied and audio remains active");
+    player.setAudioFilterChain({ QStringLiteral("volume=0.25"), {} });
+    require(player.m_appliedAudioFilter.contains("volume=0.25") && !player.audioFilterBypassed()
+            && mpvProperty(player, "af").contains("volume=0.25"),
+        "changing to a valid filter graph clears the rejection state");
+}
+
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
 void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
 {
@@ -1094,6 +1157,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runAudioLayoutContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runMixerLayoutContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runPreparedWebOSAudioContract(window);
+    PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)

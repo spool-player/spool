@@ -215,7 +215,7 @@ def audit_components(data: dict, platform: str, enabled: list[tuple[str, str]], 
     if absent:
         raise ValueError(f"effective FFmpeg configuration is missing protocols: {', '.join(absent)}")
     if not protocols_only:
-        for category in ("bsf", "hwaccel"):
+        for category in ("bsf", "filter", "hwaccel"):
             absent = sorted(allowed[category] - {v for k, v in enabled if k == category})
             if absent:
                 raise ValueError(f"effective FFmpeg configuration is missing {category}: {', '.join(absent)}")
@@ -263,6 +263,23 @@ def audit_closure(data: dict, paths: list[pathlib.Path]) -> None:
         raise ValueError("forbidden FFmpeg dependency closure entries:\n" + "\n".join(sorted(violations)))
 
 
+def extract_binary_configuration(path: pathlib.Path) -> str:
+    marker = b"--disable-everything"
+    data = path.read_bytes()
+    offset = data.find(marker)
+    if offset < 0:
+        raise ValueError(f"{path} does not contain an embedded FFmpeg configuration string")
+    end = data.find(b"\x00", offset)
+    raw = data[offset:] if end < 0 else data[offset:end]
+    return raw.decode("utf-8", errors="replace")
+
+
+def audit_binary(data: dict, platform: str, paths: list[pathlib.Path]) -> None:
+    for path in paths:
+        configuration = extract_binary_configuration(path)
+        audit_configuration(data, platform, configuration)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=pathlib.Path, default=DEFAULT_MANIFEST)
@@ -282,6 +299,10 @@ def parse_args() -> argparse.Namespace:
 
     closure = subparsers.add_parser("audit-closure")
     closure.add_argument("paths", nargs="+", type=pathlib.Path)
+
+    binary = subparsers.add_parser("audit-binary")
+    binary.add_argument("--platform", required=True, choices=SUPPORTED_PLATFORMS)
+    binary.add_argument("paths", nargs="+", type=pathlib.Path)
 
     header = subparsers.add_parser("cpp-header")
     header.add_argument("--platform", required=True, choices=SUPPORTED_PLATFORMS)
@@ -312,6 +333,8 @@ def main() -> int:
             args.output.write_text(cpp_header(data, args.platform), encoding="utf-8")
         elif args.command == "audit-closure":
             audit_closure(data, args.paths)
+        elif args.command == "audit-binary":
+            audit_binary(data, args.platform, args.paths)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

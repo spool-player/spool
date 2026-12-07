@@ -7,8 +7,10 @@
 #include "TestRequire.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QUuid>
@@ -214,5 +216,47 @@ SPOOL_TEST_MAIN("audio-filters")
         "catalog browsing retains safe entries and reports skipped graphs");
     require(StaticFilterCatalog::decode(QByteArray(256 * 1024 + 1, 'X'), error).isEmpty() && !error.isEmpty(),
         "oversized catalog payloads must be rejected");
+#ifdef TEST_SOURCE_DIR
+    {
+        QFile manifestFile(QStringLiteral(TEST_SOURCE_DIR "/tools/manifests/ffmpeg-capabilities.json"));
+        require(manifestFile.open(QIODevice::ReadOnly), "open FFmpeg capability manifest");
+        const auto manifest = QJsonDocument::fromJson(manifestFile.readAll()).object();
+        QSet<QString> webosFilters;
+        for (const auto& entry : manifest.value(QStringLiteral("filters")).toArray())
+            webosFilters.insert(entry.toString());
+        const auto webosPlatform
+            = manifest.value(QStringLiteral("platforms")).toObject().value(QStringLiteral("webos")).toObject();
+        for (const auto& entry : webosPlatform.value(QStringLiteral("filters")).toArray())
+            webosFilters.insert(entry.toString());
+
+        const auto checkGraphFilters = [&](const QString& graphText, const char *context) {
+            for (const QString& step : chainSteps(graphText)) {
+                const qsizetype eq = step.indexOf(u'=');
+                const QString name = eq < 0 ? step : step.left(eq);
+                require(webosFilters.contains(name),
+                    QStringLiteral("%1 uses filter '%2' missing from webOS FFmpeg capability manifest")
+                        .arg(QLatin1String(context), name)
+                        .toUtf8()
+                        .constData());
+            }
+        };
+
+        for (const auto& builtIn : initial.filters) {
+            auto single = initial;
+            single.defaultStack.entries = { { builtIn.id, true } };
+            checkGraphFilters(composeStack(single).graph(QStringLiteral("stereo")), "built-in webOS preset");
+        }
+        checkGraphFilters(composeStack(defaults(true)).graph(QStringLiteral("stereo")), "migrated legacy night stack");
+        // Verify every user-editable filter accepted by validateChain() is in the webOS manifest.
+        for (const auto *sample : { "dialoguenhance", "acompressor", "highpass", "lowpass", "bandpass", "bandreject",
+                 "allpass", "equalizer", "bass", "treble", "lowshelf", "highshelf", "aexciter", "speechnorm",
+                 "alimiter", "volume=1", "pan=stereo|FL=FL|FR=FR",
+                 "mcompand=args='0.018,0.55 5 -80/-80,0/-10 320|0.024,0.5 5 -80/-80,0/-12 0'" }) {
+            const QString chain = QLatin1String(sample);
+            require(validateChain(chain).isEmpty(), sample);
+            checkGraphFilters(ActiveChain { chain, {} }.graph(QStringLiteral("stereo")), "accepted audio filter");
+        }
+    }
+#endif
     return 0;
 }

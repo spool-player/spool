@@ -86,6 +86,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
     Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY audioPassthroughEnabledChanged)
+    Q_PROPERTY(bool audioFilterBypassed READ audioFilterBypassed NOTIFY audioFilterBypassedChanged)
     Q_PROPERTY(bool toneMappingVisualizationEnabled READ toneMappingVisualizationEnabled WRITE
             setToneMappingVisualizationEnabled NOTIFY toneMappingVisualizationEnabledChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayMsChanged)
@@ -215,6 +216,10 @@ public:
     bool audioPassthroughEnabled() const
     {
         return m_audioPassthroughEnabled;
+    }
+    bool audioFilterBypassed() const
+    {
+        return !m_rejectedAudioFilter.isEmpty();
     }
     bool toneMappingVisualizationEnabled() const;
     int audioDelayMs() const;
@@ -387,6 +392,7 @@ signals:
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
     void audioPassthroughEnabledChanged();
+    void audioFilterBypassedChanged();
     void audioFilterOutputChanged();
     void toneMappingVisualizationEnabledChanged();
     void audioDelayMsChanged();
@@ -488,6 +494,9 @@ private:
     void synchronizeWindowFullscreen(mpv_handle *handle);
     QByteArray desiredAudioFilter(bool passthroughEnabled) const;
     void refreshAudioFilters();
+    void setRejectedAudioFilter(QByteArray filter);
+    void recoverFailedAudioFilter();
+    void restoreAudioTrackAfterFilterFailure();
     void refreshAudioFilterOutputs();
     void scheduleMpvTeardown();
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle);
@@ -705,6 +714,8 @@ private:
     bool m_followPlatformDefaultAudioRoute = false;
     bool m_audioPassthroughEnabled = false;
     QByteArray m_appliedAudioFilter;
+    QByteArray m_rejectedAudioFilter;
+    bool m_restoreAudioTrackAfterFilterFailure = false;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
     std::atomic<int> m_audioDelayMs = 0;
     std::atomic<int> m_fileAudioDelayMs = 0;

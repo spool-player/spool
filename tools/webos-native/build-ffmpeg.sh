@@ -18,6 +18,7 @@ SDK_BIN="$SDK_ROOT/bin"
 SYSROOT="$SDK_ROOT/arm-webos-linux-gnueabi/sysroot"
 TARGET_PREFIX="${WEBOS_TARGET_PREFIX:-/usr/local/webos-native}"
 PREFIX="${WEBOS_NATIVE_PREFIX:-$SYSROOT$TARGET_PREFIX}"
+FFMPEG_DESTDIR="${WEBOS_FFMPEG_DESTDIR:-$SYSROOT}"
 FFMPEG_VERSION="${FFMPEG_VERSION:-$(toolchain_field "$ROOT" ffmpeg.version)}"
 FFMPEG_URL="${FFMPEG_URL:-$(toolchain_field "$ROOT" ffmpeg.url)}"
 FFMPEG_SHA256="${FFMPEG_SHA256:-$(toolchain_field "$ROOT" ffmpeg.sha256)}"
@@ -85,6 +86,6 @@ grep -q "^license='LGPL version 2.1 or later'$" ffbuild/config.log || {
 }
 
 make -j"$WEBOS_BUILD_JOBS"
-make DESTDIR="$SYSROOT" install
+make DESTDIR="$FFMPEG_DESTDIR" install
 
-printf '\nInstalled FFmpeg into %s\n' "$PREFIX"
+printf '\nInstalled FFmpeg into %s\n' "$FFMPEG_DESTDIR$TARGET_PREFIX"

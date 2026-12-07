@@ -75,7 +75,7 @@ def main() -> int:
                 set(manifest_data["protocols"]) | set(manifest_data["platforms"][platform].get("protocols", []))
             )
             text = "".join(f"#define CONFIG_{name.upper()}_PROTOCOL 1\n" for name in names)
-            for key, suffix in (("bitstreamFilters", "BSF"), ("hardwareAccelerators", "HWACCEL")):
+            for key, suffix in (("bitstreamFilters", "BSF"), ("filters", "FILTER"), ("hardwareAccelerators", "HWACCEL")):
                 values = set(manifest_data.get(key, [])) | set(manifest_data["platforms"][platform].get(key, []))
                 text += "".join(f"#define CONFIG_{name.upper()}_{suffix} 1\n" for name in sorted(values))
             return text
@@ -109,6 +109,23 @@ def main() -> int:
         without_fel.write_text(protocol_defines("windows").replace("#define CONFIG_DOVI_SPLIT_BSF 1\n", ""))
         missing_fel = run(script, manifest, "audit-components", "--platform", "windows", str(without_fel), expected=1)
         assert "missing bsf: dovi_split" in missing_fel.stderr
+        without_aformat = Path(directory) / "without_aformat.h"
+        without_aformat.write_text(protocol_defines("webos").replace("#define CONFIG_AFORMAT_FILTER 1\n", ""))
+        missing_filter = run(
+            script, manifest, "audit-components", "--platform", "webos", str(without_aformat), expected=1
+        )
+        assert "missing filter: aformat" in missing_filter.stderr
+        # Staged webOS binaries embed FFmpeg's configure string; reject stale
+        # donor libraries that predate filters required by the manifest.
+        webos_flags = run(script, manifest, "configure", "--platform", "webos").stdout.splitlines()
+        fresh_binary = Path(directory) / "libavfilter-fresh.so"
+        fresh_binary.write_bytes(b"\x7fELF\x00" + " ".join(webos_flags).encode("utf-8") + b"\x00trailing")
+        run(script, manifest, "audit-binary", "--platform", "webos", str(fresh_binary))
+        stale_binary = Path(directory) / "libavfilter-stale.so"
+        stale_flags = [flag for flag in webos_flags if flag not in ("--enable-filter=aformat", "--enable-filter=volume")]
+        stale_binary.write_bytes(b"\x7fELF\x00" + " ".join(stale_flags).encode("utf-8") + b"\x00trailing")
+        stale_result = run(script, manifest, "audit-binary", "--platform", "webos", str(stale_binary), expected=1)
+        assert "missing filter: aformat, volume" in stale_result.stderr
         # A build that quietly drops https keeps playing direct streams and
         # fails every transcode, so the audit has to reject it as loudly as it
         # rejects a feature nobody asked for.

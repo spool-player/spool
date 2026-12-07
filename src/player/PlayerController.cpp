@@ -664,6 +664,8 @@ void PlayerController::teardownMpv(bool async)
     m_adoptedMpvMetadata.reset();
     m_appliedRequestHeaders.clear();
     m_appliedAudioFilter.clear();
+    setRejectedAudioFilter({});
+    m_restoreAudioTrackAfterFilterFailure = false;
     m_audioFilterOutputLayout.reset();
     if (std::exchange(m_audioPassthroughEnabled, false))
         emit audioPassthroughEnabledChanged();
@@ -999,7 +1001,9 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, MpvPreparat
         if (!preparation.metadata.audioFilter.isEmpty()) {
             const char *command[] = { "af", "add", preparation.metadata.audioFilter.constData(), nullptr };
             if (mpv_command(handle, command) < 0) {
-                qWarning() << "player: failed to initialize audio filters";
+                qWarning() << "player: failed to initialize audio filters, falling back to unfiltered audio";
+                const char *remove[] = { "af", "remove", MpvOptionProfile::audioFilterLabel, nullptr };
+                mpv_command(handle, remove);
                 preparation.metadata.audioFilter.clear();
             }
         }
@@ -1655,6 +1659,8 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     if (embeddedChanged)
         emit playbackStateChanged();
     m_appliedAudioFilter = adopted && !adopted->userConfig ? adopted->audioFilter : QByteArray();
+    setRejectedAudioFilter({});
+    m_restoreAudioTrackAfterFilterFailure = false;
     refreshAudioFilterOutputs();
     const bool passthroughEnabled = !m_audioSpdifCodecs.isEmpty();
     const QByteArray desiredFilter = desiredAudioFilter(passthroughEnabled);
@@ -2856,6 +2862,7 @@ void PlayerController::setAudioFilterChain(AudioFilters::ActiveChain chain)
         return;
 
     m_audioFilterChain = std::move(chain);
+    setRejectedAudioFilter({});
     refreshAudioFilters();
 }
 
@@ -2987,18 +2994,82 @@ void PlayerController::refreshAudioFilters()
     mpv_free(codecs);
     const bool passthroughChanged = std::exchange(m_audioPassthroughEnabled, passthroughEnabled) != passthroughEnabled;
 
-    const auto filter = desiredAudioFilter(passthroughEnabled);
+    auto filter = desiredAudioFilter(passthroughEnabled);
+    if (!filter.isEmpty() && filter == m_rejectedAudioFilter)
+        filter.clear();
     if (filter != m_appliedAudioFilter) {
         const char *command[] = { "af", filter.isEmpty() ? "remove" : "add",
             filter.isEmpty() ? MpvOptionProfile::audioFilterLabel : filter.constData(), nullptr };
         const int result = mpv_command(handle, command);
-        if (result >= 0)
+        if (result >= 0) {
             m_appliedAudioFilter = filter;
-        else
-            qWarning() << "player: failed to update audio filters" << mpv_error_string(result);
+            if (!filter.isEmpty())
+                setRejectedAudioFilter({});
+        } else if (!filter.isEmpty()) {
+            qWarning() << "player: failed to apply audio filters, falling back to unfiltered audio:"
+                       << mpv_error_string(result);
+            setRejectedAudioFilter(filter);
+            if (!m_appliedAudioFilter.isEmpty()) {
+                const char *remove[] = { "af", "remove", MpvOptionProfile::audioFilterLabel, nullptr };
+                if (mpv_command(handle, remove) < 0)
+                    qWarning() << "player: failed to remove audio filters after fallback";
+                m_appliedAudioFilter.clear();
+            }
+        } else {
+            qWarning() << "player: failed to remove audio filters" << mpv_error_string(result);
+        }
     }
     if (passthroughChanged)
         emit audioPassthroughEnabledChanged();
+}
+
+void PlayerController::setRejectedAudioFilter(QByteArray filter)
+{
+    const bool wasBypassed = !m_rejectedAudioFilter.isEmpty();
+    m_rejectedAudioFilter = std::move(filter);
+    if (wasBypassed != !m_rejectedAudioFilter.isEmpty())
+        emit audioFilterBypassedChanged();
+}
+
+void PlayerController::recoverFailedAudioFilter()
+{
+    auto *handle = m_mpvLifecycle.handle();
+    if (!handle || m_appliedAudioFilter.isEmpty())
+        return;
+
+    qWarning() << "player: audio filter graph failed during playback, falling back to unfiltered audio";
+    setRejectedAudioFilter(std::exchange(m_appliedAudioFilter, {}));
+    const char *remove[] = { "af", "remove", MpvOptionProfile::audioFilterLabel, nullptr };
+    if (mpv_command(handle, remove) < 0)
+        qWarning() << "player: failed to remove broken audio filter graph";
+
+    // mpv deselects the audio track when filter initialization fails during
+    // stream startup, before playback_initialized is set. Defer track
+    // restoration until FILE_LOADED if startup is still in progress.
+    if (!m_fileLoaded) {
+        m_restoreAudioTrackAfterFilterFailure = true;
+        return;
+    }
+    restoreAudioTrackAfterFilterFailure();
+}
+
+void PlayerController::restoreAudioTrackAfterFilterFailure()
+{
+    auto *handle = m_mpvLifecycle.handle();
+    if (!handle)
+        return;
+
+    int64_t activeAudioId = 0;
+    if (mpv_get_property(handle, "current-tracks/audio/id", MPV_FORMAT_INT64, &activeAudioId) >= 0 && activeAudioId > 0)
+        return;
+
+    const auto command = m_tracks.audioCommand(m_tracks.selectedAudioIndex());
+    if (command && mpvCommand(*command))
+        return;
+    // error_on_track leaves the aid option at "auto" while deselecting the
+    // track; toggling through "no" forces mpv to re-run default audio selection.
+    mpv_set_property_string(handle, "aid", "no");
+    mpv_set_property_string(handle, "aid", "auto");
 }
 
 void PlayerController::setToneMappingVisualizationEnabled(bool enabled)
@@ -3778,6 +3849,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             }
             if (m_initialTrackSelectionPending && m_initialSubtitleAdds == 0)
                 requestInitialTrackList();
+            if (std::exchange(m_restoreAudioTrackAfterFilterFailure, false))
+                restoreAudioTrackAfterFilterFailure();
             notifyPlaybackStateChanged();
             if (generation != m_mpvEventGeneration || !m_sessionActive)
                 return;
@@ -4405,6 +4478,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         if (text.isEmpty())
             break;
         qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
+        if (message->prefix && strcmp(message->prefix, "cplayer") == 0
+            && text == QByteArrayLiteral("Audio filter initialized failed!")) {
+            postMpvEvent(generation, [this] { recoverFailedAudioFilter(); });
+        }
         break;
     }
     default:

@@ -135,10 +135,13 @@ OverlayDialog {
         wrapMode: Text.Wrap
         maximumLineCount: 4
         elide: Text.ElideRight
-        text: root.overlay.player.audioPassthroughEnabled ? qsTr("Audio filters bypassed during passthrough") :
-                                                            Settings.activeAudioFilterNames.length > 0
-                                                            ? Settings.activeAudioFilterNames.join(" → ") : qsTr(
-                                                                  "No active audio filters")
+        text: root.overlay.player.audioPassthroughEnabled ? qsTr("Audio filters bypassed during passthrough") : Boolean(
+                                                                root.overlay.player.audioFilterBypassed) ? qsTr(
+                                                                                                               "Audio filters bypassed after playback error") :
+                                                                                                           Settings.activeAudioFilterNames.length
+                                                                                                           > 0 ? Settings.activeAudioFilterNames.join(
+                                                                                                                     " → ") : qsTr(
+                                                                                                                     "No active audio filters")
     }
 
     ActionButton {

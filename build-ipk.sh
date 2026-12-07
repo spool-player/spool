@@ -61,6 +61,7 @@ esac
 SDK_ROOT="${WEBOS_SDK_ROOT:-$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
 SYSROOT="$SDK_ROOT/arm-webos-linux-gnueabi/sysroot"
 PREFIX="$SYSROOT/usr/local/webos-native"
+FFMPEG_PREFIX="${WEBOS_FFMPEG_PREFIX:-$PREFIX}"
 MPV_SRC="${MPV_SRC:-$ROOT/mpv}"
 MPV_BUILD="${MPV_BUILD:-$MPV_SRC/build/webos-libmpv}"
 WEBOS_CROSS_FILE="${WEBOS_CROSS_FILE:-$ROOT/build/webos-thirdparty-build/webos.cross.ini}"
@@ -320,9 +321,11 @@ CURL_STAGED_LIBRARY="$(stage_elf_shared_library \
 
 
 FFMPEG_STAGED_LIBRARY="$(stage_elf_shared_library \
-  "$PREFIX/lib/libavcodec.so.*" "$STAGE_LIB" "$READELF_BIN")"
+  "$FFMPEG_PREFIX/lib/libavcodec.so.*" "$STAGE_LIB" "$READELF_BIN")"
 AVFORMAT_STAGED_LIBRARY="$(stage_elf_shared_library \
-  "$PREFIX/lib/libavformat.so.*" "$STAGE_LIB" "$READELF_BIN")"
+  "$FFMPEG_PREFIX/lib/libavformat.so.*" "$STAGE_LIB" "$READELF_BIN")"
+AVFILTER_STAGED_LIBRARY="$(stage_elf_shared_library \
+  "$FFMPEG_PREFIX/lib/libavfilter.so.*" "$STAGE_LIB" "$READELF_BIN")"
 OPENSSL_STAGED_LIBRARY="$(stage_elf_shared_library \
   "$PREFIX/lib/libssl.so.*" "$STAGE_LIB" "$READELF_BIN")"
 OPENSSL_CRYPTO_STAGED_LIBRARY="$(stage_elf_shared_library \
@@ -333,10 +336,9 @@ for pattern in \
   "$PREFIX/lib/libnghttp3.so.*" \
   "$PREFIX/lib/libngtcp2.so.*" \
   "$PREFIX/lib/libngtcp2_crypto_ossl.so.*" \
-  "$PREFIX/lib/libavfilter.so.*" \
-  "$PREFIX/lib/libavutil.so.*" \
-  "$PREFIX/lib/libswresample.so.*" \
-  "$PREFIX/lib/libswscale.so.*" \
+  "$FFMPEG_PREFIX/lib/libavutil.so.*" \
+  "$FFMPEG_PREFIX/lib/libswresample.so.*" \
+  "$FFMPEG_PREFIX/lib/libswscale.so.*" \
   "$SYSROOT/usr/lib/libAcbAPI.so.*" \
   "$SYSROOT/usr/lib/libstdc++.so.*" \
   "$SYSROOT/lib/libgcc_s.so.*" \
@@ -426,6 +428,8 @@ done
 python3 "$ROOT/tools/package-audit.py" "${WEBOS_ELF_AUDIT_ARGS[@]}"
 python3 "$ROOT/tools/ffmpeg-capabilities.py" \
   --manifest "$FFMPEG_CAPABILITY_MANIFEST" audit-closure "$STAGE_LIB"
+python3 "$ROOT/tools/ffmpeg-capabilities.py" \
+  --manifest "$FFMPEG_CAPABILITY_MANIFEST" audit-binary --platform webos "$AVFILTER_STAGED_LIBRARY"
 python3 "$ROOT/tools/package-audit.py" inventory "$APP_DIR" \
   --output "$BUILD_DIR/webos-stage.inventory.tsv"
 fi
