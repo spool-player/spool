@@ -2200,6 +2200,8 @@ SPOOL_TEST_MAIN("app-journey")
                 { "detailResponses", fixture.detailResponses }, { "episodeRequests", fixture.episodeRequests },
                 { "episodeDetailRequests", fixture.episodeDetailRequests },
                 { "episodeDetailResponses", fixture.episodeDetailResponses },
+                { "releasedEpisodeDetails", fixture.releasedEpisodeDetails },
+                { "abandonedEpisodeDetails", fixture.abandonedEpisodeDetails },
                 { "playedMutations", fixture.playedItems.size() }, { "playbackReports", fixture.reports.size() },
                 { "unexpectedRequests", fixture.unexpected.size() } };
             QSaveFile diagnostics(root.filePath("fixture-counters.json"));
@@ -2668,7 +2670,7 @@ SPOOL_TEST_MAIN("app-journey")
         // real provider must hydrate details/series rows without rolling back
         // the app's newer episode stop state.
         fixturePhase = QStringLiteral("episode-initial");
-        fixture.setEpisodeDetailsHeld(true);
+        fixture.holdEpisodeDetails();
         const int detailsBeforePlayback = fixture.episodeDetailRequests;
         const int episodesBeforePlayback = fixture.episodeRequests;
         const int negotiationsBeforeOnline = fixture.playbackNegotiations;
@@ -2718,7 +2720,6 @@ SPOOL_TEST_MAIN("app-journey")
                 return position > 13.5 && position < 14.5 && frameHasBands(journey.capture(true), 1);
             },
             "online GPU playback did not deliver negotiated media");
-        const int responsesBeforeStop = fixture.episodeDetailResponses;
         journey.command({ "stop" });
         fixturePhase = QStringLiteral("episode-first-stop");
         qint64 firstStopTicks = -1;
@@ -2736,24 +2737,26 @@ SPOOL_TEST_MAIN("app-journey")
             },
             "provider stop receipt did not independently observe the played media position");
         journey.await([&] { return !journey.state()["playback"].toObject()["active"].toBool(); },
-            "episode did not finish stopping before delayed details were released");
-        // The stop report released the held pre-stop details; this only
-        // covers a stop that reached the app without reaching the server.
-        fixture.setEpisodeDetailsHeld(false);
-        try {
-            journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeStop; },
-                "stale episode detail response was not released");
-        } catch (const std::exception& error) {
-            // The app bounds each provider request; a release that comes after
-            // it gave up has no reader. Say so rather than an unexplained miss.
-            throw std::runtime_error(QStringLiteral("%1 (held_ms=%2, abandoned_by_app=%3)")
-                    .arg(QString::fromUtf8(error.what()))
+            "episode playback remained active after the provider stop report");
+        if (fixture.releasedEpisodeDetails == 0 && fixture.abandonedEpisodeDetails == 0) {
+            throw std::runtime_error(
+                QStringLiteral("no held episode detail request was released at stop or abandoned by the app "
+                               "(held_ms=%1)")
                     .arg(fixture.releasedDetailsHeldMs)
-                    .arg(fixture.abandonedEpisodeDetails)
                     .toStdString());
         }
-        // Read the rendered caption without the accent button's focus outline
-        // or the neighboring Start from beginning action in the OCR region.
+        // A fresh provider read still returns pre-stop UserData. Verify the
+        // saved position and the visible action even if the held read was cancelled.
+        const auto stoppedEpisode = journey.command({ "item-state", episodeId });
+        const auto actualStopTicks = qRound64(stoppedEpisode["positionSeconds"].toDouble(-1) * 10'000'000.0);
+        if (actualStopTicks != firstStopTicks || stoppedEpisode["played"] != false) {
+            throw std::runtime_error(QStringLiteral("episode details did not preserve the stopped state "
+                                                    "(expected_ticks=%1, actual_ticks=%2, played=%3)")
+                    .arg(firstStopTicks)
+                    .arg(actualStopTicks)
+                    .arg(stoppedEpisode["played"].toBool())
+                    .toStdString());
+        }
         journey.expect(byObject("detailPrimaryCaption", "Resume"));
 
         const auto resumeEpisode = [&](qint64 expectedTicks) {

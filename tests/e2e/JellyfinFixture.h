@@ -47,17 +47,14 @@ public:
     int episodeRequests = 0;
     int episodeDetailRequests = 0;
     int episodeDetailResponses = 0;
-    // Held episode details the app closed before release, and how long the
-    // oldest request had been held when they were last released.
+    // Outcomes of the held requests when the fixture receives the stop report.
+    int releasedEpisodeDetails = 0;
     int abandonedEpisodeDetails = 0;
     qint64 releasedDetailsHeldMs = -1;
-    qint64 episodeDetailsHeldMs() const
+    void holdEpisodeDetails()
     {
-        return heldDetailsClock.isValid() ? heldDetailsClock.elapsed() : -1;
+        episodeDetailsHeld = true;
     }
-    // Held episode details are released by the test or, earlier, by the
-    // app's stop report for the episode.
-    void setEpisodeDetailsHeld(bool held);
     bool sendRemotePlay(qint64 positionTicks);
     void setLibraryBrowseHeld(bool held);
     // While unavailable, every library listing fails as an overloaded server's does.
@@ -84,6 +81,7 @@ private:
     QJsonObject source() const;
     QJsonObject movie() const;
     QJsonObject episode() const;
+    void releaseEpisodeDetails();
     bool sendEvent(const QJsonObject& message);
     void accept();
     bool upgradeWebSocket(QTcpSocket *socket);
