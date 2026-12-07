@@ -33,7 +33,9 @@ jobs:
       # PRs share the constrained macOS arm64 pool; master and tags fan out.
       max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
-        sdk: [appletvos, appletvsimulator]
+        # The device leg only compiles and packages an IPA nobody installs
+        # from a pull request; master pushes, tags and dispatches build it.
+        sdk: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '["appletvsimulator"]' || '["appletvos","appletvsimulator"]') }}
     env:
       APPLE_SDK: ${{ matrix.sdk }}
       APPLE_ARCH: arm64
