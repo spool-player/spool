@@ -21,13 +21,28 @@ namespace {
         const QString code = episodeCodeOf(item);
         if (!code.isEmpty())
             return code;
+        if (isMultiEpisode(item))
+            return QStringLiteral("Episodes %1\u2013%2").arg(item.episodeNumber).arg(item.episodeNumberEnd);
         if (item.episodeNumber > 0)
             return QStringLiteral("Episode %1").arg(item.episodeNumber);
         return item.title;
     }
 
+    QString singleBoundaryCode(int season, int episode)
+    {
+        if (season <= 0 || episode <= 0)
+            return {};
+        return QStringLiteral("S%1E%2").arg(season, 2, 10, QLatin1Char('0')).arg(episode, 2, 10, QLatin1Char('0'));
+    }
+
     QString rangeText(const MovieItem& first, const MovieItem& last)
     {
+        if (first.id == last.id)
+            return rowLabel(first);
+        const QString startCode = singleBoundaryCode(first.seasonNumber, first.episodeNumber);
+        const QString endCode = singleBoundaryCode(last.seasonNumber, effectiveEpisodeEnd(last));
+        if (!startCode.isEmpty() && !endCode.isEmpty())
+            return startCode == endCode ? startCode : QStringLiteral("%1 – %2").arg(startCode, endCode);
         const QString from = rowLabel(first);
         const QString to = rowLabel(last);
         if (from.isEmpty() || to.isEmpty())

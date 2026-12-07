@@ -22,7 +22,7 @@
 namespace Spool {
 
 namespace {
-    constexpr int kHomePayloadSchemaVersion = 14;
+    constexpr int kHomePayloadSchemaVersion = 15;
 
     // Cover art is square; cropping it to a poster or a thumbnail throws away
     // the edges of the artwork the way the album was meant to be seen.
@@ -103,7 +103,14 @@ namespace {
             if (item.itemType != QStringLiteral("Episode") || item.seriesId.isEmpty())
                 continue;
             const QString seasonKey = !item.seasonId.isEmpty() ? item.seasonId : QString::number(item.seasonNumber);
-            episodeNumbers[item.seriesId + QLatin1Char('/') + seasonKey].push_back(item.episodeNumber);
+            auto& bucket = episodeNumbers[item.seriesId + QLatin1Char('/') + seasonKey];
+            const int end = effectiveEpisodeEnd(item);
+            if (item.episodeNumber > 0 && end > item.episodeNumber && end - item.episodeNumber <= 100) {
+                for (int number = item.episodeNumber; number <= end; ++number)
+                    bucket.push_back(number);
+            } else {
+                bucket.push_back(item.episodeNumber);
+            }
         }
 
         QSet<QString> emittedSeasons;
@@ -681,7 +688,10 @@ void HomeModelController::upsertResumeItem(MovieItem item, qint64 positionTicks)
 
     std::vector<MovieItem> items = current;
     items.erase(std::remove_if(items.begin(), items.end(),
-                    [&item](const MovieItem& candidate) { return candidate.id == item.id; }),
+                    [&item](const MovieItem& candidate) {
+                        return candidate.id == item.id || itemCoversId(item, candidate.id)
+                            || itemCoversId(candidate, item.id) || itemsShareMediaFile(item, candidate);
+                    }),
         items.end());
     items.insert(items.begin(), item);
     if (items.size() > 24)
@@ -736,7 +746,9 @@ void HomeModelController::updatePlayed(const QString& itemId, bool played)
 void HomeModelController::advanceNextUp(const MovieItem& completed, const MovieItem& successor)
 {
     if (completed.seriesId.isEmpty() || successor.id.isEmpty() || successor.id == completed.id
-        || successor.seriesId != completed.seriesId || successor.played || !includesItem(successor.id))
+        || itemCoversId(completed, successor.id) || itemCoversId(successor, completed.id)
+        || itemsShareMediaFile(completed, successor) || successor.seriesId != completed.seriesId || successor.played
+        || !includesItem(successor.id))
         return;
     m_optimisticNextUp.insert(completed.seriesId, successor);
     auto items = m_nextUpItems.movies();

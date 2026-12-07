@@ -59,6 +59,7 @@ public:
         YearRole,
         SeasonNumberRole,
         EpisodeNumberRole,
+        EpisodeNumberEndRole,
         EpisodeCodeRole,
         GenericEpisodeTitleRole,
         PlayableRole,
