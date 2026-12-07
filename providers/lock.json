@@ -6,21 +6,21 @@
       "appleAppStore": true,
       "version": "0.2.16",
       "archive": "bundled/spool.jellyfin-0.2.16.szo",
-      "sha256": "39b0d4363e1c9e72fec2e71ed04ffe91210066e8aa7545859899eb2d24461e0d"
+      "sha256": "978f096af3b67c36b05a12b4cc9e300354f98b5c23266af88d75a9e404d52ca7"
     },
     {
       "id": "spool.emby",
       "appleAppStore": true,
       "version": "0.1.11",
       "archive": "bundled/spool.emby-0.1.11.szo",
-      "sha256": "7d66f5ef22fb4639079915b8b8b9cad40d3952712113c47069dd910919c0357a"
+      "sha256": "f370aeec240a70debdde445fc200f8db1c2751ac595e73b59b00176805ee9616"
     },
     {
       "id": "spool.plex",
       "appleAppStore": true,
       "version": "0.2.3",
       "archive": "bundled/spool.plex-0.2.3.szo",
-      "sha256": "67dc4482d80114ba6a1c321bb3a8f5fab0d4194dee27b80ce5e68cd568d5e3da"
+      "sha256": "95bc17b5b5c5eef672361906d22e334cc4a7db80aff80fdce4c3329a27a3872f"
     },
     {
       "id": "spool.stremio",
