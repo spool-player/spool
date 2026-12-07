@@ -185,23 +185,25 @@ SPOOL_TEST_MAIN("source-hub")
             && removedLookup.items.size() == 3,
         "a non-running or removed account is authoritative and does not flag transient failure");
 
-    for (const QString& code :
-        { QStringLiteral("network_error"), QStringLiteral("operation_timeout"), QStringLiteral("connection refused"),
-            QStringLiteral("connection reset"), QStringLiteral("DNS failure"), QStringLiteral("http_500"),
-            QStringLiteral("http_503"), QStringLiteral("http_429"), QStringLiteral("offline") }) {
+    for (const QString& code : { QStringLiteral("network_error"), QStringLiteral("operation_timeout"),
+             QStringLiteral("connection refused"), QStringLiteral("connection reset"), QStringLiteral("DNS failure"),
+             QStringLiteral("Host example.com not found"), QStringLiteral("host not found"),
+             QStringLiteral("server not found"), QStringLiteral("source_unavailable"),
+             QStringLiteral("action_cancelled"), QStringLiteral("provider_error"),
+             QStringLiteral("unexpected extension failure"), QStringLiteral("http_500"), QStringLiteral("http_503"),
+             QStringLiteral("http_429"), QStringLiteral("offline") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Transient,
-            "transient errors classify as transient");
+            "transient, DNS host-not-found, source_unavailable and unknown/free-text errors classify as transient");
     }
     for (const QString& code : { QStringLiteral("http_404"), QStringLiteral("http_410"), QStringLiteral("not_found"),
              QStringLiteral("404 Not Found"), QStringLiteral("item_not_found") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::Authoritative,
-            "404 and not-found errors classify as authoritative");
+            "404 and explicit item not-found errors classify as authoritative");
     }
-    for (const QString& code :
-        { QStringLiteral("http_401"), QStringLiteral("http_403"), QStringLiteral("account_locked"),
-            QStringLiteral("signed_out"), QStringLiteral("invalid_token"), QStringLiteral("unsupported_capability") }) {
+    for (const QString& code : { QStringLiteral("http_401"), QStringLiteral("http_403"),
+             QStringLiteral("account_locked"), QStringLiteral("signed_out"), QStringLiteral("invalid_token") }) {
         require(SourceHub::classifyItemLookupFailure(code) == SourceHub::ItemLookupFailure::AccountLevel,
-            "auth, permission, lock, sign-out and unsupported errors classify as account-level");
+            "explicit 401/403, lock and sign-out errors classify as account-level");
     }
 
     // Exercise authoritative (404), account-level (401/403/locked) and transient
@@ -240,17 +242,21 @@ SPOOL_TEST_MAIN("source-hub")
             expired, QStringLiteral("setFailure"), { { QStringLiteral("code"), QStringLiteral("http_401") } }));
 
         for (const QString& transientCode : { QStringLiteral("operation_timeout"), QStringLiteral("connection_refused"),
-                 QStringLiteral("connection_reset"), QStringLiteral("dns_failure"), QStringLiteral("http_503"),
-                 QStringLiteral("http_429"), QStringLiteral("network_error") }) {
+                 QStringLiteral("connection_reset"), QStringLiteral("dns_failure"), QStringLiteral("host_not_found"),
+                 QStringLiteral("Host example.com not found"), QStringLiteral("source_unavailable"),
+                 QStringLiteral("action_cancelled"), QStringLiteral("unexpected extension failure"),
+                 QStringLiteral("http_503"), QStringLiteral("http_429"), QStringLiteral("network_error") }) {
             QCoro::waitFor(
                 hub.call(flaky, QStringLiteral("setFailure"), { { QStringLiteral("code"), transientCode } }));
             const auto transientFailed
                 = QCoro::waitFor(hub.fetchItemLookup({ remoteItem, hub.scoped(flaky, QStringLiteral("item")) }));
             require(transientFailed.hadTransientFailures
                     && transientFailed.transientFailedAccounts == QStringList { flaky }
-                    && transientFailed.items.size() == 1 && transientFailed.items[0].id == remoteItem,
-                "timeout, connection, DNS, 5xx and 429 failures classify as transient while returning resolvable "
-                "items");
+                    && transientFailed.authoritativeFailedAccounts.isEmpty()
+                    && transientFailed.accountFailedAccounts.isEmpty() && transientFailed.items.size() == 1
+                    && transientFailed.items[0].id == remoteItem,
+                "transient, DNS host-not-found, source_unavailable and unknown/free-text errors defer while returning "
+                "resolvable items");
         }
 
         // Mixed queue restore + in-session retry via SourceHub::sourceAvailable.
