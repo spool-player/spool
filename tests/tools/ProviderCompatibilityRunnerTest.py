@@ -203,6 +203,8 @@ class PlexUpstreamStartup(unittest.TestCase):
                 yield "http://127.0.0.1:1", {"starts": 1, "stops": 1, "mediaReads": 1}
 
             with patch.object(plex, "fake_server", ok_fake), \
+                 patch.object(plex.os, "getuid", lambda: 1000, create=True), \
+                 patch.object(plex.os, "getgid", lambda: 1000, create=True), \
                  patch.object(plex.subprocess, "run", side_effect=run), \
                  patch.object(plex.subprocess, "check_output", side_effect=check_output), \
                  patch.object(plex, "IDENTITY_TIMEOUT_SECONDS", 2.0), \
