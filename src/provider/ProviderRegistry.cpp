@@ -1715,6 +1715,16 @@ bool ProviderRegistry::sourceRunning(const QString& sourceId) const
     return running != m_running.cend() && (running->draft || running->provider);
 }
 
+int ProviderRegistry::inFlightOperations() const
+{
+    int total = 0;
+    for (const auto& module : m_modules) {
+        if (module.runtime)
+            total += module.runtime->inFlightOperations();
+    }
+    return total;
+}
+
 bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl& url) const
 {
     const auto running = m_running.constFind(accountId);

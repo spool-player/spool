@@ -558,6 +558,11 @@ bool SourceHub::ready() const
     return m_registry->restored();
 }
 
+int SourceHub::inFlightRequests() const
+{
+    return (m_registry ? m_registry->inFlightOperations() : 0) + (m_settled.isActive() ? 1 : 0);
+}
+
 void SourceHub::addSource(Provider *provider)
 {
     const QString accountId = provider->id();
@@ -632,6 +637,34 @@ void SourceHub::removeSource(const QString& accountId)
         emit m_playback->credentialsChanged();
     }
     if (entry.browse) {
+        emit browseSourcesChanged();
+        refresh();
+    }
+}
+
+void SourceHub::replaceSource(const QString& accountId, const std::function<Provider *()>& rebuild)
+{
+    const QString prefix = prefixOf(accountId);
+    const bool hadEntry = m_entries.value(prefix).accountId == accountId;
+    bool hadBrowse = false;
+    if (hadEntry) {
+        clearLocalPlaybackState(prefix + QLatin1Char(':'));
+        const Entry entry = m_entries.take(prefix);
+        hadBrowse = entry.browse;
+        if (entry.provider)
+            disconnect(entry.provider, nullptr, this, nullptr);
+        if (m_speedTestAccount == accountId)
+            cancelSpeedTest();
+        if (m_playbackAccount == accountId) {
+            m_playbackAccount.clear();
+            emit m_playback->credentialsChanged();
+        }
+    }
+    if (Provider *next = rebuild ? rebuild() : nullptr) {
+        addSource(next);
+        return;
+    }
+    if (hadBrowse) {
         emit browseSourcesChanged();
         refresh();
     }

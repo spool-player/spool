@@ -772,6 +772,38 @@ SPOOL_TEST_MAIN("source-hub")
         require(home.resumeItems()->rowCount() == 0 && home.nextUpItems()->rowCount() == 0
                 && home.latestLibraryRows().isEmpty(),
             "removing the final authorized Home source immediately empties the homepage");
+
+        // Replacing an existing local source keeps homeScopeKey stable without flapping through an absent state.
+        auto localA
+            = std::make_unique<LocalProvider>(QStringLiteral("spool-downloads"), QStringList { directory.path() });
+        homeHub.addSource(localA.get());
+        const QString scopeBefore = homeHub.homeScopeKey({});
+        int browseChanges = 0;
+        bool sawAbsent = false;
+        QObject::connect(&homeHub, &SourceHub::browseSourcesChanged, [&] {
+            ++browseChanges;
+            if (!homeHub.source(QStringLiteral("spool-downloads")))
+                sawAbsent = true;
+        });
+        std::unique_ptr<LocalProvider> localB;
+        homeHub.replaceSource(QStringLiteral("spool-downloads"), [&]() -> Provider * {
+            localA.reset();
+            localB
+                = std::make_unique<LocalProvider>(QStringLiteral("spool-downloads"), QStringList { directory.path() });
+            return localB.get();
+        });
+        require(browseChanges == 1 && !sawAbsent && homeHub.homeScopeKey({}) == scopeBefore,
+            "replaceSource updates a source atomically without an intermediate absent scope");
+        homeHub.removeSource(QStringLiteral("spool-downloads"));
+    }
+
+    // inFlightRequests tracks live script operations and returns to zero once settled.
+    {
+        waitUntil([&] { return hub.inFlightRequests() == 0; }, "idle hub settles to zero in-flight requests");
+        auto pending = hub.call(remote, QStringLiteral("reportStats"));
+        require(hub.inFlightRequests() > 0, "submitted script operation is counted as in-flight");
+        QCoro::waitFor(std::move(pending));
+        waitUntil([&] { return hub.inFlightRequests() == 0; }, "settled script operation clears in-flight count");
     }
 
     return 0;

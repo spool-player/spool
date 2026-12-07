@@ -91,6 +91,7 @@ public:
     bool ready() const override;
     void addSource(Provider *provider);
     void removeSource(const QString& accountId);
+    void replaceSource(const QString& accountId, const std::function<Provider *()>& rebuild);
 
     // Where a scoped item comes from, for telling libraries on different
     // servers apart: provider name and icon, server name and address.
@@ -159,6 +160,7 @@ public:
     // Automation-safe: each account's module, state and whether it is browsed;
     // never names, addresses or configuration.
     QVariantList accountStatus() const;
+    int inFlightRequests() const;
 
     // Every browsed account's libraries, and the accounts whose listing failed:
     // their libraries are missing, not empty.
