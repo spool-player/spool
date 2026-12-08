@@ -97,6 +97,10 @@ class ProbeClock:
 
 class TestSimulatorRecovery(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("RUNNER_ENVIRONMENT", None)
         self.sim = simulator.Simulator("d9da6b6f-a9a0-4109-bcd0-6c766c47422b", "ios")
         self.listing = [*self.sim.prefix, "list", "devices", "--json"]
         self.executable = Path("/simulator/test.app/test")
@@ -1153,6 +1157,10 @@ class TestBatchedSelectors(unittest.TestCase):
 
 class TestSmokePhaseRetry(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("RUNNER_ENVIRONMENT", None)
         with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
             self.smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
         directory = tempfile.TemporaryDirectory(prefix="spool-smoke-retry-")

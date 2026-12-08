@@ -47,7 +47,7 @@ def restart_service():
 
 def cleanup_stray_processes(*, pkill="/usr/bin/pkill", pgrep="/usr/bin/pgrep", wait_seconds=5):
     """Stop stray build or test processes before simulator e2e on hosted CI."""
-    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+    if os.name != "posix" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         return []
     uid = str(os.getuid())
     signaled = []
