@@ -210,6 +210,22 @@ namespace {
             media.year = smallInteger(row.property(QStringLiteral("year")));
             media.seasonNumber = smallInteger(row.property(QStringLiteral("season")));
             media.episodeNumber = smallInteger(row.property(QStringLiteral("episode")));
+            const int episodeEnd = smallInteger(row.property(QStringLiteral("episodeEnd")));
+            media.episodeNumberEnd = (media.episodeNumber > 0 && episodeEnd > media.episodeNumber) ? episodeEnd : 0;
+            media.mediaFileId = field(row, "mediaFileId", 1024);
+            const QJSValue coveredIds = row.property(QStringLiteral("coveredItemIds"));
+            if (!absent(coveredIds)) {
+                const quint32 length = arrayLength(coveredIds, 64);
+                media.coveredItemIds.reserve(static_cast<qsizetype>(length));
+                for (quint32 i = 0; i < length; ++i) {
+                    const QJSValue entry = coveredIds.property(i);
+                    if (!entry.isString())
+                        invalid();
+                    const QString coveredId = text(entry, 1024);
+                    if (!coveredId.isEmpty() && !media.coveredItemIds.contains(coveredId))
+                        media.coveredItemIds.append(coveredId);
+                }
+            }
             media.runtimeTicks = integer(row.property(QStringLiteral("runtimeTicks")));
             media.resumeTicks = integer(row.property(QStringLiteral("resumeTicks")));
             media.playCount = smallInteger(row.property(QStringLiteral("playCount")));

@@ -62,6 +62,15 @@ namespace {
             || item.itemType == QStringLiteral("MusicAlbum") || item.itemType == QStringLiteral("MusicArtist");
     }
 
+    QCoro::Task<PlayQueueController::ResolvedItems> resolveQueueItems(QPointer<SourceHub> provider, QStringList ids)
+    {
+        if (!provider)
+            co_return PlayQueueController::ResolvedItems { {}, true, {} };
+        auto lookup = co_await provider->fetchItemLookup(std::move(ids));
+        co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+            std::move(lookup.transientFailedAccounts) };
+    }
+
 }
 
 AppController::AppController(
@@ -81,9 +90,16 @@ AppController::AppController(
     connect(provider, &SourceHub::startupSourcesReady, this, [this] {
         Async::runScoped(
             this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
-                return m_catalog->fetchItemsByIds(std::move(ids));
+                return resolveQueueItems(m_provider, std::move(ids));
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
+    });
+    connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& accountId) {
+        if (!m_playQueue->hasDeferredRestore() || m_player->sessionActive())
+            return;
+        Async::runScoped(
+            this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
+            "retry local queue restore");
     });
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
@@ -1153,7 +1169,9 @@ void AppController::updateUpNext()
 {
     const bool eligible = upNextEligible();
     MovieItem next = eligible ? m_playQueue->itemAt(m_playQueue->nextIndex()) : MovieItem {};
-    if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id)
+    if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id
+        || itemCoversId(m_activePlaybackItem, next.id) || itemCoversId(next, m_activePlaybackItem.id)
+        || itemsShareMediaFile(m_activePlaybackItem, next))
         next = {};
 
     const auto countdown = m_upNextPolicy.update({
@@ -1533,8 +1551,14 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             for (MovieItem& item : episodes)
                 m_catalog->applyLocalPlaybackState(item);
-            const auto current = std::find_if(episodes.begin(), episodes.end(),
-                [&episode](const MovieItem& candidate) { return candidate.id == episode.id; });
+            auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
+            });
+            if (current == episodes.end()) {
+                current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                    return candidate.seasonNumber == episode.seasonNumber && itemsShareMediaFile(candidate, episode);
+                });
+            }
             if (current == episodes.end()) {
                 setBusy(false);
                 if (direction == 0)
@@ -1546,8 +1570,10 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             if (direction == 0) {
                 // The selected item's state is newer than a series listing;
                 // a stop during this request is newer still.
-                current->resumeTicks = episode.resumeTicks;
-                current->played = episode.played;
+                if (current->id == episode.id || episode.resumeTicks > current->resumeTicks)
+                    current->resumeTicks = episode.resumeTicks;
+                if (current->id == episode.id)
+                    current->played = episode.played;
                 m_catalog->applyLocalPlaybackState(*current);
             }
 

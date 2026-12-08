@@ -60,7 +60,7 @@ if(SPOOL_DEV_BUILD)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 endif()
 
-if(NOT MSVC AND (SPOOL_DEV_BUILD OR "$ENV{CI}" STREQUAL "true"))
+if(NOT MSVC)
     find_program(CCACHE_PROGRAM ccache)
     if(CCACHE_PROGRAM)
         foreach(language IN ITEMS C CXX)
@@ -993,6 +993,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-qml-cache tests/providers/ProviderQmlCacheTest.cpp
         provider-package-unpack tests/providers/ProviderPackageTest.cpp
         stream-quality-control tests/providers/StreamQualityControlTest.cpp
+        multi-episode-providers tests/providers/MultiEpisodeTest.cpp
         live-jellyfin tests/providers/LiveJellyfinTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1090,7 +1091,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(JOIN SPOOL_TEST_PLUGIN_DIRS "${qt_runtime_separator}" qt_test_plugin_paths)
         list(APPEND SPOOL_TEST_ENV "QT_PLUGIN_PATH=${qt_test_plugin_paths}")
     endif()
-    set(SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSAudioSyncPolicy.cpp)
+    set(SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSAudioSyncPolicy.cpp tests/e2e/JellyfinFixture.cpp)
     foreach(test_group IN LISTS SPOOL_TEST_GROUPS)
         list(LENGTH SPOOL_TESTS_${test_group} group_entry_count)
         math(EXPR group_entry_last "${group_entry_count} - 1")
@@ -1273,7 +1274,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     add_test(NAME streaming-candidates
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingCandidatesTest.py")
 
-    foreach(policy_test IN ITEMS ArtifactWorkflowPolicy InfraFailure ProviderCompatibilityRunner)
+    foreach(policy_test IN ITEMS ArtifactWorkflowPolicy FailureCensus InfraFailure ProviderCompatibilityRunner)
         add_test(NAME ${policy_test} COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/${policy_test}Test.py")
         set_tests_properties(${policy_test} PROPERTIES LABELS traditional TIMEOUT 30)

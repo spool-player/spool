@@ -190,6 +190,26 @@ SPOOL_TEST_MAIN("provider-media-page")
             && occurrences.items[0].playlistItemId == QStringLiteral("first")
             && occurrences.items[1].playlistItemId == QStringLiteral("second"),
         "duplicate media occurrences retain their independent container entry identities");
+    const auto ranged = read(QStringLiteral(R"JS(({
+        items: [
+            {id:'ep-1-2', type:'Episode', title:'Double Premiere', season:1, episode:1, episodeEnd:2,
+             mediaFileId:'file:abc', coveredItemIds:['ep-1','ep-2','ep-1','']},
+            {id:'ep-bad-end', type:'Episode', title:'Single', season:1, episode:3, episodeEnd:2},
+            {id:'ep-no-start', type:'Episode', title:'No Start', season:1, episodeEnd:4}
+        ], exhausted:true
+    }))JS"));
+    require(ranged.items.size() == 3 && ranged.items[0].episodeNumber == 1 && ranged.items[0].episodeNumberEnd == 2
+            && ranged.items[0].mediaFileId == QStringLiteral("file:abc")
+            && ranged.items[0].coveredItemIds == QStringList({ QStringLiteral("ep-1"), QStringLiteral("ep-2") }),
+        "provider page parses episodeEnd, mediaFileId and deduplicated coveredItemIds");
+    require(ranged.items[1].episodeNumberEnd == 0 && ranged.items[2].episodeNumberEnd == 0,
+        "episodeEnd that does not extend episodeNumber is normalized to zero");
+    invalid(QStringLiteral("({items:[{id:'x',episodeEnd:-1}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',episodeEnd:2.5}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',episodeEnd:'two'}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',mediaFileId:42}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',coveredItemIds:[42]}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',coveredItemIds:Array(65).fill('id')}],exhausted:true})"));
     const auto analyzed = read(QStringLiteral(R"JS(({
         items: [{id:'episode', variants:[{id:'file', streams:[
             {index:-1, type:'Video', codec:'h264', frameRate:23.976},

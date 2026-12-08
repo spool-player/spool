@@ -1010,5 +1010,144 @@ SPOOL_TEST_MAIN("content-model-controller")
             && playbackBrowse.items()->get(0).resumeTicks == 160'000'000,
         "session reset must discard old local precedence and accept the new server state");
 
+    // Multi-episode watched marking (coveredItemIds), HomeModelController latest range,
+    // resume dedupe, and ContentModelController detail enrichment.
+    {
+        class RecordingStateSink final : public Spool::UserItemStateSink {
+        public:
+            QList<std::pair<QString, bool>> playedWrites;
+            QStringList clearedProgress;
+            QSet<QString> failPlayedIds;
+            bool signedIn() const override
+            {
+                return true;
+            }
+            QCoro::Task<void> setItemFavorite(QString, bool) override
+            {
+                co_return;
+            }
+            QCoro::Task<void> setItemPlayed(QString itemId, bool played) override
+            {
+                playedWrites.append({ itemId, played });
+                if (failPlayedIds.contains(itemId))
+                    throw std::runtime_error("simulated_played_failure");
+                co_return;
+            }
+            QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64) override
+            {
+                clearedProgress.append(std::move(itemId));
+                co_return;
+            }
+        };
+
+        RecordingStateSink sink;
+        TestCatalog multiCatalog;
+        LibraryPrefetchController multiPrefetch(&multiCatalog);
+        Spool::LibraryListModel multiLibraries;
+        ContentModelController multiContent(&multiCatalog, &multiPrefetch);
+        Spool::BrowseSessionController multiBrowse(&multiPrefetch);
+        HomeModelController multiHome(nullptr, &multiCatalog, &multiPrefetch, multiLibraries);
+        Spool::UserItemStateController multiState(&sink, &multiBrowse, &multiHome, &multiContent, nullptr);
+
+        MovieItem ep1;
+        ep1.id = QStringLiteral("plex:101");
+        ep1.itemType = QStringLiteral("Episode");
+        ep1.seriesId = QStringLiteral("plex:show");
+        ep1.seasonId = QStringLiteral("plex:season-1");
+        ep1.seriesName = QStringLiteral("Split Show");
+        ep1.seasonNumber = 1;
+        ep1.episodeNumber = 1;
+        ep1.episodeNumberEnd = 2;
+        ep1.title = QStringLiteral("Part One / Part Two");
+        ep1.mediaFileId = QStringLiteral("plex:file:shared-1-2");
+        ep1.coveredItemIds = { QStringLiteral("plex:101"), QStringLiteral("plex:102") };
+        ep1.runtimeTicks = 2'700'000'000;
+
+        MovieItem ep3 = ep1;
+        ep3.id = QStringLiteral("plex:103");
+        ep3.episodeNumber = 3;
+        ep3.episodeNumberEnd = 0;
+        ep3.title = QStringLiteral("Aftermath");
+        ep3.mediaFileId = QStringLiteral("plex:file:ep3");
+        ep3.coveredItemIds.clear();
+
+        // Detail enrichment when opened from a single uncollapsed item ID (e.g. On Deck).
+        multiCatalog.episodeRows = std::vector<MovieItem> { ep1, ep3 };
+        multiContent.loadItemDetail(QStringLiteral("plex:102"));
+        waitUntil([&] { return !multiContent.detailItemBusy(); }, "single detail item did not load");
+        multiContent.loadDetailRows(QStringLiteral("plex:102"), QStringLiteral("Episode"), ep1.seriesId, ep1.seasonId);
+        waitUntil([&] { return !multiContent.detailRowsBusy(); }, "multi-episode detail rows did not load");
+        require(multiContent.detailContextInitialIndex() == 0 && multiContent.detailItem().episodeNumber == 1
+                && multiContent.detailItem().episodeNumberEnd == 2
+                && multiContent.detailItem().coveredItemIds == ep1.coveredItemIds
+                && multiContent.detailItem().title == QStringLiteral("Part One / Part Two"),
+            "season rows must enrich a single split detail item with its collapsed range and covered IDs");
+
+        // Finishing playback marks EVERY covered episode ID watched locally and on the server.
+        multiState.recordPlaybackStopped(ep1, ep1.id, ep1.runtimeTicks, true, ep3, 42);
+        require(multiContent.detailSeasons()->get(0).played, "completion marks collapsed episode row played locally");
+        multiState.persistPlaybackWatched(ep1.id, 42);
+        waitUntil([&] { return sink.playedWrites.size() == 2; }, "watched persistence did not mark all covered IDs");
+        require(sink.playedWrites[0] == std::pair(QStringLiteral("plex:101"), true)
+                && sink.playedWrites[1] == std::pair(QStringLiteral("plex:102"), true),
+            "watched persistence must send setItemPlayed for every covered episode ID");
+
+        // Manual toggle with coveredItemIds also fans out to every covered episode ID.
+        sink.playedWrites.clear();
+        multiState.setPlayed(ep1.id, false, ep1.coveredItemIds);
+        waitUntil([&] { return sink.playedWrites.size() == 2; }, "manual unwatched toggle did not fan out");
+        require(sink.playedWrites[0] == std::pair(QStringLiteral("plex:101"), false)
+                && sink.playedWrites[1] == std::pair(QStringLiteral("plex:102"), false),
+            "manual setPlayed must write every covered episode ID");
+        require(!multiContent.detailSeasons()->get(0).played && !multiContent.detailItem().played,
+            "manual unwatched toggle clears local played state on the collapsed row");
+
+        // Partial fan-out failure (manual setPlayed): one write succeeds, one fails -> row must stay unplayed.
+        int stateErrors = 0;
+        QObject::connect(&multiState, &Spool::UserItemStateController::errorOccurred, &multiState,
+            [&](const QString&) { ++stateErrors; });
+        sink.playedWrites.clear();
+        sink.failPlayedIds = { QStringLiteral("plex:102") };
+        multiState.setPlayed(ep1.id, true, ep1.coveredItemIds);
+        waitUntil([&] { return sink.playedWrites.size() == 2 && stateErrors == 1; },
+            "manual partial watched failure did not settle");
+        require(!multiContent.detailSeasons()->get(0).played && !multiContent.detailItem().played,
+            "partial manual watched fan-out failure must not claim the whole file is watched");
+
+        // Partial fan-out failure (playback completion): optimistic watched rolls back when a covered write fails.
+        sink.playedWrites.clear();
+        multiState.recordPlaybackStopped(ep1, ep1.id, ep1.runtimeTicks, true, ep3, 55);
+        require(multiContent.detailSeasons()->get(0).played && multiContent.detailItem().played,
+            "playback completion sets optimistic watched state before persistence completes");
+        multiState.persistPlaybackWatched(ep1.id, 55);
+        waitUntil([&] { return sink.playedWrites.size() == 2 && stateErrors == 2; },
+            "playback completion partial watched failure did not settle");
+        require(!multiContent.detailSeasons()->get(0).played && !multiContent.detailItem().played,
+            "partial playback-completion watched failure must roll back local watched state");
+        sink.failPlayedIds.clear();
+
+        // Home latest grouping treats [E01-E02, E03] as contiguous E01-E03.
+        const LibraryItem showLib
+            = makeLibrary(QStringLiteral("tv-multi"), QStringLiteral("Shows"), QStringLiteral("tvshows"));
+        multiCatalog.latestRows.insert(showLib.id, { ep1, ep3 });
+        multiHome.refresh({ showLib });
+        waitUntil([&] { return !multiHome.loading(); }, "multi-episode latest rows did not settle");
+        auto *groupedShows = qobject_cast<MovieGridModel *>(
+            multiHome.latestLibraryRows().front().toMap().value(QStringLiteral("model")).value<QObject *>());
+        require(groupedShows && groupedShows->rowCount() == 1
+                && groupedShows->get(0).episodeLabel == QStringLiteral("S01 · E01-E03"),
+            "home latest grouping must expand episodeNumberEnd when building contiguous ranges");
+
+        // Resume upsert deduplicates split items sharing the same mediaFileId.
+        MovieItem sibling = ep1;
+        sibling.id = QStringLiteral("plex:102");
+        sibling.coveredItemIds.clear();
+        multiHome.upsertResumeItem(sibling, 600'000'000);
+        multiHome.upsertResumeItem(ep1, 900'000'000);
+        require(multiHome.resumeItems()->count() == 1 && multiHome.resumeItems()->get(0).id == ep1.id
+                && multiHome.resumeItems()->get(0).resumeTicks == 900'000'000,
+            "resume shelf must deduplicate split episode items sharing mediaFileId");
+    }
+
     return EXIT_SUCCESS;
 }

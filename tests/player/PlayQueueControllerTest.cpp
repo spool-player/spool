@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 using namespace Spool;
@@ -54,13 +55,13 @@ void testPersistence()
         item(QStringLiteral("0123abcd:a"), QStringLiteral("Duplicate A"), QStringLiteral("duplicate-a")),
         item(QStringLiteral("0123abcd:c"), QStringLiteral("C")),
     };
-    const auto resolve = [entries](QStringList ids) -> QCoro::Task<std::vector<MovieItem>> {
+    const auto resolve = [entries](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         std::vector<MovieItem> found;
         for (const MovieItem& entry : entries) {
             if (ids.contains(entry.id))
                 found.push_back(entry);
         }
-        co_return found;
+        co_return PlayQueueController::ResolvedItems { std::move(found), false };
     };
     QString saved;
     int savedIndex = -1;
@@ -158,9 +159,9 @@ void testPersistence()
     database.saveSetting(key, QString::fromUtf8(QJsonDocument(pruneSnapshot).toJson()));
     PlayQueueController pruned;
     pruned.setPersistenceDatabase(&database);
-    QCoro::waitFor(pruned.restorePersistedQueue([&](QStringList) -> QCoro::Task<std::vector<MovieItem>> {
+    QCoro::waitFor(pruned.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
         // One removed account and a deleted item from a remaining account.
-        co_return std::vector<MovieItem> { entries[0] };
+        co_return PlayQueueController::ResolvedItems { { entries[0] }, false };
     }));
     require(pruned.count() == 2 && pruned.itemAt(0).playlistItemId == QStringLiteral("entry-a")
             && pruned.itemAt(1).playlistItemId == QStringLiteral("duplicate-a") && pruned.currentIndex() == 0
@@ -175,9 +176,101 @@ void testPersistence()
     database.saveSetting(key, saved);
     PlayQueueController empty;
     empty.setPersistenceDatabase(&database);
-    QCoro::waitFor(empty.restorePersistedQueue(
-        [](QStringList) -> QCoro::Task<std::vector<MovieItem>> { co_return std::vector<MovieItem> {}; }));
+    QCoro::waitFor(empty.restorePersistedQueue([](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        co_return PlayQueueController::ResolvedItems {};
+    }));
     require(empty.count() == 0 && stored().isEmpty(), "all-unavailable queues are discarded");
+
+    database.saveSetting(key, saved);
+    PlayQueueController offlineEmpty;
+    offlineEmpty.setPersistenceDatabase(&database);
+    bool offlineAccountRecovered = false;
+    int emptyRetryCalls = 0;
+    QCoro::waitFor(
+        offlineEmpty.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            ++emptyRetryCalls;
+            if (!offlineAccountRecovered)
+                co_return PlayQueueController::ResolvedItems { {}, true, { QStringLiteral("offline-account") } };
+            co_return co_await resolve(std::move(ids));
+        }));
+    require(offlineEmpty.count() == 0 && stored() == saved && offlineEmpty.hasDeferredRestore(),
+        "transient failure with zero resolved items keeps the snapshot, leaves the queue empty and arms retry");
+    QCoro::waitFor(offlineEmpty.retryDeferredRestore(QStringLiteral("unrelated-account")));
+    require(emptyRetryCalls == 1 && offlineEmpty.count() == 0 && offlineEmpty.hasDeferredRestore(),
+        "an unrelated account availability signal does not trigger a deferred retry");
+    offlineAccountRecovered = true;
+    QCoro::waitFor(offlineEmpty.retryDeferredRestore(QStringLiteral("offline-account")));
+    require(emptyRetryCalls == 2 && offlineEmpty.count() == 4 && offlineEmpty.currentIndex() == savedIndex
+            && !offlineEmpty.hasDeferredRestore() && stored() == saved,
+        "in-session retry restores the full queue once the transiently failed account recovers");
+
+    database.saveSetting(key, saved);
+    PlayQueueController offlinePartial;
+    offlinePartial.setPersistenceDatabase(&database);
+    bool partialRecovered = false;
+    QCoro::waitFor(
+        offlinePartial.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            if (!partialRecovered)
+                co_return PlayQueueController::ResolvedItems { { entries[0] }, true,
+                    { QStringLiteral("offline-account") } };
+            co_return co_await resolve(std::move(ids));
+        }));
+    require(offlinePartial.count() == 2 && offlinePartial.itemAt(0).playlistItemId == QStringLiteral("entry-a")
+            && offlinePartial.itemAt(1).playlistItemId == QStringLiteral("duplicate-a") && stored() == saved
+            && offlinePartial.hasDeferredRestore(),
+        "transient failure with some resolved items restores resolvable items now while keeping the snapshot unpruned");
+    partialRecovered = true;
+    QCoro::waitFor(offlinePartial.retryDeferredRestore(QStringLiteral("offline-account")));
+    require(offlinePartial.count() == 4 && offlinePartial.currentIndex() == savedIndex
+            && !offlinePartial.hasDeferredRestore() && stored() == saved,
+        "in-session retry upgrades a partial restore once the offline account comes back");
+
+    database.saveSetting(key, saved);
+    PlayQueueController bounded;
+    bounded.setPersistenceDatabase(&database);
+    int boundedCalls = 0;
+    QCoro::waitFor(bounded.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        ++boundedCalls;
+        co_return PlayQueueController::ResolvedItems { {}, true, { QStringLiteral("flapping-account") } };
+    }));
+    for (int i = 0; i < PlayQueueController::kMaxDeferredRestoreRetries + 3; ++i)
+        QCoro::waitFor(bounded.retryDeferredRestore(QStringLiteral("flapping-account")));
+    require(boundedCalls == 1 + PlayQueueController::kMaxDeferredRestoreRetries && !bounded.hasDeferredRestore()
+            && stored() == saved,
+        "deferred in-session retries are strictly bounded and keep the snapshot for the next launch");
+
+    database.saveSetting(key, saved);
+    PlayQueueController userEdited;
+    userEdited.setPersistenceDatabase(&database);
+    int editedCalls = 0;
+    QCoro::waitFor(
+        userEdited.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            ++editedCalls;
+            co_return PlayQueueController::ResolvedItems { { entries[0] }, true,
+                { QStringLiteral("offline-account") } };
+        }));
+    require(userEdited.count() == 2 && userEdited.hasDeferredRestore(), "partial restore arms deferred retry");
+    userEdited.playNow(item(QStringLiteral("0123abcd:user-choice"), QStringLiteral("User choice")));
+    require(!userEdited.hasDeferredRestore(), "user queue mutation cancels deferred retry");
+    QCoro::waitFor(userEdited.retryDeferredRestore(QStringLiteral("offline-account")));
+    require(editedCalls == 1 && userEdited.count() == 1
+            && userEdited.itemAt(0).id == QStringLiteral("0123abcd:user-choice"),
+        "a deferred retry cannot overwrite the user's new queue");
+    database.saveSetting(key, saved);
+
+    PlayQueueController throwing;
+    throwing.setPersistenceDatabase(&database);
+    QCoro::waitFor(throwing.restorePersistedQueue([](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        throw std::runtime_error("network_error");
+        co_return PlayQueueController::ResolvedItems {};
+    }));
+    require(throwing.count() == 0 && stored() == saved && throwing.hasDeferredRestore(),
+        "a throwing resolver keeps the snapshot untouched and arms deferred retry");
+    PlayQueueController recovered;
+    recovered.setPersistenceDatabase(&database);
+    QCoro::waitFor(recovered.restorePersistedQueue(resolve));
+    require(recovered.count() == 4 && recovered.currentIndex() == savedIndex && stored() == saved,
+        "a snapshot preserved across transient failures restores cleanly on the next launch");
 
     QJsonObject malformedOrder = QJsonDocument::fromJson(saved.toUtf8()).object();
     malformedOrder.insert(QStringLiteral("order"), QJsonArray { 0, 0, 2, 3 });
@@ -213,11 +306,11 @@ void testPersistence()
         database.saveSetting(key, saved);
         PlayQueueController pending;
         pending.setPersistenceDatabase(&database);
-        QPromise<std::vector<MovieItem>> promise;
+        QPromise<PlayQueueController::ResolvedItems> promise;
         promise.start();
         bool requested = false;
         bool finished = false;
-        auto task = pending.restorePersistedQueue([&](QStringList) -> QCoro::Task<std::vector<MovieItem>> {
+        auto task = pending.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
             requested = true;
             co_return co_await promise.future();
         });
@@ -235,7 +328,7 @@ void testPersistence()
             pending.setPersistenceEnabled(false);
         else
             pending.discardPersistedQueue();
-        promise.addResult(entries);
+        promise.addResult(PlayQueueController::ResolvedItems { entries, false });
         promise.finish();
         while (!finished && timeout.elapsed() < 5000)
             QCoreApplication::processEvents();
@@ -615,6 +708,131 @@ SPOOL_TEST_MAIN("play-queue-controller")
         source.reply(context);
         require(ready == 2 && episodicQueue.currentItem().id == expected,
             "manual stop, clear, or replacement prevents late episode context from restarting playback");
+    }
+
+    // Multi-episode range & shared-file deduplication in PlayQueueController.
+    {
+        EpisodeSource multiSource;
+        PlayQueueController multiQueue(&multiSource);
+
+        MovieItem ep1 = item(QStringLiteral("acc:ep-1"), QStringLiteral("Part One"));
+        ep1.seriesId = QStringLiteral("acc:series");
+        ep1.seasonNumber = 1;
+        ep1.episodeNumber = 1;
+        ep1.mediaFileId = QStringLiteral("acc:file:1-2");
+        ep1.runtimeTicks = 2'000'000'000;
+
+        MovieItem ep2 = ep1;
+        ep2.id = QStringLiteral("acc:ep-2");
+        ep2.episodeNumber = 2;
+        ep2.title = QStringLiteral("Part Two");
+
+        MovieItem ep3 = ep1;
+        ep3.id = QStringLiteral("acc:ep-3");
+        ep3.episodeNumber = 3;
+        ep3.title = QStringLiteral("Aftermath");
+        ep3.mediaFileId = QStringLiteral("acc:file:3");
+
+        // Starting playback on the second split item collapses E1+E2 into one
+        // queue row and lands directly on it, followed by E3 (no replay).
+        require(multiQueue.playNow({ ep1, ep2, ep3 }, 1), "playNow should collapse split shared-file episodes");
+        require(multiQueue.count() == 2 && multiQueue.currentIndex() == 0,
+            "shared-file episodes collapse to one queue row and map startIndex to it");
+        const MovieItem collapsed = multiQueue.currentItem();
+        require(collapsed.episodeNumber == 1 && collapsed.episodeNumberEnd == 2
+                && collapsed.coveredItemIds == QStringList({ ep1.id, ep2.id })
+                && multiQueue.get(0).value(QStringLiteral("episodeCode")).toString()
+                    == QStringLiteral("S01E01\u2013E02"),
+            "collapsed queue row exposes the episode range and covered IDs");
+        require(multiQueue.nextUnplayedEpisode(collapsed).id == ep3.id,
+            "nextUnplayedEpisode advances past the full multi-episode range to E03");
+
+        // Queuing another split item for the same file must not duplicate the row.
+        require(multiQueue.addToQueue(ep2) && multiQueue.count() == 2,
+            "addToQueue deduplicates an episode sharing mediaFileId with an existing queue entry");
+        require(multiQueue.playNext(ep2) && multiQueue.count() == 2,
+            "playNext deduplicates an episode sharing mediaFileId with an existing queue entry");
+
+        // Played updates on a collapsed row require every covered episode ID to be played.
+        require(multiQueue.updatePlayed(ep2.id, true) && !multiQueue.itemAt(0).played,
+            "marking only one covered episode played leaves the collapsed queue row unplayed");
+        require(multiQueue.updatePlayed(ep1.id, true) && multiQueue.itemAt(0).played
+                && multiQueue.itemAt(0).resumeTicks == 0,
+            "marking all covered episodes played marks the collapsed queue row played");
+        require(multiQueue.updatePlayed(ep2.id, false) && !multiQueue.itemAt(0).played,
+            "unwatching a covered episode marks the collapsed queue row unplayed");
+
+        // Cross-season split items sharing a file stay separate rows and next-episode never skips S02E02..S02E10.
+        MovieItem s01e10 = item(QStringLiteral("acc:s1e10"), QStringLiteral("Season 1 Finale"));
+        s01e10.seriesId = QStringLiteral("acc:cross");
+        s01e10.seasonNumber = 1;
+        s01e10.episodeNumber = 10;
+        s01e10.mediaFileId = QStringLiteral("acc:file:cross-season");
+
+        MovieItem s02e01 = s01e10;
+        s02e01.id = QStringLiteral("acc:s2e01");
+        s02e01.seasonNumber = 2;
+        s02e01.episodeNumber = 1;
+        s02e01.title = QStringLiteral("Season 2 Premiere");
+
+        MovieItem s02e02 = s02e01;
+        s02e02.id = QStringLiteral("acc:s2e02");
+        s02e02.episodeNumber = 2;
+        s02e02.title = QStringLiteral("Season 2 Episode 2");
+        s02e02.mediaFileId = QStringLiteral("acc:file:s2e02");
+
+        MovieItem s02e11 = s02e02;
+        s02e11.id = QStringLiteral("acc:s2e11");
+        s02e11.episodeNumber = 11;
+        s02e11.title = QStringLiteral("Season 2 Episode 11");
+        s02e11.mediaFileId = QStringLiteral("acc:file:s2e11");
+
+        require(
+            multiQueue.playNow({ s01e10, s02e01, s02e02, s02e11 }, 0), "playNow accepts cross-season split episodes");
+        require(multiQueue.count() == 4 && multiQueue.itemAt(0).episodeCode() == QStringLiteral("S01E10")
+                && multiQueue.itemAt(1).episodeCode() == QStringLiteral("S02E01"),
+            "cross-season split episodes stay separate queue rows instead of forming S02E01-E10");
+        require(multiQueue.nextUnplayedEpisode(s01e10).id == s02e02.id,
+            "nextUnplayedEpisode after S01E10 skips the shared-file S02E01 without skipping S02E02");
+        require(multiQueue.nextUnplayedEpisode(s02e01).id == s02e02.id,
+            "nextUnplayedEpisode after S02E01 advances directly to S02E02");
+
+        // Jellyfin-style single item with episodeNumberEnd skips past covered numbers
+        // even if a stray item for E02 exists in the queue.
+        MovieItem jfRange = item(QStringLiteral("jf:ep-1-2"), QStringLiteral("Double Premiere"));
+        jfRange.seriesId = QStringLiteral("jf:series");
+        jfRange.seasonNumber = 1;
+        jfRange.episodeNumber = 1;
+        jfRange.episodeNumberEnd = 2;
+        MovieItem strayE2 = item(QStringLiteral("jf:ep-2"), QStringLiteral("Stray Two"));
+        strayE2.seriesId = jfRange.seriesId;
+        strayE2.seasonNumber = 1;
+        strayE2.episodeNumber = 2;
+        MovieItem jfE3 = item(QStringLiteral("jf:ep-3"), QStringLiteral("Episode Three"));
+        jfE3.seriesId = jfRange.seriesId;
+        jfE3.seasonNumber = 1;
+        jfE3.episodeNumber = 3;
+        require(multiQueue.playNow({ jfRange, strayE2, jfE3 }, 0), "queue accepts ranged and follow-up episodes");
+        require(multiQueue.nextUnplayedEpisode(jfRange).id == jfE3.id,
+            "nextUnplayedEpisode skips past episodeNumberEnd to the first episode after the range");
+
+        // Successor expansion also skips past covered range and deduplicates shared files.
+        int multiReady = 0;
+        QObject::connect(&multiQueue, &PlayQueueController::successorLookupFinished, &multiQueue,
+            [&](bool available) { multiReady += available; });
+        require(multiQueue.playNow(jfRange), "isolated ranged episode starts without successors");
+        multiQueue.enqueueEpisodeSuccessors(jfRange);
+        multiSource.reply({ jfRange, strayE2, jfE3 });
+        require(multiReady == 1 && multiQueue.count() == 1 && multiQueue.currentItem().id == jfE3.id,
+            "enqueueEpisodeSuccessors skips covered episodes and advances to E03");
+
+        // Explicit playlists with repeated occurrences of the same item ID (distinct entryIds) stay intact.
+        MovieItem repeatA = ep1;
+        repeatA.playlistItemId = QStringLiteral("pl-1");
+        MovieItem repeatB = ep1;
+        repeatB.playlistItemId = QStringLiteral("pl-2");
+        require(multiQueue.playNow({ repeatA, repeatB }, 0) && multiQueue.count() == 2,
+            "distinct playlist occurrences of the same item ID are preserved");
     }
 
     return EXIT_SUCCESS;

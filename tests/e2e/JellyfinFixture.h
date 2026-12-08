@@ -83,6 +83,8 @@ private:
     QJsonObject source() const;
     QJsonObject movie() const;
     QJsonObject episode() const;
+    QJsonObject multiEpisode() const;
+    QJsonObject multiEpisodeNext() const;
     void releaseEpisodeDetails();
     bool sendEvent(const QJsonObject& message);
     void accept();
