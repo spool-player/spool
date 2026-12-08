@@ -668,11 +668,11 @@ jobs:
       # architecture should still let the other produce its DMG.
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
+        # Pull requests and merge-queue entries build Apple Silicon only. The
+        # Intel leg runs the same suites for about 50 runner-minutes, a third
+        # of a run's Apple time under the 5-job macOS cap. Master pushes, tags,
+        # dispatches and cache warming still build and test it.
+        include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '[{"arch":"arm64","runner":"macos-15"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:

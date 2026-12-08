@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QUuid>
@@ -42,6 +43,8 @@ void ProviderRegistry::reportProblem(const QString& message, bool background)
 
 namespace {
     const QString kAccountsKey = QStringLiteral("providers/accounts/2");
+    const QString kCredentialSaveError
+        = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
 
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
@@ -1136,12 +1139,28 @@ void ProviderRegistry::persist(bool credentials)
         for (const QString& id : removed)
             m_database->clearSeriesTrackPreferences(id);
         // One thread, so saves land in the order they were made.
+        const QPointer<ProviderRegistry> guard(this);
         Async::background(
-            [secrets, removed] {
-                for (auto it = secrets.cbegin(); it != secrets.cend(); ++it)
-                    CredentialStore::save(it.key(), it.value());
+            [this, guard, secrets, removed] {
+                QStringList succeeded;
+                QStringList failed;
+                for (auto it = secrets.cbegin(); it != secrets.cend(); ++it) {
+                    if (CredentialStore::save(it.key(), it.value()))
+                        succeeded.append(it.key());
+                    else
+                        failed.append(it.key());
+                }
                 for (const QString& id : removed)
                     CredentialStore::remove(id);
+                if (succeeded.isEmpty() && failed.isEmpty())
+                    return;
+                QMetaObject::invokeMethod(
+                    this,
+                    [guard, succeeded = std::move(succeeded), failed = std::move(failed)] {
+                        if (guard)
+                            guard->handleCredentialSaveResults(succeeded, failed);
+                    },
+                    Qt::QueuedConnection);
             },
             &m_credentialPool);
     }
@@ -1154,6 +1173,29 @@ void ProviderRegistry::persist(bool credentials)
                               { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(m_networkEndpoints) },
                               { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } })
                 .toJson(QJsonDocument::Compact)));
+}
+
+void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed)
+{
+    bool changed = false;
+    for (const QString& id : succeeded) {
+        if (m_accountErrors.value(id) == kCredentialSaveError) {
+            m_accountErrors.remove(id);
+            changed = true;
+        }
+    }
+    for (const QString& id : failed) {
+        const ProviderAccount *entry = account(id);
+        if (!entry)
+            continue;
+        qWarning("providers: failed to save %s account configuration", qPrintable(entry->module));
+        if (m_accountErrors.value(id) != kCredentialSaveError) {
+            m_accountErrors.insert(id, kCredentialSaveError);
+            changed = true;
+        }
+    }
+    if (changed)
+        emit accountsChanged();
 }
 
 QVariantMap ProviderRegistry::playbackNetworkProfile(const QString& accountId, const QUrl& origin) const

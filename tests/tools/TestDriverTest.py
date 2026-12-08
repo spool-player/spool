@@ -11,6 +11,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
@@ -1396,6 +1397,246 @@ class TestAndroidSelectorCrashReport(unittest.TestCase):
         with patch("time.sleep"):
             self.assertEqual(device.execute(["--nonce", "fresh"], 1), (None, ""))
         self.assertIsNone(device.crash_launch)
+
+
+class TestAppleStartupAbortDiagnostics(unittest.TestCase):
+    def test_termination_extracts_voluntary_exit_status(self):
+        from apple import diagnostics
+        line = ("2026-12-07 02:36:05.582 Df launchd_sim[25520:14b94] "
+                "[system/UIKitApplication:com.sachk.spool[6766][rb-legacy] [35633]:] "
+                "exited due to exit(0), ran for 3095ms\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "simulator-log.txt").write_text(line)
+            facts = diagnostics.termination(35633, (root / "simulator-log.txt",), root / "pid.txt")
+            self.assertEqual(facts, ["launchd: exit(0)"])
+
+    def test_diagnostics_capture_collects_app_log_console_reports_and_spooled_predicate(self):
+        from apple import diagnostics
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_home = root / "home"
+            device = "11111111-2222-3333-4444-555555555555"
+            sim_crash = fake_home / "Library/Developer/CoreSimulator/Devices" / device / "data/Library/Logs/CrashReporter"
+            sim_crash.mkdir(parents=True)
+            ips = sim_crash / "Spool-2026-12-07-000000.ips"
+            ips.write_text('{"bug_type":"309"}\n{"pid":44722}\n')
+            container = root / "container"
+            log_dir = container / "Library/Caches/logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "spool.log").write_text(
+                "[    100 ms] [qt:fatal] test abort reason https://media.private.example:8096/Items?api_key=secret\n"
+                "raw provider payload token=deadbeef0123456789abcdef0123456789abcdef\n"
+            )
+            extra_stderr = root / "stderr.log"
+            extra_stderr.write_text(
+                "[    110 ms] [fatal] std::terminate: boom Authorization: Bearer SecretBearerValue1234567890\n"
+                "non-allowlisted line https://server.private.example/secret\n"
+            )
+            controller_log = root / "host-controller-private.log"
+            controller_log.write_text(
+                "https://controller.private.example/api token=cafebabe0123456789abcdef0123456789abcdef\n"
+            )
+            shot = root / "shot.png"
+            shot.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            dest = root / "diag"
+            seen_commands = []
+
+            def fake_run(argv, **kwargs):
+                seen_commands.append(argv)
+                if "Spool" in " ".join(argv) and 'process == "Spool"' in argv:
+                    return subprocess.CompletedProcess(
+                        argv, 0,
+                        b"Spool[44722]: [qt:fatal] test abort https://oslog.private.example/x token=0123456789abcdef0123456789abcdef\n"
+                    )
+                if "launchd_sim" in " ".join(argv):
+                    return subprocess.CompletedProcess(
+                        argv, 0, b"launchd_sim[1]: [44722]: exited due to SIGABRT | sent by Spool[44722], ran for 703ms\n")
+                return subprocess.CompletedProcess(argv, 0, b"ok\n")
+
+            real_exists = Path.exists
+            with (patch.object(Path, "home", return_value=fake_home),
+                  patch.object(Path, "exists", lambda self: True if self.as_posix() == "/usr/bin/vm_stat" else real_exists(self)),
+                  patch.object(subprocess, "run", side_effect=fake_run),
+                  redirect_stdout(io.StringIO()) as log):
+                result = diagnostics.capture(
+                    dest, device=device, since=time.time() - 10, pid=44722, reason="e2e/app-journey failed",
+                    container=container,
+                    console_output="com.sachk.spool: 44722\n[qt:fatal] boom /Users/alice/private/device.json\n"
+                                   "arbitrary line https://console.private.example/auth\n",
+                    product_logs=((extra_stderr, "product-launch-1-stderr.log"),),
+                    extra_files=((controller_log, "host-controller.log"), (shot, "simulator.png")),
+                    wait_for_reports=True)
+            self.assertEqual(result, dest)
+            self.assertTrue(any('process == "Spool"' in argv for argv in seen_commands))
+            self.assertIn("test abort reason", (dest / "app-spool.log").read_text())
+            self.assertIn("[qt:fatal] boom", (dest / "app-console.log").read_text())
+            self.assertIn("[fatal] std::terminate: boom", (dest / "product-launch-1-stderr.log").read_text())
+            self.assertFalse((dest / "host-controller.log").exists())
+            self.assertTrue((dest / "simulator.png").is_file())
+            self.assertTrue((dest / ips.name).is_file())
+            # Planted tokens, server URLs and user paths must never reach any
+            # uploaded diagnostics file.
+            secrets = (
+                "media.private.example", "server.private.example", "controller.private.example",
+                "oslog.private.example", "console.private.example", "api_key=secret",
+                "deadbeef0123456789abcdef0123456789abcdef", "cafebabe0123456789abcdef0123456789abcdef",
+                "0123456789abcdef0123456789abcdef", "SecretBearerValue1234567890", "/Users/alice/private",
+            )
+            for artifact in dest.rglob("*"):
+                if artifact.is_file() and not artifact.name.endswith(".png"):
+                    content = artifact.read_text(encoding="utf-8", errors="replace")
+                    for secret in secrets:
+                        self.assertNotIn(secret, content, f"{secret} leaked into {artifact.name}")
+            index = json.loads((dest / "index.json").read_text())
+            self.assertEqual(index["termination"], {"pid": 44722, "facts": ["launchd: SIGABRT sent by Spool"]})
+            self.assertEqual([entry["file"] for entry in index["reports"]], [ips.name])
+            self.assertIn("launchd: SIGABRT sent by Spool", log.getvalue())
+
+    def test_smoke_launch_failure_reports_exact_cause_and_passes_diagnostics_inputs(self):
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        outcome = smoke["launch_failure_outcome"]
+        self.assertEqual(outcome(subprocess.CompletedProcess([], -6, "")), "crashed (signal SIGABRT)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 134, "")), "crashed (signal SIGABRT)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 1, ""), termination_facts=("launchd: SIGABRT sent by Spool",)),
+                         "crashed (signal SIGABRT)")
+        # App's launchd exit code takes precedence over simctl's exit status.
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 1, ""), termination_facts=("launchd: exit(2)",)),
+                         "exited (code 2)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 0, "com.sachk.spool: 42\n")),
+                         "exited (code 0, no UI render marker)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 1, "launch test: application UI did not render within 30 seconds\n")),
+                         "no UI after 30s")
+        self.assertEqual(outcome(None, timed_out=subprocess.TimeoutExpired(["xcrun", "simctl", "launch"], 90)),
+                         "no UI after 90s")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.sachk.spool",
+                                                             "CFBundleExecutable": "Spool"}))
+            diag_mock = Mock()
+            diag_dir = path / "diagnostics" / "application-ui-launch"
+            diag_dir.mkdir(parents=True)
+            (diag_dir / "index.json").write_text(json.dumps({"termination": {"pid": 44722, "facts": ["launchd: SIGABRT sent by Spool"]}}))
+            diag_mock.capture.return_value = diag_dir
+            device = MagicMock(device="DEVICE-UUID", platform="tvos")
+            device.container.return_value = path
+            device.launch.return_value = subprocess.CompletedProcess([], 1, "com.sachk.spool: 44722\n[qt:fatal] private\n")
+            with (patch.dict(smoke["run_smoke"].__globals__, {"install_bundles": Mock(), "diagnostics": diag_mock}),
+                  patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "")),
+                  redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO())):
+                code = smoke["run_smoke"](device, path, path, path)
+            self.assertEqual(code, 1)
+            self.assertIn("application UI launch: FAILED\n", log.getvalue())
+            self.assertIn("application UI launch detail: crashed (signal SIGABRT)\n", log.getvalue())
+            self.assertNotIn("DEVICE-UUID", log.getvalue())
+            self.assertNotIn("private", log.getvalue())
+            _, kwargs = diag_mock.capture.call_args
+            self.assertEqual(kwargs["pid"], 44722)
+            self.assertEqual(kwargs["bundle"], "com.sachk.spool")
+            self.assertIn("[qt:fatal] private", kwargs["console_output"])
+            self.assertTrue(kwargs["screenshot"])
+            self.assertTrue(kwargs["wait_for_reports"])
+
+    def test_durable_launch_test_marker_recovers_lost_console_line_but_rejects_no_render(self):
+        from apple import diagnostics
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": diagnostics}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            container = root / "container"
+            cache = container / "Library/Caches"
+            cache.mkdir(parents=True)
+            marker = cache / "launch-test-result.json"
+            # Direct contract tests on verify_launch_test_marker.
+            marker.write_text(json.dumps({"format": 1, "pid": 35633, "nonce": "n1", "status": "rendered", "rendered": True}))
+            self.assertTrue(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="n1", pid=35633, container=container))
+            self.assertFalse(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="stale", pid=35633, container=container))
+            self.assertFalse(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="n1", pid=99999, container=container))
+            marker.write_text(json.dumps({"format": 1, "pid": 35633, "nonce": "n1", "status": "starting", "rendered": False}))
+            self.assertFalse(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="n1", pid=35633, container=container))
+
+            # End-to-end run_smoke check: lost console marker + exit 0 passes ONLY when durable marker matches.
+            app = root / "app"
+            app.mkdir()
+            (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.sachk.spool",
+                                                             "CFBundleExecutable": "Spool"}))
+            for rendered, expected_code in ((True, 0), (False, 1)):
+                with self.subTest(rendered=rendered):
+                    out = root / f"out-{rendered}"
+                    out.mkdir()
+                    device = MagicMock(device="DEVICE-UUID", platform="tvos")
+                    device.container.return_value = app
+
+                    def fake_launch(bundle, executable, arguments, timeout, **_):
+                        nonce_arg = next(arg for arg in arguments if arg.startswith("--launch-test-nonce="))
+                        nonce = nonce_arg.split("=", 1)[1]
+                        marker.write_text(json.dumps({
+                            "format": 1, "pid": 35633, "nonce": nonce,
+                            "status": "rendered" if rendered else "starting", "rendered": rendered,
+                        }))
+                        return subprocess.CompletedProcess([], 0, "com.sachk.spool: 35633\n")
+
+                    device.launch.side_effect = fake_launch
+                    with (patch.dict(smoke["run_smoke"].__globals__, {"install_bundles": Mock()}),
+                          patch.object(diagnostics, "resolve_data_container", return_value=container),
+                          patch.object(diagnostics, "capture", return_value=None) as capture_mock,
+                          patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "")),
+                          redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO())):
+                        code = smoke["run_smoke"](device, app, out, out)
+                    self.assertEqual(code, expected_code)
+                    self.assertEqual(json.loads((out / "launch-result.json").read_text()),
+                                     {"application-ui-rendered": rendered})
+                    if rendered:
+                        self.assertIn("application UI launch: passed", log.getvalue())
+                        capture_mock.assert_not_called()
+                    else:
+                        self.assertIn("application UI launch: FAILED", log.getvalue())
+                        self.assertIn("exited (code 0, no UI render marker)", log.getvalue())
+                        capture_mock.assert_called_once()
+
+    def test_journey_owner_captures_product_stdout_stderr_and_wires_diagnostics(self):
+        adapter = runpy.run_path(str(ROOT / "tools/run-device-tests.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            container = root / "data"
+            container.mkdir()
+            (root / "host-controller-private.log").write_text(
+                "https://private.server.example/api token=deadbeef0123456789abcdef0123456789abcdef\n"
+            )
+            owner = adapter["JourneyOwner"].__new__(adapter["JourneyOwner"])
+            owner.platform = "ios"
+            owner.directory = root
+            owner.nonce = "a" * 32
+            owner.bundle = "com.sachk.spool"
+            owner.device = "DEVICE-UUID"
+            owner.tool = "xcrun"
+            owner.process = None
+            owner.pending_launch = None
+            owner.mappings = []
+            owner.app_path = str(root / "app")
+            owner.data_path = str(container)
+            owner.launches = []
+            owner.artifact_failure = False
+            owner.running_pid = Mock(return_value=None)
+            owner.identity = Mock(return_value=None)
+            owner.persist = Mock()
+            owner.call = Mock(return_value=subprocess.CompletedProcess([], 0, "com.sachk.spool: 44722\n"))
+            with self.assertRaisesRegex(RuntimeError, "OS process identity"):
+                owner.dispatch("launch", {"arguments": ["--instance=i"]})
+            argv = owner.call.call_args.args
+            self.assertEqual(argv[0], "launch")
+            self.assertTrue(argv[1].startswith("--stdout="))
+            self.assertTrue(argv[2].startswith("--stderr="))
+            options = adapter["journey_diagnostic_options"](root, time.time() + 10)
+            self.assertEqual(options["pid"], 44722)
+            self.assertEqual(options["bundle"], "com.sachk.spool")
+            self.assertEqual(options["container"], str(container))
+            product_log_names = {name for _, name in options["product_logs"]}
+            self.assertEqual(product_log_names, {"product-launch-1-stdout.log", "product-launch-1-stderr.log"})
+            # Raw host-controller-private.log must never be passed to diagnostics.
+            self.assertNotIn("extra_files", options)
 
 
 if __name__ == "__main__":

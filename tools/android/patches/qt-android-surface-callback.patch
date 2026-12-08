@@ -1,0 +1,30 @@
+diff --git a/src/plugins/platforms/android/qandroidplatformwindow.cpp b/src/plugins/platforms/android/qandroidplatformwindow.cpp
+--- a/src/plugins/platforms/android/qandroidplatformwindow.cpp
++++ b/src/plugins/platforms/android/qandroidplatformwindow.cpp
+@@ -308,6 +308,11 @@ void QAndroidPlatformWindow::destroySurface()
+ void QAndroidPlatformWindow::onSurfaceChanged(QtJniTypes::Surface surface)
+ {
+-    lockSurface();
++    QMutexLocker locker(&m_surfaceMutex);
++    // The Android UI thread can post this callback before createSurface() returns.
++    // Check the flag under the same lock as createSurface() and destroySurface().
++    if (!m_androidSurfaceCreated)
++        return;
++
+     const bool surfaceIsValid = surface.isValid();
+     qCDebug(lcQpaWindow) << "onSurfaceChanged(): valid Surface received" << surfaceIsValid;
+     m_androidSurfaceObject = surface;
+@@ -321,4 +326,2 @@ void QAndroidPlatformWindow::onSurfaceChanged(QtJniTypes::Surface surface)
+     sendExpose();
+-
+-    unlockSurface();
+ }
+@@ -361,8 +364,6 @@ void QAndroidPlatformWindow::setSurface(JNIEnv *env, jobject object, jint windowI
+         QAndroidPlatformWindow *platformWindow =
+                                 static_cast<QAndroidPlatformWindow *>(window->handle());
+         const auto guard = platformWindow->destructionGuard();
+-        if (!platformWindow->m_androidSurfaceCreated)
+-            continue;
+         if (platformWindow->nativeViewId() == windowId)
+             platformWindow->onSurfaceChanged(surface);
+     }

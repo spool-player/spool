@@ -20,7 +20,8 @@ export function createSource(config, sourceHost) {
         }
         return row;
     };
-    const failing = function() { if (config.failing) throw new Error('offline'); };
+    let failureCode = config.failing ? 'offline' : (config.failureCode || '');
+    const failing = function() { if (failureCode) throw new Error(failureCode); };
     const paginated = function(args) {
         const kind = args.seriesId || args.personId || args.parentId;
         const index = args.cursor === undefined ? 0 : Number(args.cursor.slice(2));
@@ -167,6 +168,7 @@ export function createSource(config, sourceHost) {
         configuration: function() { return {configuration: config}; },
         expired: function() { throw new Error('http_401'); },
         unreachable: function() { throw new Error('network_error'); },
+        setFailure: function(args) { failureCode = args.code || ''; return {}; },
         bump: function() { return {calls: ++calls, label: config.label}; },
         candidates: function(args) {
             const rows = [];
