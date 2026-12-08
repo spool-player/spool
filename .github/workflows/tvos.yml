@@ -52,6 +52,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Start runner health sampler
+        run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
       - name: Restore pinned source downloads
         id: pinned-sources
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
@@ -172,6 +174,9 @@ jobs:
           path: ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
           if-no-files-found: error
           retention-days: 7
+      - name: Summarise runner health
+        if: ${{ always() }}
+        run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
       - name: Keep simulator test diagnostics internal
         if: ${{ !inputs.cache_only && always() && matrix.sdk == 'appletvsimulator' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
@@ -183,5 +188,6 @@ jobs:
             build/tvos/smoke/simulator.png
             build/tvos/smoke/simulator-boot-*.log
             build/tvos/smoke/diagnostics
+            ${{ runner.temp }}/runner-health/samples.log
           if-no-files-found: warn
           retention-days: 7

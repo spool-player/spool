@@ -678,6 +678,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Start runner health sampler
+        run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
 
       - uses: ./.github/actions/install-nix
         with:
@@ -913,6 +915,10 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      - name: Summarise runner health
+        if: ${{ always() }}
+        run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+
       - name: Collect macOS crash reports for spool-tests
         if: ${{ !inputs.cache_only && always() }}
         shell: bash
@@ -945,6 +951,7 @@ jobs:
             build/macos/app/test-artifacts/app-journey-*/frame.png
             build/macos/app/test-artifacts/app-journey-*/offline-window-app.log
             build/macos/app/crash-reports/*
+            ${{ runner.temp }}/runner-health/samples.log
           if-no-files-found: warn
           retention-days: 7
 
