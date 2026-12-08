@@ -62,6 +62,15 @@ namespace {
             || item.itemType == QStringLiteral("MusicAlbum") || item.itemType == QStringLiteral("MusicArtist");
     }
 
+    QCoro::Task<PlayQueueController::ResolvedItems> resolveQueueItems(QPointer<SourceHub> provider, QStringList ids)
+    {
+        if (!provider)
+            co_return PlayQueueController::ResolvedItems { {}, true, {} };
+        auto lookup = co_await provider->fetchItemLookup(std::move(ids));
+        co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+            std::move(lookup.transientFailedAccounts) };
+    }
+
 }
 
 AppController::AppController(
@@ -81,9 +90,16 @@ AppController::AppController(
     connect(provider, &SourceHub::startupSourcesReady, this, [this] {
         Async::runScoped(
             this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
-                return m_catalog->fetchItemsByIds(std::move(ids));
+                return resolveQueueItems(m_provider, std::move(ids));
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
+    });
+    connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& accountId) {
+        if (!m_playQueue->hasDeferredRestore() || m_player->sessionActive())
+            return;
+        Async::runScoped(
+            this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
+            "retry local queue restore");
     });
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())

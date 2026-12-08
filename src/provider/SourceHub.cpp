@@ -567,6 +567,7 @@ void SourceHub::addSource(Provider *provider)
 {
     const QString accountId = provider->id();
     const bool browse = accountEnabled(accountId);
+    m_transientlyUnavailableAccounts.remove(accountId);
     m_entries.insert(prefixOf(accountId), { accountId, provider, browse });
     const auto profile = m_registry->playbackNetworkProfile(accountId);
     auto& restored = m_entries[prefixOf(accountId)];
@@ -617,6 +618,7 @@ void SourceHub::addSource(Provider *provider)
     connect(provider, &Provider::errorOccurred, this, &Provider::errorOccurred);
     connect(provider, &Provider::toastRequested, this, &Provider::toastRequested);
     pushPlaybackContext();
+    emit sourceAvailable(accountId);
     // A set-aside account joining for search changes nothing on screen.
     if (browse) {
         emit browseSourcesChanged();
@@ -626,6 +628,7 @@ void SourceHub::addSource(Provider *provider)
 
 void SourceHub::removeSource(const QString& accountId)
 {
+    m_transientlyUnavailableAccounts.remove(accountId);
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return;
     clearLocalPlaybackState(prefixOf(accountId) + QLatin1Char(':'));
@@ -853,13 +856,26 @@ void SourceHub::updateHomeAccounts()
 {
     m_homeAccountModules.clear();
     m_homeUnavailableAccounts.clear();
+    QHash<QString, QString> nextStates;
+    QStringList recovered;
     for (const QVariant& value : m_registry->accounts()) {
         const QVariantMap account = value.toMap();
         const QString id = account.value(QStringLiteral("id")).toString();
+        const QString state = account.value(QStringLiteral("connectionState")).toString();
         m_homeAccountModules.insert(id, account.value(QStringLiteral("moduleId")).toString());
         if (!homeEligible(account))
             m_homeUnavailableAccounts.insert(id);
+        nextStates.insert(id, state);
+        const QString previous = m_accountConnectionStates.value(id);
+        if (state == QStringLiteral("active") && previous != state) {
+            m_transientlyUnavailableAccounts.remove(id);
+            if (!previous.isEmpty())
+                recovered.append(id);
+        }
     }
+    m_accountConnectionStates = std::move(nextStates);
+    for (const QString& id : std::as_const(recovered))
+        emit sourceAvailable(id);
 }
 
 std::vector<Provider *> SourceHub::homeSources(const HomeQuery& query) const
@@ -1706,21 +1722,34 @@ QCoro::Task<std::vector<LibraryItem>> SourceHub::fetchLibraries()
 
 QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing()
 {
+    const QPointer<SourceHub> guard(this);
     std::vector<std::pair<QString, QCoro::Task<std::vector<LibraryItem>>>> pending;
     for (Provider *provider : sources())
         pending.emplace_back(provider->id(), provider->catalog()->fetchLibraries());
     LibraryListing listing;
+    QStringList recovered;
     for (auto& [accountId, task] : pending) {
         try {
-            for (LibraryItem library : co_await std::move(task)) {
+            auto libraries = co_await std::move(task);
+            if (!guard)
+                co_return listing;
+            for (LibraryItem& library : libraries) {
                 library.id = scoped(accountId, library.id);
                 listing.libraries.push_back(std::move(library));
             }
-        } catch (const std::exception&) {
+            if (m_transientlyUnavailableAccounts.remove(accountId))
+                recovered.append(accountId);
+        } catch (const std::exception& error) {
             // One unreachable server must not hide the others' libraries.
             qWarning() << "hub: libraries unavailable from one account";
             listing.unavailableAccounts.append(accountId);
+            if (guard && classifyItemLookupFailure(QString::fromUtf8(error.what())) == ItemLookupFailure::Transient)
+                m_transientlyUnavailableAccounts.insert(accountId);
         }
+    }
+    if (guard) {
+        for (const QString& accountId : std::as_const(recovered))
+            emit sourceAvailable(accountId);
     }
     co_return listing;
 }
@@ -1733,7 +1762,67 @@ QCoro::Task<QVariantMap> SourceHub::fetchLibraryFilterOptions(QString libraryId,
     co_return co_await provider->catalog()->fetchLibraryFilterOptions(rawId(libraryId), collectionType);
 }
 
+SourceHub::ItemLookupFailure SourceHub::classifyItemLookupFailure(const QString& detail)
+{
+    const QString head = detail.trimmed().left(512);
+    const QString lower = head.toLower();
+    // Prefer exact structured codes when the runtime or provider supplies one.
+    if (lower == QStringLiteral("network_error") || lower == QStringLiteral("network_offline")
+        || lower == QStringLiteral("operation_timeout") || lower == QStringLiteral("request_timeout")
+        || lower == QStringLiteral("gateway_timeout") || lower == QStringLiteral("timeout")
+        || lower == QStringLiteral("timed_out") || lower == QStringLiteral("etimedout")
+        || lower == QStringLiteral("connection_error") || lower == QStringLiteral("connection_failed")
+        || lower == QStringLiteral("connection_refused") || lower == QStringLiteral("connection_reset")
+        || lower == QStringLiteral("econnrefused") || lower == QStringLiteral("econnreset")
+        || lower == QStringLiteral("server_unreachable") || lower == QStringLiteral("host_not_found")
+        || lower == QStringLiteral("enotfound") || lower == QStringLiteral("eai_again")
+        || lower == QStringLiteral("dns_error") || lower == QStringLiteral("dns_failed")
+        || lower == QStringLiteral("dns_failure") || lower == QStringLiteral("offline")
+        || lower == QStringLiteral("provider_offline") || lower == QStringLiteral("rate_limited")
+        || lower == QStringLiteral("too_many_requests") || lower == QStringLiteral("service_unavailable")
+        || lower == QStringLiteral("temporarily_unavailable") || lower == QStringLiteral("operation_limit")
+        || lower == QStringLiteral("source_unavailable") || lower == QStringLiteral("media_unavailable")
+        || lower == QStringLiteral("file_not_found") || lower == QStringLiteral("http_408")
+        || lower == QStringLiteral("http_429"))
+        return ItemLookupFailure::Transient;
+    if (lower == QStringLiteral("http_404") || lower == QStringLiteral("http_410")
+        || lower == QStringLiteral("not_found") || lower == QStringLiteral("item_not_found"))
+        return ItemLookupFailure::Authoritative;
+    if (lower == QStringLiteral("http_401") || lower == QStringLiteral("http_403")
+        || lower == QStringLiteral("auth_required") || lower == QStringLiteral("invalid_token")
+        || lower == QStringLiteral("invalid_config") || lower == QStringLiteral("permission_denied")
+        || lower == QStringLiteral("forbidden") || lower == QStringLiteral("unauthorized")
+        || lower == QStringLiteral("account_locked") || lower == QStringLiteral("signed_out")
+        || lower == QStringLiteral("not_signed_in") || lower == QStringLiteral("logged_out"))
+        return ItemLookupFailure::AccountLevel;
+
+    const auto matches = [&](const char *pattern) {
+        return QRegularExpression(QString::fromLatin1(pattern), QRegularExpression::CaseInsensitiveOption)
+            .match(head)
+            .hasMatch();
+    };
+    // Check transient patterns first so DNS messages like "Host example.com not found"
+    // or "server not found" and unmounted storage errors are deferred rather than pruned.
+    if (matches(
+            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:408|429|5[0-9]{2})\b|\b(?:timeout|timed_out|timed out|operation_timeout|request_timeout|gateway_timeout|etimedout|rate_limited|too_many_requests|offline|provider_offline|network_error|network_offline|connection_error|connection_failed|connection_refused|connection_reset|connection refused|connection reset|econnrefused|econnreset|server_unreachable|host_not_found|host not found|enotfound|eai_again|dns_error|dns_failed|dns_failure|dns failure|dns lookup|could not resolve|network is unreachable|couldn't connect|failed to connect|network request failed|no network|not connected|service_unavailable|temporarily_unavailable|operation_limit|source_unavailable|media_unavailable|media unavailable|file_not_found|file not found)\b|\b(?:host|server)\b[^\r\n]{0,128}\bnot found\b)"))
+        return ItemLookupFailure::Transient;
+    if (matches(
+            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:401|403)\b|\b(?:401\s+unauthorized|403\s+forbidden|unauthorized|forbidden|permission_denied|permission denied|auth_required|invalid_token|invalid_config|account_locked|account locked|signed_out|signed out|not_signed_in|not signed in|logged_out|logged out|session expired|sign.in expired|expired authentication|expired sign.in)\b)"))
+        return ItemLookupFailure::AccountLevel;
+    if (matches(
+            R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:404|410)\b|\b(?:404\s+not found|410\s+gone|not_found|item_not_found|item not found)\b)"))
+        return ItemLookupFailure::Authoritative;
+    // Unrecognized or free-text errors default to transient so the saved queue
+    // is never pruned without an authoritative or explicit account-level answer.
+    return ItemLookupFailure::Transient;
+}
+
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchItemsByIds(QStringList itemIds)
+{
+    co_return (co_await fetchItemLookup(std::move(itemIds))).items;
+}
+
+QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemIds)
 {
     const QPointer<SourceHub> guard(this);
     QHash<QString, QStringList> byAccount;
@@ -1744,32 +1833,50 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchItemsByIds(QStringList itemI
         if (Provider *provider = source(it.key()))
             pending.emplace_back(it.key(), provider->catalog()->fetchItemsByIds(it.value()));
     }
+    ItemLookup lookup;
     QHash<QString, MovieItem> found;
     for (auto& [accountId, task] : pending) {
         try {
             auto items = co_await std::move(task);
             if (!guard)
-                co_return {};
+                co_return ItemLookup { {}, {}, {}, {}, true };
+            m_transientlyUnavailableAccounts.remove(accountId);
             for (MovieItem& item : scopedItems(std::move(items), accountId)) {
                 const QString id = item.id;
                 found.insert(id, std::move(item));
             }
-        } catch (const std::exception&) {
-            qWarning() << "hub: items unavailable from one account";
+        } catch (const std::exception& error) {
+            const ItemLookupFailure kind = classifyItemLookupFailure(QString::fromUtf8(error.what()));
+            if (kind == ItemLookupFailure::Transient) {
+                qWarning() << "hub: items transiently unavailable from one account";
+                if (guard)
+                    m_transientlyUnavailableAccounts.insert(accountId);
+                lookup.transientFailedAccounts.append(accountId);
+                lookup.hadTransientFailures = true;
+            } else if (kind == ItemLookupFailure::Authoritative) {
+                qWarning() << "hub: items authoritatively missing from one account";
+                if (guard)
+                    m_transientlyUnavailableAccounts.remove(accountId);
+                lookup.authoritativeFailedAccounts.append(accountId);
+            } else {
+                qWarning() << "hub: items skipped for unavailable account";
+                if (guard)
+                    m_transientlyUnavailableAccounts.remove(accountId);
+                lookup.accountFailedAccounts.append(accountId);
+            }
         }
     }
-    std::vector<MovieItem> ordered;
-    ordered.reserve(itemIds.size());
+    lookup.items.reserve(itemIds.size());
     for (const QString& id : std::as_const(itemIds)) {
         const auto it = found.constFind(id);
         if (it != found.cend())
-            ordered.push_back(*it);
+            lookup.items.push_back(*it);
     }
     if (!guard)
-        co_return {};
-    for (MovieItem& item : ordered)
+        co_return ItemLookup { {}, {}, {}, {}, true };
+    for (MovieItem& item : lookup.items)
         applyLocalPlaybackState(item);
-    co_return ordered;
+    co_return lookup;
 }
 
 QCoro::Task<std::vector<SourceHub::SearchTarget>> SourceHub::searchPlan()
