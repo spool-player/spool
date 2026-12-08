@@ -12,6 +12,10 @@ name: Retry infrastructure failures
 #   simulator-control-plane   "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
 #                             or "application UI launch: infrastructure: CoreSimulator control plane timed out"
 #                             (simctl stopped answering, still after its in-job retry)
+#   simulator-launch-identity-stall  "e2e/app-journey: failed" with lost launch identity
+#                             ("production app launch did not expose its OS process identity")
+#                             during a measured control-plane stall (simctl capture timeout plus
+#                             very high host load average >= 50)
 #   download-http-5xx-6xx     "The requested URL returned error: 5xx|6xx"
 #   actions-service-network   GitHub artifact or cache action request error with ENOTFOUND, ECONNRESET,
 #                             ETIMEDOUT, EAI_AGAIN or ECONNREFUSED

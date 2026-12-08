@@ -165,7 +165,7 @@ class InfrastructureRetry(unittest.TestCase):
         text = (WORKFLOWS / "retry-infrastructure.yml").read_text()
         documented = set(re.findall(r"^#   ([a-z0-9-]+) {2,}\S", text, re.MULTILINE))
         self.assertEqual(documented, set(classifier["LOG_SIGNATURES"]) | set(classifier["ACTIONS_SERVICE_SIGNATURES"])
-                         | set(classifier["ANNOTATION_SIGNATURES"]))
+                         | set(classifier["ANNOTATION_SIGNATURES"]) | set(classifier["COMPOUND_SIGNATURES"]))
 
 
 class MergeQueue(unittest.TestCase):
@@ -253,6 +253,56 @@ class MergeQueue(unittest.TestCase):
                 self.assertEqual(gate(require_all, lint="success", ios="skipped"), not require_all)
                 for result in ("failure", "cancelled"):
                     self.assertFalse(gate(require_all, lint="success", ios=result))
+
+
+class AppleParallelismPolicy(unittest.TestCase):
+    def test_macos_tests_derive_workers_from_core_count_minus_one(self):
+        workflow = (WORKFLOWS / "build-artifacts.yml").read_text()
+        step = workflow.split("- name: Run macOS traditional and real GUI e2e tests", 1)[1].split(
+            "- name: Report macOS release runtime test failure", 1)[0]
+        self.assertNotRegex(step, r"--workers\s+[0-9]+\b")
+        self.assertIn("sysctl -n hw.ncpu", step)
+        self.assertIn("cores > 1 ? cores - 1 : 1", step)
+        self.assertIn('--workers "$workers"', step)
+
+    def test_apple_builds_derive_parallelism_from_runtime_core_count(self):
+        for workflow in ("ios-review.yml", "tvos.yml"):
+            text = (WORKFLOWS / workflow).read_text()
+            with self.subTest(workflow=workflow):
+                self.assertNotRegex(text, r"^\s*(?:BUILD_)?JOBS:\s*['\"]?[0-9]+['\"]?\s*$",
+                                    "Apple workflows must not hardcode BUILD_JOBS or JOBS")
+                self.assertIn('cmake --build build/apple/device-journey-host --parallel "$(sysctl -n hw.ncpu)"', text)
+        build_artifacts = (WORKFLOWS / "build-artifacts.yml").read_text()
+        self.assertIn('cmake --build build/macos/app --parallel "$(sysctl -n hw.ncpu)" --target spool_qmllint_strict',
+                      build_artifacts)
+        for script in ("tools/build-ios.sh", "tools/apple/build-ios-scanner.sh", "tools/build-tvos.sh",
+                       "tools/apple/build-qt-tvos.sh", "tools/apple/build-dependencies.sh"):
+            text = (ROOT / script).read_text()
+            with self.subTest(script=script):
+                self.assertNotRegex(text, r"\$\{(?:BUILD_)?JOBS:-[0-9]+\}")
+                self.assertRegex(text, r"sysctl -n hw\.(?:ncpu|logicalcpu)")
+
+    def test_simulator_e2e_runs_serially_with_cleanup_and_bootstatus(self):
+        smoke = (ROOT / "tools/apple/smoke-simulator.py").read_text()
+        self.assertIn('"--workers", "1"', smoke)
+        self.assertIn("cleanup_stray_processes()", smoke)
+        self.assertIn("shutdown_other_simulators()", smoke)
+        simulator = (ROOT / "tools/apple/simulator.py").read_text()
+        self.assertIn('"bootstatus", "-b"', simulator)
+        device_driver = (ROOT / "tools/run-device-tests.py").read_text()
+        self.assertIn("cleanup_stray_processes()", device_driver)
+        self.assertIn("device.simulator.wait_bootstatus", device_driver)
+        run_tests = (ROOT / "tools/run-tests.py").read_text()
+        self.assertIn('phase_environment["SPOOL_TEST_WORKERS"] = "1"', run_tests)
+        self.assertIn('str(args.workers if phase == "traditional" else 1)', run_tests)
+
+    def test_ctest_declares_processors_on_heavy_traditional_tests(self):
+        cmake = (ROOT / "CMakeLists.txt").read_text()
+        self.assertIn("cmake_host_system_information(RESULT _spool_host_cores QUERY NUMBER_OF_LOGICAL_CORES)", cmake)
+        self.assertRegex(cmake, r"set_tests_properties\(traditional-native PROPERTIES[^)]*PROCESSORS\s+\"\$\{SPOOL_TRADITIONAL_PROCESSORS\}\"")
+        for name in ("toolchain-versions", "test-driver-ordering", "streaming-dependencies"):
+            with self.subTest(test=name):
+                self.assertRegex(cmake, rf"set_tests_properties\({re.escape(name)} PROPERTIES[^)]*PROCESSORS\s+[0-9]+")
 
 
 if __name__ == "__main__":

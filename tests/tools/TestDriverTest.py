@@ -733,7 +733,8 @@ with socket.create_connection(('127.0.0.1', capability['port']), timeout=10) as 
         response = json.loads(stream.readline())
 ok = response['ok']
 if not ok:
-    print('app-journey: mobile journey ownership ' + request['operation'] + ' failed (' + response['error'] + ')')
+    detail = response['error'] + (': ' + response['message'] if response.get('message') else '')
+    print('app-journey: mobile journey ownership ' + request['operation'] + ' failed (' + detail + ')')
 Path(sys.argv[sys.argv.index('--receipt') + 1]).write_text(json.dumps(dict(
     format=1, nonce=capability['nonce'], selector='app-journey',
     status='passed' if ok else 'failed', exitCode=int(not ok))))
@@ -804,9 +805,64 @@ sys.exit(not ok)
         self.assertEqual(code, 1)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(probes, ["spawn"])
-        self.assertIn("ownership prepare failed (RuntimeError)", log)
+        self.assertEqual(result.get("ownershipOperation"), "prepare")
+        self.assertEqual(result.get("ownershipError"),
+                         "production bundle is already running; refusing unrelated app cleanup")
+        self.assertIn("ownership prepare failed (RuntimeError: production bundle is already running; "
+                      "refusing unrelated app cleanup)", log)
         self.assertNotIn(self.adapter["CONTROL_PLANE_TIMEOUT"], log)
         self.assertEqual(self.classify(log), (False, "test outcome: e2e/app-journey: failed"))
+
+    def test_lost_launch_identity_exports_ownership_error_into_journey_result(self):
+        code, result, log, probes = self.run_journey(hangs=0, ownership_operation="launch")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(probes, ["launch"])
+        self.assertEqual(result.get("ownershipOperation"), "launch")
+        self.assertEqual(result.get("ownershipError"),
+                         "production app launch did not expose its OS process identity")
+        safe = self.adapter["safe_result"](result)
+        self.assertEqual(safe.get("ownershipOperation"), "launch")
+        self.assertEqual(safe.get("ownershipError"),
+                         "production app launch did not expose its OS process identity")
+        self.assertNotIn("ownershipError", self.adapter["safe_result"]({"ownershipError": "/private/secret/path"}))
+        self.assertIn("ownership launch failed (RuntimeError: production app launch did not expose "
+                      "its OS process identity)", log)
+        # Without a measured control-plane stall summary, lost launch identity stays a test failure.
+        self.assertEqual(self.classify(log), (False, "test outcome: e2e/app-journey: failed"))
+        # With diagnostics stall evidence (high load + simctl capture timeout), it classifies as infrastructure.
+        with tempfile.TemporaryDirectory(prefix="spool-diag-summary-") as directory:
+            diag = runpy.run_path(str(ROOT / "tools/apple/diagnostics.py"))
+            root = Path(directory)
+            (root / "host-top.txt").write_text(
+                "Processes: 709 total, 226 running, 483 sleeping, 2997 threads\n"
+                "Load Avg: 705.48, 505.34, 260.65\n"
+                "CPU usage: 58.1% user, 41.98% sys, 0.0% idle\n", encoding="utf-8")
+            summary = diag["summarize_capture"](root, [
+                {"file": "host-top.txt", "status": 0, "seconds": 0.8},
+                {"file": "simulator-launchctl.txt", "status": "timeout", "seconds": 30.1},
+            ])
+            self.assertEqual(summary, {"load1": 705.48, "simctlTimeouts": ["simulator-launchctl.txt"]})
+        stalled_log = log.replace(
+            "e2e/app-journey: failed\n",
+            "e2e/app-journey: failed\n"
+            "Apple simulator diagnostics summary (e2e/app-journey failed): "
+            "load1=705.48 simctl_timeouts=simulator-launchctl.txt\n",
+            1,
+        )
+        self.assertEqual(self.classify(stalled_log), (True, "simulator-launch-identity-stall"))
+
+    def test_ci_cleanup_helpers_are_noops_outside_hosted_ci(self):
+        simulator = runpy.run_path(str(ROOT / "tools/apple/simulator.py"))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(simulator["cleanup_stray_processes"](), [])
+            self.assertFalse(simulator["shutdown_other_simulators"]())
+        with (patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "github-hosted", "SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.dict(simulator["shutdown_other_simulators"].__globals__,
+                         {"command": Mock(return_value=SimpleNamespace(returncode=1))}) as env_globals):
+            self.assertEqual(simulator["cleanup_stray_processes"](), [])
+            self.assertTrue(simulator["shutdown_other_simulators"]())
+            env_globals["command"].assert_any_call(["xcrun", "simctl", "shutdown", "all"], check=False, timeout=60)
 
 
 class TestBatchedSelectors(unittest.TestCase):

@@ -49,6 +49,16 @@ ANNOTATION_SIGNATURES = {
     "runner-not-acquired": re.compile(r"^The job was not acquired by Runner of type hosted even after multiple attempts"),
     "runner-shutdown": LOG_SIGNATURES["runner-shutdown"],
 }
+# Compound multi-line signatures in the failing step.
+HIGH_LOAD_THRESHOLD = 50.0
+LOST_LAUNCH_IDENTITY = re.compile(
+    r"^app-journey: mobile journey ownership launch failed "
+    r"\(RuntimeError: production app launch did not expose its OS process identity\)$")
+DIAGNOSTICS_STALL_SUMMARY = re.compile(
+    r"^Apple simulator diagnostics summary \((?P<selector>(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*) failed\): "
+    r"load1=(?P<load>[0-9]+(?:\.[0-9]+)?) simctl_timeouts=(?P<timeouts>[A-Za-z0-9._,-]+)$")
+SIMCTL_STALL_CAPTURES = frozenset({"simulator-launchctl.txt", "simulator-log.txt"})
+COMPOUND_SIGNATURES = frozenset({"simulator-launch-identity-stall"})
 # A person or a newer run cancelled it; never undo that.
 ANNOTATION_VETOES = (re.compile(r"^The run was canceled by "),
                      re.compile(r"^Canceling since a higher priority waiting request"))
@@ -103,20 +113,62 @@ def actions_service_failure(rows):
     return signature
 
 
+def launch_identity_stall_count(rows):
+    """Count e2e/app-journey failures explained by a lost launch identity
+    during a measured CoreSimulator control-plane stall (simctl capture
+    timeout plus very high host load)."""
+    count = 0
+    in_attempt = False
+    lost_identity = False
+    stalled_capture = False
+
+    def flush():
+        nonlocal count, in_attempt, lost_identity, stalled_capture
+        if in_attempt and lost_identity and stalled_capture:
+            count += 1
+        in_attempt = False
+        lost_identity = False
+        stalled_capture = False
+
+    for row in rows:
+        if row.startswith("##[group]Run ") or row.startswith("##[error]"):
+            flush()
+            continue
+        if match := OUTCOME.match(row):
+            flush()
+            if match["selector"] == "e2e/app-journey" and match["status"] == "failed":
+                in_attempt = True
+            continue
+        if not in_attempt:
+            continue
+        if LOST_LAUNCH_IDENTITY.match(row):
+            lost_identity = True
+        elif match := DIAGNOSTICS_STALL_SUMMARY.match(row):
+            timeouts = set(match["timeouts"].split(","))
+            if (match["selector"] == "e2e/app-journey" and float(match["load"]) >= HIGH_LOAD_THRESHOLD
+                    and (timeouts & SIMCTL_STALL_CAPTURES)):
+                stalled_capture = True
+    flush()
+    return count
+
+
 def veto(rows):
     outcomes, explained = Counter(), Counter()
     for row in rows:
         if match := INFRASTRUCTURE.match(row):
             explained[match["selector"], EXPLAINS[match["cause"]]] += 1
         elif match := OUTCOME.match(row):
-            if match["status"] not in ("crashed", "timed-out"):
+            if match["status"] not in ("crashed", "timed-out") and not (
+                    match["selector"] == "e2e/app-journey" and match["status"] == "failed"):
                 return f"test outcome: {row}"
             outcomes[match["selector"], match["status"]] += 1
         elif any(pattern.search(row) for pattern in VETOES):
             return f"test outcome: {row}"
+    explained["e2e/app-journey", "failed"] += launch_identity_stall_count(rows)
     # A crash is infrastructure only when its own diagnostic showed a kill
-    # before any test code ran (no breadcrumb, or runner-entry alone), and a
-    # timeout only when simctl, not the selector, stopped answering; any
+    # before any test code ran (no breadcrumb, or runner-entry alone), a
+    # timeout only when simctl, not the selector, stopped answering, and a
+    # lost launch identity only during a measured control-plane stall; any
     # other one is real.
     for (selector, status), count in outcomes.items():
         if count > explained[selector, status]:
@@ -136,10 +188,13 @@ def classify(log="", annotations=""):
         for name, pattern in ANNOTATION_SIGNATURES.items():
             if pattern.search(row):
                 return True, name
-    for row in failing_step(rows) if rows else ():
+    step = failing_step(rows) if rows else ()
+    for row in step:
         for name, pattern in LOG_SIGNATURES.items():
             if pattern.search(row):
                 return True, name
+    if launch_identity_stall_count(step) > 0:
+        return True, "simulator-launch-identity-stall"
     if signature := actions_service_failure(rows):
         return True, signature
     return False, "no infrastructure signature in the failing step"
