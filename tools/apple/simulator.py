@@ -20,6 +20,19 @@ def command(arguments, *, check=True, timeout=30, env=None):
                           text=True, check=check, timeout=timeout, env=env)
 
 
+STRAY_CI_PROCESSES = (
+    "xcodebuild",
+    "XCBBuildService",
+    "SWBBuildService",
+    "ninja",
+    "spool-tests",
+    "spool-e2e-tests",
+    "spool-device-journey",
+    "spoolet",
+    "Spool",
+)
+
+
 def restart_service():
     # GitHub-hosted CI has a dedicated login. Leave other simulators alone on
     # developer Macs, where recovery can still reboot the owned device.
@@ -30,6 +43,38 @@ def restart_service():
         # No matching process means launchd will start the service on demand.
         if result.returncode != 1:
             result.check_returncode()
+
+
+def cleanup_stray_processes(*, pkill="/usr/bin/pkill", pgrep="/usr/bin/pgrep", wait_seconds=5):
+    """Stop stray build or test processes before simulator e2e on hosted CI."""
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        return []
+    uid = str(os.getuid())
+    signaled = []
+    for name in STRAY_CI_PROCESSES:
+        result = command([pkill, "-TERM", "-u", uid, "-x", name], check=False, timeout=10)
+        if result.returncode == 0:
+            signaled.append(name)
+    if not signaled:
+        return []
+    deadline = time.monotonic() + wait_seconds
+    remaining = list(signaled)
+    while remaining and time.monotonic() < deadline:
+        remaining = [name for name in remaining
+                     if command([pgrep, "-u", uid, "-x", name], check=False, timeout=5).returncode == 0]
+        if remaining:
+            time.sleep(0.2)
+    for name in remaining:
+        command([pkill, "-KILL", "-u", uid, "-x", name], check=False, timeout=10)
+    return signaled
+
+
+def shutdown_other_simulators(*, xcrun="xcrun"):
+    """Ensure no unrelated simulators stay booted on hosted CI before e2e."""
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("SPOOL_E2E_ISOLATED_DEVICE") != "1":
+        return False
+    command([xcrun, "simctl", "shutdown", "all"], check=False, timeout=60)
+    return True
 
 
 def timeout_detail(error):
@@ -120,13 +165,16 @@ class Simulator:
     def call(self, operation, *arguments, **options):
         return command([*self.prefix, operation, self.device, *arguments], **options)
 
-    def wait_ready(self):
+    def wait_bootstatus(self):
         try:
             status = self.call("bootstatus", "-b", timeout=480).stdout
         except subprocess.SubprocessError as error:
             self.record_boot(getattr(error, "output", ""))
             raise
         self.record_boot(status)
+
+    def wait_ready(self):
+        self.wait_bootstatus()
         ui = "com.apple.SpringBoard" if self.platform == "ios" else "com.apple.PineBoard"
 
         def home_screen_running(output):

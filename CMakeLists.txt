@@ -1162,8 +1162,26 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         add_dependencies(spool-tests spoolet)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TEST_SPOOLET="$<TARGET_FILE:spoolet>")
     endif()
+    cmake_host_system_information(RESULT _spool_host_cores QUERY NUMBER_OF_LOGICAL_CORES)
+    if(NOT _spool_host_cores OR _spool_host_cores LESS 1)
+        set(_spool_host_cores 4)
+    endif()
+    if(APPLE)
+        if(_spool_host_cores GREATER 1)
+            math(EXPR SPOOL_TRADITIONAL_PROCESSORS "${_spool_host_cores} - 1")
+        else()
+            set(SPOOL_TRADITIONAL_PROCESSORS 1)
+        endif()
+    elseif(_spool_host_cores GREATER 4)
+        set(SPOOL_TRADITIONAL_PROCESSORS 4)
+    else()
+        set(SPOOL_TRADITIONAL_PROCESSORS "${_spool_host_cores}")
+    endif()
+    # spool-tests spawns SPOOL_TEST_WORKERS parallel child processes, so reserve
+    # its processor slots to stop CTest from oversubscribing the runner.
     add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
-    set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}" TIMEOUT 0)
+    set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}"
+        PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 TIMEOUT 0)
     add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
         COMMAND spool-tests --child bundled-jellyfin-interpreter "${CMAKE_CURRENT_BINARY_DIR}/missing-contract-fixture.mjs")
     set_tests_properties(bundled-jellyfin-interpreter-explicit-fixture PROPERTIES
@@ -1521,10 +1539,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         endforeach()
         set_tests_properties(provider-sdk-tool local-provider-overrides ffmpeg-capability-generator module-seam toolchain-versions
             network-shaper streaming-candidates render-benchmark-report altstore-source player-setup-report test-driver-ordering PROPERTIES LABELS traditional)
+        set_tests_properties(toolchain-versions PROPERTIES PROCESSORS 2 COST 20)
+        set_tests_properties(test-driver-ordering PROPERTIES PROCESSORS 2 COST 15)
         if(UNIX)
             add_test(NAME streaming-dependencies COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingDependenciesTest.py")
-            set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional TIMEOUT 120)
+            set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional PROCESSORS 2 COST 30 TIMEOUT 120)
         endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set_tests_properties(package-audit webos-tooling PROPERTIES LABELS traditional)
@@ -1535,12 +1555,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 COMMAND "${Python3_EXECUTABLE}" "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
                     --libmpv "${SPOOL_CURL_TEST_MPV}" -v)
             # The real-HTTP suite runs about 330 s of playback serially.
-            set_tests_properties(curl-transport PROPERTIES LABELS traditional TIMEOUT 600)
+            set_tests_properties(curl-transport PROPERTIES LABELS traditional PROCESSORS 2 COST 400 TIMEOUT 600)
             add_test(NAME transport-protocols COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/protocols.py"
                 --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
-            set_tests_properties(transport-protocols PROPERTIES LABELS traditional TIMEOUT 300)
+            set_tests_properties(transport-protocols PROPERTIES LABELS traditional PROCESSORS 2 COST 20 TIMEOUT 300)
             add_test(NAME jellyfin-latency-e2e COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/jellyfin_latency_e2e.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}"

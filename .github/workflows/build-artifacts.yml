@@ -795,7 +795,10 @@ jobs:
         continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_RENDER_API: opengl
-        run: nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers 4
+        run: |
+          cores="$(sysctl -n hw.ncpu)"
+          workers=$((cores > 1 ? cores - 1 : 1))
+          nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers "$workers"
 
       - name: Report macOS release runtime test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && steps.macos-tests.outcome == 'failure' }}
@@ -805,7 +808,7 @@ jobs:
 
       - name: Lint compiled QML
         if: ${{ !inputs.cache_only }}
-        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --target spool_qmllint_strict
+        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --parallel "$(sysctl -n hw.ncpu)" --target spool_qmllint_strict
 
       - name: Deploy and verify macOS bundle
         if: ${{ !inputs.cache_only && !cancelled() && steps.macos-build.outcome == 'success' }}

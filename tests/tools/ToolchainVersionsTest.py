@@ -113,7 +113,7 @@ class ToolchainVersionsTest(unittest.TestCase):
         compile_sdk = int(pins["android"]["compileSdk"])
         pins["android"]["minimumSdk"] = str(minimum_sdk + 1 if minimum_sdk < compile_sdk else minimum_sdk - 1)
         manifest.write_text(json.dumps(pins), encoding="utf-8")
-        subprocess.run(["cmake", "--build", str(build)], check=True, stdout=subprocess.PIPE)
+        subprocess.run(["cmake", "--build", str(build), "--parallel", "1"], check=True, stdout=subprocess.PIPE)
         check_deployment_settings()
 
     def test_guard_rejects_duplicates_literal_versions_and_partial_caches(self):

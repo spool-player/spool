@@ -53,7 +53,8 @@ python3 "$ROOT/tools/apple/tvos-assets.py" "$assets"
   -DSPOOL_APPLE_APP_STORE=ON -DBUILD_TESTING="$build_testing" \
   -DSPOOL_TVOS_ASSETS="$assets" \
   -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED="${CODE_SIGNING_ALLOWED:-NO}" \
-  -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-}"
+  -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-}" \
+  -DCMAKE_XCODE_ATTRIBUTE_COMPILER_INDEX_STORE_ENABLE=NO
 cmake --build "$app_build" --config Release --parallel "${JOBS:-$(sysctl -n hw.ncpu)}"
 cmake --install "$app_build" --config Release --prefix "$ROOT/build/tvos/$APPLE_SDK-$APPLE_ARCH/install"
 printf 'tvOS app: %s\n' "$ROOT/build/tvos/$APPLE_SDK-$APPLE_ARCH/install/Spool.app"
