@@ -18,6 +18,8 @@ name: Retry infrastructure failures
 #   actions-service-5xx       GitHub artifact or cache action request error with a service HTTP 5xx
 #   maven-http-429-5xx        Gradle "Could not GET '…'. Received status code 429|5xx from server"
 #   chocolatey-5xx            community.chocolatey.org "… does not indicate success: 5xx"
+#   plex-upstream-startup     "Plex upstream: server never became ready (infrastructure)"
+#                             (pinned PMS container failed to become ready after its in-job restart)
 #   runner-shutdown           "The runner has received a shutdown signal"
 #   runner-not-acquired       never-started job annotated "The job was not acquired by Runner
 #                             of type hosted even after multiple attempts"
@@ -35,9 +37,9 @@ name: Retry infrastructure failures
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
 # start-failed|interrupted", a crash or timeout without its infrastructure line,
 # "spool-test-require:" assertions, "spool-test-crash:" crash causes, QtTest
-# "FAIL!  :", "application UI launch: FAILED", job timeouts, manual or
-# superseded cancellations, and any failure without a signature. Release runs
-# are left to a person.
+# "FAIL!  :", "application UI launch: FAILED", "<fixture>: selector exited <rc>",
+# "Plex fake: failed", job timeouts, manual or superseded cancellations, and any
+# failure without a signature. Release runs are left to a person.
 #
 # Merge-queue runs are not retried either. A failed job fails ci-gate, and the
 # queue drops the entry and its gh-readonly-queue ref as soon as the run ends,

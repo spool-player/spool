@@ -188,6 +188,44 @@ class Signatures(unittest.TestCase):
                 self.assert_not_retried(log(STEP, error))
         self.assert_not_retried(log(UPLOAD_STEP, upload.replace("(503)", "(403)")))
 
+    def test_plex_upstream_startup_signature_and_vetoes(self):
+        plex_step = "##[group]Run nix develop .#native -c python tests/e2e/plex_provider_compatibility.py \\"
+        infra = "Plex upstream: server never became ready (infrastructure)"
+        # Server never became ready after its in-job restart: infrastructure.
+        self.assertEqual(
+            classify(log(plex_step, "Plex fake: passed",
+                         "upstream: plug-in start-up waited 44.4 s",
+                         "upstream: server did not become ready (TimeoutError); restarting container once",
+                         infra, "Plex upstream: failed", FAILED)),
+            (True, "plex-upstream-startup"))
+        # Failure after server became ready (selector failed): never infrastructure.
+        self.assert_not_retried(
+            log(plex_step, "Plex fake: passed", "upstream: plug-in start-up waited 44.4 s",
+                "upstream: first item request answered in 0.0 s",
+                "upstream: selector exited 1", "Plex upstream: failed", FAILED),
+            reason="test outcome")
+        # Plain "Plex upstream: failed" without the startup-infrastructure marker is not retried.
+        self.assert_not_retried(
+            log(plex_step, "Plex fake: passed", "Plex upstream: failed", FAILED),
+            reason="no infrastructure signature")
+        # A real fake-fixture failure vetoes a later upstream startup failure.
+        for fake_failure in ("fake: selector exited 1", "Plex fake: failed"):
+            with self.subTest(fake_failure=fake_failure):
+                self.assert_not_retried(
+                    log(plex_step, fake_failure, infra, "Plex upstream: failed", FAILED),
+                    reason="test outcome")
+        # Any selector assertion/crash marker vetoes the signature.
+        for marker in ("upstream stderr| spool-test-require: expected Movies library",
+                       "upstream stderr| spool-test-crash: fatal signal SIGABRT"):
+            with self.subTest(marker=marker):
+                self.assert_not_retried(
+                    log(plex_step, "Plex fake: passed", marker, infra, "Plex upstream: failed", FAILED),
+                    reason="test outcome")
+        # Signature outside the failing step is not enough.
+        self.assert_not_retried(
+            log(plex_step, infra, "##[group]Run cmake --build build", "error: build failed", FAILED),
+            reason="no infrastructure signature")
+
 
 GATE_STEP = "##[group]Run python3 - <<'PY'"
 

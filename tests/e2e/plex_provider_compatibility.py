@@ -6,6 +6,7 @@ from compatibility_receipt import (compatibility_runner, echo_tail, fixture_fail
 
 import argparse
 from contextlib import contextmanager
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -22,6 +23,19 @@ VERSION = '1.43.5.11079-b3b13e506'
 DIGEST = 'sha256:32dead43c01e8ff6189504ff0d048b16cf084a1dc37d8906fef8f3537d067e4d'
 IMAGE = 'docker.io/plexinc/pms-docker'
 LOGS = '/config/Library/Application Support/Plex Media Server/Logs'
+INFRASTRUCTURE_SIGNATURE = 'Plex upstream: server never became ready (infrastructure)'
+STARTUP_ATTEMPTS = 2
+IDENTITY_TIMEOUT_SECONDS = 90
+SCAN_TIMEOUT_SECONDS = 120
+PLUGIN_STARTUP_TIMEOUT_SECONDS = 300
+WARMUP_TIMEOUT_SECONDS = 60
+POLL_INTERVAL_SECONDS = 0.25
+PLUGIN_POLL_INTERVAL_SECONDS = 0.5
+HEALTH_CHECK_INTERVAL_SECONDS = 2.0
+
+
+class _PinnedServerMismatch(RuntimeError):
+    """Raised when the running image violates the pinned unclaimed PMS contract."""
 
 
 @contextmanager
@@ -93,7 +107,7 @@ def fake_server(media, version):
         do_PUT = do_HEAD = do_GET
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
-        thread = Thread(target=server.serve_forever)
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
         thread.start()
         try:
             yield f'http://127.0.0.1:{server.server_port}', state
@@ -102,25 +116,45 @@ def fake_server(media, version):
             thread.join()
 
 
+def _check_container_healthy(engine, container):
+    state = subprocess.run([engine, 'inspect', '--format', '{{.State.Running}}', container],
+                           capture_output=True, text=True, timeout=10)
+    if state.returncode != 0 or state.stdout.strip().lower() != 'true':
+        raise RuntimeError('PMS container exited during startup')
+    logs = subprocess.run([engine, 'logs', '--tail', '100', container],
+                          capture_output=True, text=True, timeout=10)
+    output = f'{logs.stdout or ""}{logs.stderr or ""}'
+    if output.count('Starting Plex Media Server.') > 1:
+        raise RuntimeError('PMS crashed and restarted inside the container during startup')
+
+
 def provision(origin, version, engine, container):
     def call(path, timeout=8):
         headers = {'Accept': 'application/json', 'X-Plex-Client-Identifier': 'spool-pms-scanner-fixture'}
         with urlopen(Request(origin + path, headers=headers), timeout=timeout) as response:
             return json.load(response)['MediaContainer']
 
-    deadline = time.monotonic() + 50
+    started = time.monotonic()
+    deadline = started + IDENTITY_TIMEOUT_SECONDS
+    last_health_check = started - HEALTH_CHECK_INTERVAL_SECONDS
     while time.monotonic() < deadline:
         try:
             identity = call('/identity')
             if identity.get('version'):
                 break
-        except OSError:
-            pass
-        time.sleep(0.25)
+        except (OSError, HTTPException, ValueError) as error:
+            if hasattr(error, 'close'):
+                error.close()
+            now = time.monotonic()
+            if now - last_health_check >= HEALTH_CHECK_INTERVAL_SECONDS:
+                _check_container_healthy(engine, container)
+                last_health_check = now
+        time.sleep(POLL_INTERVAL_SECONDS)
     else:
+        _check_container_healthy(engine, container)
         raise RuntimeError('PMS startup timeout')
     if identity['version'] != version or identity.get('claimed') not in (False, 0, '0'):
-        raise RuntimeError('PMS must be unclaimed and report the pinned version')
+        raise _PinnedServerMismatch('PMS must be unclaimed and report the pinned version')
 
     # The vendor's local scanner provisions the same library database that PMS
     # serves. No claim code, account login or Plex cloud request is needed.
@@ -145,14 +179,20 @@ def provision(origin, version, engine, container):
     # in a fresh container, first fetches the H.264 decoder from plex.tv (15 s
     # per attempt). PMS holds item requests until that analysis ends, so the
     # selector starts only once no scan or metadata job is left running.
-    deadline = time.monotonic() + 120
+    started = time.monotonic()
+    deadline = started + SCAN_TIMEOUT_SECONDS
+    last_health_check = started
     while time.monotonic() < deadline:
         items = call(f'/library/sections/{section}/all').get('Metadata', [])
         analysed = any(media.get('videoCodec') for item in items for media in item.get('Media', []))
         jobs = call('/activities').get('Activity', [])
         if analysed and not any(job.get('type', '').startswith('library.') for job in jobs):
             break
-        time.sleep(0.25)
+        now = time.monotonic()
+        if now - last_health_check >= HEALTH_CHECK_INTERVAL_SECONDS:
+            _check_container_healthy(engine, container)
+            last_health_check = now
+        time.sleep(POLL_INTERVAL_SECONDS)
     else:
         raise RuntimeError('PMS synthetic media scan timeout')
     # PMS starts its 16 legacy agent plug-ins after it is already serving, six
@@ -161,19 +201,25 @@ def provision(origin, version, engine, container):
     # item request (/library/metadata/<id>) from any client and on any
     # connection, past the provider's 10 s deadline. Only its log says when.
     started = time.monotonic()
-    deadline = started + 300
+    deadline = started + PLUGIN_STARTUP_TIMEOUT_SECONDS
+    last_health_check = started
     while time.monotonic() < deadline:
         states = subprocess.run([engine, 'exec', container, 'grep', '-h', 'PluginRepository::setStartState',
                                  f'{LOGS}/Plex Media Server.log'], capture_output=True, text=True, timeout=15).stdout
         if states.rstrip().endswith('3, complete'):
             break
-        time.sleep(0.5)
+        now = time.monotonic()
+        if now - last_health_check >= HEALTH_CHECK_INTERVAL_SECONDS:
+            _check_container_healthy(engine, container)
+            last_health_check = now
+        time.sleep(PLUGIN_POLL_INTERVAL_SECONDS)
     else:
         raise RuntimeError('PMS plug-in start-up timeout')
     print(f'upstream: plug-in start-up waited {time.monotonic() - started:.1f} s')
     # With the server settled, the provider's first item request must answer at once.
     started = time.monotonic()
-    call(f"/library/metadata/{items[0]['ratingKey']}?includeMarkers=1&includeGuids=1", timeout=60)
+    call(f"/library/metadata/{items[0]['ratingKey']}?includeMarkers=1&includeGuids=1",
+         timeout=WARMUP_TIMEOUT_SECONDS)
     print(f'upstream: first item request answered in {time.monotonic() - started:.1f} s')
 
 
@@ -207,24 +253,51 @@ def upstream_server(root, version, image_digest, engine):
     volume = f'{container}-config'
     podman = ['--userns=keep-id', '--user', '0:0'] if Path(engine).name == 'podman' else []
     quiet = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
-    subprocess.run([engine, 'pull', image], check=True, timeout=180, **quiet)
-    subprocess.run([engine, 'volume', 'create', volume], check=True, timeout=15, **quiet)
     try:
-        subprocess.run([engine, 'run', '--detach', '--rm', '--pull=never', '--no-healthcheck', '--name', container,
-                        *podman, '--publish', '127.0.0.1::32400', '--volume', f'{volume}:/config',
-                        '--volume', f'{root / "movies"}:/data:ro', '--env', f'PLEX_UID={os.getuid()}',
-                        '--env', f'PLEX_GID={os.getgid()}', '--env', 'CHANGE_CONFIG_DIR_OWNERSHIP=false',
-                        '--env', 'ALLOWED_NETWORKS=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16', image],
-                       check=True, timeout=60, **quiet)
-        port = subprocess.check_output([engine, 'port', container, '32400/tcp'], text=True, timeout=15).strip()
-        if not re.fullmatch(r'127\.0\.0\.1:[0-9]+', port):
-            raise RuntimeError('PMS container did not assign a loopback port')
-        origin = f'http://{port}'
-        try:
-            provision(origin, version, engine, container)
-        except Exception:
-            echo_server_logs(engine, container)
+        subprocess.run([engine, 'pull', image], check=True, timeout=180, **quiet)
+    except (subprocess.SubprocessError, OSError) as error:
+        if isinstance(error, FileNotFoundError):
             raise
+        print(INFRASTRUCTURE_SIGNATURE)
+        raise
+
+    origin = None
+    for attempt in range(1, STARTUP_ATTEMPTS + 1):
+        volume_created = False
+        try:
+            subprocess.run([engine, 'volume', 'create', volume], check=True, timeout=15, **quiet)
+            volume_created = True
+            subprocess.run([engine, 'run', '--detach', '--pull=never', '--no-healthcheck', '--name', container,
+                            *podman, '--publish', '127.0.0.1::32400', '--volume', f'{volume}:/config',
+                            '--volume', f'{root / "movies"}:/data:ro', '--env', f'PLEX_UID={os.getuid()}',
+                            '--env', f'PLEX_GID={os.getgid()}', '--env', 'CHANGE_CONFIG_DIR_OWNERSHIP=false',
+                            '--env', 'ALLOWED_NETWORKS=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16', image],
+                           check=True, timeout=60, **quiet)
+            port = subprocess.check_output([engine, 'port', container, '32400/tcp'], text=True, timeout=15).strip()
+            if not re.fullmatch(r'127\.0\.0\.1:[0-9]+', port):
+                raise RuntimeError('PMS container did not assign a loopback port')
+            origin = f'http://{port}'
+            provision(origin, version, engine, container)
+            break
+        except _PinnedServerMismatch:
+            echo_server_logs(engine, container)
+            subprocess.run([engine, 'rm', '--force', container], check=False, timeout=15, **quiet)
+            if volume_created:
+                subprocess.run([engine, 'volume', 'rm', volume], check=False, timeout=15, **quiet)
+            raise
+        except (OSError, HTTPException, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
+            if isinstance(error, FileNotFoundError):
+                raise
+            echo_server_logs(engine, container)
+            subprocess.run([engine, 'rm', '--force', container], check=False, timeout=15, **quiet)
+            if volume_created:
+                subprocess.run([engine, 'volume', 'rm', volume], check=False, timeout=15, **quiet)
+            if attempt < STARTUP_ATTEMPTS:
+                print(f'upstream: server did not become ready ({type(error).__name__}); restarting container once')
+                continue
+            print(INFRASTRUCTURE_SIGNATURE)
+            raise
+    try:
         yield origin, None
     finally:
         subprocess.run([engine, 'rm', '--force', container], check=False, timeout=15, **quiet)
@@ -269,7 +342,7 @@ def main():
                     if counts is not None:
                         results[name]['wireCounts'] = {key: counts[key] for key in ('starts', 'stops', 'mediaReads')}
                         results[name]['passed'] = passed and all(counts[key] > 0 for key in ('starts', 'stops', 'mediaReads'))
-            except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
+            except (OSError, HTTPException, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
                 fixture_failure(results, name, error)
             print(f"Plex {name}: {'passed' if results[name]['passed'] else 'failed'}")
             set_phase("cleanup")

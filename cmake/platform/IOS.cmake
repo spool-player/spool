@@ -5,6 +5,11 @@ endfunction()
 
 function(spool_configure_ios_targets native_target core_target)
     spool_configure_apple_mobile_targets(${native_target} ${core_target})
+    target_sources(${native_target} PRIVATE
+        src/platform/ios/IOSKeyboardInput.mm
+        src/platform/ios/IOSKeyboardInput.h
+    )
+    set_source_files_properties(src/platform/ios/IOSKeyboardInput.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_compile_definitions(${native_target} PRIVATE TOUCHSCREEN)
     set_target_properties(${native_target} PROPERTIES
         MACOSX_BUNDLE TRUE

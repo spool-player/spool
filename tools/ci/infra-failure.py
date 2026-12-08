@@ -31,6 +31,7 @@ LOG_SIGNATURES = {
     "maven-http-429-5xx": re.compile(r"Could not GET '[^']+'\. Received status code (?:429|5[0-9]{2}) from server"),
     "chocolatey-5xx": re.compile(
         r"community\.chocolatey\.org.*Response status code does not indicate success: 5[0-9]{2}\b"),
+    "plex-upstream-startup": re.compile(r"^Plex upstream: server never became ready \(infrastructure\)$"),
     "runner-shutdown": re.compile(r"The runner has received a shutdown signal"),
 }
 ACTIONS_SERVICE_STEP = re.compile(
@@ -82,7 +83,9 @@ EXPLAINS = {"killed before runner entry": "crashed", "killed right after runner 
 # A selector that printed a crash cause died of its own fault, whatever else
 # the log says about it.
 VETOES = (re.compile(r"spool-test-require:"), re.compile(r"spool-test-crash: "), re.compile(r"^FAIL!  : "),
-          re.compile(r"^application UI launch: FAILED$"))
+          re.compile(r"^application UI launch: FAILED$"),
+          re.compile(r"^[A-Za-z0-9_-]+: selector exited -?\d+"),
+          re.compile(r"^Plex fake: failed$"))
 
 PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?(?:﻿)?(?:\d{4}-\d\d-\d\dT[0-9:.]+Z ?)?")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
