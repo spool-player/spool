@@ -41,7 +41,7 @@ class _PinnedServerMismatch(RuntimeError):
 @contextmanager
 def fake_server(media, version):
     video = media.read_bytes()
-    state = {'rating': 0, 'starts': 0, 'stops': 0, 'mediaReads': 0}
+    state = {'rating': 0, 'starts': 0, 'stops': 0, 'mediaReads': 0, 'scrobbled': set()}
     machine = {'machineIdentifier': 'spool-fixture-server', 'version': version, 'claimed': False}
 
     class Handler(BaseHTTPRequestHandler):
@@ -64,21 +64,66 @@ def fake_server(media, version):
                 return self.reply(200, machine)
             if self.headers.get('X-Plex-Token') != 'fixture-token':
                 return self.reply(401)
-            part = {'id': 1, 'key': '/library/parts/1/Synthetic.mkv', 'size': len(video), 'container': 'mkv'}
+            part = {'id': 1, 'key': '/library/parts/1/Synthetic.mkv', 'file': '/media/movies/Synthetic.mkv',
+                    'size': len(video), 'container': 'mkv'}
             edition = {'id': 1, 'container': 'mkv', 'videoCodec': 'h264', 'bitrate': 500,
                        'width': 160, 'height': 90, 'duration': 15000, 'Part': [part]}
             item = {'ratingKey': '1', 'type': 'movie', 'title': 'Synthetic Film', 'duration': 15000,
                     'Media': [edition], 'userRating': state['rating']}
+            show = {'ratingKey': '10', 'type': 'show', 'title': 'Synthetic Series', 'leafCount': 3}
+            season = {'ratingKey': '11', 'type': 'season', 'title': 'Season 1', 'index': 1,
+                      'parentRatingKey': '10', 'parentTitle': 'Synthetic Series', 'leafCount': 3}
+            ep1 = {'ratingKey': '101', 'type': 'episode', 'title': 'Part One', 'index': 1, 'parentIndex': 1,
+                   'parentRatingKey': '11', 'grandparentRatingKey': '10', 'grandparentTitle': 'Synthetic Series',
+                   'duration': 30000, 'viewCount': 1 if '101' in state['scrobbled'] else 0,
+                   'Media': [{'id': 101, 'container': 'mkv', 'videoCodec': 'h264', 'bitrate': 500,
+                              'width': 160, 'height': 90, 'duration': 30000,
+                              'Part': [{'id': 101, 'key': '/library/parts/101/Show.S01E01-E02.mkv',
+                                        'file': '/tv/Synthetic Series/Show - S01E01-E02.mkv',
+                                        'size': len(video), 'container': 'mkv'}]}]}
+            ep2 = {'ratingKey': '102', 'type': 'episode', 'title': 'Part Two', 'index': 2, 'parentIndex': 1,
+                   'parentRatingKey': '11', 'grandparentRatingKey': '10', 'grandparentTitle': 'Synthetic Series',
+                   'duration': 30000, 'viewCount': 1 if '102' in state['scrobbled'] else 0,
+                   'Media': [{'id': 102, 'container': 'mkv', 'videoCodec': 'h264', 'bitrate': 500,
+                              'width': 160, 'height': 90, 'duration': 30000,
+                              'Part': [{'id': 102, 'key': '/library/parts/102/Show.S01E01-E02.mkv',
+                                        'file': '/tv/Synthetic Series/Show - S01E01-E02.mkv',
+                                        'size': len(video), 'container': 'mkv'}]}]}
+            ep3 = {'ratingKey': '103', 'type': 'episode', 'title': 'Aftermath', 'index': 3, 'parentIndex': 1,
+                   'parentRatingKey': '11', 'grandparentRatingKey': '10', 'grandparentTitle': 'Synthetic Series',
+                   'duration': 15000, 'viewCount': 1 if '103' in state['scrobbled'] else 0,
+                   'Media': [{'id': 103, 'container': 'mkv', 'videoCodec': 'h264', 'bitrate': 500,
+                              'width': 160, 'height': 90, 'duration': 15000,
+                              'Part': [{'id': 103, 'key': '/library/parts/103/Show.S01E03.mkv',
+                                        'file': '/tv/Synthetic Series/Show - S01E03.mkv',
+                                        'size': len(video), 'container': 'mkv'}]}]}
+            episodes_by_key = {'101': ep1, '102': ep2, '103': ep3}
             if path == '/':
                 return self.reply(200, machine)
             if path == '/library/sections':
-                return self.reply(200, {'Directory': [{'key': '1', 'type': 'movie', 'title': 'Movies'}]})
+                return self.reply(200, {'Directory': [{'key': '1', 'type': 'movie', 'title': 'Movies'},
+                                                      {'key': '2', 'type': 'show', 'title': 'TV Shows'}]})
             if path in ('/library/sections/1/all', '/library/metadata/1'):
                 return self.reply(200, {'size': 1, 'totalSize': 1, 'Metadata': [item]})
+            if path in ('/library/sections/2/all', '/library/metadata/10'):
+                return self.reply(200, {'size': 1, 'totalSize': 1, 'Metadata': [show]})
+            if path == '/library/metadata/10/children':
+                return self.reply(200, {'size': 1, 'totalSize': 1, 'Metadata': [season]})
+            if path in ('/library/metadata/11/children', '/library/metadata/10/allLeaves'):
+                return self.reply(200, {'size': 3, 'totalSize': 3, 'Metadata': [ep1, ep2, ep3]})
+            if path.startswith('/library/metadata/') and path.rsplit('/', 1)[-1] in episodes_by_key:
+                episode = episodes_by_key[path.rsplit('/', 1)[-1]]
+                return self.reply(200, {'size': 1, 'totalSize': 1, 'Metadata': [episode]})
             if path == '/hubs/search':
                 return self.reply(200, {'Hub': [{'type': 'movie', 'Metadata': [item]}]})
             if path == '/:/rate' and query.get('key') == ['1']:
                 state['rating'] = int(query['rating'][0])
+                return self.reply(200, {})
+            if path == '/:/scrobble' and query.get('key') and query['key'][0] in episodes_by_key:
+                state['scrobbled'].add(query['key'][0])
+                return self.reply(200, {})
+            if path == '/:/unscrobble' and query.get('key') and query['key'][0] in episodes_by_key:
+                state['scrobbled'].discard(query['key'][0])
                 return self.reply(200, {})
             if path == '/:/timeline' and query.get('ratingKey') == ['1']:
                 key = {'playing': 'starts', 'stopped': 'stops'}.get(query.get('state', [''])[0])
@@ -107,7 +152,7 @@ def fake_server(media, version):
         do_PUT = do_HEAD = do_GET
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
-        thread = Thread(target=server.serve_forever)
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
         thread.start()
         try:
             yield f'http://127.0.0.1:{server.server_port}', state
@@ -341,7 +386,11 @@ def main():
                         echo_server_logs(args.container_engine, root.name)
                     if counts is not None:
                         results[name]['wireCounts'] = {key: counts[key] for key in ('starts', 'stops', 'mediaReads')}
-                        results[name]['passed'] = passed and all(counts[key] > 0 for key in ('starts', 'stops', 'mediaReads'))
+                        wire_ok = all(counts[key] > 0 for key in ('starts', 'stops', 'mediaReads'))
+                        if 'scrobbled' in counts:
+                            results[name]['scrobbled'] = sorted(counts['scrobbled'])
+                            wire_ok = wire_ok and counts['scrobbled'] == {'101', '102'}
+                        results[name]['passed'] = passed and wire_ok
             except (OSError, HTTPException, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
                 fixture_failure(results, name, error)
             print(f"Plex {name}: {'passed' if results[name]['passed'] else 'failed'}")

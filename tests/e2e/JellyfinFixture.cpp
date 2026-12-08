@@ -19,6 +19,8 @@ namespace {
     const QString userId = QStringLiteral("journey-user");
     const QString movieId = QStringLiteral("journey-movie");
     const QString episodeId = QStringLiteral("journey-episode");
+    const QString multiEpisodeId = QStringLiteral("journey-multi-episode");
+    const QString multiEpisodeNextId = QStringLiteral("journey-multi-episode-next");
     const QByteArray token = "journey-loopback-token";
     const QByteArray authorizationToken = "Token=\"" + token + '"';
     void respond(QTcpSocket *socket, int status, QByteArray bytes, const QByteArray& type = "application/json",
@@ -92,6 +94,32 @@ QJsonObject JellyfinFixture::episode() const
         { "UserData", QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", false } } },
         { "SeriesId", "journey-series" }, { "SeriesName", "Journey Series" }, { "SeasonId", "journey-season" },
         { "ParentIndexNumber", 1 }, { "IndexNumber", 1 }, { "MediaSources", QJsonArray { source() } } };
+}
+QJsonObject JellyfinFixture::multiEpisode() const
+{
+    return QJsonObject { { "Id", multiEpisodeId }, { "Name", "Part One / Part Two" }, { "SortName", "Multi Series 01" },
+        { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
+        { "RunTimeTicks", 1800000000 }, { "ProductionYear", 2026 },
+        { "Overview", "A double-length premiere spanning episodes one and two." },
+        { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
+        { "UserData",
+            QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", playedItems.contains(multiEpisodeId) } } },
+        { "SeriesId", "journey-multi-series" }, { "SeriesName", "Multi Series" },
+        { "SeasonId", "journey-multi-season" }, { "ParentIndexNumber", 1 }, { "IndexNumber", 1 },
+        { "IndexNumberEnd", 2 }, { "MediaSources", QJsonArray { source() } } };
+}
+QJsonObject JellyfinFixture::multiEpisodeNext() const
+{
+    return QJsonObject { { "Id", multiEpisodeNextId }, { "Name", "Aftermath" }, { "SortName", "Multi Series 03" },
+        { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
+        { "RunTimeTicks", 900000000 }, { "ProductionYear", 2026 },
+        { "Overview", "The first episode after the double premiere." },
+        { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
+        { "UserData",
+            QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", playedItems.contains(multiEpisodeNextId) } } },
+        { "SeriesId", "journey-multi-series" }, { "SeriesName", "Multi Series" },
+        { "SeasonId", "journey-multi-season" }, { "ParentIndexNumber", 1 }, { "IndexNumber", 3 },
+        { "MediaSources", QJsonArray { source() } } };
 }
 void JellyfinFixture::releaseEpisodeDetails()
 {
@@ -431,12 +459,17 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
             json(result);
         }
     } else if (method == "GET"
-        && (path == "/Users/" + userId + "/Items/" + movieId || path == "/Users/" + userId + "/Items/" + episodeId)) {
+        && (path == "/Users/" + userId + "/Items/" + movieId || path == "/Users/" + userId + "/Items/" + episodeId
+            || path == "/Users/" + userId + "/Items/" + multiEpisodeId
+            || path == "/Users/" + userId + "/Items/" + multiEpisodeNextId)) {
         ++detailRequests;
         const bool episodeRequest = path == "/Users/" + userId + "/Items/" + episodeId;
         if (episodeRequest)
             ++episodeDetailRequests;
-        const QJsonObject item = episodeRequest ? episode() : movie();
+        const QJsonObject item = episodeRequest                           ? episode()
+            : path == "/Users/" + userId + "/Items/" + multiEpisodeId     ? multiEpisode()
+            : path == "/Users/" + userId + "/Items/" + multiEpisodeNextId ? multiEpisodeNext()
+                                                                          : movie();
         if (episodeRequest && episodeDetailsHeld) {
             socket->setProperty("heldDetails", true);
             if (pendingDetails.isEmpty())
@@ -451,6 +484,9 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
     } else if (method == "GET" && path == "/Shows/journey-series/Episodes") {
         ++episodeRequests;
         json(QJsonObject { { "Items", QJsonArray { episode() } }, { "TotalRecordCount", 1 } });
+    } else if (method == "GET" && path == "/Shows/journey-multi-series/Episodes") {
+        ++episodeRequests;
+        json(QJsonObject { { "Items", QJsonArray { multiEpisode(), multiEpisodeNext() } }, { "TotalRecordCount", 2 } });
     } else if (method == "GET" && path == "/Shows/journey-series/Seasons") {
         json(QJsonObject { { "Items",
                                QJsonArray { QJsonObject { { "Id", "journey-season" }, { "Name", "Season 1" },
@@ -538,7 +574,9 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         }
     } else if (method == "POST"
         && (path == "/Users/" + userId + "/PlayedItems/" + movieId
-            || path == "/Users/" + userId + "/PlayedItems/" + episodeId)) {
+            || path == "/Users/" + userId + "/PlayedItems/" + episodeId
+            || path == "/Users/" + userId + "/PlayedItems/" + multiEpisodeId
+            || path == "/Users/" + userId + "/PlayedItems/" + multiEpisodeNextId)) {
         playedItems.append(path.section('/', -1));
         // Accept the real mutation but keep detail snapshots stale, as on a
         // lagging server. The product owns progress/watched reconciliation.
