@@ -17,6 +17,7 @@ TEXT_LIMIT = 1024 * 1024
 IMAGE_LIMIT = 4 * 1024 * 1024
 REPORT_LIMIT = 1024 * 1024
 REPORT_COUNT = 8
+LOAD_AVG = re.compile(r"Load Avg:\s*([0-9]+(?:\.[0-9]+)?)")
 # Test bundles, the product app and the services that start, watch and kill them.
 PROCESSES = ("spool-tests", "spool-e2e-tests", "Spool")
 APP_LOG = 'process == "Spool"'
@@ -272,6 +273,21 @@ def termination(pid, logs, destination):
     return facts[:8]
 
 
+def summarize_capture(destination, commands):
+    """Extract host 1-minute load average and timed-out simctl captures."""
+    load1 = None
+    top_path = destination / "host-top.txt"
+    try:
+        match = LOAD_AVG.search(top_path.read_text(encoding="utf-8", errors="replace"))
+        if match:
+            load1 = float(match[1])
+    except OSError:
+        pass
+    simctl_timeouts = [row["file"] for row in commands
+                       if row.get("status") == "timeout" and str(row.get("file", "")).startswith("simulator-")]
+    return {"load1": load1, "simctlTimeouts": simctl_timeouts}
+
+
 def capture(destination, *, device=None, since=None, pid=None, reason="", bundle=None, container=None,
             console_output=None, product_logs=(), extra_files=(), screenshot=False, wait_for_reports=False):
     """Write host memory/CPU state, simulator jobs and logs, sanitized app
@@ -339,7 +355,14 @@ def capture(destination, *, device=None, since=None, pid=None, reason="", bundle
              "commands": command_results,
              "artifacts": artifacts,
              "reports": copy_reports(destination, device, since - 5, wait_seconds=wait_seconds)}
+    summary = summarize_capture(destination, index["commands"])
+    index["summary"] = summary
     print(f"Apple simulator diagnostics ({reason}): {destination}", flush=True)
+    if summary["load1"] is not None or summary["simctlTimeouts"]:
+        load_text = f"{summary['load1']:.2f}" if summary["load1"] is not None else "unknown"
+        timeout_text = ",".join(summary["simctlTimeouts"]) or "none"
+        print(f"Apple simulator diagnostics summary ({reason}): load1={load_text} simctl_timeouts={timeout_text}",
+              flush=True)
     if type(pid) is int and pid > 0:
         facts = termination(pid, (destination / "simulator-log.txt", destination / "app-process-log.txt",
                                   destination / "host-log.txt"),

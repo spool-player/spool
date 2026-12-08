@@ -14,8 +14,8 @@ import time
 import uuid
 
 import diagnostics
-from simulator import (CONTROL_PLANE_TIMEOUT, Simulator, command, control_plane_timeout, failure_detail,
-                       restart_service, retry_timeout, timeout_detail)
+from simulator import (CONTROL_PLANE_TIMEOUT, Simulator, cleanup_stray_processes, command, control_plane_timeout,
+                       failure_detail, restart_service, retry_timeout, shutdown_other_simulators, timeout_detail)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +55,7 @@ def install_bundles(simulator, app):
 
 
 def prepare(simulator, app):
+    cleanup_stray_processes()
     retry_timeout("simulator boot readiness", simulator.wait_ready, simulator.recover)
     print(f"{simulator.platform} simulator UI service is ready", flush=True)
     install_bundles(simulator, app)
@@ -302,6 +303,8 @@ def discard(simulator):
 
 def main(platform, app, output, build_dir):
     output.mkdir(parents=True, exist_ok=True)
+    cleanup_stray_processes()
+    shutdown_other_simulators()
     owned = [create_simulator(platform, output)]
 
     def fresh():

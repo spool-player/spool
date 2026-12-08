@@ -25,7 +25,8 @@ import threading
 import uuid
 
 from apple import diagnostics
-from apple.simulator import CONTROL_PLANE_TIMEOUT, Simulator, control_plane_timeout, failure_detail
+from apple.simulator import (CONTROL_PLANE_TIMEOUT, Simulator, cleanup_stray_processes, control_plane_timeout,
+                             failure_detail, retry_timeout)
 
 
 class SelectorCrash(RuntimeError):
@@ -34,6 +35,38 @@ class SelectorCrash(RuntimeError):
 
 class SelectorStartFailure(RuntimeError):
     """The platform rejected starting the native consumer."""
+
+
+class OwnershipError(RuntimeError):
+    """A controlled, privacy-safe adapter ownership rejection."""
+
+
+OWNERSHIP_OPERATIONS = frozenset({"prepare", "launch", "forward", "stop", "startup-screenshot", "cleanup", "ready"})
+OWNERSHIP_ERROR_MESSAGES = frozenset({
+    "Android process observation requires a connected emulator",
+    "owned Android process birth identity could not be read",
+    "Android process birth identity is unavailable",
+    "journey mapping endpoint is already owned by another consumer",
+    "OS rejected creation of the owned journey mapping",
+    "refusing to own an Android process predating the launch",
+    "refusing to own a simulator process predating the launch",
+    "owned production app survived cleanup",
+    "journey image source escaped its private attempt",
+    "production bundle is already running; refusing unrelated app cleanup",
+    "isolated production application sandbox could not be reset",
+    "invalid journey fixture endpoint",
+    "production bundle is already running",
+    "invalid production launch arguments",
+    "production app launch did not expose its OS process identity",
+    "forwarding requires an owned Android production process",
+    "invalid production automation endpoint",
+    "simulator screenshot requires an owned production process",
+    "adapter could not retire every journey resource",
+    "cleanup regression requires SPOOL_E2E_SPOOLET",
+    "controller descriptor escaped its private attempt directory",
+    "real mobile public controller did not initialize for cleanup regression",
+    "unknown adapter ownership operation",
+})
 
 def failure_result(error):
     status = ("crashed" if isinstance(error, SelectorCrash) else
@@ -1015,7 +1048,7 @@ class JourneyOwner:
             result = self.call("shell", "pidof", "-s", self.bundle, check=False)
             text = result.stdout.strip()
             if result.returncode and self.call("get-state").stdout.strip() != "device":
-                raise RuntimeError("Android process observation requires a connected emulator")
+                raise OwnershipError("Android process observation requires a connected emulator")
             return int(text) if text.isdecimal() else None
         listing = self.call("spawn", self.device, "launchctl", "list").stdout
         for line in listing.splitlines():
@@ -1030,14 +1063,14 @@ class JourneyOwner:
             result = self.call("shell", "-T", "run-as", self.bundle, "cat", f"/proc/{pid}/stat", check=False)
             if result.returncode:
                 if self.call("get-state").stdout.strip() != "device":
-                    raise RuntimeError("Android process observation requires a connected emulator")
+                    raise OwnershipError("Android process observation requires a connected emulator")
                 exists = self.call("shell", "run-as", self.bundle, "test", "-d", f"/proc/{pid}", check=False)
                 if exists.returncode != 1:
-                    raise RuntimeError("owned Android process birth identity could not be read")
+                    raise OwnershipError("owned Android process birth identity could not be read")
                 return None
             fields = result.stdout.rsplit(") ", 1)
             if len(fields) != 2 or len(fields[1].split()) < 20:
-                raise RuntimeError("Android process birth identity is unavailable")
+                raise OwnershipError("Android process birth identity is unavailable")
             return fields[1].split()[19]  # Linux stat field 22, starttime.
         result = command(["ps", "-p", str(pid), "-o", "lstart=", "-o", "command="],
                          check=False, env=dict(os.environ, LC_ALL="C"))
@@ -1055,7 +1088,7 @@ class JourneyOwner:
 
     def map(self, kind, local, remote):
         if any(row[1] == local for row in self.mappings_now(kind)):
-            raise RuntimeError("journey mapping endpoint is already owned by another consumer")
+            raise OwnershipError("journey mapping endpoint is already owned by another consumer")
         mapping = {"kind": kind, "local": local, "remote": remote, "nonce": self.nonce}
         self.mappings.append(mapping)
         self.persist()
@@ -1067,7 +1100,7 @@ class JourneyOwner:
             # remove a racing consumer's endpoint even if its tuple matches.
             self.mappings.remove(mapping)
             self.persist()
-            raise RuntimeError("OS rejected creation of the owned journey mapping")
+            raise OwnershipError("OS rejected creation of the owned journey mapping")
 
     def recover_launch(self):
         if self.pending_launch is not None and self.process is None:
@@ -1077,11 +1110,11 @@ class JourneyOwner:
                 if birth is None:
                     return
                 if self.platform == "android" and int(birth) < self.pending_launch["minimumBirth"]:
-                    raise RuntimeError("refusing to own an Android process predating the launch")
+                    raise OwnershipError("refusing to own an Android process predating the launch")
                 if (self.platform in ("tvos", "ios") and
                         time.mktime(time.strptime(birth, "%a %b %d %H:%M:%S %Y")) <
                         self.pending_launch["started"] - 1):
-                    raise RuntimeError("refusing to own a simulator process predating the launch")
+                    raise OwnershipError("refusing to own a simulator process predating the launch")
                 self.process = {"pid": pid, "birth": birth, "nonce": self.nonce}
                 self.persist()
 
@@ -1101,7 +1134,7 @@ class JourneyOwner:
                 while self.identity(pid) == self.process["birth"] and time.monotonic() < deadline:
                     time.sleep(0.1)
                 if self.identity(pid) == self.process["birth"]:
-                    raise RuntimeError("owned production app survived cleanup")
+                    raise OwnershipError("owned production app survived cleanup")
         self.process = None
         self.pending_launch = None
         self.persist()
@@ -1221,29 +1254,29 @@ class JourneyOwner:
     def artifact_source(self, directory):
         source = Path(directory).resolve()
         if source.parent != self.directory.resolve() or not source.name.startswith("app-journey-"):
-            raise RuntimeError("journey image source escaped its private attempt")
+            raise OwnershipError("journey image source escaped its private attempt")
         return source
 
     def dispatch(self, operation, value):
         if operation == "prepare":
             if self.running_pid():
-                raise RuntimeError("production bundle is already running; refusing unrelated app cleanup")
+                raise OwnershipError("production bundle is already running; refusing unrelated app cleanup")
             if self.platform == "android":
                 if "Success" not in self.call("shell", "pm", "clear", self.bundle).stdout:
-                    raise RuntimeError("isolated production application sandbox could not be reset")
+                    raise OwnershipError("isolated production application sandbox could not be reset")
                 port = value["reversePort"]
                 if type(port) is not int or not 0 < port < 65536:
-                    raise RuntimeError("invalid journey fixture endpoint")
+                    raise OwnershipError("invalid journey fixture endpoint")
                 self.map("reverse", f"tcp:{port}", f"tcp:{port}")
                 return {}
             return {"container": self.data_path}
         if operation == "launch":
             if self.process is not None or self.running_pid():
-                raise RuntimeError("production bundle is already running")
+                raise OwnershipError("production bundle is already running")
             arguments = value["arguments"]
             if (not isinstance(arguments, list) or not arguments or
                     any(not isinstance(arg, str) for arg in arguments)):
-                raise RuntimeError("invalid production launch arguments")
+                raise OwnershipError("invalid production launch arguments")
             epoch = 0
             if self.platform == "android":
                 epoch = int(self.call("shell", "date", "+%s").stdout.strip())
@@ -1282,17 +1315,17 @@ class JourneyOwner:
                         self.persist()
             self.recover_launch()
             if self.process is None:
-                raise RuntimeError("production app launch did not expose its OS process identity")
+                raise OwnershipError("production app launch did not expose its OS process identity")
             if self.platform in ("tvos", "ios") and self.launches and self.launches[-1]["pid"] is None:
                 self.launches[-1]["pid"] = self.process["pid"]
                 self.persist_launches()
             return {"pid": self.process["pid"], "epoch": epoch}
         if operation == "forward":
             if self.platform != "android" or self.process is None:
-                raise RuntimeError("forwarding requires an owned Android production process")
+                raise OwnershipError("forwarding requires an owned Android production process")
             port = value["port"]
             if type(port) is not int or not 0 < port < 65536:
-                raise RuntimeError("invalid production automation endpoint")
+                raise OwnershipError("invalid production automation endpoint")
             # Choose a known endpoint before adb runs; --no-rebind is the final
             # arbiter if another consumer binds it after this reservation closes.
             with socket.socket() as reservation:
@@ -1305,7 +1338,7 @@ class JourneyOwner:
             return {}
         if operation == "startup-screenshot":
             if self.platform == "android" or self.process is None:
-                raise RuntimeError("simulator screenshot requires an owned production process")
+                raise OwnershipError("simulator screenshot requires an owned production process")
             screenshot = self.artifact_source(value["directory"]) / "mobile-default-startup.png"
             self.call("io", self.device, "screenshot", "--type=png", str(screenshot))
             return {}
@@ -1335,16 +1368,16 @@ class JourneyOwner:
             if self.cleanup_timeout is not None:
                 raise self.cleanup_timeout
             if result["errors"]:
-                raise RuntimeError("adapter could not retire every journey resource")
+                raise OwnershipError("adapter could not retire every journey resource")
             return result
         if operation == "ready":
             if self.regression:
                 control = os.environ.get("SPOOL_E2E_SPOOLET")
                 if not control:
-                    raise RuntimeError("cleanup regression requires SPOOL_E2E_SPOOLET")
+                    raise OwnershipError("cleanup regression requires SPOOL_E2E_SPOOLET")
                 descriptor = Path(value["descriptor"])
                 if not descriptor.resolve().is_relative_to(self.directory.resolve()):
-                    raise RuntimeError("controller descriptor escaped its private attempt directory")
+                    raise OwnershipError("controller descriptor escaped its private attempt directory")
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
                     response = command([control, "--descriptor", str(descriptor),
@@ -1354,15 +1387,16 @@ class JourneyOwner:
                         self.ready.set()
                         return {}
                     time.sleep(0.1)
-                raise RuntimeError("real mobile public controller did not initialize for cleanup regression")
+                raise OwnershipError("real mobile public controller did not initialize for cleanup regression")
             return {}
-        raise RuntimeError("unknown adapter ownership operation")
+        raise OwnershipError("unknown adapter ownership operation")
 
 
 class JourneyService(socketserver.TCPServer):
     def __init__(self, owner):
         self.owner = owner
         self.control_plane_error = None
+        self.ownership_error = None
         self.token = uuid.uuid4().hex + uuid.uuid4().hex
         self.regression_peer = None
         self.incomplete_frame = threading.Event()
@@ -1412,6 +1446,15 @@ class JourneyRequest(socketserver.StreamRequestHandler):
             if control_plane_timeout(error) and request.get("operation") != "cleanup":
                 self.server.control_plane_error = error
             response = {"ok": False, "error": type(error).__name__}
+            if isinstance(error, OwnershipError) and str(error) in OWNERSHIP_ERROR_MESSAGES:
+                message = str(error)
+                response["error"] = "RuntimeError"
+                response["message"] = message
+                self.server.ownership_error = {
+                    "operation": str(request.get("operation", "")),
+                    "error": "RuntimeError",
+                    "message": message,
+                }
         try:
             self.wfile.write(json.dumps(response).encode() + b"\n")
         except OSError:
@@ -1567,6 +1610,9 @@ def app_journey(platform, output, timeout, regression=None):
         outcome.update(format=1, nonce=nonce, selector="app-journey", platform=platform,
                        started=started, finished=time.time(), cleanup=cleanup,
                        publicControllerReady=owner.ready.is_set(), faultInjected=injected)
+        if service.ownership_error is not None:
+            outcome["ownershipOperation"] = service.ownership_error["operation"]
+            outcome["ownershipError"] = service.ownership_error["message"]
         if slow_request is not None:
             outcome.update(slow_request.result())
         if process is not None:
@@ -1582,6 +1628,9 @@ def app_journey(platform, output, timeout, regression=None):
         error = RuntimeError("adapter could not retire every journey resource")
         error.cleanup = cleanup
         raise error
+    if service.ownership_error is not None:
+        report["ownershipOperation"] = service.ownership_error["operation"]
+        report["ownershipError"] = service.ownership_error["message"]
     report["cleanup"] = cleanup
     return report
 
@@ -1723,6 +1772,10 @@ def safe_result(value):
         result["platform"] = value["platform"]
     if value.get("infrastructureRetry") in ("startup-killed", "control-plane-timeout"):
         result["infrastructureRetry"] = value["infrastructureRetry"]
+    if value.get("ownershipOperation") in OWNERSHIP_OPERATIONS:
+        result["ownershipOperation"] = value["ownershipOperation"]
+    if value.get("ownershipError") in OWNERSHIP_ERROR_MESSAGES:
+        result["ownershipError"] = value["ownershipError"]
     if isinstance(value.get("selector"), str) and re.fullmatch("[a-zA-Z0-9_-]+", value["selector"]):
         result["selector"] = value["selector"]
     if value.get("status") in ("pending", "running", "passed", "failed", "skipped", "crashed",
@@ -2008,6 +2061,9 @@ def run_phase(args, output, state_path, results):
         return not previous or resumable or retriable
 
     todo = [name for name in names if should_run(results.get(name, {}))]
+    if isinstance(device, TvOS) and args.phase == "e2e" and getattr(device, "simulator", None) is not None:
+        cleanup_stray_processes()
+        retry_timeout("simulator boot status before e2e", device.simulator.wait_bootstatus, device.simulator.recover)
     batch = None
     if isinstance(device, TvOS) and args.phase == "traditional" and not args.cleanup_regression:
         batch = Batch(device, [name for name in todo if batched(name)], args.timeout,

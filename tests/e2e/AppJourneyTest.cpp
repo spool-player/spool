@@ -993,8 +993,10 @@ private:
         if (!envelope["ok"].toBool()) {
             const auto error = envelope["error"].toString();
             require(!error.isEmpty(), "mobile journey adapter returned an invalid ownership response");
+            const auto message = envelope["message"].toString();
+            const auto detail = message.isEmpty() ? error : QStringLiteral("%1: %2").arg(error, message);
             throw std::runtime_error(
-                QStringLiteral("mobile journey ownership %1 failed (%2)").arg(operation, error).toStdString());
+                QStringLiteral("mobile journey ownership %1 failed (%2)").arg(operation, detail).toStdString());
         }
         return envelope["result"].toObject();
     }

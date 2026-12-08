@@ -45,8 +45,6 @@ jobs:
       QT_TARGET_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/qt
       SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
       CODE_SIGNING_ALLOWED: "NO"
-      JOBS: "3"
-      BUILD_JOBS: "3"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -134,7 +132,7 @@ jobs:
         run: |
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
-          cmake --build build/apple/device-journey-host
+          cmake --build build/apple/device-journey-host --parallel "$(sysctl -n hw.ncpu)"
 
       - name: Run tvOS traditional and real GPU GUI e2e tests
         id: tvos-tests

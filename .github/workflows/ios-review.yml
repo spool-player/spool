@@ -107,7 +107,6 @@ jobs:
           # build (all providers, provider downloads); the simulator smoke
           # starts the same flavour.
           SPOOL_APPLE_APP_STORE: 'OFF'
-          BUILD_JOBS: '4'
         run: bash tools/build-ios.sh
       - name: Save pinned source downloads
         # Master writes the archive cache; pull requests only read it.
@@ -131,7 +130,7 @@ jobs:
         run: |
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
-          cmake --build build/apple/device-journey-host
+          cmake --build build/apple/device-journey-host --parallel "$(sysctl -n hw.ncpu)"
       - name: Run iOS traditional and real GPU GUI e2e tests
         id: ios-tests
         if: ${{ !inputs.cache_only && steps.ios-test-host.outcome == 'success' }}

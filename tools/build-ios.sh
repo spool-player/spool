@@ -60,8 +60,9 @@ cmake -S "$ROOT" -B "$BASE/app" -GXcode \
   -DSPOOL_APPLE_QML_IMPORT_SCANNER="$ROOT/build/apple/qmlimportscanner/spool-qmlimportscanner" \
   -DSPOOL_IOS_ASSETS="$ASSETS" \
   -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM:-}" \
-  -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED="${APPLE_CODE_SIGNING_ALLOWED:-NO}"
-cmake --build "$BASE/app" --config Release --parallel "${BUILD_JOBS:-4}"
+  -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED="${APPLE_CODE_SIGNING_ALLOWED:-NO}" \
+  -DCMAKE_XCODE_ATTRIBUTE_COMPILER_INDEX_STORE_ENABLE=NO
+cmake --build "$BASE/app" --config Release --parallel "${BUILD_JOBS:-$(sysctl -n hw.ncpu)}"
 if [[ "$build_testing" == ON ]]; then
   cmake --install "$BASE/app" --config Release --prefix "$BASE/install"
 fi

@@ -1163,11 +1163,27 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         add_dependencies(spool-tests spoolet)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TEST_SPOOLET="$<TARGET_FILE:spoolet>")
     endif()
-    add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
-    # spool-tests defaults to 4 parallel child workers (SPOOL_TEST_WORKERS), so
-    # declare all 4 slots to stop CTest from oversubscribing 4-core CI runners.
+    cmake_host_system_information(RESULT _spool_host_cores QUERY NUMBER_OF_LOGICAL_CORES)
+    if(NOT _spool_host_cores OR _spool_host_cores LESS 1)
+        set(_spool_host_cores 4)
+    endif()
+    if(APPLE)
+        if(_spool_host_cores GREATER 1)
+            math(EXPR SPOOL_TRADITIONAL_PROCESSORS "${_spool_host_cores} - 1")
+        else()
+            set(SPOOL_TRADITIONAL_PROCESSORS 1)
+        endif()
+    elseif(_spool_host_cores GREATER 4)
+        set(SPOOL_TRADITIONAL_PROCESSORS 4)
+    else()
+        set(SPOOL_TRADITIONAL_PROCESSORS "${_spool_host_cores}")
+    endif()
+    # spool-tests spawns SPOOL_TEST_WORKERS parallel child processes, so reserve
+    # its processor slots to stop CTest from oversubscribing the runner.
     # High COST runs native unit tests first before long transport suites.
-    set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}" PROCESSORS 4 COST 500 TIMEOUT 0)
+    add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
+    set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}"
+        PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 TIMEOUT 0)
     add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
         COMMAND spool-tests --child bundled-jellyfin-interpreter "${CMAKE_CURRENT_BINARY_DIR}/missing-contract-fixture.mjs")
     set_tests_properties(bundled-jellyfin-interpreter-explicit-fixture PROPERTIES
@@ -1534,7 +1550,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             add_test(NAME streaming-dependencies COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingDependenciesTest.py")
             # Schedule early on macOS (27-46 s) so it does not form a late tail.
-            set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional COST 30 TIMEOUT 120)
+            set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional PROCESSORS 2 COST 30 TIMEOUT 120)
         endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set_tests_properties(package-audit webos-tooling PROPERTIES LABELS traditional)

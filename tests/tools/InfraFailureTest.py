@@ -34,6 +34,20 @@ ARTIFACT_FAILURE = f"""2026-12-05T16:00:56.9207970Z | traditional | 83 | 2 | 116
 """
 
 
+# spool-player/spool run 47965295152, iOS simulator job 147137940505 (master d867ebf8).
+# Redacted failing step excerpt with exported ownership text and diagnostics stall summary.
+LAUNCH_IDENTITY_STALL = (
+    "e2e/mpv-video-item: passed",
+    "e2e/app-journey: failed",
+    "Apple simulator diagnostics (e2e/app-journey failed): /build/ios/smoke/diagnostics/e2e/app-journey-attempt-1",
+    "Apple simulator diagnostics summary (e2e/app-journey failed): load1=705.48 simctl_timeouts=simulator-launchctl.txt",
+    "app-journey: failure phase login",
+    "app-journey: mobile journey ownership launch failed "
+    "(RuntimeError: production app launch did not expose its OS process identity)",
+    "e2e: 2 selectors in 2 app launches, 123.9s, 0 infrastructure retries",
+)
+
+
 def log(*rows, prefix="2026-11-30T16:36:03.4299750Z "):
     return "".join(f"{prefix}{row}\n" for row in rows)
 
@@ -226,6 +240,37 @@ class Signatures(unittest.TestCase):
             log(plex_step, infra, "##[group]Run cmake --build build", "error: build failed", FAILED),
             reason="no infrastructure signature")
 
+    def test_lost_launch_identity_during_measured_control_plane_stall_is_infrastructure(self):
+        # Recorded d867ebf8 failure shape: lost launch identity + simctl capture timeout + very high load.
+        self.assertEqual(classify(log(STEP, *LAUNCH_IDENTITY_STALL, FAILED)),
+                         (True, "simulator-launch-identity-stall"))
+        # simulator-log.txt capture timeout also proves a stalled control plane.
+        log_timeout = tuple(row.replace("simulator-launchctl.txt", "simulator-log.txt") for row in LAUNCH_IDENTITY_STALL)
+        self.assertEqual(classify(log(STEP, *log_timeout, FAILED)),
+                         (True, "simulator-launch-identity-stall"))
+        # Without a simctl capture timeout, high load alone is not enough.
+        no_timeout = tuple(row.replace("simulator-launchctl.txt", "none") for row in LAUNCH_IDENTITY_STALL)
+        self.assert_not_retried(log(STEP, *no_timeout, FAILED), reason="test outcome: e2e/app-journey: failed")
+        # Without very high load, a simctl capture timeout alone is not enough.
+        low_load = tuple(row.replace("load1=705.48", "load1=4.20") for row in LAUNCH_IDENTITY_STALL)
+        self.assert_not_retried(log(STEP, *low_load, FAILED), reason="test outcome: e2e/app-journey: failed")
+        # A different ownership error is never classified as a launch-identity stall.
+        wrong_reason = tuple(row.replace("production app launch did not expose its OS process identity",
+                                         "production bundle is already running") for row in LAUNCH_IDENTITY_STALL)
+        self.assert_not_retried(log(STEP, *wrong_reason, FAILED), reason="test outcome: e2e/app-journey: failed")
+        # Any other test failure or veto marker still vetoes the retry.
+        for extra in ("traditional/player-controller: failed", "application UI launch: FAILED",
+                      "spool-test-require: expected login screen"):
+            with self.subTest(extra=extra):
+                self.assert_not_retried(log(STEP, *LAUNCH_IDENTITY_STALL, extra, FAILED), reason="test outcome")
+        # A second unexplained app-journey failure still vetoes.
+        self.assert_not_retried(log(STEP, *LAUNCH_IDENTITY_STALL, "e2e/app-journey: failed", FAILED),
+                                reason="test outcome: e2e/app-journey: failed")
+        # A stall in an earlier step cannot classify a later unrelated failure.
+        self.assert_not_retried(log(STEP, *LAUNCH_IDENTITY_STALL, "##[group]Run bash tools/package-ios.sh",
+                                    "error: missing bundle", FAILED),
+                                reason="no infrastructure signature")
+
 
 GATE_STEP = "##[group]Run python3 - <<'PY'"
 
@@ -387,6 +432,40 @@ class Decision(unittest.TestCase):
                 result = self.run_cli(jobs, {1: ("", NOT_ACQUIRED), 3: (gate_log(*rejected), "")})
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("ci-gate: not retried (gate need not in failed jobs: webos-ipk)", result.stdout)
+
+
+    def test_launch_identity_stall_decision_retries_in_cli(self):
+        stalled = log(STEP, *LAUNCH_IDENTITY_STALL, FAILED)
+        never_started = ("", NOT_ACQUIRED)
+        result = self.run_cli(self.JOBS, {1: (stalled, ""), 2: never_started})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("iOS: infrastructure (simulator-launch-identity-stall)", result.stdout)
+
+    def test_launch_identity_stall_composes_with_gate_follows_infra(self):
+        stalled = log(STEP, *LAUNCH_IDENTITY_STALL, FAILED)
+        gate = gate_log("linux-packages: success", "ios: failure  <- not accepted")
+        for gate_name in ("ci-gate", "ci-gate (push)"):
+            with self.subTest(gate_name=gate_name):
+                jobs = [
+                    {"id": 1, "name": "iOS / iOS (iphonesimulator arm64)", "conclusion": "failure"},
+                    {"id": 2, "name": "Linux packages", "conclusion": "success"},
+                    {"id": 3, "name": gate_name, "conclusion": "failure"},
+                ]
+                result = self.run_cli(jobs, {1: (stalled, ""), 3: (gate, "")})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("iOS / iOS (iphonesimulator arm64): infrastructure (simulator-launch-identity-stall)",
+                              result.stdout)
+                self.assertIn(f"{gate_name}: infrastructure (gate-follows-infra)", result.stdout)
+        # Without a measured simctl capture timeout, neither iOS nor ci-gate is retried.
+        no_timeout = log(STEP, *(row.replace("simulator-launchctl.txt", "none") for row in LAUNCH_IDENTITY_STALL),
+                         FAILED)
+        jobs = [
+            {"id": 1, "name": "iOS / iOS (iphonesimulator arm64)", "conclusion": "failure"},
+            {"id": 2, "name": "ci-gate", "conclusion": "failure"},
+        ]
+        rejected = self.run_cli(jobs, {1: (no_timeout, ""), 2: (gate, "")})
+        self.assertEqual(rejected.returncode, 1, rejected.stdout + rejected.stderr)
+        self.assertIn("ci-gate: not retried (gate waits on non-infrastructure failure: ios)", rejected.stdout)
 
 
 if __name__ == "__main__":
