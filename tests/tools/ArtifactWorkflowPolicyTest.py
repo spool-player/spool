@@ -165,7 +165,32 @@ class InfrastructureRetry(unittest.TestCase):
         text = (WORKFLOWS / "retry-infrastructure.yml").read_text()
         documented = set(re.findall(r"^#   ([a-z0-9-]+) {2,}\S", text, re.MULTILINE))
         self.assertEqual(documented, set(classifier["LOG_SIGNATURES"]) | set(classifier["ACTIONS_SERVICE_SIGNATURES"])
-                         | set(classifier["ANNOTATION_SIGNATURES"]))
+                         | set(classifier["ANNOTATION_SIGNATURES"]) | {classifier["GATE_SIGNATURE"]})
+
+    def test_gate_need_patterns_cover_every_build_and_test_job(self):
+        classifier = runpy.run_path(str(ROOT / "tools/ci/infra-failure.py"))
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        jobs = set(re.findall(r"^  ([a-z0-9-]+):$", text.split("\njobs:\n", 1)[1], re.MULTILINE)) - {"ci-gate"}
+        self.assertEqual(set(classifier["GATE_NEEDS"]), jobs)
+        samples = {
+            "toolchain": ["Toolchain versions"],
+            "lint": ["Lint scripts"],
+            "linux-sanitizers": ["Linux real decoder and package consumer ASan/UBSan"],
+            "linux-packages": ["Linux packages"],
+            "macos-dmg": ["macOS DMG (arm64)", "macOS DMG (x86_64)"],
+            "ios": ["iOS / iOS (iphoneos arm64)", "iOS / iOS (iphonesimulator arm64)"],
+            "tvos": ["tvos / tvOS (appletvos arm64)", "tvos / tvOS (appletvsimulator arm64)"],
+            "webos-ipk": ["webOS IPK"],
+            "android-apks": ["Android armeabi-v7a APK", "Android arm64-v8a APK", "Android x86_64 APK"],
+            "android-universal-apk": ["Android universal APK"],
+            "windows-x64": ["Windows x64 portable and installer"],
+        }
+        self.assertEqual(set(samples), jobs)
+        need_matches_job = classifier["need_matches_job"]
+        for expected_need, job_names in samples.items():
+            for job_name in job_names:
+                matched = [need for need in jobs if need_matches_job(need, job_name)]
+                self.assertEqual(matched, [expected_need], job_name)
 
 
 class MergeQueue(unittest.TestCase):
