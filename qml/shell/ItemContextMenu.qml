@@ -403,11 +403,17 @@ FocusScope {
         } else if (action === "addQueue") {
             App.addToQueueFromItem(item)
         } else if (action === "played") {
-            ItemState.setPlayed(itemId, !playedState)
-        } else if (action === "unwatched") {
-            ItemState.clearProgress(itemId)
-        } else if (action === "clear") {
-            ItemState.clearProgress(itemId)
+            const covered = item && item.coveredItemIds ? item.coveredItemIds : []
+            if (covered.length > 0)
+                ItemState.setPlayed(itemId, !playedState, covered)
+            else
+                ItemState.setPlayed(itemId, !playedState)
+        } else if (action === "unwatched" || action === "clear") {
+            const covered = item && item.coveredItemIds ? item.coveredItemIds : []
+            if (covered.length > 0)
+                ItemState.clearProgress(itemId, covered)
+            else
+                ItemState.clearProgress(itemId)
         } else if (action === "favorite") {
             ItemState.setFavorite(itemId, !favoriteState)
         } else if (action === "download") {

@@ -286,7 +286,13 @@ SPOOL_TEST_MAIN("download-manager")
 export function createSource(config, sourceHost) {
     return {
         describe: function() { return {capabilities: {downloads:true, downloadTranscode:true}}; },
-        details: function(args) { return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:'Movie',runtimeTicks:'10000000'}}; },
+        details: function(args) {
+            if (args.itemId === 'multi-ep-1')
+                return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
+            if (args.itemId === 'multi-ep-2')
+                return {item:{id:args.itemId,title:'Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
+            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:'Movie',runtimeTicks:'10000000'}};
+        },
         download: function(args, host) {
             if (args.itemId === 'resume-no-space')
                 return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
@@ -667,6 +673,35 @@ export function createSource(config, sourceHost) {
                     && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
                 "destruction releases exactly once and keeps the interrupted bytes resumable");
             restored.cancel(status.value("id").toString());
+        }
+        // Multi-episode download deduplication and offline episode range restoration.
+        {
+            const QString multiEp1 = hub.scoped(account, "multi-ep-1");
+            const QString multiEp2 = hub.scoped(account, "multi-ep-2");
+            const QVariantMap multiOption = hub.downloadOptions(multiEp1).front().toMap();
+            downloads.start(multiEp1, multiOption);
+            waitUntil([&] { return downloads.statusFor(multiEp1).value("state").toString() == "complete"; },
+                "first multi-episode download completes");
+            const QString multiJobId = downloads.statusFor(multiEp1).value("id").toString();
+            const int jobsBeforeDuplicate = downloads.jobs().size();
+            downloads.start(multiEp2, multiOption);
+            waitUntil(
+                [&] {
+                    return downloads.jobs().size() == jobsBeforeDuplicate
+                        && downloads.statusFor(multiEp2).value("id").toString() == multiJobId;
+                },
+                "second episode sharing mediaFileId deduplicates onto the existing download job");
+            require(downloads.statusFor(multiEp2).value("state").toString() == "complete",
+                "shared multi-episode file is never downloaded twice");
+            LocalProvider multiOffline(
+                "spool-downloads", {}, nullptr, downloads.libraryFiles(), root.filePath("offline-state-multi"));
+            multiOffline.scan();
+            const MovieItem offlineMulti
+                = QCoro::waitFor(multiOffline.fetchItemDetails(SourceHub::rawId(downloads.offlineItemId(multiJobId))));
+            require(offlineMulti.episodeNumber == 1 && offlineMulti.episodeNumberEnd == 2
+                    && offlineMulti.episodeCode() == QStringLiteral("S01E01\u2013E02"),
+                "offline local provider restores multi-episode range metadata");
+            downloads.remove(multiJobId);
         }
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();

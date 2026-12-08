@@ -252,9 +252,14 @@ void DownloadManager::close()
 QVariantMap DownloadManager::statusFor(const QString& itemId) const
 {
     const auto rows = jobs();
-    for (auto it = rows.crbegin(); it != rows.crend(); ++it)
-        if (it->toMap().value(QStringLiteral("itemId")).toString() == itemId)
-            return it->toMap();
+    for (int i = static_cast<int>(m_order.size()) - 1; i >= 0; --i) {
+        const auto job = m_jobs.value(m_order[static_cast<qsizetype>(i)]);
+        if (!job)
+            continue;
+        const QStringList covered = job->metadata.value(QStringLiteral("coveredItemIds")).toStringList();
+        if (job->itemId == itemId || covered.contains(itemId))
+            return rows[static_cast<qsizetype>(i)].toMap();
+    }
     return {};
 }
 void DownloadManager::start(const QString& itemId, const QVariantMap& option)
@@ -356,13 +361,52 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         co_return;
     job->title = item.title;
     const auto previousContainer = job->metadata.value(QStringLiteral("container"));
+    const QStringList coveredIds = itemCoveredIds(item);
     job->metadata = { { QStringLiteral("title"), item.title }, { QStringLiteral("type"), item.itemType },
         { QStringLiteral("overview"), item.overview }, { QStringLiteral("year"), item.year },
         { QStringLiteral("runtimeTicks"), QString::number(item.runtimeTicks) },
         { QStringLiteral("seriesName"), item.seriesName }, { QStringLiteral("seasonNumber"), item.seasonNumber },
         { QStringLiteral("episodeNumber"), item.episodeNumber },
+        { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd },
+        { QStringLiteral("mediaFileId"), item.mediaFileId }, { QStringLiteral("coveredItemIds"), coveredIds },
         { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) } };
     job->metadata.insert(QStringLiteral("container"), previousContainer);
+    if (!item.mediaFileId.isEmpty()) {
+        std::shared_ptr<Job> existingJob;
+        for (const auto& existingId : std::as_const(m_order)) {
+            if (existingId == job->id)
+                continue;
+            const auto candidate = m_jobs.value(existingId);
+            if (!candidate || candidate->metadata.value(QStringLiteral("mediaFileId")).toString() != item.mediaFileId)
+                continue;
+            if (candidate->state == QStringLiteral("preparing") || candidate->state == QStringLiteral("downloading")
+                || candidate->state == QStringLiteral("queued") || candidate->state == QStringLiteral("paused")
+                || candidate->state == QStringLiteral("complete")) {
+                existingJob = candidate;
+                break;
+            }
+        }
+        if (existingJob) {
+            QStringList existingCovered = existingJob->metadata.value(QStringLiteral("coveredItemIds")).toStringList();
+            if (!existingJob->itemId.isEmpty() && !existingCovered.contains(existingJob->itemId))
+                existingCovered.prepend(existingJob->itemId);
+            for (const QString& coveredId : coveredIds) {
+                if (!existingCovered.contains(coveredId))
+                    existingCovered.append(coveredId);
+            }
+            existingJob->metadata.insert(QStringLiteral("coveredItemIds"), existingCovered);
+            job->stopped = true;
+            ++job->generation;
+            m_queue.removeAll(job->id);
+            m_jobs.remove(job->id);
+            m_order.removeAll(job->id);
+            persist();
+            emit changed();
+            if (guard)
+                startQueued();
+            co_return;
+        }
+    }
     emit changed();
     if (!guard || job->stopped || job->generation != generation)
         co_return;
