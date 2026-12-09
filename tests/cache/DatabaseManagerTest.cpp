@@ -1,6 +1,7 @@
 #include "cache/DatabaseManager.h"
 #include "platform/CredentialStore.h"
 
+#include "DatabaseManagerTestAccess.h"
 #include "DurableStateFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -31,40 +32,13 @@
 
 using namespace Spool;
 
-namespace Spool {
-
-// Inspect connection-local PRAGMAs and counters on their owning thread. A
-// separate SQLite connection cannot observe synchronous, temp_store or changes.
-struct DatabaseManagerTestAccess {
-    static void inspect(DatabaseManager& manager, const std::function<void()>& callback)
-    {
-        SpoolTests::require(QMetaObject::invokeMethod(QAbstractEventDispatcher::instance(&manager.m_thread), callback,
-                                Qt::BlockingQueuedConnection),
-            "worker inspection should run");
-    }
-};
-
-} // namespace Spool
-
 namespace {
 
 using SpoolTests::require;
+using SpoolTests::workerConnection;
 using namespace SpoolTests::DurableState;
 
 std::atomic<bool> settingWriteErrorLogged = false;
-
-QSqlDatabase workerConnection(const QString& path)
-{
-    for (const QString& name : QSqlDatabase::connectionNames()) {
-        if (!name.startsWith(QStringLiteral("spool_native_")))
-            continue;
-        const auto connection = QSqlDatabase::database(name, false);
-        if (connection.databaseName() == path)
-            return connection;
-    }
-    require(false, "worker connection should exist");
-    return {};
-}
 
 qint64 scalar(QSqlDatabase connection, const QString& sql)
 {
@@ -253,8 +227,9 @@ QString backupSet(const QString& statePath, int daysAgo)
         + QDateTime::currentDateTimeUtc().addDays(-daysAgo).toString(QStringLiteral("yyyyMMdd'T'HHmmsszzz'Z'"));
 }
 
-// What a crash leaves when the last commit, an account, lives only in the
-// WAL: the main file and WAL images, after which path holds no files.
+// What a crash leaves when the last commit, an account signed in with its
+// credential stored, lives only in the WAL: the main file and WAL images,
+// after which path holds no files.
 struct CrashImage {
     QByteArray main;
     QByteArray wal;
@@ -262,6 +237,8 @@ struct CrashImage {
 
 CrashImage walOnlyAccount(const QString& statePath, const QString& accountId)
 {
+    require(
+        CredentialStore::save(accountId, credentialFor(accountId)), "the WAL account's credential should be stored");
     CrashImage image;
     {
         QSqlDatabase writer = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("crash-writer"));
@@ -294,6 +271,38 @@ QString saveFailure(DatabaseManager& database)
     return {};
 }
 
+// Writes a durable row the way another build would, with no Spool code.
+void runRawState(const QString& statePath, const QString& sql, const QStringList& arguments = {})
+{
+    {
+        QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("raw-state"));
+        raw.setDatabaseName(statePath);
+        require(raw.open(), "raw state connection should open");
+        QSqlQuery query(raw);
+        query.prepare(sql);
+        for (const QString& argument : arguments)
+            query.addBindValue(argument);
+        require(query.exec(), "raw state statement should run");
+        query = QSqlQuery();
+        raw.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("raw-state"));
+}
+
+void setRawSetting(const QString& statePath, const QString& key, const QString& value)
+{
+    runRawState(statePath, QStringLiteral("INSERT OR REPLACE INTO kv(key, value) VALUES(?, ?)"), { key, value });
+}
+
+// A state database as a build before 0.11 left it: the same schema, but no
+// marker that it ever saved an account.
+void forgetAccountMarker(const QString& statePath)
+{
+    runRawState(statePath, QStringLiteral("DELETE FROM kv WHERE key = 'state/accountSaved'"));
+}
+
+const QString kSignedOut = QStringLiteral(R"({"format":2,"accounts":[]})");
+
 // A database the old code wrongly reset comes back by itself on launch; one
 // the user emptied stays empty, and a damaged backup is never restored.
 void testHealthyBackupIsRestored()
@@ -305,9 +314,11 @@ void testHealthyBackupIsRestored()
     const QString accountId = QStringLiteral("self-heal-account");
     const QString healthyBackup = statePath + QStringLiteral(".corrupt-20261209T143745123Z");
     seedSignedInState(cachePath, accountId);
+    setRawSetting(statePath, QStringLiteral("playback/volume"), QStringLiteral("30"));
     // What a false reset left behind: the healthy file set aside, and a new
-    // database the next launch used for a fresh device ID and the setup
-    // screen's LAN approval, which saves an account list with no account.
+    // database the next launch used for a fresh device ID, the setup
+    // screen's LAN approval, which saves an account list with no account,
+    // and a setting changed since.
     require(QFile::rename(statePath, healthyBackup), "healthy state should be set aside as the old code did");
     {
         QSqlDatabase fresh = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("fresh-state"));
@@ -316,10 +327,11 @@ void testHealthyBackupIsRestored()
         QSqlQuery query(fresh);
         require(query.exec(QStringLiteral("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))
                 && query.exec(QStringLiteral("INSERT INTO kv VALUES ('client/deviceId', 'fresh-device')"))
+                && query.exec(QStringLiteral("INSERT INTO kv VALUES ('playback/volume', '80')"))
                 && query.exec(QStringLiteral("INSERT INTO kv VALUES ('%1', '%2')")
                         .arg(QString(ProviderAccountsKey),
                             QStringLiteral(R"({"format":2,"accounts":[],"lanApproved":["spool.example"]})"))),
-            "fresh state should hold a device ID and an empty account list");
+            "fresh state should hold a device ID, a setting and an empty account list");
         query = QSqlQuery();
         fresh.close();
     }
@@ -332,12 +344,14 @@ void testHealthyBackupIsRestored()
         "a state that saved only an empty account list, next to a healthy backup, must get its accounts back");
     require(QCoro::waitFor(healed.loadDeviceIdAsync()) == QStringLiteral("device-") + accountId,
         "the restored device ID must replace the one the empty state invented");
+    require(loadSetting(healed, QStringLiteral("playback/volume")) == QStringLiteral("80"),
+        "a setting changed since the false reset must not revert to the backup's");
     require(CredentialStore::load(accountId) == credentialFor(accountId),
         "the restored account must still find its credential");
     QCoreApplication::processEvents();
     require(recorder.notice.contains(QStringLiteral("restored your accounts")), "a restore should be announced");
     // The user then signs out of everything.
-    const QString signedOut = QStringLiteral(R"({"format":2,"accounts":[]})");
+    const QString signedOut = kSignedOut;
     QCoro::waitFor(healed.saveSettings({ { QString(ProviderAccountsKey), signedOut } }));
     healed.shutdown();
 
@@ -400,6 +414,7 @@ void testRestoreLeavesTheBackupUntouched()
         QFileInfo::exists(backup + QStringLiteral("-wal")) && fileBytes(backup + QStringLiteral("-wal")) == image.wal,
         "restoring must not checkpoint or delete the backup's WAL");
     CredentialStore::remove(QStringLiteral("checkpointed"));
+    CredentialStore::remove(QStringLiteral("wal-only"));
 }
 
 // A crash between the WAL's move and the main file's leaves the move's
@@ -429,6 +444,7 @@ void testInterruptedMoveIsFinished()
             && fileBytes(backup + QStringLiteral("-wal")) == image.wal,
         "the move should be finished under its own stamp, WAL beside its main file");
     CredentialStore::remove(QStringLiteral("checkpointed"));
+    CredentialStore::remove(QStringLiteral("wal-only"));
 }
 
 // Pruning by age and count never takes the one set a self-heal can use, and
@@ -503,6 +519,103 @@ void testOlderSchemaStartsFresh()
     require(loadSetting(reopened, QStringLiteral("unsaved/probe")) == QStringLiteral("value"),
         "a change after the reset should last");
     reopened.shutdown();
+}
+
+// A build before 0.11 saved no marker, so a user who signed out of
+// everything there left only an empty account list. A backup from an
+// earlier false reset holds accounts whose credentials that sign-out
+// deleted: it is history, so nothing comes back and no setting reverts.
+void testSignedOutUpgraderStaysSignedOut()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "signed-out upgrader directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    const QString accountId = QStringLiteral("signed-out-account");
+    seedSignedInState(cachePath, accountId);
+    setRawSetting(statePath, QStringLiteral("playback/volume"), QStringLiteral("30"));
+    forgetAccountMarker(statePath);
+    // The set an earlier false reset kept; since then the user changed a
+    // setting and signed out, which deleted the credential.
+    writeFile(backupSet(statePath, 2), fileBytes(statePath));
+    setRawSetting(statePath, QString(ProviderAccountsKey), kSignedOut);
+    setRawSetting(statePath, QStringLiteral("playback/volume"), QStringLiteral("80"));
+    CredentialStore::remove(accountId);
+
+    DatabaseManager upgraded;
+    NoticeRecorder recorder(upgraded);
+    require(upgraded.initialize(cachePath), "the signed-out state should open");
+    require(loadSetting(upgraded, QString(ProviderAccountsKey)) == kSignedOut,
+        "accounts the user removed must not come back from an old backup");
+    require(loadSetting(upgraded, QStringLiteral("playback/volume")) == QStringLiteral("80"),
+        "no setting may revert to an old backup's");
+    QCoreApplication::processEvents();
+    require(!recorder.notice.contains(QStringLiteral("restored")), "nothing was restored, so nothing is announced");
+    upgraded.shutdown();
+}
+
+// A file a build before 0.11 left with accounts and no marker gets the
+// marker on its first launch here, so signing out of everything later is
+// never taken for a false reset, even beside a backup whose credential
+// survived.
+void testAccountMarkerIsBackfilled()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "marker backfill directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    const QString accountId = QStringLiteral("backfilled-account");
+    seedSignedInState(cachePath, accountId);
+    forgetAccountMarker(statePath);
+    writeFile(backupSet(statePath, 1), fileBytes(statePath));
+    {
+        DatabaseManager upgraded;
+        require(upgraded.initialize(cachePath), "the older build's state should open");
+        require(loadSetting(upgraded, QStringLiteral("state/accountSaved")) == QStringLiteral("1"),
+            "the first launch must mark a file that holds accounts");
+        QCoro::waitFor(upgraded.saveSettings({ { QString(ProviderAccountsKey), kSignedOut } }));
+        upgraded.shutdown();
+    }
+    DatabaseManager relaunched;
+    require(relaunched.initialize(cachePath), "the signed-out state should reopen");
+    require(loadSetting(relaunched, QString(ProviderAccountsKey)) == kSignedOut,
+        "a sign-out after the upgrade must stay signed out");
+    relaunched.shutdown();
+    CredentialStore::remove(accountId);
+}
+
+// The marker is saved in the account list's own transaction: a list that
+// holds an account never lands without it. A statement SQLite refuses is
+// not a full disk, so the session goes on saving.
+void testAccountMarkerSharesTheTransaction()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "marker transaction directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    const QString accounts = accountsJson(QStringLiteral("marked"));
+    DatabaseManager database;
+    require(database.initialize(cachePath), "marker transaction state should open");
+    QCoro::waitFor(database.schemaVersionAsync());
+    runRawState(statePath,
+        QStringLiteral("CREATE TRIGGER reject_marker BEFORE INSERT ON kv WHEN NEW.key = 'state/accountSaved' "
+                       "BEGIN SELECT RAISE(ABORT, 'marker fault'); END"));
+    bool failed = false;
+    try {
+        QCoro::waitFor(database.saveSettings({ { QString(ProviderAccountsKey), accounts } }));
+    } catch (const std::exception&) {
+        failed = true;
+    }
+    database.saveSetting(QString(ProviderAccountsKey), accounts);
+    require(failed && loadSetting(database, QString(ProviderAccountsKey)).isEmpty(),
+        "an account list whose marker cannot be saved must not be saved either");
+    require(database.unsavedReason().isEmpty(), "a refused statement must not stop the session saving");
+    runRawState(statePath, QStringLiteral("DROP TRIGGER reject_marker"));
+    QCoro::waitFor(database.saveSettings({ { QString(ProviderAccountsKey), accounts } }));
+    require(loadSetting(database, QString(ProviderAccountsKey)) == accounts
+            && loadSetting(database, QStringLiteral("state/accountSaved")) == QStringLiteral("1"),
+        "the account list and its marker land together");
+    database.shutdown();
 }
 
 // A move marker whose stamp another file already took (something wrote the
@@ -1038,6 +1151,9 @@ SPOOL_TEST_MAIN("database-manager")
     testInterruptedMoveIsFinished();
     testPruneKeepsTheNewestHealthySet();
     testOlderSchemaStartsFresh();
+    testSignedOutUpgraderStaysSignedOut();
+    testAccountMarkerIsBackfilled();
+    testAccountMarkerSharesTheTransaction();
     testClashingMoveTakesAFreshStamp();
     testEnvironmentalErrorsLeaveStateAlone();
     return 0;

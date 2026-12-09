@@ -4,6 +4,7 @@
 #include "TestStageWatchdog.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
+#include "cache/DatabaseManagerTestAccess.h"
 #include "common/AsyncTask.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
@@ -603,6 +604,74 @@ void unsavedSessionRefusesAccountChanges()
 }
 #endif
 
+#if !defined(SPOOL_APPLE_MOBILE) && !defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+// Durable state stops taking writes mid-session (the volume filled, or was
+// remounted read-only): the account removal that could not be saved must
+// not delete the credential, so the next launch finds the account and its
+// credential together. The session then refuses account changes and says why.
+void failedAccountSaveKeepsTheCredential()
+{
+    stage("account save fails mid-session: credentials follow the account list");
+    QTemporaryDir directory;
+    require(directory.isValid(), "failed save temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "failed save fixture installs");
+    const auto open = [&](DatabaseManager& database, ProviderRegistry& registry) {
+        require(database.initialize(cachePath), "failed save database opens");
+        QCoro::waitFor(database.schemaVersionAsync());
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+    };
+    QString kept;
+    QString credential;
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        kept = signIn(registry, QStringLiteral("kept"), QStringLiteral("kept"));
+        waitUntil([&] { return !CredentialStore::load(kept).isEmpty(); }, "the saved account's credential is stored");
+        credential = CredentialStore::load(kept);
+        QStringList notices;
+        QObject::connect(
+            &database, &DatabaseManager::recoveryNotice, [&notices](const QString& notice) { notices.append(notice); });
+        QStringList problems;
+        QObject::connect(&registry, &ProviderRegistry::problem,
+            [&problems](const QString& message, bool) { problems.append(message); });
+
+        SpoolTests::refuseDurableWrites(database, statePath);
+        registry.removeAccount(kept);
+        waitUntil([&] { return !find(registry, QStringLiteral("Kept")); }, "the removal runs in the session");
+        waitUntil([&] { return !database.unsavedReason().isEmpty(); }, "the refused save stops the session saving");
+        waitUntil([&] { return notices.contains(database.unsavedReason()); }, "and tells the user why");
+
+        auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test")));
+        require(login, "setup still starts once saving stopped");
+        login->complete({ { QStringLiteral("account"), QStringLiteral("added") },
+            { QStringLiteral("label"), QStringLiteral("Added") }, { QStringLiteral("group"), QStringLiteral("added") },
+            { QStringLiteral("configuration"),
+                QVariantMap { { QStringLiteral("token"), QStringLiteral("added-secret") } } } });
+        require(!problems.isEmpty() && problems.back().startsWith(QStringLiteral("Account not added. ")),
+            "a sign-in after saving stopped is refused with the reason");
+    }
+    require(CredentialStore::load(kept) == credential, "a removal that was not saved must keep the credential");
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        waitUntil([&] { return registry.sourceRunning(kept); },
+            "next launch the account and its credential are both still there");
+        require(registry.accountList().size() == 1, "and nothing refused was added");
+        registry.removeAccount(kept);
+        waitUntil([&] { return !find(registry, QStringLiteral("Kept")); }, "a saving session removes the account");
+    }
+    require(CredentialStore::load(kept).isEmpty(), "a saved removal deletes the credential");
+}
+#endif
+
 SPOOL_TEST_MAIN("provider-registry")
 {
     QCoreApplication app(argc, argv);
@@ -633,6 +702,7 @@ SPOOL_TEST_MAIN("provider-registry")
 #if !defined(SPOOL_APPLE_MOBILE) && !defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
     // AppleCredentialStore uses Keychain directly on iOS/tvOS and ignores SPOOL_CREDENTIAL_STORE_DIR.
     credentialSaveFailureSurfacesError();
+    failedAccountSaveKeepsTheCredential();
 #endif
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
     unsavedSessionRefusesAccountChanges();

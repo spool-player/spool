@@ -360,6 +360,10 @@ ProviderRegistry::~ProviderRegistry()
         persist(false);
     for (const QString& id : m_running.keys())
         stop(id);
+    // Each account save hands its credentials to m_credentialPool from the
+    // database thread: every queued save gets there before the pool goes.
+    if (m_database)
+        m_database->flush();
 }
 
 void ProviderRegistry::setRuntimeEnvironment(QVariantMap device, ScriptRuntime::NetworkHooks hooks)
@@ -1125,52 +1129,21 @@ void ProviderRegistry::restartModule(const QString& moduleId)
 void ProviderRegistry::persist(bool credentials)
 {
     QJsonArray rows;
+    QSet<QString> ids;
     QHash<QString, QString> secrets;
-    const bool unsaved = !m_database->unsavedReason().isEmpty();
     for (const ProviderAccount& account : m_accounts) {
         rows.append(toJson(account));
+        ids.insert(account.id);
         // Never replace a temporarily unreadable keyring entry with {} when
         // another account starts, changes settings, or is removed.
-        if (m_unavailableConfigurations.contains(account.id) || (unsaved && !m_savedAccountIds.contains(account.id)))
+        if (m_unavailableConfigurations.contains(account.id))
             continue;
         secrets.insert(account.id,
             QString::fromUtf8(
                 QJsonDocument(QJsonObject::fromVariantMap(account.configuration)).toJson(QJsonDocument::Compact)));
     }
-    if (credentials) {
-        QStringList removed = std::exchange(m_removedAccounts, {});
-        // The account rows stay on disk this session, so their credentials stay too.
-        if (unsaved)
-            removed.clear();
-        for (const QString& id : removed)
-            m_database->clearSeriesTrackPreferences(id);
-        // One thread, so saves land in the order they were made.
-        const QPointer<ProviderRegistry> guard(this);
-        Async::background(
-            [this, guard, secrets, removed] {
-                QStringList succeeded;
-                QStringList failed;
-                for (auto it = secrets.cbegin(); it != secrets.cend(); ++it) {
-                    if (CredentialStore::save(it.key(), it.value()))
-                        succeeded.append(it.key());
-                    else
-                        failed.append(it.key());
-                }
-                for (const QString& id : removed)
-                    CredentialStore::remove(id);
-                if (succeeded.isEmpty() && failed.isEmpty())
-                    return;
-                QMetaObject::invokeMethod(
-                    this,
-                    [guard, succeeded = std::move(succeeded), failed = std::move(failed)] {
-                        if (guard)
-                            guard->handleCredentialSaveResults(succeeded, failed);
-                    },
-                    Qt::QueuedConnection);
-            },
-            &m_credentialPool);
-    }
-    m_database->saveSetting(kAccountsKey,
+    const QStringList removed = credentials ? std::exchange(m_removedAccounts, {}) : QStringList {};
+    QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
                               { QStringLiteral("activationOptions"), QJsonObject::fromVariantMap(m_activationOptions) },
@@ -1179,6 +1152,56 @@ void ProviderRegistry::persist(bool credentials)
                               { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(m_networkEndpoints) },
                               { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } })
                 .toJson(QJsonDocument::Compact)));
+    // Queued behind the list, so they go only with a removal that was saved.
+    for (const QString& id : removed)
+        m_database->clearSeriesTrackPreferences(id);
+    // The credential store follows the account list, never leads it: only
+    // once the list is committed is a credential saved for an account it
+    // adds or removed for one it drops. A list that was not saved (the disk
+    // filled, the session saves nothing) leaves the credentials of the
+    // accounts durable state holds, and lets those take a new secret.
+    // Runs where saved finishes, on the database thread, in commit order;
+    // the destructor flushes the database before this pool goes.
+    const QPointer<ProviderRegistry> guard(this);
+    saved.then(QtFuture::Launch::Sync,
+        [this, guard, credentials, ids, secrets, removed, stored = m_savedAccountIds](QFuture<bool> result) {
+            const bool committed = result.resultCount() > 0 && result.result();
+            if (committed)
+                QMetaObject::invokeMethod(this, [this, ids] { m_savedAccountIds = ids; }, Qt::QueuedConnection);
+            if (!credentials)
+                return;
+            QHash<QString, QString> saving = secrets;
+            const QStringList removing = committed ? removed : QStringList {};
+            if (!committed)
+                saving.removeIf(
+                    [&stored](QHash<QString, QString>::iterator entry) { return !stored.contains(entry.key()); });
+            if (saving.isEmpty() && removing.isEmpty())
+                return;
+            // One thread, so saves land in the order they were made.
+            Async::background(
+                [this, guard, saving, removing] {
+                    QStringList succeeded;
+                    QStringList failed;
+                    for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
+                        if (CredentialStore::save(it.key(), it.value()))
+                            succeeded.append(it.key());
+                        else
+                            failed.append(it.key());
+                    }
+                    for (const QString& id : removing)
+                        CredentialStore::remove(id);
+                    if (succeeded.isEmpty() && failed.isEmpty())
+                        return;
+                    QMetaObject::invokeMethod(
+                        this,
+                        [guard, succeeded = std::move(succeeded), failed = std::move(failed)] {
+                            if (guard)
+                                guard->handleCredentialSaveResults(succeeded, failed);
+                        },
+                        Qt::QueuedConnection);
+                },
+                &m_credentialPool);
+        });
 }
 
 void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed)

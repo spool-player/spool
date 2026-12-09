@@ -13,6 +13,8 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QMetaObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPointer>
 #include <QPromise>
 #include <QSqlDatabase>
@@ -56,9 +58,12 @@ namespace {
         }
     };
 
-    // Written once a save holds an account, so a later launch can tell a user
-    // who signed out of everything from a database that never had a sign-in.
+    // Written with every save that holds an account, in its transaction, so
+    // a later launch can tell a user who signed out of everything from a
+    // database that never had a sign-in.
     constexpr QLatin1StringView AccountSavedKey("state/accountSaved");
+
+    constexpr QLatin1StringView StorageFullNotice("Storage is full. Spool could not save; free space and restart.");
 
     // A database is its main file, the WAL holding every commit since the
     // last checkpoint, and the WAL index. A set moves in this order, WAL first,
@@ -66,13 +71,14 @@ namespace {
     constexpr std::array<QLatin1StringView, 3> SetSuffixes { QLatin1StringView("-wal"), QLatin1StringView("-shm"),
         QLatin1StringView("") };
 
+    QJsonArray accountRows(const QString& accountsJson)
+    {
+        return QJsonDocument::fromJson(accountsJson.toUtf8()).object().value(QStringLiteral("accounts")).toArray();
+    }
+
     bool holdsAccounts(const QString& accountsJson)
     {
-        return !QJsonDocument::fromJson(accountsJson.toUtf8())
-                    .object()
-                    .value(QStringLiteral("accounts"))
-                    .toArray()
-                    .isEmpty();
+        return !accountRows(accountsJson).isEmpty();
     }
 
 } // namespace
@@ -138,7 +144,7 @@ public:
             // it is, save nothing this session and try again next launch.
             qWarning() << "database: durable state left unchanged; not saving this session" << statePath
                        << "sqlite code" << state.code << state.error;
-            m_unsavedReason = unsavedStateNotice(state, statePath);
+            setUnsaved(unsavedStateNotice(state, statePath));
             if (!openStateWithoutWrites(statePath, state.status == StoreStatus::Unsupported))
                 return false;
             addNotice(m_unsavedReason);
@@ -169,6 +175,7 @@ public:
                 "Storage is almost full. Spool stopped caching to keep your saved data safe; free some space."));
         }
         qInfo() << "startup: database worker ready in" << timer.elapsed() << "ms";
+        m_initialized = true;
         return true;
     }
 
@@ -177,10 +184,11 @@ public:
         return m_recoveryNotice;
     }
 
-    // Set during initialize and never again: why nothing this session
-    // changes reaches durable state, or empty when it does.
+    // Why nothing this session changes reaches durable state, or empty when
+    // it does. Read from any thread; set on this one and never cleared.
     QString unsavedReason() const
     {
+        const QMutexLocker lock(&m_unsavedLock);
         return m_unsavedReason;
     }
 
@@ -220,20 +228,10 @@ public:
         return result;
     }
 
-    void setValue(const QString& key, const QVariant& value)
+    // Whether the value reached durable state.
+    bool setValue(const QString& key, const QVariant& value)
     {
-        if (!m_unsavedReason.isEmpty())
-            return;
-        QSqlQuery query(m_database);
-        query.prepare(QStringLiteral("INSERT INTO kv(key, value) VALUES(?, ?) "
-                                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
-        query.addBindValue(key);
-        const QString text = value.toString();
-        query.addBindValue(text.isNull() ? QStringLiteral("") : text);
-        if (!query.exec())
-            qWarning() << "database: setting write failed" << query.lastError().text();
-        else if (key == ProviderAccountsKey)
-            rememberAccount(text);
+        return writeValues({ { key, value } });
     }
 
     void setValues(const QVariantMap& values)
@@ -242,23 +240,9 @@ public:
             return;
         if (!m_unsavedReason.isEmpty())
             throw std::runtime_error(m_unsavedReason.toStdString());
-        if (!m_database.transaction())
-            throw std::runtime_error("Could not begin settings transaction");
-        QSqlQuery query(m_database);
-        bool ok = query.prepare(QStringLiteral("INSERT INTO kv(key, value) VALUES(?, ?) "
-                                               "ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
-        for (auto it = values.cbegin(); ok && it != values.cend(); ++it) {
-            query.bindValue(0, it.key());
-            const QString text = it.value().toString();
-            query.bindValue(1, text.isNull() ? QStringLiteral("") : text);
-            ok = query.exec();
-        }
-        if (!ok || !m_database.commit()) {
-            m_database.rollback();
-            throw std::runtime_error("Could not persist settings transaction");
-        }
-        if (const auto accounts = values.constFind(QString(ProviderAccountsKey)); accounts != values.cend())
-            rememberAccount(accounts.value().toString());
+        if (!writeValues(values))
+            throw std::runtime_error(
+                m_unsavedReason.isEmpty() ? "Could not persist settings transaction" : m_unsavedReason.toStdString());
     }
 
     SeriesTrackPreferences seriesTrackPreferences(const SeriesTrackScope& scope)
@@ -292,8 +276,10 @@ public:
             query.addBindValue(scope.accountId);
             query.addBindValue(scope.seriesId);
             query.addBindValue(kindName);
-            if (!query.exec())
+            if (!query.exec()) {
                 qWarning() << "database: could not delete series track preference" << query.lastError().text();
+                stopSavingAfter(query.lastError());
+            }
             return;
         }
         query.prepare(QStringLiteral(
@@ -307,8 +293,10 @@ public:
         query.addBindValue(preference->key.isEmpty() ? QStringLiteral("") : preference->key);
         query.addBindValue(preference->occurrence);
         query.addBindValue(preference->forced);
-        if (!query.exec())
+        if (!query.exec()) {
             qWarning() << "database: could not save series track preference" << query.lastError().text();
+            stopSavingAfter(query.lastError());
+        }
     }
 
     void clearSeriesTrackPreferences(const QString& accountId)
@@ -318,15 +306,31 @@ public:
         QSqlQuery query(m_database);
         query.prepare(QStringLiteral("DELETE FROM series_track_preferences WHERE account_id = ?"));
         query.addBindValue(accountId);
-        if (!query.exec())
+        if (!query.exec()) {
             qWarning() << "database: could not clear series track preferences" << query.lastError().text();
+            stopSavingAfter(query.lastError());
+        }
     }
+
+signals:
+    // A durable write failed mid-session, so nothing more is saved; reason
+    // says why, for the user.
+    void savingStopped(QString reason);
 
 private:
     // SQLite primary result codes (sqlite3.h). Qt reports SQLite's extended
     // code as text; its low byte is the primary code.
+    static constexpr int SqlitePermission = 3;
+    static constexpr int SqliteBusy = 5;
+    static constexpr int SqliteLocked = 6;
+    static constexpr int SqliteNoMemory = 7;
+    static constexpr int SqliteReadOnly = 8;
+    static constexpr int SqliteIoError = 10;
     static constexpr int SqliteCorrupt = 11;
     static constexpr int SqliteFull = 13;
+    static constexpr int SqliteCantOpen = 14;
+    static constexpr int SqliteProtocol = 15;
+    static constexpr int SqliteNoLargeFiles = 22;
     static constexpr int SqliteNotADatabase = 26;
     static constexpr int StateSchemaVersion = 3;
     static constexpr qsizetype MaximumBackups = 3;
@@ -339,6 +343,106 @@ private:
         const int code = error.nativeErrorCode().toInt() & 0xff;
         const bool corrupt = code == SqliteCorrupt || code == SqliteNotADatabase;
         return { corrupt ? StoreStatus::Corrupt : StoreStatus::Unavailable, code, error.text() };
+    }
+
+    // Whether a write failed for a reason outside its statement: the volume,
+    // the disk, permissions, locks, memory or damage, which every later write
+    // would meet too. A statement SQLite refuses (a constraint) is not one.
+    static bool environmental(const QSqlError& error)
+    {
+        const QString native = error.nativeErrorCode();
+        if (native.isEmpty())
+            return true;
+        switch (native.toInt() & 0xff) {
+        case SqlitePermission:
+        case SqliteBusy:
+        case SqliteLocked:
+        case SqliteNoMemory:
+        case SqliteReadOnly:
+        case SqliteIoError:
+        case SqliteCorrupt:
+        case SqliteFull:
+        case SqliteCantOpen:
+        case SqliteProtocol:
+        case SqliteNoLargeFiles:
+        case SqliteNotADatabase:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    void setUnsaved(const QString& reason)
+    {
+        const QMutexLocker lock(&m_unsavedLock);
+        m_unsavedReason = reason;
+    }
+
+    // A durable write SQLite could not make mid-session (the volume filled,
+    // an I/O error, a lock) stops every later one, just as one at startup
+    // does: a change saved in part would leave the account list and the
+    // credential store out of step. The file keeps what it last committed.
+    void stopSavingAfter(const QSqlError& error)
+    {
+        if (!m_unsavedReason.isEmpty() || !environmental(error))
+            return;
+        const int code = error.nativeErrorCode().toInt() & 0xff;
+        qWarning() << "database: durable write failed; not saving the rest of this session; sqlite code" << code
+                   << error.text();
+        setUnsaved(code == SqliteFull || StorageSpace::isLow(m_database.databaseName())
+                ? QString(StorageFullNotice)
+                : QStringLiteral("Spool could not save its data and will not save changes. Restart to try again."));
+        if (m_initialized)
+            emit savingStopped(m_unsavedReason);
+        else
+            addNotice(m_unsavedReason);
+    }
+
+    // Runs a transaction statement. QSqlDatabase::commit() reports no SQLite
+    // code, and a full disk in WAL mode first shows at COMMIT.
+    static QSqlError runStatement(const QSqlDatabase& database, const QString& sql)
+    {
+        QSqlQuery query(database);
+        return query.exec(sql) ? QSqlError() : query.lastError();
+    }
+
+    // Writes values in one transaction, with the account marker when they
+    // save a sign-in, so neither lands without the other. False when they did
+    // not reach durable state.
+    bool writeValues(QVariantMap values)
+    {
+        if (!m_unsavedReason.isEmpty())
+            return false;
+        if (const auto accounts = values.constFind(QString(ProviderAccountsKey));
+            accounts != values.cend() && holdsAccounts(accounts.value().toString()))
+            values.insert(QString(AccountSavedKey), QStringLiteral("1"));
+        QSqlError error = runStatement(m_database, QStringLiteral("BEGIN"));
+        if (error.isValid()) {
+            qWarning() << "database: setting write failed" << error.text();
+            stopSavingAfter(error);
+            return false;
+        }
+        {
+            QSqlQuery query(m_database);
+            bool ok = query.prepare(QStringLiteral("INSERT INTO kv(key, value) VALUES(?, ?) "
+                                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
+            for (auto it = values.cbegin(); ok && it != values.cend(); ++it) {
+                query.bindValue(0, it.key());
+                const QString text = it.value().toString();
+                query.bindValue(1, text.isNull() ? QStringLiteral("") : text);
+                ok = query.exec();
+            }
+            if (!ok)
+                error = query.lastError();
+        }
+        if (!error.isValid())
+            error = runStatement(m_database, QStringLiteral("COMMIT"));
+        if (!error.isValid())
+            return true;
+        runStatement(m_database, QStringLiteral("ROLLBACK"));
+        qWarning() << "database: setting write failed" << error.text();
+        stopSavingAfter(error);
+        return false;
     }
 
     // NORMAL survives app crashes but may drop the last commits on power loss:
@@ -385,7 +489,8 @@ private:
     // Read-only, so neither a full disk nor a failed write can pass for
     // damage, and a damaged file is never written or checkpointed before it
     // is set aside with its WAL. With account, a sound file that holds no
-    // sign-in is reported as unreadable: nothing in it is worth restoring.
+    // sign-in whose credential is still stored is reported as unreadable:
+    // nothing in it is worth restoring.
     StoreOpen inspectState(const QString& path, bool account = false) const
     {
         if (!QFileInfo::exists(path))
@@ -410,8 +515,8 @@ private:
                     result = { StoreStatus::Unsupported, 0, QStringLiteral("schema version %1").arg(version) };
                 } else if (version != 0 && version < StateSchemaVersion) {
                     result = { StoreStatus::Outdated, 0, QStringLiteral("schema version %1").arg(version) };
-                } else if (account && !holdsAccount(database, false).value_or(false)) {
-                    result = { StoreStatus::Unavailable, 0, QStringLiteral("no account") };
+                } else if (account && !holdsStoredSignIn(database)) {
+                    result = { StoreStatus::Unavailable, 0, QStringLiteral("no signed-in account") };
                 }
                 query = QSqlQuery();
             }
@@ -464,6 +569,16 @@ private:
             qWarning() << "database: durable schema creation failed" << query.lastError().text();
             return failure(query.lastError());
         }
+        // Builds before 0.11 saved accounts without the marker: it is added
+        // the first time such a file opens, before a sign-out can empty it.
+        if (holdsAccount(m_database, false).value_or(false)) {
+            query.prepare(QStringLiteral("INSERT OR IGNORE INTO kv(key, value) VALUES(?, '1')"));
+            query.addBindValue(QString(AccountSavedKey));
+            if (!query.exec()) {
+                qWarning() << "database: could not mark saved accounts" << query.lastError().text();
+                return failure(query.lastError());
+            }
+        }
         return {};
     }
 
@@ -501,7 +616,7 @@ private:
             return QStringLiteral("Saved data is from a newer version of Spool and was left unchanged. "
                                   "Changes will not be saved until Spool is updated.");
         if (state.code == SqliteFull || StorageSpace::isLow(path))
-            return QStringLiteral("Storage is full. Spool could not save; free space and restart.");
+            return QString(StorageFullNotice);
         return QStringLiteral("Spool could not open its saved data and will not save changes. Restart to try again.");
     }
 
@@ -525,18 +640,31 @@ private:
         return false;
     }
 
-    void rememberAccount(const QString& accountsJson)
+    // Whether database holds a sign-in, a legacy profile or a provider
+    // account, whose credential is still stored. A false reset left the
+    // credentials behind, and signing out deletes them: without one, a
+    // database holds what the user chose to leave, not a lost sign-in.
+    static bool holdsStoredSignIn(const QSqlDatabase& database)
     {
-        if (m_accountRemembered || !holdsAccounts(accountsJson))
-            return;
-        QSqlQuery query(m_database);
-        query.prepare(QStringLiteral("INSERT OR IGNORE INTO kv(key, value) VALUES(?, '1')"));
-        query.addBindValue(QString(AccountSavedKey));
-        m_accountRemembered = query.exec();
+        QStringList ids;
+        QSqlQuery query(database);
+        if (query.exec(QStringLiteral("SELECT profile_id FROM profiles"))) {
+            while (query.next())
+                ids.append(query.value(0).toString());
+        }
+        query.prepare(QStringLiteral("SELECT value FROM kv WHERE key = ?"));
+        query.addBindValue(QString(ProviderAccountsKey));
+        if (query.exec() && query.next()) {
+            for (const QJsonValue& row : accountRows(query.value(0).toString()))
+                ids.append(row.toObject().value(QStringLiteral("id")).toString());
+        }
+        return std::any_of(ids.cbegin(), ids.cend(),
+            [](const QString& id) { return !id.isEmpty() && !CredentialStore::load(id).isEmpty(); });
     }
 
-    // The newest backup set SQLite reads as sound that holds a sign-in: the
-    // one a self-heal restores, and so the one no pruning may delete.
+    // The newest backup set SQLite reads as sound that holds a sign-in with
+    // a stored credential: the one a self-heal restores, and so the one no
+    // pruning may delete.
     QString restorableBackup(const QString& path) const
     {
         for (const QString& set : backupSets(path)) {
@@ -549,8 +677,10 @@ private:
     // Until 0.11 a full disk or an I/O error was taken for corruption: the
     // healthy database was set aside and the user met the setup screen. A
     // state database that never held an account, beside a sound backup set
-    // that does, is that trace, so the newest such set's rows are copied
-    // back. The set is attached read-only: its WAL is never checkpointed.
+    // that does and whose credential is still stored, is that trace, so the
+    // newest such set's accounts come back. Its other rows fill only what
+    // the live file lacks: nothing set since is reverted. The set is attached
+    // read-only: its WAL is never checkpointed.
     bool restoreFromBackup(const QString& path)
     {
         if (holdsAccount(m_database, true).value_or(true))
@@ -567,22 +697,35 @@ private:
             qWarning() << "database: could not attach state backup" << backup << query.lastError().text();
             return false;
         }
-        bool restored = m_database.transaction();
+        QSqlError error = runStatement(m_database, QStringLiteral("BEGIN"));
+        bool restored = !error.isValid();
         if (restored) {
-            restored = query.exec(QStringLiteral("INSERT OR REPLACE INTO main.kv SELECT * FROM backup.kv"))
-                && query.exec(QStringLiteral("INSERT OR REPLACE INTO main.profiles SELECT * FROM backup.profiles"))
-                && query.exec(QStringLiteral("INSERT OR REPLACE INTO main.series_track_preferences "
-                                             "SELECT * FROM backup.series_track_preferences"))
-                && m_database.commit();
-            if (!restored) {
-                qWarning() << "database: could not restore state backup" << backup << query.lastError().text();
-                m_database.rollback();
+            // The accounts and the device ID their sign-ins were made with
+            // replace what the empty state saved; the rest only fills gaps.
+            query.prepare(QStringLiteral("INSERT OR REPLACE INTO main.kv SELECT * FROM backup.kv WHERE key IN (?, ?)"));
+            query.addBindValue(QString(ProviderAccountsKey));
+            query.addBindValue(QStringLiteral("client/deviceId"));
+            restored = query.exec();
+            if (restored) {
+                query.prepare(QStringLiteral("INSERT OR REPLACE INTO main.kv(key, value) VALUES(?, '1')"));
+                query.addBindValue(QString(AccountSavedKey));
+                restored = query.exec()
+                    && query.exec(QStringLiteral("INSERT OR IGNORE INTO main.kv SELECT * FROM backup.kv"))
+                    && query.exec(QStringLiteral("INSERT OR IGNORE INTO main.profiles SELECT * FROM backup.profiles"))
+                    && query.exec(QStringLiteral("INSERT OR IGNORE INTO main.series_track_preferences "
+                                                 "SELECT * FROM backup.series_track_preferences"));
             }
+            error = restored ? runStatement(m_database, QStringLiteral("COMMIT")) : query.lastError();
+            restored = !error.isValid();
+            if (!restored)
+                runStatement(m_database, QStringLiteral("ROLLBACK"));
         }
         query.exec(QStringLiteral("DETACH DATABASE backup"));
-        if (!restored)
+        if (!restored) {
+            qWarning() << "database: could not restore state backup" << backup << error.text();
+            stopSavingAfter(error);
             return false;
-        rememberAccount(value(QString(ProviderAccountsKey)).toString());
+        }
         qInfo() << "database: restored durable state from" << backup;
         return true;
     }
@@ -806,8 +949,8 @@ private:
             return true;
         }
         closeForRecovery(m_database);
-        m_unsavedReason = QStringLiteral(
-            "Spool could not reset its damaged saved data and will not save changes. Restart to try again.");
+        setUnsaved(QStringLiteral(
+            "Spool could not reset its damaged saved data and will not save changes. Restart to try again."));
         addNotice(m_unsavedReason);
         return openState(QStringLiteral(":memory:")).ready();
     }
@@ -825,8 +968,8 @@ private:
 
     bool initializeTransient()
     {
-        m_unsavedReason
-            = QStringLiteral("Local storage is unavailable, so Spool will not save changes. Restart to try again.");
+        setUnsaved(
+            QStringLiteral("Local storage is unavailable, so Spool will not save changes. Restart to try again."));
         m_recoveryNotice = m_unsavedReason;
         return openState(QStringLiteral(":memory:")).ready() && openCache(QStringLiteral(":memory:")).ready();
     }
@@ -1113,8 +1256,9 @@ private:
     QHash<QPair<QString, QString>, qint64> m_pendingAccesses;
     qint64 m_lastAccessTime = 0;
     QString m_recoveryNotice;
+    mutable QMutex m_unsavedLock;
     QString m_unsavedReason;
-    bool m_accountRemembered = false;
+    bool m_initialized = false;
     StorageSpace::LowSpaceProbe m_space;
 };
 
@@ -1170,6 +1314,7 @@ bool DatabaseManager::initialize(const QString& databasePath)
 
     m_worker = new DatabaseWorker();
     m_worker->moveToThread(&m_thread);
+    connect(m_worker, &DatabaseWorker::savingStopped, this, &DatabaseManager::recoveryNotice);
     m_thread.setObjectName(QStringLiteral("database-worker"));
     m_thread.start();
 
@@ -1201,7 +1346,6 @@ bool DatabaseManager::initialize(const QString& databasePath)
 
 QString DatabaseManager::unsavedReason() const
 {
-    // The worker sets it before initialization finishes, and never again.
     if (!m_worker || !m_initializationFuture.isValid() || !m_initializationFuture.isFinished())
         return {};
     return m_worker->unsavedReason();
@@ -1307,6 +1451,27 @@ QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList key
 void DatabaseManager::saveSetting(const QString& key, const QString& value)
 {
     invokeOnWorkerAsync([this, key, value]() { m_worker->setValue(key, value); });
+}
+
+QFuture<bool> DatabaseManager::commitSetting(const QString& key, const QString& value)
+{
+    auto promise = std::make_shared<QPromise<bool>>();
+    promise->start();
+    QFuture<bool> future = promise->future();
+    DatabaseWorker *worker = m_worker;
+    auto save = [worker, key, value, promise] {
+        promise->addResult(worker && worker->setValue(key, value));
+        promise->finish();
+    };
+    if (!worker || !QMetaObject::invokeMethod(worker, save, Qt::QueuedConnection))
+        save();
+    return future;
+}
+
+void DatabaseManager::flush()
+{
+    if (m_worker && m_thread.isRunning())
+        QMetaObject::invokeMethod(m_worker, [] { }, Qt::BlockingQueuedConnection);
 }
 
 QCoro::Task<void> DatabaseManager::saveSettings(QVariantMap serializedValues)
