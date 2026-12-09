@@ -942,7 +942,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         database-manager tests/cache/DatabaseManagerTest.cpp
     )
     # Fake a full volume and a failing disk with seccomp filters, each in its own process.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The filters name the CPU's audit architecture, which SyscallFault.h knows
+    # for these two; other CPUs skip the selectors.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
         list(APPEND SPOOL_TESTS_cache
             database-storage-full tests/cache/DatabaseStorageFullTest.cpp
             database-io-error tests/cache/DatabaseIoErrorTest.cpp

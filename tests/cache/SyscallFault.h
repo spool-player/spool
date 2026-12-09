@@ -24,7 +24,7 @@ inline constexpr __u32 kAuditArch = AUDIT_ARCH_X86_64;
 #elif defined(__aarch64__)
 inline constexpr __u32 kAuditArch = AUDIT_ARCH_AARCH64;
 #else
-#error "the storage-fault selectors need the seccomp audit architecture of this CPU"
+#error "CMakeLists.txt builds the storage-fault selectors only for x86_64 and aarch64"
 #endif
 
 // From here on the kernel answers every call of syscall number whose byte count (its
