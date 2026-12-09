@@ -505,6 +505,53 @@ void testOlderSchemaStartsFresh()
     reopened.shutdown();
 }
 
+// A move marker whose stamp another file already took (something wrote the
+// database again after the crash) is finished under a fresh stamp, so it
+// cannot fail on every launch: the session saves, nothing is overwritten,
+// and the self-heal brings the moved accounts back. A cache marker never
+// costs durable state.
+void testClashingMoveTakesAFreshStamp()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "clashing move directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    const QString accountId = QStringLiteral("clash-account");
+    seedSignedInState(cachePath, accountId);
+    const QByteArray live = fileBytes(statePath);
+    QStringList occupants;
+    for (const QString& path : { statePath, cachePath }) {
+        const QString backup = backupSet(path, 0);
+        const QString stamp = backup.mid(backup.lastIndexOf(QLatin1Char('-')) + 1);
+        writeFile(path + QStringLiteral(".moving-") + stamp, {});
+        writeFile(backup, QByteArrayLiteral("the file the interrupted move had already set aside"));
+        occupants.append(backup);
+    }
+
+    DatabaseManager resumed;
+    NoticeRecorder recorder(resumed);
+    require(resumed.initialize(cachePath), "a clashing move should not block startup");
+    require(loadSetting(resumed, QString(ProviderAccountsKey)) == accountsJson(accountId),
+        "the moved database's accounts must come back");
+    QCoreApplication::processEvents();
+    require(resumed.unsavedReason().isEmpty() && saveFailure(resumed).isEmpty(),
+        "a clashing move must not leave every launch unsaved");
+    require(recorder.notice.contains(QStringLiteral("restored your accounts")), "the restore should be announced");
+    resumed.shutdown();
+    for (const QString& occupant : std::as_const(occupants))
+        require(fileBytes(occupant) == QByteArrayLiteral("the file the interrupted move had already set aside"),
+            "the file already under the old stamp must stay as it was");
+    require(QDir(directory.path()).entryList({ QStringLiteral("*.moving-*") }, QDir::Files).isEmpty(),
+        "both moves should be finished");
+    const QStringList backups = stateBackups(directory);
+    require(std::any_of(backups.cbegin(), backups.cend(),
+                [&](const QString& name) {
+                    return directory.filePath(name) != occupants.front() && fileBytes(directory.filePath(name)) == live;
+                }),
+        "the live file should be set aside whole under a fresh stamp");
+    CredentialStore::remove(accountId);
+}
+
 // SQLite errors that say nothing about the bytes leave the file alone: a
 // file it cannot open (CANTOPEN) and one another connection holds locked
 // (BUSY). The session saves nothing, says why, and the next launch reads it.
@@ -991,6 +1038,7 @@ SPOOL_TEST_MAIN("database-manager")
     testInterruptedMoveIsFinished();
     testPruneKeepsTheNewestHealthySet();
     testOlderSchemaStartsFresh();
+    testClashingMoveTakesAFreshStamp();
     testEnvironmentalErrorsLeaveStateAlone();
     return 0;
 }

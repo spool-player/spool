@@ -112,8 +112,8 @@ public:
             cacheInfo.absolutePath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
         const QString statePath = cacheInfo.dir().filePath(QStringLiteral("state.sqlite"));
-        // A set a crash left half moved is finished before either file opens.
-        if (!finishInterruptedMoves(statePath) || !finishInterruptedMoves(cachePath)) {
+        // A set a crash left half moved is finished before its file opens.
+        if (!finishInterruptedMoves(statePath)) {
             qWarning() << "database: could not finish an interrupted backup move; not saving this session";
             return initializeTransient();
         }
@@ -145,7 +145,10 @@ public:
             break;
         }
         qInfo() << "startup: durable database ready in" << timer.elapsed() << "ms";
-        const StoreOpen cache = openCache(cachePath);
+        // A cache move that cannot be finished costs the cache, not durable state.
+        const StoreOpen cache = finishInterruptedMoves(cachePath)
+            ? openCache(cachePath)
+            : StoreOpen { StoreStatus::Unavailable, 0, QStringLiteral("interrupted backup move") };
         if (cache.status == StoreStatus::Unavailable) {
             qWarning() << "database: cache unavailable; caching in memory this session" << cachePath << "sqlite code"
                        << cache.code << cache.error;
@@ -660,6 +663,19 @@ private:
         return path + QStringLiteral(".moving-");
     }
 
+    // A stamp that no backup set or move of path uses yet: the clock's,
+    // moved past any taken one, so a set never lands on another's names.
+    static QString freshStamp(const QString& path)
+    {
+        for (QDateTime at = QDateTime::currentDateTimeUtc();; at = at.addMSecs(1)) {
+            const QString stamp = at.toString(StampFormat);
+            if (!QFileInfo::exists(movePrefix(path) + stamp)
+                && std::none_of(SetSuffixes.cbegin(), SetSuffixes.cend(),
+                    [&](QLatin1StringView suffix) { return QFileInfo::exists(backupPrefix(path) + stamp + suffix); }))
+                return stamp;
+        }
+    }
+
     // Every diagnostic backup set of path, newest first: each name carries a
     // fixed-width UTC timestamp. A set is the main file plus its -wal and -shm.
     static QStringList backupSets(const QString& path)
@@ -685,7 +701,7 @@ private:
     // never keep: the newest set a self-heal could restore.
     static bool preserveBrokenDatabase(const QString& path, const QString& keep = {})
     {
-        const QString stamp = QDateTime::currentDateTimeUtc().toString(StampFormat);
+        const QString stamp = freshStamp(path);
         const QString backup = backupPrefix(path) + stamp;
         const QString marker = movePrefix(path) + stamp;
         if (QFile intent(marker); !intent.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
@@ -738,17 +754,33 @@ private:
         const QFileInfo info(path);
         const QString prefix = QFileInfo(movePrefix(path)).fileName();
         for (const QString& name : info.dir().entryList({ prefix + QLatin1Char('*') }, QDir::Files | QDir::Hidden)) {
-            const QString backup = backupPrefix(path) + name.mid(prefix.size());
+            QString marker = info.dir().filePath(name);
+            QString backup = backupPrefix(path) + name.mid(prefix.size());
+            // Something wrote path again since the crash (an older build, a
+            // second instance), so a file of it already has a backup under
+            // this stamp. What is there now moves as a set of its own, under
+            // a fresh stamp: nothing is overwritten, and the move ends.
+            if (std::any_of(SetSuffixes.cbegin(), SetSuffixes.cend(), [&](QLatin1StringView suffix) {
+                    return QFileInfo::exists(path + suffix) && QFileInfo::exists(backup + suffix);
+                })) {
+                const QString stamp = freshStamp(path);
+                if (!QFile::rename(marker, movePrefix(path) + stamp)) {
+                    qWarning() << "database: could not restamp an interrupted backup move" << marker;
+                    return false;
+                }
+                marker = movePrefix(path) + stamp;
+                backup = backupPrefix(path) + stamp;
+            }
             for (const QLatin1StringView suffix : SetSuffixes) {
                 if (!QFileInfo::exists(path + suffix))
                     continue;
-                if (QFileInfo::exists(backup + suffix) || !QFile::rename(path + suffix, backup + suffix)) {
+                if (!QFile::rename(path + suffix, backup + suffix)) {
                     qWarning() << "database: could not finish setting aside" << path + suffix;
                     return false;
                 }
                 QFile::setPermissions(backup + suffix, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
             }
-            if (!QFile::remove(info.dir().filePath(name)))
+            if (!QFile::remove(marker))
                 return false;
             qWarning() << "database: finished an interrupted backup move to" << backup;
         }
