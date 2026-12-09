@@ -305,6 +305,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/SettingsSyncDocument.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
+    src/app/LaunchParameters.cpp
+    src/app/LaunchParameters.h
     src/app/UpdateManifest.cpp
     src/app/UpdateManifest.h
     src/app/AppController.cpp
@@ -931,6 +933,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         group-playback-policy tests/app/GroupPlaybackPolicyTest.cpp
         group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
+        launch-parameters tests/app/LaunchParametersTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )

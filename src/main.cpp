@@ -6,6 +6,7 @@
 #include "app/DownloadManager.h"
 #include "app/GraphicsStartup.h"
 #include "app/GroupPlaybackController.h"
+#include "app/LaunchParameters.h"
 #include "app/LocalizationManager.h"
 #include "app/MemoryBudget.h"
 #include "app/RemoteTargetsController.h"
@@ -960,22 +961,11 @@ int main(int argc, char **argv)
 
     const QStringList arguments = app.arguments();
     for (int i = 1; i < arguments.size(); ++i) {
-        const QString& arg = arguments.at(i);
-        if (arg.startsWith(QLatin1Char('{')) && arg.endsWith(QLatin1Char('}'))) {
-            const QJsonDocument doc = QJsonDocument::fromJson(arg.toUtf8());
-            if (doc.isObject()) {
-                const QJsonObject obj = doc.object();
-                const QJsonObject params = obj.contains(QStringLiteral("parameters"))
-                    ? obj.value(QStringLiteral("parameters")).toObject()
-                    : (obj.contains(QStringLiteral("params")) ? obj.value(QStringLiteral("params")).toObject() : obj);
-                for (auto it = params.begin(); it != params.end(); ++it) {
-                    const QString key = it.key();
-                    const QString val = it.value().toVariant().toString();
-                    if (!val.isEmpty())
-                        qputenv(key.toUtf8(), val.toUtf8());
-                }
-            }
-        }
+        const Spool::LaunchParameters launch = Spool::parseLaunchParameters(arguments.at(i));
+        for (auto it = launch.accepted.cbegin(); it != launch.accepted.cend(); ++it)
+            qputenv(it.key().toUtf8(), it.value().toUtf8());
+        for (const QString& key : launch.ignored)
+            logLine("launch parameter ignored: %s", qPrintable(key));
     }
     // Luna JSON launch parameters are applied above, after the early argv pass.
     // Parse the opt-in here as well so a normal packaged webOS launch can use it.
