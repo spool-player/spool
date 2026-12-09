@@ -132,11 +132,15 @@ class PlexUpstreamStartup(unittest.TestCase):
                         "claimed": cfg.get("claimed", False),
                     })
                 if self.path == "/library/sections":
-                    return self.reply(200, {"Directory": [{"key": "1", "type": "movie", "title": "Movies"}]})
-                if self.path == "/library/sections/1/refresh":
+                    return self.reply(200, {"Directory": [{"key": "1", "type": "movie", "title": "Movies"},
+                                                          {"key": "2", "type": "show", "title": "Shows"}]})
+                if self.path in ("/library/sections/1/refresh", "/library/sections/2/refresh"):
                     return self.reply(200, {})
                 if self.path == "/library/sections/1/all":
                     return self.reply(200, {"Metadata": [{"ratingKey": "1", "Media": [{"videoCodec": "h264"}]}]})
+                if self.path == "/library/sections/2/all?type=4":
+                    return self.reply(200, {"Metadata": [{"ratingKey": key, "Media": [{"videoCodec": "h264"}]}
+                                                         for key in ("101", "102", "103")]})
                 if self.path == "/activities":
                     return self.reply(200, {"Activity": []})
                 if self.path.startswith("/library/metadata/1"):
