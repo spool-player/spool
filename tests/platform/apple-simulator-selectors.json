@@ -38,6 +38,7 @@
     "tests/platform/LinuxMemoryPolicyTest.cpp": "Linux-only selector; uses PlatformSystemProbes' Linux backend",
     "tests/platform/MacOSMenuTest.mm": "macOS-only selector (AppKit menu)",
     "tests/platform/MacOSTitlebarTest.mm": "macOS-only selector (AppKit titlebar)",
+    "tests/platform/WindowsCredentialStoreTest.cpp": "Windows-only selector (Credential Manager chunking); database-manager and provider-registry run CredentialStore on the Keychain",
     "tests/player/RenderTargetProfileTest.cpp": "uses only the MpvOption type; mpv-option-profile runs the mobile options",
     "tests/providers/ProviderExtensionDataTest.cpp": "ScriptBridge's one mobile branch (discovery) runs in script-runtime-network",
     "tests/providers/ScriptBridgeTest.cpp": "discovery cases stop before the mobile branch; script-runtime-network runs it",
