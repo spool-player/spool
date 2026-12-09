@@ -310,9 +310,25 @@ def infrastructure_only(results):
 
 
 def batched(name):
-    # The credentials consumer takes a positional nonce and its own receipt;
-    # journeys drive the product app, not the selector bundle.
-    return name != "tvos-credentials" and not name.startswith("app-journey")
+    # Journeys drive the product app, not the selector bundle.
+    return not name.startswith("app-journey")
+
+
+def credentials_report(device, report, nonce):
+    """Admit the Keychain consumer's own receipt; a valid one may say it failed."""
+    nested = json.loads(device.read(device.credentials))
+    expected = {"case": "tvos-credentials", "nonce": nonce, "saved": True, "loaded": True,
+                "removed": True, "writable": True}
+    valid = (isinstance(nested, dict) and nested.keys() == expected.keys() and
+             nested.get("case") == "tvos-credentials" and nested.get("nonce") == nonce and
+             all(type(nested.get(key)) is bool for key in ("saved", "loaded", "removed", "writable")))
+    if not valid:
+        raise RuntimeError("fresh native Keychain/sandbox receipt is missing or invalid")
+    # Preserve a reported failure, but never invent success.
+    report["credentials"] = nested
+    if nested != expected:
+        report.update(status="failed", exitCode=1)
+    return report
 
 
 class Batch:
@@ -770,6 +786,7 @@ class TvOS:
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
         nonce = uuid.uuid4().hex
+        self.unlink(self.credentials)
         runner_log = directory / "runner.log"
         arguments = ["--batch", ",".join(names), "--batch-dir", str(directory), "--nonce", nonce,
                      "--log", str(runner_log)]
@@ -835,7 +852,13 @@ class TvOS:
                     (status == "failed" and code in (0, 77))):
                 outcomes[name] = (RuntimeError("native selector result is invalid"), log)
                 break
-            outcomes[name] = (report, log)
+            outcome = report
+            if name == "tvos-credentials":
+                try:
+                    outcome = credentials_report(self, report, nonce)
+                except (OSError, ValueError, RuntimeError) as error:
+                    outcome = error
+            outcomes[name] = (outcome, log)
             if not report.get("returned"):
                 # The selector ended the process itself (exit or requirement).
                 ending(index, name)
@@ -956,18 +979,7 @@ def receipt(device, arguments, timeout, selector=None, output=None):
     if launcher_code not in (None, 0, code):
         raise RuntimeError("native launcher exit disagrees with the consumer receipt")
     if selector == "tvos-credentials":
-        nested = json.loads(device.read(device.credentials))
-        expected = {"case": selector, "nonce": nonce, "saved": True, "loaded": True,
-                    "removed": True, "writable": True}
-        valid = (isinstance(nested, dict) and nested.keys() == expected.keys() and
-                 nested.get("case") == selector and nested.get("nonce") == nonce and
-                 all(type(nested.get(key)) is bool for key in ("saved", "loaded", "removed", "writable")))
-        if not valid:
-            raise RuntimeError("fresh native Keychain/sandbox receipt is missing or invalid")
-        # A valid schema may report failure; preserve it, but never invent success.
-        report["credentials"] = nested
-        if nested != expected:
-            report.update(status="failed", exitCode=1)
+        return credentials_report(device, report, nonce)
     return report
 
 
@@ -1920,6 +1932,8 @@ def main():
     parser.add_argument("--phase", choices=("traditional", "e2e"), required=True)
     parser.add_argument("--artifact-dir", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--selectors", type=Path,
+                        help="the bundle's selectors, one per line, instead of a listing launch")
     parser.add_argument("--cleanup-regression", choices=("timeout", "crash"),
                         help="run only a real-emulator host-failure cleanup regression")
     args = parser.parse_args()
@@ -2009,6 +2023,11 @@ def run_phase(args, output, state_path, results):
     device = Android(args.phase) if args.platform == "android" else TvOS(args.platform, args.phase)
     if args.cleanup_regression:
         names = [f"app-journey-cleanup-{args.cleanup_regression}"]
+    elif getattr(args, "selectors", None):
+        names = args.selectors.read_text(encoding="utf-8").split()
+        if (not names or len(set(names)) != len(names) or
+                any(not re.fullmatch(r"[a-zA-Z0-9_-]+", name) for name in names)):
+            raise RuntimeError("selector list is empty or invalid")
     else:
         try:
             names = receipt(device, ["--list"], args.timeout)
