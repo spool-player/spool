@@ -502,8 +502,10 @@ QCoro::Task<void> ProviderRegistry::restore()
     const bool prunedNetworkProfiles = m_networkProfiles.size() != savedProfiles;
     m_lanApprovedModules = root.value(QStringLiteral("lanApproved")).toVariant().toStringList();
     std::vector<ProviderAccount> accounts;
+    m_savedAccountIds.clear();
     for (const QJsonValue& row : root.value(QStringLiteral("accounts")).toArray()) {
         ProviderAccount account = fromJson(row.toObject());
+        m_savedAccountIds.insert(account.id);
         if (!QUuid(account.id).isNull() && m_modules.contains(account.module))
             accounts.push_back(std::move(account));
     }
@@ -1124,11 +1126,12 @@ void ProviderRegistry::persist(bool credentials)
 {
     QJsonArray rows;
     QHash<QString, QString> secrets;
+    const bool unsaved = !m_database->unsavedReason().isEmpty();
     for (const ProviderAccount& account : m_accounts) {
         rows.append(toJson(account));
         // Never replace a temporarily unreadable keyring entry with {} when
         // another account starts, changes settings, or is removed.
-        if (m_unavailableConfigurations.contains(account.id))
+        if (m_unavailableConfigurations.contains(account.id) || (unsaved && !m_savedAccountIds.contains(account.id)))
             continue;
         secrets.insert(account.id,
             QString::fromUtf8(
@@ -1136,6 +1139,9 @@ void ProviderRegistry::persist(bool credentials)
     }
     if (credentials) {
         QStringList removed = std::exchange(m_removedAccounts, {});
+        // The account rows stay on disk this session, so their credentials stay too.
+        if (unsaved)
+            removed.clear();
         for (const QString& id : removed)
             m_database->clearSeriesTrackPreferences(id);
         // One thread, so saves land in the order they were made.
@@ -2245,6 +2251,11 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     }
     const auto existing = std::find_if(m_accounts.begin(), m_accounts.end(),
         [&](const auto& account) { return account.module == moduleId && account.key == key; });
+    // Signing in again keeps working: the account and its credential stay in step.
+    if (const QString unsaved = m_database->unsavedReason(); existing == m_accounts.end() && !unsaved.isEmpty()) {
+        reportProblem(QStringLiteral("Account not added. ") + unsaved);
+        return {};
+    }
     ProviderAccount candidate = existing == m_accounts.end() ? ProviderAccount {} : *existing;
     if (candidate.id.isEmpty())
         candidate.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -2424,6 +2435,11 @@ void ProviderRegistry::removeAccount(const QString& accountId)
 {
     if (!account(accountId) || m_removingAccounts.contains(accountId))
         return;
+    // Removed here alone, the account would come back next launch without its credential.
+    if (const QString unsaved = m_database->unsavedReason(); !unsaved.isEmpty()) {
+        reportProblem(QStringLiteral("Account not removed. ") + unsaved);
+        return;
+    }
     m_removingAccounts.insert(accountId);
     emit accountsChanged();
     const auto forget = [this, accountId] {

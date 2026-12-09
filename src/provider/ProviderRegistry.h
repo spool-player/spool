@@ -335,6 +335,10 @@ private:
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
     QStringList m_removedAccounts;
+    // Accounts durable state held at restore. A session that saves nothing
+    // writes credentials for these alone and removes none, so the credential
+    // store never runs ahead of the account list it will be read with.
+    QSet<QString> m_savedAccountIds;
     QSet<QString> m_expired;
     QThreadPool m_credentialPool;
 };
