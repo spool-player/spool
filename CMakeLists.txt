@@ -941,10 +941,11 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TESTS_cache
         database-manager tests/cache/DatabaseManagerTest.cpp
     )
-    # Fakes a full volume with a seccomp filter, so it needs its own process.
+    # Fake a full volume and a failing disk with seccomp filters, each in its own process.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_cache
             database-storage-full tests/cache/DatabaseStorageFullTest.cpp
+            database-io-error tests/cache/DatabaseIoErrorTest.cpp
         )
     endif()
     set(SPOOL_TESTS_common

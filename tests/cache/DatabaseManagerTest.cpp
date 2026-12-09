@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -22,6 +23,11 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <stdexcept>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 using namespace Spool;
 
@@ -235,6 +241,59 @@ void testCorruptionPreservesTheWal()
     QSqlDatabase::removeDatabase(QStringLiteral("backup-set"));
 }
 
+QString loadSetting(DatabaseManager& database, const QString& key)
+{
+    return QCoro::waitFor(database.loadSettingAsync(key));
+}
+
+// A backup set name stamped days ago, in the format the database uses.
+QString backupSet(const QString& statePath, int daysAgo)
+{
+    return statePath + QStringLiteral(".corrupt-")
+        + QDateTime::currentDateTimeUtc().addDays(-daysAgo).toString(QStringLiteral("yyyyMMdd'T'HHmmsszzz'Z'"));
+}
+
+// What a crash leaves when the last commit, an account, lives only in the
+// WAL: the main file and WAL images, after which path holds no files.
+struct CrashImage {
+    QByteArray main;
+    QByteArray wal;
+};
+
+CrashImage walOnlyAccount(const QString& statePath, const QString& accountId)
+{
+    CrashImage image;
+    {
+        QSqlDatabase writer = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("crash-writer"));
+        writer.setDatabaseName(statePath);
+        require(writer.open(), "crash writer should open");
+        QSqlQuery query(writer);
+        require(query.exec(QStringLiteral("PRAGMA wal_autocheckpoint = 0")), "checkpoints should be off");
+        query.prepare(QStringLiteral("INSERT OR REPLACE INTO kv(key, value) VALUES(?, ?)"));
+        query.addBindValue(QString(ProviderAccountsKey));
+        query.addBindValue(accountsJson(accountId));
+        require(query.exec(), "the last commit should land in the WAL");
+        image = { fileBytes(statePath), fileBytes(statePath + QStringLiteral("-wal")) };
+        query = QSqlQuery();
+        writer.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("crash-writer"));
+    require(!image.wal.isEmpty(), "the crash image should hold a WAL");
+    for (const QString& suffix : { QString(), QStringLiteral("-wal"), QStringLiteral("-shm") })
+        QFile::remove(statePath + suffix);
+    return image;
+}
+
+QString saveFailure(DatabaseManager& database)
+{
+    try {
+        QCoro::waitFor(database.saveSettings({ { QStringLiteral("unsaved/probe"), QStringLiteral("value") } }));
+    } catch (const std::exception& error) {
+        return QString::fromUtf8(error.what());
+    }
+    return {};
+}
+
 // A database the old code wrongly reset comes back by itself on launch; one
 // the user emptied stays empty, and a damaged backup is never restored.
 void testHealthyBackupIsRestored()
@@ -247,7 +306,8 @@ void testHealthyBackupIsRestored()
     const QString healthyBackup = statePath + QStringLiteral(".corrupt-20261209T143745123Z");
     seedSignedInState(cachePath, accountId);
     // What a false reset left behind: the healthy file set aside, and a new
-    // database the next launch used for nothing but a fresh device ID.
+    // database the next launch used for a fresh device ID and the setup
+    // screen's LAN approval, which saves an account list with no account.
     require(QFile::rename(statePath, healthyBackup), "healthy state should be set aside as the old code did");
     {
         QSqlDatabase fresh = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("fresh-state"));
@@ -255,8 +315,11 @@ void testHealthyBackupIsRestored()
         require(fresh.open(), "fresh state should open");
         QSqlQuery query(fresh);
         require(query.exec(QStringLiteral("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))
-                && query.exec(QStringLiteral("INSERT INTO kv VALUES ('client/deviceId', 'fresh-device')")),
-            "fresh state should hold only a device ID");
+                && query.exec(QStringLiteral("INSERT INTO kv VALUES ('client/deviceId', 'fresh-device')"))
+                && query.exec(QStringLiteral("INSERT INTO kv VALUES ('%1', '%2')")
+                        .arg(QString(ProviderAccountsKey),
+                            QStringLiteral(R"({"format":2,"accounts":[],"lanApproved":["spool.example"]})"))),
+            "fresh state should hold a device ID and an empty account list");
         query = QSqlQuery();
         fresh.close();
     }
@@ -266,7 +329,7 @@ void testHealthyBackupIsRestored()
     NoticeRecorder recorder(healed);
     require(healed.initialize(cachePath), "self-heal should not block startup");
     require(QCoro::waitFor(healed.loadSettingAsync(QString(ProviderAccountsKey))) == accountsJson(accountId),
-        "an empty state next to a healthy backup must get its accounts back");
+        "a state that saved only an empty account list, next to a healthy backup, must get its accounts back");
     require(QCoro::waitFor(healed.loadDeviceIdAsync()) == QStringLiteral("device-") + accountId,
         "the restored device ID must replace the one the empty state invented");
     require(CredentialStore::load(accountId) == credentialFor(accountId),
@@ -284,24 +347,228 @@ void testHealthyBackupIsRestored()
         "a database the user emptied must not be refilled from an old backup");
     emptied.shutdown();
 
-    // A newest backup that fails quick_check is never restored.
+    // A newest backup that fails quick_check is never restored: the newest
+    // sound one behind it is.
     for (const QString& suffix : { QString(), QStringLiteral("-wal"), QStringLiteral("-shm") })
         QFile::remove(statePath + suffix);
     const QString damagedBackup = statePath + QStringLiteral(".corrupt-20261210T010000000Z");
-    QByteArray damagedImage = fileBytes(healthyBackup);
+    QByteArray damagedImage;
+    {
+        QTemporaryDir other;
+        require(other.isValid(), "damaged backup seed directory should exist");
+        seedSignedInState(other.filePath(QStringLiteral("cache.sqlite")), QStringLiteral("damaged-account"));
+        damagedImage = fileBytes(other.filePath(QStringLiteral("state.sqlite")));
+        CredentialStore::remove(QStringLiteral("damaged-account"));
+    }
     const qsizetype pageSize = 4096;
     require(damagedImage.size() > 2 * pageSize, "backup should span several pages");
     damagedImage.replace(damagedImage.size() - pageSize, pageSize, QByteArray(pageSize, '\xff'));
     writeFile(damagedBackup, damagedImage);
-    DatabaseManager refused;
-    NoticeRecorder refusedRecorder(refused);
-    require(refused.initialize(cachePath), "a damaged backup should not block startup");
-    require(QCoro::waitFor(refused.loadSettingAsync(QString(ProviderAccountsKey))).isEmpty(),
-        "a damaged newest backup must not be restored");
+    DatabaseManager older;
+    NoticeRecorder olderRecorder(older);
+    require(older.initialize(cachePath), "a damaged backup should not block startup");
+    require(QCoro::waitFor(older.loadSettingAsync(QString(ProviderAccountsKey))) == accountsJson(accountId),
+        "a damaged newest backup must be passed over for the newest sound one");
     QCoreApplication::processEvents();
-    require(refusedRecorder.notice.isEmpty(), "nothing restored, nothing announced");
-    refused.shutdown();
+    require(olderRecorder.notice.contains(QStringLiteral("restored your accounts")), "a restore should be announced");
+    older.shutdown();
     CredentialStore::remove(accountId);
+}
+
+// The self-heal reads the backup set through a read-only attachment: the
+// commit that lives only in its WAL comes back, and the set stays byte for
+// byte as it was kept.
+void testRestoreLeavesTheBackupUntouched()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "read-only restore directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    seedSignedInState(cachePath, QStringLiteral("checkpointed"));
+    const CrashImage image = walOnlyAccount(statePath, QStringLiteral("wal-only"));
+    const QString backup = backupSet(statePath, 1);
+    writeFile(backup, image.main);
+    writeFile(backup + QStringLiteral("-wal"), image.wal);
+
+    DatabaseManager healed;
+    require(healed.initialize(cachePath), "a fresh state beside a WAL backup should open");
+    require(loadSetting(healed, QString(ProviderAccountsKey)) == accountsJson(QStringLiteral("wal-only")),
+        "the restore must read the commit that lives only in the backup's WAL");
+    healed.shutdown();
+    require(fileBytes(backup) == image.main, "restoring must not write the backup's main file");
+    require(
+        QFileInfo::exists(backup + QStringLiteral("-wal")) && fileBytes(backup + QStringLiteral("-wal")) == image.wal,
+        "restoring must not checkpoint or delete the backup's WAL");
+    CredentialStore::remove(QStringLiteral("checkpointed"));
+}
+
+// A crash between the WAL's move and the main file's leaves the move's
+// marker. The next launch finishes the move instead of opening the main
+// file without the WAL that belongs to it.
+void testInterruptedMoveIsFinished()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "interrupted move directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    seedSignedInState(cachePath, QStringLiteral("checkpointed"));
+    const CrashImage image = walOnlyAccount(statePath, QStringLiteral("wal-only"));
+    const QString backup = backupSet(statePath, 0);
+    const QString marker
+        = statePath + QStringLiteral(".moving-") + backup.mid(backup.lastIndexOf(QLatin1Char('-')) + 1);
+    writeFile(marker, {});
+    writeFile(backup + QStringLiteral("-wal"), image.wal);
+    writeFile(statePath, image.main);
+
+    DatabaseManager resumed;
+    require(resumed.initialize(cachePath), "an interrupted move should not block startup");
+    require(loadSetting(resumed, QString(ProviderAccountsKey)) == accountsJson(QStringLiteral("wal-only")),
+        "the main file must never open without its WAL: the set is finished and its last commit read");
+    resumed.shutdown();
+    require(!QFileInfo::exists(marker) && fileBytes(backup) == image.main
+            && fileBytes(backup + QStringLiteral("-wal")) == image.wal,
+        "the move should be finished under its own stamp, WAL beside its main file");
+    CredentialStore::remove(QStringLiteral("checkpointed"));
+}
+
+// Pruning by age and count never takes the one set a self-heal can use, and
+// the reset that prunes brings its accounts back at once.
+void testPruneKeepsTheNewestHealthySet()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "pruning directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    seedSignedInState(cachePath, QStringLiteral("kept"));
+    const QString healthy = backupSet(statePath, 40);
+    require(QFile::rename(statePath, healthy), "a healthy set should be kept from long ago");
+    QStringList unusable;
+    for (int days = 3; days >= 1; --days) {
+        unusable.append(backupSet(statePath, days));
+        writeFile(unusable.back(), QByteArrayLiteral("a set with nothing to restore"));
+    }
+    writeFile(statePath, QByteArrayLiteral("real damage"));
+
+    DatabaseManager recovered;
+    NoticeRecorder recorder(recovered);
+    require(recovered.initialize(cachePath), "real damage should not block startup");
+    require(loadSetting(recovered, QString(ProviderAccountsKey)) == accountsJson(QStringLiteral("kept")),
+        "a reset must bring back the accounts of the newest healthy set");
+    QCoreApplication::processEvents();
+    require(recorder.notice.contains(QStringLiteral("restored your accounts")), "the restore should be announced");
+    recovered.shutdown();
+    require(QFileInfo::exists(healthy), "the newest healthy set must survive pruning, however old");
+    require(
+        !QFileInfo::exists(unusable.front()) && QFileInfo::exists(unusable.at(1)) && QFileInfo::exists(unusable.at(2)),
+        "other sets are still capped by count");
+    CredentialStore::remove(QStringLiteral("kept"));
+}
+
+// A file from before schema 3 is set aside like a damaged one, so the next
+// session saves again instead of refusing it as newer on every launch.
+void testOlderSchemaStartsFresh()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "older schema directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    {
+        QSqlDatabase old = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("older-state"));
+        old.setDatabaseName(statePath);
+        require(old.open(), "older state should open");
+        QSqlQuery query(old);
+        require(query.exec(QStringLiteral("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))
+                && query.exec(QStringLiteral("INSERT INTO kv VALUES ('client/deviceId', 'old-device')"))
+                && query.exec(QStringLiteral("PRAGMA user_version = 2")),
+            "a schema 2 state should be seeded");
+        query = QSqlQuery();
+        old.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("older-state"));
+    const QByteArray oldBytes = fileBytes(statePath);
+
+    DatabaseManager upgraded;
+    NoticeRecorder recorder(upgraded);
+    require(upgraded.initialize(cachePath), "an older schema should not block startup");
+    require(QCoro::waitFor(upgraded.loadDeviceIdAsync()).isEmpty(), "an older schema is not read as this one");
+    QCoreApplication::processEvents();
+    require(recorder.notice.contains(QStringLiteral("older version")), "the reset should say why");
+    require(upgraded.unsavedReason().isEmpty() && saveFailure(upgraded).isEmpty(), "the fresh state saves again");
+    upgraded.shutdown();
+    const QStringList backups = stateBackups(directory);
+    require(backups.size() == 1 && fileBytes(directory.filePath(backups.front())) == oldBytes,
+        "the older file should be kept as it was");
+    DatabaseManager reopened;
+    require(reopened.initialize(cachePath), "the fresh state should reopen");
+    require(loadSetting(reopened, QStringLiteral("unsaved/probe")) == QStringLiteral("value"),
+        "a change after the reset should last");
+    reopened.shutdown();
+}
+
+// SQLite errors that say nothing about the bytes leave the file alone: a
+// file it cannot open (CANTOPEN) and one another connection holds locked
+// (BUSY). The session saves nothing, says why, and the next launch reads it.
+void testEnvironmentalErrorsLeaveStateAlone()
+{
+#ifdef Q_OS_UNIX
+    if (geteuid() == 0)
+        return; // File modes do not bind root.
+    QTemporaryDir directory;
+    require(directory.isValid(), "environmental error directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    const QString accountId = QStringLiteral("environment-account");
+    seedSignedInState(cachePath, accountId);
+    const QByteArray before = fileBytes(statePath);
+    const QString notice
+        = QStringLiteral("Spool could not open its saved data and will not save changes. Restart to try again.");
+    const auto requireUnsaved = [&](DatabaseManager& database, NoticeRecorder& recorder, const char *message) {
+        QCoro::waitFor(database.schemaVersionAsync());
+        QCoreApplication::processEvents();
+        require(recorder.notice == notice && database.unsavedReason() == notice && saveFailure(database) == notice,
+            message);
+    };
+
+    QFile::setPermissions(statePath, {});
+    {
+        DatabaseManager unreadable;
+        NoticeRecorder recorder(unreadable);
+        require(unreadable.initialize(cachePath), "an unreadable state should not block startup");
+        requireUnsaved(unreadable, recorder, "an unreadable state should save nothing and say so");
+        unreadable.shutdown();
+    }
+    QFile::setPermissions(statePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    require(fileBytes(statePath) == before && stateBackups(directory).isEmpty(),
+        "a file SQLite cannot open must be left exactly where and as it is");
+
+    {
+        QSqlDatabase holder = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("lock-holder"));
+        holder.setDatabaseName(statePath);
+        require(holder.open(), "the lock holder should open");
+        QSqlQuery query(holder);
+        require(query.exec(QStringLiteral("PRAGMA locking_mode = EXCLUSIVE"))
+                && query.exec(QStringLiteral("SELECT COUNT(*) FROM kv")) && query.next(),
+            "the lock holder should take the file");
+        DatabaseManager locked;
+        NoticeRecorder recorder(locked);
+        require(locked.initialize(cachePath), "a locked state should not block startup");
+        requireUnsaved(locked, recorder, "a locked state should save nothing and say so");
+        locked.shutdown();
+        query = QSqlQuery();
+        holder.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("lock-holder"));
+    require(fileBytes(statePath) == before && stateBackups(directory).isEmpty(),
+        "a locked file must be left exactly where and as it is");
+
+    DatabaseManager released;
+    require(released.initialize(cachePath), "the released state should open");
+    require(loadSetting(released, QString(ProviderAccountsKey)) == accountsJson(accountId)
+            && released.unsavedReason().isEmpty(),
+        "the next launch must read and save the untouched state again");
+    released.shutdown();
+    CredentialStore::remove(accountId);
+#endif
 }
 
 } // namespace
@@ -720,5 +987,10 @@ SPOOL_TEST_MAIN("database-manager")
 
     testCorruptionPreservesTheWal();
     testHealthyBackupIsRestored();
+    testRestoreLeavesTheBackupUntouched();
+    testInterruptedMoveIsFinished();
+    testPruneKeepsTheNewestHealthySet();
+    testOlderSchemaStartsFresh();
+    testEnvironmentalErrorsLeaveStateAlone();
     return 0;
 }

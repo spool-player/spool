@@ -42,6 +42,13 @@ public:
     bool initialize(const QString& databasePath);
     void shutdown();
 
+    // Why this session saves nothing to durable state (a full disk, an I/O
+    // error, a lock, a newer schema), for the user; empty when it saves. Such
+    // a session leaves the file as it found it, so a change that must stay in
+    // step with another store, such as an account and its credential, is
+    // refused rather than made in one place only. Empty until initialized.
+    QString unsavedReason() const;
+
     // Sign-ins saved by the native Jellyfin client, for the one-time move to
     // provider accounts.
     QCoro::Task<QVariantList> loadLegacyAccountsAsync();
