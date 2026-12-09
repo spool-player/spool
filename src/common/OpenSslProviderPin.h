@@ -4,7 +4,7 @@ namespace Spool {
 
 // Holds one activation of OpenSSL's default provider for the whole process.
 //
-// Wherever Qt links OpenSSL 3 (Linux and webOS), QCryptographicHash hashes
+// Wherever Qt links OpenSSL 3 (Linux, webOS, Android), QCryptographicHash hashes
 // through it: each hash loads the "default" provider and unloads it again when
 // the hash is destroyed. When Qt's load is the one that created the provider,
 // as it is when Spool hashes before its first TLS connection, that unload
