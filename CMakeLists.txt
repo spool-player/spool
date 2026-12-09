@@ -317,6 +317,8 @@ set(SPOOL_SHELL_SOURCES
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
     src/common/AsyncTask.h
+    src/common/FontFallbackWarmup.cpp
+    src/common/FontFallbackWarmup.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
@@ -946,6 +948,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
+        font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp
         test-supervisor tests/common/TestSupervisorTest.cpp
     )
     set(SPOOL_TESTS_diagnostics
