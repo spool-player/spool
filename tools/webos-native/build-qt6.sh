@@ -36,7 +36,9 @@ if [[ -z "${QT_BUILD_PRUNE_COMPLETED+x}" ]]; then
   esac
 fi
 JOBS="$(recommended_parallel_jobs "$QT_BUILD_MEMORY_PER_JOB_MIB" "$QT_BUILD_MEMORY_RESERVE_MIB")"
-QT_TARGET_TUNE_CFLAGS="$(webos_tune_cflags)"
+# Static Qt is linked into bin/spool, so its frames need the same unwind tables
+# and line tables as Spool's own code (webos_debug_cflags).
+QT_TARGET_TUNE_CFLAGS="$(webos_tune_cflags) $(webos_debug_cflags)"
 
 SRC_DIR="$ROOT/build/qt6-src"
 
@@ -614,6 +616,7 @@ target_qtbase_up_to_date() {
   [[ -f "$TARGET_STAGING/.spool-private-tls-v1" ]] || return 1
   [[ -f "$TARGET_STAGING/.jellyfin-openssl-shared" ]] || return 1
   [[ -f "$TARGET_STAGING/.spool-no-testlib-v1" ]] || return 1
+  [[ -f "$TARGET_STAGING/.spool-webos-debug-v1" ]] || return 1
   if [[ "$QT_STATIC" == "1" ]]; then
     [[ -f "$TARGET_STAGING/.jellyfin-static-size-profile-v1" ]] || return 1
     [[ -f "$TARGET_STAGING/.jellyfin-static-pic-profile-v1" ]] || return 1
@@ -650,6 +653,7 @@ build_target_qtbase() {
   cmake_install "$TARGET_BUILD_ROOT/qtbase"
   printf 'shared\n' >"$TARGET_STAGING/.jellyfin-openssl-shared"
   printf '1\n' >"$TARGET_STAGING/.spool-private-tls-v1"
+  printf '1\n' >"$TARGET_STAGING/.spool-webos-debug-v1"
   prune_completed_build_dir "$TARGET_BUILD_ROOT/qtbase"
   printf '1\n' >"$TARGET_STAGING/.spool-no-testlib-v1"
   qt_module_patch_hash qtbase >"$TARGET_STAGING/.spool-qtbase-patches-sha256"

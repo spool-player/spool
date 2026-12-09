@@ -4,16 +4,19 @@ A TV core is only useful with the exact binaries that crashed and their debug
 information. Every webOS build keeps both, without shipping either in the IPK:
 
 - Every ELF Spool builds for webOS (the app, libmpv, FFmpeg, libcurl, OpenSSL,
-  ngtcp2, nghttp2/3, and the static meson libraries linked into the app) is
-  compiled with `-g1 -funwind-tables` and linked with `-Wl,--build-id=sha1`
-  (`webos_debug_cflags` and `webos_debug_ldflags` in `tools/lib/build-common.sh`).
+  ngtcp2, nghttp2/3), and the static Qt, QCoro and meson libraries linked into
+  the app, is compiled with `-g1 -funwind-tables`, and every ELF is linked with
+  `-Wl,--build-id=sha1` (`webos_debug_cflags` and `webos_debug_ldflags` in
+  `tools/lib/build-common.sh`). `build-ipk.sh` refuses a Qt or QCoro prefix built
+  without them.
   `-g` does not change the generated code; the unwind tables (`.ARM.exidx`)
   stay in the shipped ELF so gdb can walk a stack.
 - At staging, `build-ipk.sh` copies each ELF's debug sections and symbol table to
   `build/webos-debug/.build-id/<first two hex digits>/<rest>.debug`, records
   `build_id<TAB>path` in `build/webos-debug/build-ids.tsv`, and only then strips
-  the ELF. `audit-arm-binaries.sh --debuggable` fails the build if a shipped ELF
-  has no build-id, no matching debug file, or no unwind table.
+  the ELF. For every shipped ELF built from source, `audit-arm-binaries.sh`
+  fails the build if it still has debug sections (`--stripped`), or has no
+  build-id, matching debug file or unwind table (`--debuggable`).
 - CI uploads `build/webos-debug` as the `internal-webos-debug-symbols` artifact
   of the `webOS IPK` job, next to `spool-webos-ipk`. It is named outside the
   `spool-*` family so the release job never publishes it. It is kept for 14 days,

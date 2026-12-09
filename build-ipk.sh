@@ -140,6 +140,18 @@ if (( DO_BUILD || DO_STAGE )); then
     echo "       Run: bash $WEBOS_TOOLS_ROOT/build-qcoro.sh" >&2
     exit 1
   fi
+
+  # Static Qt and QCoro end up in bin/spool; a prefix built before
+  # webos_debug_cflags reached them would leave their frames unreadable.
+  require_debug_archive() {
+    if ! "$READELF_BIN" -SW "$1" 2>/dev/null | grep -F '.debug_line' >/dev/null; then
+      echo "error: $1 has no line tables; it predates webos_debug_cflags." >&2
+      echo "       Rerun: $2" >&2
+      exit 1
+    fi
+  }
+  require_debug_archive "$QT6_PREFIX/lib/libQt6Core.a" "QT_STATIC=1 bash $WEBOS_TOOLS_ROOT/build-qt6.sh target"
+  require_debug_archive "$QT6_PREFIX/lib/libQCoro6Core.a" "bash $WEBOS_TOOLS_ROOT/build-qcoro.sh build"
 fi
 
 if (( DO_BUILD )); then
@@ -434,20 +446,20 @@ while IFS= read -r -d '' elf; do
   STRIPPED_ELF_INODES[$inode]=1
 done < <(find "$APP_DIR" -type f -print0)
 
-"$ROOT/tools/webos-native/audit-arm-binaries.sh" \
-  "$READELF_BIN" "$OBJDUMP_BIN" --stripped \
-  "$STAGE_BIN/spool" "$MPV_STAGED_LIBRARY" "$CURL_STAGED_LIBRARY" \
-  "$FFMPEG_STAGED_LIBRARY" "$AVFORMAT_STAGED_LIBRARY" "$OPENSSL_STAGED_LIBRARY" \
+# Every shipped ELF built from source, not the firmware copies staged beside
+# them: each must be stripped and still readable from its split debug file.
+SOURCE_BUILT_ELFS=(
+  "$STAGE_BIN/spool" "$MPV_STAGED_LIBRARY" "$CURL_STAGED_LIBRARY"
+  "$FFMPEG_STAGED_LIBRARY" "$AVFORMAT_STAGED_LIBRARY" "$OPENSSL_STAGED_LIBRARY"
   "$OPENSSL_CRYPTO_STAGED_LIBRARY"
-# Every ELF built from source, not the firmware copies staged beside them.
-"$ROOT/tools/webos-native/audit-arm-binaries.sh" \
-  "$READELF_BIN" "$OBJDUMP_BIN" --debuggable --debug-dir "$DEBUG_DIR" \
-  "$STAGE_BIN/spool" "$MPV_STAGED_LIBRARY" "$CURL_STAGED_LIBRARY" \
-  "$FFMPEG_STAGED_LIBRARY" "$AVFORMAT_STAGED_LIBRARY" "$OPENSSL_STAGED_LIBRARY" \
-  "$OPENSSL_CRYPTO_STAGED_LIBRARY" \
-  "$STAGE_LIB"/libavfilter.so.*.* "$STAGE_LIB"/libavutil.so.*.* "$STAGE_LIB"/libswresample.so.*.* \
-  "$STAGE_LIB"/libswscale.so.*.* "$STAGE_LIB"/libnghttp2.so.*.* "$STAGE_LIB"/libnghttp3.so.*.* \
+  "$STAGE_LIB"/libavfilter.so.*.* "$STAGE_LIB"/libavutil.so.*.* "$STAGE_LIB"/libswresample.so.*.*
+  "$STAGE_LIB"/libswscale.so.*.* "$STAGE_LIB"/libnghttp2.so.*.* "$STAGE_LIB"/libnghttp3.so.*.*
   "$STAGE_LIB"/libngtcp2.so.*.* "$STAGE_LIB"/libngtcp2_crypto_ossl.so.*.*
+)
+"$ROOT/tools/webos-native/audit-arm-binaries.sh" \
+  "$READELF_BIN" "$OBJDUMP_BIN" --stripped "${SOURCE_BUILT_ELFS[@]}"
+"$ROOT/tools/webos-native/audit-arm-binaries.sh" \
+  "$READELF_BIN" "$OBJDUMP_BIN" --debuggable --debug-dir "$DEBUG_DIR" "${SOURCE_BUILT_ELFS[@]}"
 
 WEBOS_ELF_AUDIT_ARGS=(
   elf "$APP_DIR"
