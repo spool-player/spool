@@ -21,6 +21,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QUuid>
 #include <algorithm>
 #include <clocale>
 #include <functional>
@@ -702,6 +703,60 @@ export function createSource(config, sourceHost) {
                     && offlineMulti.episodeCode() == QStringLiteral("S01E01\u2013E02"),
                 "offline local provider restores multi-episode range metadata");
             downloads.remove(multiJobId);
+
+            // Opened from a row that names its file, a download of the other
+            // item joins the job already holding that file: no second job
+            // appears, and that job's own prepare keeps both items.
+            const QString sharedFile = hub.scoped(account, "file:shared-1-2");
+            const int jobsBefore = downloads.jobs().size();
+            int jobsSeen = jobsBefore;
+            const auto counter = QObject::connect(&downloads, &DownloadManager::changed, &app,
+                [&] { jobsSeen = std::max(jobsSeen, static_cast<int>(downloads.jobs().size())); });
+            downloads.open(multiEp1, {}, sharedFile);
+            downloads.start(multiEp1, multiOption);
+            downloads.open(multiEp2, {}, sharedFile);
+            downloads.start(multiEp2, multiOption);
+            const QString joinedJobId = downloads.statusFor(multiEp1).value("id").toString();
+            waitUntil([&] { return downloads.statusFor(multiEp1).value("state").toString() == "complete"; },
+                "the joined multi-episode download completes");
+            QObject::disconnect(counter);
+            downloads.close();
+            require(jobsSeen == jobsBefore + 1 && downloads.statusFor(multiEp2).value("id").toString() == joinedJobId,
+                "a download of the other item of a file in progress joins that job at once");
+            downloads.remove(joinedJobId);
+
+            // A download made before file IDs existed names only its item.
+            const QString legacyLedger = root.filePath("legacy-ledger");
+            require(QDir().mkpath(legacyLedger), "legacy download ledger directory");
+            const QString legacyPath = QDir(destination).filePath("legacy-part-two.mp4");
+            {
+                QFile legacyFile(legacyPath);
+                require(
+                    legacyFile.open(QIODevice::WriteOnly) && legacyFile.write("legacy") == 6, "legacy download file");
+            }
+            const QString legacyJobId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const QJsonObject legacyJob { { "id", legacyJobId }, { "itemId", multiEp2 }, { "title", "Part Two" },
+                { "option", QJsonObject::fromVariantMap(multiOption) }, { "destination", destination },
+                { "path", legacyPath }, { "state", "complete" }, { "received", "6" }, { "total", "6" },
+                { "metadata", QJsonObject { { "title", "Part Two" }, { "type", "Episode" } } } };
+            {
+                QFile ledger(QDir(legacyLedger).filePath("downloads.json"));
+                require(ledger.open(QIODevice::WriteOnly)
+                        && ledger.write(QJsonDocument(QJsonObject { { "version", 2 }, { "destination", destination },
+                                                          { "jobs", QJsonArray { legacyJob } } })
+                                   .toJson())
+                            > 0,
+                    "legacy download ledger");
+            }
+            DownloadManager legacy(&hub, legacyLedger);
+            legacy.setEnabled(true);
+            require(legacy.statusFor(multiEp1, { multiEp1, multiEp2 }).value("id").toString() == legacyJobId,
+                "a multi-episode row finds its file's download made before file IDs existed");
+            legacy.open(multiEp1, { multiEp1, multiEp2 }, sharedFile);
+            legacy.start(multiEp1, multiOption);
+            legacy.close();
+            require(legacy.jobs().size() == 1 && legacy.statusFor(multiEp1).value("id").toString() == legacyJobId,
+                "downloading from that row joins the old download instead of fetching the file again");
         }
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();

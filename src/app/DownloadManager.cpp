@@ -229,9 +229,9 @@ void DownloadManager::setEnabled(bool enabled)
         emit changed();
 }
 
-void DownloadManager::open(const QString& itemId)
+void DownloadManager::open(const QString& itemId, const QStringList& coveredItemIds, const QString& mediaFileId)
 {
-    if (!m_enabled && !itemId.isEmpty() && statusFor(itemId).isEmpty()) {
+    if (!m_enabled && !itemId.isEmpty() && statusFor(itemId, coveredItemIds).isEmpty()) {
         m_problem = tr("Enable Allow downloads in Settings → Downloads first.");
         const QPointer<DownloadManager> guard(this);
         emit changed();
@@ -240,6 +240,8 @@ void DownloadManager::open(const QString& itemId)
         return;
     }
     m_selectionItemId = itemId;
+    m_selectionCoveredIds = itemId.isEmpty() ? QStringList {} : coveredItemIds;
+    m_selectionMediaFileId = itemId.isEmpty() ? QString {} : mediaFileId;
     m_opened = true;
     emit openedChanged();
 }
@@ -247,20 +249,79 @@ void DownloadManager::close()
 {
     m_opened = false;
     m_selectionItemId.clear();
+    m_selectionCoveredIds.clear();
+    m_selectionMediaFileId.clear();
     emit openedChanged();
 }
-QVariantMap DownloadManager::statusFor(const QString& itemId) const
+namespace {
+
+    bool isLiveState(const QString& state)
+    {
+        return state == QStringLiteral("preparing") || state == QStringLiteral("downloading")
+            || state == QStringLiteral("queued") || state == QStringLiteral("paused")
+            || state == QStringLiteral("complete");
+    }
+
+    QStringList withItem(const QString& itemId, const QStringList& coveredItemIds)
+    {
+        QStringList ids { itemId };
+        for (const QString& id : coveredItemIds) {
+            if (!id.isEmpty() && !ids.contains(id))
+                ids.append(id);
+        }
+        return ids;
+    }
+
+    // A job holds an item's file when it names the file, or the item or any
+    // other item of that file. Downloads made before file IDs existed match
+    // by item.
+    bool jobHolds(
+        const QString& jobItemId, const QVariantMap& metadata, const QStringList& itemIds, const QString& mediaFileId)
+    {
+        if (!mediaFileId.isEmpty() && metadata.value(QStringLiteral("mediaFileId")).toString() == mediaFileId)
+            return true;
+        const QStringList covered = metadata.value(QStringLiteral("coveredItemIds")).toStringList();
+        return std::any_of(itemIds.cbegin(), itemIds.cend(),
+            [&](const QString& id) { return !id.isEmpty() && (id == jobItemId || covered.contains(id)); });
+    }
+
+} // namespace
+
+QVariantMap DownloadManager::statusFor(const QString& itemId, const QStringList& coveredItemIds) const
 {
+    const QStringList ids = withItem(itemId, coveredItemIds);
     const auto rows = jobs();
-    for (int i = static_cast<int>(m_order.size()) - 1; i >= 0; --i) {
-        const auto job = m_jobs.value(m_order[static_cast<qsizetype>(i)]);
-        if (!job)
-            continue;
-        const QStringList covered = job->metadata.value(QStringLiteral("coveredItemIds")).toStringList();
-        if (job->itemId == itemId || covered.contains(itemId))
-            return rows[static_cast<qsizetype>(i)].toMap();
+    for (auto row = rows.crbegin(); row != rows.crend(); ++row) {
+        const QVariantMap status = row->toMap();
+        const auto job = m_jobs.value(status.value(QStringLiteral("id")).toString());
+        if (job && jobHolds(job->itemId, job->metadata, ids, {}))
+            return status;
     }
     return {};
+}
+
+std::shared_ptr<DownloadManager::Job> DownloadManager::liveJobFor(
+    const QStringList& itemIds, const QString& mediaFileId, const QString& except) const
+{
+    for (const auto& id : m_order) {
+        const auto job = m_jobs.value(id);
+        if (job && id != except && isLiveState(job->state)
+            && jobHolds(job->itemId, job->metadata, itemIds, mediaFileId))
+            return job;
+    }
+    return {};
+}
+
+void DownloadManager::mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId)
+{
+    QStringList covered = withItem(job.itemId, job.metadata.value(QStringLiteral("coveredItemIds")).toStringList());
+    for (const QString& id : itemIds) {
+        if (!id.isEmpty() && !covered.contains(id))
+            covered.append(id);
+    }
+    job.metadata.insert(QStringLiteral("coveredItemIds"), covered);
+    if (job.metadata.value(QStringLiteral("mediaFileId")).toString().isEmpty() && !mediaFileId.isEmpty())
+        job.metadata.insert(QStringLiteral("mediaFileId"), mediaFileId);
 }
 void DownloadManager::start(const QString& itemId, const QVariantMap& option)
 {
@@ -274,12 +335,15 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
             emit toastRequested(m_problem);
         return;
     }
-    const auto status = statusFor(itemId);
-    const QString state = status.value(QStringLiteral("state")).toString();
-    if (state == QStringLiteral("preparing") || state == QStringLiteral("downloading")
-        || state == QStringLiteral("queued") || state == QStringLiteral("paused")
-        || state == QStringLiteral("complete"))
+    const bool selected = itemId == m_selectionItemId;
+    const QStringList itemIds = withItem(itemId, selected ? m_selectionCoveredIds : QStringList {});
+    const QString mediaFileId = selected ? m_selectionMediaFileId : QString();
+    if (const auto existing = liveJobFor(itemIds, mediaFileId, {})) {
+        mergeFile(*existing, itemIds, mediaFileId);
+        persist();
+        emit changed();
         return;
+    }
     const auto options = m_sources ? m_sources->downloadOptions(itemId) : QVariantList {};
     const bool valid = std::any_of(
         options.cbegin(), options.cend(), [&option](const QVariant& value) { return value.toMap() == option; });
@@ -294,6 +358,10 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
     job->title = tr("Preparing download…");
     job->destination = m_destination;
     job->option = option;
+    if (itemIds.size() > 1)
+        job->metadata.insert(QStringLiteral("coveredItemIds"), itemIds);
+    if (!mediaFileId.isEmpty())
+        job->metadata.insert(QStringLiteral("mediaFileId"), mediaFileId);
     m_jobs.insert(job->id, job);
     m_order.push_back(job->id);
     m_selectionItemId.clear();
@@ -361,51 +429,37 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         co_return;
     job->title = item.title;
     const auto previousContainer = job->metadata.value(QStringLiteral("container"));
-    const QStringList coveredIds = itemCoveredIds(item);
+    // Covered IDs known when the download started, or merged in while this
+    // one prepared, outlive the details lookup: it names only this item.
+    const QStringList coveredIds = withItem(
+        job->itemId, job->metadata.value(QStringLiteral("coveredItemIds")).toStringList() + itemCoveredIds(item));
+    const QString mediaFileId
+        = item.mediaFileId.isEmpty() ? job->metadata.value(QStringLiteral("mediaFileId")).toString() : item.mediaFileId;
     job->metadata = { { QStringLiteral("title"), item.title }, { QStringLiteral("type"), item.itemType },
         { QStringLiteral("overview"), item.overview }, { QStringLiteral("year"), item.year },
         { QStringLiteral("runtimeTicks"), QString::number(item.runtimeTicks) },
         { QStringLiteral("seriesName"), item.seriesName }, { QStringLiteral("seasonNumber"), item.seasonNumber },
         { QStringLiteral("episodeNumber"), item.episodeNumber },
-        { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd },
-        { QStringLiteral("mediaFileId"), item.mediaFileId }, { QStringLiteral("coveredItemIds"), coveredIds },
+        { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd }, { QStringLiteral("mediaFileId"), mediaFileId },
+        { QStringLiteral("coveredItemIds"), coveredIds },
         { QStringLiteral("resumeTicks"), QString::number(item.resumeTicks) } };
     job->metadata.insert(QStringLiteral("container"), previousContainer);
-    if (!item.mediaFileId.isEmpty()) {
-        std::shared_ptr<Job> existingJob;
-        for (const auto& existingId : std::as_const(m_order)) {
-            if (existingId == job->id)
-                continue;
-            const auto candidate = m_jobs.value(existingId);
-            if (!candidate || candidate->metadata.value(QStringLiteral("mediaFileId")).toString() != item.mediaFileId)
-                continue;
-            if (candidate->state == QStringLiteral("preparing") || candidate->state == QStringLiteral("downloading")
-                || candidate->state == QStringLiteral("queued") || candidate->state == QStringLiteral("paused")
-                || candidate->state == QStringLiteral("complete")) {
-                existingJob = candidate;
-                break;
-            }
-        }
-        if (existingJob) {
-            QStringList existingCovered = existingJob->metadata.value(QStringLiteral("coveredItemIds")).toStringList();
-            if (!existingJob->itemId.isEmpty() && !existingCovered.contains(existingJob->itemId))
-                existingCovered.prepend(existingJob->itemId);
-            for (const QString& coveredId : coveredIds) {
-                if (!existingCovered.contains(coveredId))
-                    existingCovered.append(coveredId);
-            }
-            existingJob->metadata.insert(QStringLiteral("coveredItemIds"), existingCovered);
-            job->stopped = true;
-            ++job->generation;
-            m_queue.removeAll(job->id);
-            m_jobs.remove(job->id);
-            m_order.removeAll(job->id);
-            persist();
-            emit changed();
-            if (guard)
-                startQueued();
-            co_return;
-        }
+    // Only the details name the file when the item arrived alone, as from
+    // search. Fold this job into one already holding that file.
+    if (const auto existingJob = liveJobFor(coveredIds, mediaFileId, job->id)) {
+        mergeFile(*existingJob, coveredIds, mediaFileId);
+        job->stopped = true;
+        ++job->generation;
+        m_queue.removeAll(job->id);
+        m_jobs.remove(job->id);
+        m_order.removeAll(job->id);
+        persist();
+        emit changed();
+        if (guard)
+            emit toastRequested(tr("This file is already in Downloads."));
+        if (guard)
+            startQueued();
+        co_return;
     }
     emit changed();
     if (!guard || job->stopped || job->generation != generation)

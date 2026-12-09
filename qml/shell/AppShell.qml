@@ -943,10 +943,12 @@ KeyRouter {
                                                                                    context || ({})) : false
     }
 
-    function openDownloads(itemId, returnFocus, destination) {
+    function openDownloads(itemId, returnFocus, destination, item) {
         downloadsReturnFocus = returnFocus || navigationTarget
         downloadsDestinationRequested = Boolean(destination)
-        Downloads.open(itemId || "")
+        const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
+        const fileId = item && item.mediaFileId ? String(item.mediaFileId) : ""
+        Downloads.open(itemId || "", fileItems, fileId)
     }
 
     Connections {

@@ -24,11 +24,12 @@ OverlayDialog {
     readonly property string itemId: root.downloads.selectionItemId
     readonly property var itemStatus: {
         const jobs = root.downloads.jobs
-        return itemId ? root.downloads.statusFor(itemId) : ({})
+        return itemId ? root.downloads.statusFor(itemId, root.downloads.selectionCoveredItemIds) : ({})
     }
     readonly property bool selecting: root.downloads.enabled && !!itemId && (!itemStatus.id || choosingAgain)
     readonly property var options: selecting ? root.sources.downloadOptions(itemId) : []
-    readonly property var visibleJobs: itemId ? root.downloads.jobs.filter(job => job.itemId === itemId) :
+    readonly property var visibleJobs: itemId ? root.downloads.jobs.filter(job => job.itemId === itemId || job.id
+                                                                                  === itemStatus.id) :
                                                 root.downloads.jobs
     readonly property var selectedJob: visibleJobs.find(job => job.id === selectedJobId) || visibleJobs[Math.max(0,
                                                                                                                  list.currentIndex)]
