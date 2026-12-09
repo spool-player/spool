@@ -928,7 +928,7 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
             // A viewer can be withdrawn while its request is in flight.
             if (request.provider && source(request.accountId) == request.provider
                 && containsHomeItem(query, scoped(request.accountId, QStringLiteral("home"))))
-                lists.push_back(scopedItems(std::move(items), request.accountId));
+                lists.push_back(collapseMultiEpisodeItems(scopedItems(std::move(items), request.accountId)));
         } catch (const std::exception&) {
             qWarning() << "hub: Home feed unavailable from one selected account";
         }
@@ -1579,14 +1579,9 @@ QCoro::Task<PagedMovieItems> SourceHub::fetchBrowsePage(BrowseDescriptor descrip
         descriptor, startIndex, limit, std::move(queryOptions), std::move(cursor), std::move(scope));
     if (!guard)
         throw std::runtime_error("source_changed");
+    // Rows stay one per provider item: offsets and totals count those, and a
+    // file split across a page boundary is joined where pages are stitched.
     page.items = scopedItems(std::move(page.items), account);
-    if (descriptor.kind == BrowseKind::SeasonEpisodes) {
-        const size_t before = page.items.size();
-        page.items = collapseMultiEpisodeItems(std::move(page.items));
-        const int dropped = static_cast<int>(before - page.items.size());
-        if (dropped > 0 && page.totalRecordCount >= dropped)
-            page.totalRecordCount -= dropped;
-    }
     co_return page;
 }
 
@@ -1678,15 +1673,17 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchNextUpEpisodes(int limit)
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchLatestItems(QString parentId, int limit)
 {
-    if (parentId.isEmpty())
-        co_return co_await gather([limit](Provider *p) { return p->catalog()->fetchLatestItems({}, limit); }, limit);
+    if (parentId.isEmpty()) {
+        auto items = co_await gather([limit](Provider *p) { return p->catalog()->fetchLatestItems({}, limit); }, limit);
+        co_return collapseMultiEpisodeItems(std::move(items));
+    }
     const QString account = accountOf(parentId);
     Provider *provider = source(account);
     if (!provider)
         co_return {};
     const QPointer<SourceHub> guard(this);
     auto items = co_await provider->catalog()->fetchLatestItems(rawId(parentId), limit);
-    co_return guard ? scopedItems(std::move(items), account) : std::vector<MovieItem> {};
+    co_return guard ? collapseMultiEpisodeItems(scopedItems(std::move(items), account)) : std::vector<MovieItem> {};
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchSimilarItems(QString itemId, int limit, QString scope)
@@ -1992,7 +1989,7 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
             searchTerm, run->providerLimit, run->scope.isEmpty() ? QStringLiteral("search") : run->scope);
         if (!guard || !provider || source(accountId) != provider || (run->serial && run->serial != m_searchSerial))
             co_return;
-        run->found[index] = scopedItems(std::move(items), accountId);
+        run->found[index] = collapseMultiEpisodeItems(scopedItems(std::move(items), accountId));
         if (run->update)
             run->update(run->merged());
     } catch (const std::exception&) {

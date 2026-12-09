@@ -231,6 +231,8 @@ private:
     bool m_hasMore = false;
     int m_totalCount = 0;
     int m_nextStartIndex = 0;
+    // Provider items joined into another row: what row counts trail offsets by.
+    int m_foldedRows = 0;
     int m_pageSize = 0;
     std::optional<QString> m_nextCursor;
     QSet<QString> m_seenCursors;

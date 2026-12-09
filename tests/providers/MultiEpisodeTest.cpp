@@ -262,6 +262,19 @@ private:
                         { QStringLiteral("Metadata"), QJsonArray { ep1, ep2, ep3 } } });
                 return;
             }
+            if (path == QLatin1String("/library/recentlyAdded")) {
+                respondJson(socket, 200,
+                    { { QStringLiteral("size"), 3 }, { QStringLiteral("totalSize"), 3 },
+                        { QStringLiteral("Metadata"), QJsonArray { ep3, ep2, ep1 } } });
+                return;
+            }
+            if (path == QLatin1String("/hubs/search")) {
+                respondJson(socket, 200,
+                    { { QStringLiteral("Hub"),
+                        QJsonArray { QJsonObject { { QStringLiteral("type"), QStringLiteral("episode") },
+                            { QStringLiteral("Metadata"), QJsonArray { ep1, ep2 } } } } } });
+                return;
+            }
             if (path == QLatin1String("/library/metadata/101")) {
                 respondJson(socket, 200,
                     { { QStringLiteral("size"), 1 }, { QStringLiteral("totalSize"), 1 },
@@ -282,6 +295,11 @@ private:
             }
             if (path == QLatin1String("/:/scrobble")) {
                 scrobbled.insert(query.queryItemValue(QStringLiteral("key")));
+                respondJson(socket, 200, {});
+                return;
+            }
+            if (path == QLatin1String("/:/unscrobble")) {
+                scrobbled.remove(query.queryItemValue(QStringLiteral("key")));
                 respondJson(socket, 200, {});
                 return;
             }
@@ -400,6 +418,15 @@ void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
             && merged.coveredItemIds == QStringList({ rawEp1.id, rawEp2.id }) && ep3.id == rawEp3.id,
         "collapsed Plex entry exposes merged range, joined title and both covered ratingKeys");
 
+    // Recently Added and search list a split file once, covering both items,
+    // so marking that row watched reaches both.
+    const auto latest = awaitCall("plex fetchLatestItems", hub.fetchLatestItems({}, 10));
+    const auto found = awaitCall("plex searchItems", hub.searchItems(QStringLiteral("Part"), 10));
+    require(latest.size() == 2 && latest[1].coveredItemIds == QStringList({ rawEp1.id, rawEp2.id }),
+        "Recently Added lists a split Plex file once, covering both items");
+    require(found.size() == 1 && found[0].coveredItemIds == QStringList({ rawEp1.id, rawEp2.id }),
+        "search lists a split Plex file once, covering both items");
+
     // Verify PlayQueueController deduplicates even if raw uncollapsed Plex items are passed directly.
     PlayQueueController queue;
     require(queue.playNow({ rawEp1, rawEp2, rawEp3 }, 1) && queue.count() == 2 && queue.currentIndex() == 0
@@ -412,6 +439,17 @@ void testPlexMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
     itemState.persistPlaybackWatched(merged.id, 9);
     waitFor([&] { return fixture.scrobbled == QSet<QString> { QStringLiteral("101"), QStringLiteral("102") }; },
         "finishing a Plex multi-episode file scrobbles every covered episode item");
+    itemState.setPlayed(merged.id, false, merged.coveredItemIds);
+    waitFor([&] { return fixture.scrobbled.isEmpty(); },
+        "un-watching a Plex multi-episode file unscrobbles every covered episode item");
+
+    // Search, details and group playback hand over a split item alone. Played
+    // to the end, it still marks the rest of its file watched.
+    UserItemStateController lone(&hub, nullptr, nullptr, nullptr, nullptr, &hub);
+    lone.recordPlaybackStopped(rawEp2, rawEp2.id, rawEp2.runtimeTicks, true, ep3, 10);
+    lone.persistPlaybackWatched(rawEp2.id, 10);
+    waitFor([&] { return fixture.scrobbled == QSet<QString> { QStringLiteral("101"), QStringLiteral("102") }; },
+        "finishing a lone Plex split item scrobbles every episode item of its file");
     SpoolTests::waitUntil(
         [&] { return registry.inFlightOperations() == 0; }, "Plex scrobble writes settle before teardown");
     QCoreApplication::processEvents(QEventLoop::AllEvents);
