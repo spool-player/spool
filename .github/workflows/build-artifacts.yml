@@ -678,6 +678,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Stop Spotlight indexing before the job writes anything
+        run: bash tools/apple/quiet-runner.sh
       - name: Start runner health sampler
         run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
 
@@ -691,6 +693,9 @@ jobs:
             # when a runner has no local copy.
             connect-timeout = 30
             download-attempts = 5
+
+      - name: Stop Spotlight indexing the new Nix store before it is restored
+        run: bash tools/apple/quiet-runner.sh
 
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.1
         with:

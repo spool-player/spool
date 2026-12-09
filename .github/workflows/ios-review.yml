@@ -49,6 +49,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Stop Spotlight indexing before the job writes anything
+        run: bash tools/apple/quiet-runner.sh
       - name: Start runner health sampler
         run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
       - name: Validate immutable package version
@@ -131,6 +133,9 @@ jobs:
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
           cmake --build build/apple/device-journey-host --parallel "$(sysctl -n hw.ncpu)"
+      - name: Start CoreSimulator with no booted device and its runtimes unindexed
+        if: ${{ !inputs.cache_only && steps.ios-test-host.outcome == 'success' }}
+        run: bash tools/apple/quiet-runner.sh --simulators
       - name: Run iOS traditional and real GPU GUI e2e tests
         id: ios-tests
         if: ${{ !inputs.cache_only && steps.ios-test-host.outcome == 'success' }}
@@ -173,6 +178,14 @@ jobs:
       - name: Summarise runner health
         if: ${{ always() }}
         run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+      - name: Keep device runner health internal
+        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'iphoneos' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: internal-ios-device-${{ matrix.arch }}-runner-health
+          path: ${{ runner.temp }}/runner-health/samples.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Keep simulator test diagnostics internal
         if: ${{ !inputs.cache_only && always() && matrix.sdk == 'iphonesimulator' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
