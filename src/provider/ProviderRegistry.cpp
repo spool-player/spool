@@ -42,7 +42,7 @@ void ProviderRegistry::reportProblem(const QString& message, bool background)
 }
 
 namespace {
-    const QString kAccountsKey = QStringLiteral("providers/accounts/2");
+    const QString kAccountsKey = QString(ProviderAccountsKey);
     const QString kCredentialSaveError
         = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
 

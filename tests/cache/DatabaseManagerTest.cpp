@@ -1,6 +1,7 @@
 #include "cache/DatabaseManager.h"
 #include "platform/CredentialStore.h"
 
+#include "DurableStateFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include <QCoroTask>
@@ -16,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <functional>
@@ -41,6 +43,7 @@ struct DatabaseManagerTestAccess {
 namespace {
 
 using SpoolTests::require;
+using namespace SpoolTests::DurableState;
 
 std::atomic<bool> settingWriteErrorLogged = false;
 
@@ -154,6 +157,151 @@ void testBatchedAccesses(DatabaseManager& database, const QString& path)
         "latest namespace access should survive");
     database.invalidateCacheNamespace(ns);
     barrier();
+}
+
+// Real damage is set aside as a whole set: the commit that lives only in the
+// WAL must come back when the backup set is opened.
+void testCorruptionPreservesTheWal()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "corruption directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    {
+        DatabaseManager seed;
+        require(seed.initialize(cachePath), "corruption seed should open");
+        seed.saveSeriesTrackPreference({ QStringLiteral("account"), QStringLiteral("series") }, TrackKind::Audio,
+            SeriesTrackPreference { QStringLiteral("lang:en"), 1, false });
+        QCoro::waitFor(seed.saveSettings({ { QStringLiteral("client/deviceId"), QStringLiteral("device") } }));
+        seed.shutdown();
+    }
+    QByteArray mainImage;
+    QByteArray walImage;
+    qint64 pageSize = 0;
+    qint64 damagedPage = 0;
+    {
+        QSqlDatabase writer = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("wal-writer"));
+        writer.setDatabaseName(statePath);
+        require(writer.open(), "WAL writer should open");
+        QSqlQuery query(writer);
+        require(query.exec(QStringLiteral("PRAGMA wal_autocheckpoint = 0")), "checkpoints should be off");
+        query.prepare(QStringLiteral("INSERT INTO kv(key, value) VALUES(?, ?)"));
+        query.addBindValue(QString(ProviderAccountsKey));
+        query.addBindValue(accountsJson(QStringLiteral("wal-only")));
+        require(query.exec(), "the last commit should land in the WAL");
+        // What a crash leaves on disk: the commit lives only in the WAL.
+        mainImage = fileBytes(statePath);
+        walImage = fileBytes(statePath + QStringLiteral("-wal"));
+        pageSize = scalar(writer, QStringLiteral("PRAGMA page_size"));
+        damagedPage = scalar(
+            writer, QStringLiteral("SELECT rootpage FROM sqlite_master WHERE name = 'series_track_preferences'"));
+        query = QSqlQuery();
+        writer.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("wal-writer"));
+    require(!walImage.isEmpty() && damagedPage > 1, "crash image should hold a WAL and a separate table page");
+    mainImage.replace((damagedPage - 1) * pageSize, pageSize, QByteArray(pageSize, '\xff'));
+    writeFile(statePath, mainImage);
+    writeFile(statePath + QStringLiteral("-wal"), walImage);
+    QFile::remove(statePath + QStringLiteral("-shm"));
+
+    DatabaseManager damaged;
+    NoticeRecorder recorder(damaged);
+    require(damaged.initialize(cachePath), "corrupt durable state should not block startup");
+    require(QCoro::waitFor(damaged.loadSettingAsync(QString(ProviderAccountsKey))).isEmpty(),
+        "corrupt durable state should restart empty");
+    QCoreApplication::processEvents();
+    require(recorder.notice.contains(QStringLiteral("was reset")), "a reset should be announced");
+    damaged.shutdown();
+
+    const QStringList backups = stateBackups(directory);
+    const auto set = std::find_if(backups.cbegin(), backups.cend(), [](const QString& name) {
+        return !name.endsWith(QLatin1String("-wal")) && !name.endsWith(QLatin1String("-shm"));
+    });
+    require(set != backups.cend() && backups.contains(*set + QStringLiteral("-wal")),
+        "the backup set must keep the WAL beside the database it belongs to");
+    {
+        QSqlDatabase reopened = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("backup-set"));
+        reopened.setDatabaseName(directory.filePath(*set));
+        require(reopened.open(), "backup set should open");
+        QSqlQuery query(reopened);
+        query.prepare(QStringLiteral("SELECT value FROM kv WHERE key = ?"));
+        query.addBindValue(QString(ProviderAccountsKey));
+        require(query.exec() && query.next() && query.value(0).toString() == accountsJson(QStringLiteral("wal-only")),
+            "reopening the backup set must recover the last committed row");
+        query = QSqlQuery();
+        reopened.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("backup-set"));
+}
+
+// A database the old code wrongly reset comes back by itself on launch; one
+// the user emptied stays empty, and a damaged backup is never restored.
+void testHealthyBackupIsRestored()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "self-heal directory should exist");
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    const QString accountId = QStringLiteral("self-heal-account");
+    const QString healthyBackup = statePath + QStringLiteral(".corrupt-20261209T143745123Z");
+    seedSignedInState(cachePath, accountId);
+    // What a false reset left behind: the healthy file set aside, and a new
+    // database the next launch used for nothing but a fresh device ID.
+    require(QFile::rename(statePath, healthyBackup), "healthy state should be set aside as the old code did");
+    {
+        QSqlDatabase fresh = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("fresh-state"));
+        fresh.setDatabaseName(statePath);
+        require(fresh.open(), "fresh state should open");
+        QSqlQuery query(fresh);
+        require(query.exec(QStringLiteral("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))
+                && query.exec(QStringLiteral("INSERT INTO kv VALUES ('client/deviceId', 'fresh-device')")),
+            "fresh state should hold only a device ID");
+        query = QSqlQuery();
+        fresh.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("fresh-state"));
+
+    DatabaseManager healed;
+    NoticeRecorder recorder(healed);
+    require(healed.initialize(cachePath), "self-heal should not block startup");
+    require(QCoro::waitFor(healed.loadSettingAsync(QString(ProviderAccountsKey))) == accountsJson(accountId),
+        "an empty state next to a healthy backup must get its accounts back");
+    require(QCoro::waitFor(healed.loadDeviceIdAsync()) == QStringLiteral("device-") + accountId,
+        "the restored device ID must replace the one the empty state invented");
+    require(CredentialStore::load(accountId) == credentialFor(accountId),
+        "the restored account must still find its credential");
+    QCoreApplication::processEvents();
+    require(recorder.notice.contains(QStringLiteral("restored your accounts")), "a restore should be announced");
+    // The user then signs out of everything.
+    const QString signedOut = QStringLiteral(R"({"format":2,"accounts":[]})");
+    QCoro::waitFor(healed.saveSettings({ { QString(ProviderAccountsKey), signedOut } }));
+    healed.shutdown();
+
+    DatabaseManager emptied;
+    require(emptied.initialize(cachePath), "emptied state should reopen");
+    require(QCoro::waitFor(emptied.loadSettingAsync(QString(ProviderAccountsKey))) == signedOut,
+        "a database the user emptied must not be refilled from an old backup");
+    emptied.shutdown();
+
+    // A newest backup that fails quick_check is never restored.
+    for (const QString& suffix : { QString(), QStringLiteral("-wal"), QStringLiteral("-shm") })
+        QFile::remove(statePath + suffix);
+    const QString damagedBackup = statePath + QStringLiteral(".corrupt-20261210T010000000Z");
+    QByteArray damagedImage = fileBytes(healthyBackup);
+    const qsizetype pageSize = 4096;
+    require(damagedImage.size() > 2 * pageSize, "backup should span several pages");
+    damagedImage.replace(damagedImage.size() - pageSize, pageSize, QByteArray(pageSize, '\xff'));
+    writeFile(damagedBackup, damagedImage);
+    DatabaseManager refused;
+    NoticeRecorder refusedRecorder(refused);
+    require(refused.initialize(cachePath), "a damaged backup should not block startup");
+    require(QCoro::waitFor(refused.loadSettingAsync(QString(ProviderAccountsKey))).isEmpty(),
+        "a damaged newest backup must not be restored");
+    QCoreApplication::processEvents();
+    require(refusedRecorder.notice.isEmpty(), "nothing restored, nothing announced");
+    refused.shutdown();
+    CredentialStore::remove(accountId);
 }
 
 } // namespace
@@ -543,16 +691,23 @@ SPOOL_TEST_MAIN("database-manager")
     }
     QSqlDatabase::removeDatabase(QStringLiteral("future-state"));
 
-    DatabaseManager resetState;
-    require(resetState.initialize(databasePath), "future durable state should not block startup");
-    require(QCoro::waitFor(resetState.loadLegacyAccountsAsync()).isEmpty()
-            && QCoro::waitFor(resetState.loadSettingAsync(QStringLiteral("batch/first"))).isEmpty(),
-        "unreadable durable state should restart empty");
-    resetState.shutdown();
+    const QByteArray futureBytes = fileBytes(statePath);
+    DatabaseManager newerState;
+    NoticeRecorder newerRecorder(newerState);
+    require(newerState.initialize(databasePath), "future durable state should not block startup");
+    require(QCoro::waitFor(newerState.loadLegacyAccountsAsync()).isEmpty()
+            && QCoro::waitFor(newerState.loadSettingAsync(QStringLiteral("batch/first"))).isEmpty(),
+        "durable state from a newer build must not be read as this build's schema");
+    QCoreApplication::processEvents();
+    require(newerRecorder.notice.contains(QStringLiteral("newer version")),
+        "refusing a newer schema should tell the user why nothing saves");
+    newerState.saveSetting(QStringLiteral("batch/first"), QStringLiteral("overwritten"));
+    newerState.shutdown();
+    require(
+        fileBytes(statePath) == futureBytes, "durable state from a newer build must be left byte for byte as it is");
     require(CredentialStore::load(QStringLiteral("profile")) == legacyToken,
         "durable-state recovery must not erase credentials from the independent credential store");
-    require(QDir(directory.path()).entryList({ QStringLiteral("state.sqlite.corrupt-*") }, QDir::Files).size() == 1,
-        "future durable state should be preserved as a diagnostic backup");
+    require(stateBackups(directory).isEmpty(), "a newer schema is not corruption and must not be set aside");
 
     QFile::setPermissions(databasePath, QFileDevice::ReadOwner);
     QFile::setPermissions(statePath, QFileDevice::ReadOwner);
@@ -563,5 +718,7 @@ SPOOL_TEST_MAIN("database-manager")
     QFile::setPermissions(statePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     CredentialStore::remove(QStringLiteral("profile"));
 
+    testCorruptionPreservesTheWal();
+    testHealthyBackupIsRestored();
     return 0;
 }

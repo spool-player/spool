@@ -22,6 +22,11 @@ namespace Spool {
 
 class DatabaseWorker;
 
+// The durable setting that holds every provider account. A state database
+// that never stored it (nor a legacy profile) never had a sign-in, which is
+// how startup tells a wrongly reset database from one the user emptied.
+inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
+
 struct StartupState {
     QString deviceId;
     QVariantMap values;

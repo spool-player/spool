@@ -324,6 +324,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/StorageSpace.cpp
+    src/common/StorageSpace.h
     src/common/UserErrorFormatter.cpp
     src/common/UserErrorFormatter.h
     src/common/TlsTrust.cpp
@@ -937,6 +939,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TESTS_cache
         database-manager tests/cache/DatabaseManagerTest.cpp
     )
+    # Fakes a full volume with a seccomp filter, so it needs its own process.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND SPOOL_TESTS_cache
+            database-storage-full tests/cache/DatabaseStorageFullTest.cpp
+        )
+    endif()
     set(SPOOL_TESTS_common
         request-generation tests/common/RequestGenerationTest.cpp
         diagnostic-redaction tests/common/DiagnosticRedactionTest.cpp
