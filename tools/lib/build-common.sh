@@ -145,8 +145,13 @@ append_colon_path() {
 
 setup_native_ccache() {
   local root="$1"
-  export CCACHE_DIR="${CCACHE_DIR:-$root/.ccache}"
-  export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$root}"
+  local default_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ccache"
+  if [[ "${CI:-}" == "true" || "${CI:-}" == "1" ]]; then
+    default_cache_dir="$root/.ccache"
+  fi
+  export CCACHE_DIR="${CCACHE_DIR:-$default_cache_dir}"
+  append_colon_path CCACHE_BASEDIR "$root"
+  export CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
   export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
   export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-time_macros,file_macro}"
   mkdir -p "$CCACHE_DIR"

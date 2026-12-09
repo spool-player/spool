@@ -134,6 +134,7 @@ public:
     void cancelSourceScope(const QString& sourceId, const QString& scope);
     void cancelSourceReadScope(const QString& sourceId, const QString& scope);
     bool sourceRunning(const QString& sourceId) const;
+    int inFlightOperations() const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
     {
@@ -276,6 +277,7 @@ private:
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
     void persist(bool credentials = false);
+    void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);
     void handleInterrupted(const QString& moduleId);

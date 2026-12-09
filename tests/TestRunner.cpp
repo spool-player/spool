@@ -212,6 +212,66 @@ private:
 #endif
 };
 
+// A selector the watchdog is about to kill leaves every thread's stack in its
+// own log, so a hang names the wait it never left instead of ending in silence.
+// Each tool is bounded; when none can attach, the log says that instead.
+void appendStuckStacks(qint64 pid, const QString& logPath)
+{
+    struct Tool {
+        QString program;
+        QStringList arguments;
+        QString reportPath;
+    };
+    const QString id = QString::number(pid);
+    std::vector<Tool> tools;
+#if defined(Q_OS_MACOS)
+    const QString report = logPath + QStringLiteral(".sample.txt");
+    tools.push_back({ QStringLiteral("/usr/bin/sample"),
+        { id, QStringLiteral("2"), QStringLiteral("-mayDie"), QStringLiteral("-file"), report }, report });
+#elif defined(Q_OS_LINUX)
+    tools.push_back({ QStringLiteral("gdb"),
+        { QStringLiteral("-nx"), QStringLiteral("-batch"), QStringLiteral("-ex"),
+            QStringLiteral("set print frame-arguments none"), QStringLiteral("-ex"),
+            QStringLiteral("thread apply all bt"), QStringLiteral("-p"), id },
+        {} });
+    tools.push_back({ QStringLiteral("eu-stack"), { QStringLiteral("-p"), id }, {} });
+#endif
+    QByteArray section = "\nspool-test-watchdog: selector timed out; stacks of pid " + id.toUtf8() + ":\n";
+    for (const Tool& tool : tools) {
+        QProcess dumper;
+        dumper.setProcessChannelMode(QProcess::MergedChannels);
+        dumper.start(tool.program, tool.arguments);
+        if (!dumper.waitForStarted(5000)) {
+            section += "spool-test-watchdog: " + tool.program.toUtf8() + " unavailable\n";
+            continue;
+        }
+        const bool finished = dumper.waitForFinished(20000);
+        if (!finished) {
+            dumper.kill();
+            dumper.waitForFinished(1000);
+        }
+        QByteArray output = dumper.readAll();
+        if (!tool.reportPath.isEmpty()) {
+            QFile reportFile(tool.reportPath);
+            if (reportFile.open(QIODevice::ReadOnly))
+                output += reportFile.readAll();
+            QFile::remove(tool.reportPath);
+        }
+        const bool dumped = finished && dumper.exitStatus() == QProcess::NormalExit && dumper.exitCode() == 0;
+        section += "spool-test-watchdog: " + tool.program.toUtf8()
+            + (dumped ? QByteArray(":\n")
+                      : (finished ? QByteArray(" failed:\n") : QByteArray(" did not finish in 20 s:\n")))
+            + output;
+        if (dumped)
+            break;
+    }
+    if (tools.empty())
+        section += "spool-test-watchdog: no stack tool on this platform\n";
+    QFile log(logPath);
+    if (log.open(QIODevice::WriteOnly | QIODevice::Append))
+        log.write(section);
+}
+
 // These selectors are only available to the runner's own subprocess regression.
 // They exercise OS exit/crash semantics rather than mocking QProcess results.
 int fixture(const QString& name, int argc, char **argv)
@@ -757,6 +817,9 @@ int supervise(QCoreApplication& app)
             const bool fixtureStartupFailed = active && waitingForTree && it->elapsed.hasExpired(20000);
             const bool timedOut = active && !waitingForTree && it->elapsed.hasExpired(timeout);
             if (timedOut || fixtureStartupFailed || journalFailed) {
+                if (timedOut)
+                    appendStuckStacks(process.processId(),
+                        results.value(it->name).toObject().value(QStringLiteral("log")).toString());
                 treeFailed |= !it->process->stopTree();
                 process.waitForFinished(10000);
             } else {
@@ -953,6 +1016,11 @@ int main(int argc, char **argv)
     // A selector that dies names its signal or exception and its stack in
     // its own log; the supervisor otherwise sees only the exit status.
     SpoolTests::installCrashReport();
+#if defined(Q_OS_LINUX) && defined(PR_SET_PTRACER)
+    // Under Yama ptrace_scope 1, let the supervisor's stack dumper attach
+    // to a selector its watchdog is about to kill.
+    ::prctl(PR_SET_PTRACER, ::getppid(), 0, 0, 0);
+#endif
     if (fixtures) {
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         std::cerr << "host subprocess fixtures are unavailable in a mobile phase bundle\n";

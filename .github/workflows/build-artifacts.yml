@@ -514,6 +514,7 @@ jobs:
             build/linux-release/app/*-results.json*
             build/linux-release/app/test-phases.json
             build/linux-release/app/test-artifacts/app-journey-*/*.png
+            build/linux-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -667,16 +668,18 @@ jobs:
       # architecture should still let the other produce its DMG.
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
+        # Pull requests and merge-queue entries build Apple Silicon only. The
+        # Intel leg runs the same suites for about 50 runner-minutes, a third
+        # of a run's Apple time under the 5-job macOS cap. Master pushes, tags,
+        # dispatches and cache warming still build and test it.
+        include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '[{"arch":"arm64","runner":"macos-15"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Start runner health sampler
+        run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
 
       - uses: ./.github/actions/install-nix
         with:
@@ -794,7 +797,10 @@ jobs:
         continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_RENDER_API: opengl
-        run: nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers 4
+        run: |
+          cores="$(sysctl -n hw.ncpu)"
+          workers=$((cores > 1 ? cores - 1 : 1))
+          nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers "$workers"
 
       - name: Report macOS release runtime test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && steps.macos-tests.outcome == 'failure' }}
@@ -804,7 +810,7 @@ jobs:
 
       - name: Lint compiled QML
         if: ${{ !inputs.cache_only }}
-        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --target spool_qmllint_strict
+        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --parallel "$(sysctl -n hw.ncpu)" --target spool_qmllint_strict
 
       - name: Deploy and verify macOS bundle
         if: ${{ !inputs.cache_only && !cancelled() && steps.macos-build.outcome == 'success' }}
@@ -912,6 +918,10 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      - name: Summarise runner health
+        if: ${{ always() }}
+        run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+
       - name: Collect macOS crash reports for spool-tests
         if: ${{ !inputs.cache_only && always() }}
         shell: bash
@@ -942,7 +952,9 @@ jobs:
             build/macos/app/test-phases.json
             build/macos/app/Testing/Temporary/LastTest.log
             build/macos/app/test-artifacts/app-journey-*/frame.png
+            build/macos/app/test-artifacts/app-journey-*/offline-window-app.log
             build/macos/app/crash-reports/*
+            ${{ runner.temp }}/runner-health/samples.log
           if-no-files-found: warn
           retention-days: 7
 
@@ -1743,6 +1755,7 @@ jobs:
             build/windows-release/app/*-results.json.*.log
             build/windows-release/app/test-phases.json
             build/windows-release/app/Testing/Temporary/LastTest.log
+            build/windows-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: warn
           retention-days: 7
 

@@ -29,12 +29,22 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// dbghelp.h and tlhelp32.h need windows.h first.
+#include <dbghelp.h>
+#include <tlhelp32.h>
+#endif
 
 namespace {
 void require(bool condition, const char *message)
@@ -101,8 +111,8 @@ QString executable(const char *variable, const QString& fallback)
     require(!result.isEmpty() && QFileInfo(result).isExecutable(), "required built app or runtime tool is unavailable");
     return result;
 }
-#if defined(Q_OS_MACOS)
-// Reduce one sample(1) frame to a bare function or Objective-C method name:
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+// Reduce one stack frame to a bare function or Objective-C method name:
 // no parameters, template arguments, offsets, addresses or library paths.
 QString stackSymbol(QString symbol)
 {
@@ -142,17 +152,30 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
 #if defined(Q_OS_MACOS)
     const QString path = directory + "/blocked-process.sample";
     QFile file(path);
-    if (pid <= 0 || !file.open(QIODevice::WriteOnly)
-        || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-        return QStringLiteral("unavailable");
+    if (pid <= 0)
+        return QStringLiteral("unavailable.no-process");
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return QStringLiteral("unavailable.no-report-file");
     file.close();
-    try {
-        // Symbolicating a simulator process on a loaded runner can take
-        // longer than the one-second sample itself.
-        run("/usr/bin/sample", { QString::number(pid), "1", "10", "-file", path }, environment, {}, 30000);
-    } catch (const std::exception&) {
+    // The one-second sample is taken at once, while the stall is still in
+    // progress; symbolicating it afterwards is the slow part, and a 30 s
+    // budget lost the report on a runner at load 500. This runs only after a
+    // failure, well inside the controller's 600 s deadline.
+    QProcess sampler;
+    sampler.setProcessEnvironment(environment);
+    sampler.setStandardOutputFile(QProcess::nullDevice());
+    sampler.setStandardErrorFile(QProcess::nullDevice());
+    sampler.start("/usr/bin/sample", { QString::number(pid), "1", "10", "-file", path });
+    QString failure;
+    if (!sampler.waitForStarted(5000))
+        failure = QStringLiteral("unavailable.sampler-not-started");
+    else if (!finish(sampler, 150000))
+        failure = QStringLiteral("unavailable.sampler-deadline-150s");
+    else if (sampler.exitStatus() != QProcess::NormalExit || sampler.exitCode() != 0)
+        failure = QStringLiteral("unavailable.sampler-exit-%1").arg(sampler.exitCode());
+    if (!failure.isEmpty()) {
         QFile::remove(path);
-        return QStringLiteral("unavailable");
+        return failure;
     }
     struct Thread {
         QString name;
@@ -238,12 +261,202 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
             symbols += entries;
         }
     }
+    return symbols.isEmpty() ? QStringLiteral("unavailable.no-frames") : symbols.join(',');
+#elif defined(Q_OS_WIN)
+    Q_UNUSED(environment);
+    if (pid <= 0)
+        return QStringLiteral("unavailable");
+    const DWORD targetPid = static_cast<DWORD>(pid);
+    HANDLE process = OpenProcess(
+        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_SUSPEND_RESUME | PROCESS_DUP_HANDLE, FALSE, targetPid);
+    if (!process)
+        process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, targetPid);
+    if (!process)
+        return QStringLiteral("unavailable");
+    const auto closeProcess = qScopeGuard([process] { CloseHandle(process); });
+
+    if (!directory.isEmpty()) {
+        QDir().mkpath(directory);
+        const QString dumpPath = QDir(directory).filePath(QStringLiteral("blocked-%1.dmp").arg(pid));
+        const std::wstring wideDumpPath = QDir::toNativeSeparators(dumpPath).toStdWString();
+        const HANDLE dumpFile = CreateFileW(
+            wideDumpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (dumpFile != INVALID_HANDLE_VALUE) {
+            MiniDumpWriteDump(process, targetPid, dumpFile, MiniDumpNormal, nullptr, nullptr, nullptr);
+            CloseHandle(dumpFile);
+        }
+    }
+
+    struct RawThread {
+        DWORD tid = 0;
+        quint64 createdAt = std::numeric_limits<quint64>::max();
+        qsizetype snapshotOrder = 0;
+        QList<DWORD64> addresses;
+        QString name;
+        QStringList frames;
+    };
+    QList<RawThread> rawThreads;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 entry {};
+        entry.dwSize = sizeof(entry);
+        if (Thread32First(snapshot, &entry)) {
+            qsizetype order = 0;
+            do {
+                if (entry.th32OwnerProcessID != targetPid)
+                    continue;
+                RawThread item;
+                item.tid = entry.th32ThreadID;
+                item.snapshotOrder = order++;
+                const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, item.tid);
+                if (thread) {
+                    FILETIME creation {}, exited {}, kernel {}, user {};
+                    if (GetThreadTimes(thread, &creation, &exited, &kernel, &user)) {
+                        ULARGE_INTEGER value {};
+                        value.LowPart = creation.dwLowDateTime;
+                        value.HighPart = creation.dwHighDateTime;
+                        item.createdAt = value.QuadPart;
+                    }
+                    CloseHandle(thread);
+                }
+                rawThreads.append(item);
+            } while (Thread32Next(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    }
+    if (rawThreads.isEmpty())
+        return QStringLiteral("unavailable");
+
+    std::sort(rawThreads.begin(), rawThreads.end(), [](const RawThread& a, const RawThread& b) {
+        if (a.createdAt != b.createdAt)
+            return a.createdAt < b.createdAt;
+        return a.snapshotOrder < b.snapshotOrder;
+    });
+    if (rawThreads.size() > 32)
+        rawThreads.resize(32);
+
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    const std::wstring symbolPath = QDir::toNativeSeparators(QCoreApplication::applicationDirPath()).toStdWString();
+    const bool symbolsReady = SymInitializeW(process, symbolPath.empty() ? nullptr : symbolPath.c_str(), TRUE) != FALSE;
+    const auto cleanupSymbols = qScopeGuard([process, symbolsReady] {
+        if (symbolsReady)
+            SymCleanup(process);
+    });
+    if (!symbolsReady)
+        return QStringLiteral("unavailable");
+
+    for (qsizetype index = 0; index < rawThreads.size(); ++index) {
+        RawThread& item = rawThreads[index];
+        item.name = index == 0 ? QStringLiteral("main") : QStringLiteral("tid%1").arg(item.tid);
+        const HANDLE thread
+            = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, item.tid);
+        if (!thread)
+            continue;
+        const auto closeThread = qScopeGuard([thread] { CloseHandle(thread); });
+        if (SuspendThread(thread) == static_cast<DWORD>(-1))
+            continue;
+        {
+            const auto resumeThread = qScopeGuard([thread] { ResumeThread(thread); });
+            CONTEXT context {};
+            context.ContextFlags = CONTEXT_FULL;
+            if (!GetThreadContext(thread, &context))
+                continue;
+            STACKFRAME64 frame {};
+            DWORD machine = 0;
+#if defined(_M_AMD64) || defined(__x86_64__)
+            machine = IMAGE_FILE_MACHINE_AMD64;
+            frame.AddrPC.Offset = context.Rip;
+            frame.AddrFrame.Offset = context.Rbp;
+            frame.AddrStack.Offset = context.Rsp;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+            machine = IMAGE_FILE_MACHINE_ARM64;
+            frame.AddrPC.Offset = context.Pc;
+            frame.AddrFrame.Offset = context.Fp;
+            frame.AddrStack.Offset = context.Sp;
+#endif
+            if (machine != 0) {
+                frame.AddrPC.Mode = AddrModeFlat;
+                frame.AddrFrame.Mode = AddrModeFlat;
+                frame.AddrStack.Mode = AddrModeFlat;
+                for (int depth = 0; depth < 48; ++depth) {
+                    if (!StackWalk64(machine, process, thread, &frame, &context, nullptr, SymFunctionTableAccess64,
+                            SymGetModuleBase64, nullptr))
+                        break;
+                    if (frame.AddrPC.Offset == 0)
+                        break;
+                    item.addresses.append(frame.AddrPC.Offset);
+                    if (frame.AddrReturn.Offset == 0)
+                        break;
+                }
+            }
+        }
+    }
+
+    for (RawThread& item : rawThreads) {
+        QStringList leafToRoot;
+        alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + 256] {};
+        for (qsizetype depth = 0; depth < item.addresses.size(); ++depth) {
+            const DWORD64 address = item.addresses.at(depth);
+            const DWORD64 lookup = depth > 0 && address > 0 ? address - 1 : address;
+            auto *symbol = reinterpret_cast<SYMBOL_INFO *>(storage);
+            std::memset(storage, 0, sizeof(storage));
+            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+            symbol->MaxNameLen = 255;
+            DWORD64 displacement = 0;
+            QString formatted;
+            if (SymFromAddr(process, lookup, &displacement, symbol)) {
+                formatted = stackSymbol(QString::fromUtf8(symbol->Name));
+            } else {
+                IMAGEHLP_MODULE64 moduleInfo {};
+                moduleInfo.SizeOfStruct = sizeof(moduleInfo);
+                if (SymGetModuleInfo64(process, lookup, &moduleInfo)) {
+                    const QString mod = stackSymbol(QFileInfo(QString::fromLatin1(moduleInfo.ImageName)).baseName());
+                    const DWORD64 rva = address >= moduleInfo.BaseOfImage ? address - moduleInfo.BaseOfImage : 0;
+                    formatted = QStringLiteral("%1_0x%2").arg(
+                        mod.isEmpty() ? QStringLiteral("mod") : mod, QString::number(static_cast<qulonglong>(rva), 16));
+                }
+            }
+            if (!formatted.isEmpty())
+                leafToRoot.append(formatted);
+        }
+        std::reverse(leafToRoot.begin(), leafToRoot.end());
+        item.frames = std::move(leafToRoot);
+    }
+
+    static const QStringList interesting { "Spool", "mpv_", "mp_", "vo_", "ao_", "render_", "QSG", "QQuick", "QRhi",
+        "QOpenGL", "QWindows", "gl", "wgl", "llvmpipe", "D3D", "DXGI", "winrt", "Windows", "NtWait", "WaitFor",
+        "MsgWait", "QNetwork", "QSql", "sqlite3", "QJS", "QV4", "QQml", "QEvent", "QCoreApplication", "Sym", "Cert" };
+    const auto relevant = [](const RawThread& thread) {
+        return std::any_of(thread.frames.cbegin(), thread.frames.cend(), [](const QString& symbol) {
+            return std::any_of(interesting.cbegin(), interesting.cend(),
+                [&symbol](const QString& prefix) { return symbol.startsWith(prefix); });
+        });
+    };
+    QStringList symbols;
+    qsizetype length = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (qsizetype index = 0; index < rawThreads.size(); ++index) {
+            const RawThread& thread = rawThreads[index];
+            if (thread.frames.isEmpty() || (pass == 0) != (index == 0 || relevant(thread)))
+                continue;
+            QStringList entries { QStringLiteral("T%1:thread.%2").arg(index + 1).arg(thread.name),
+                QStringLiteral("T%1:leaf-share.100").arg(index + 1) };
+            const qsizetype kept = index == 0 ? 28 : 10;
+            for (const QString& symbol : thread.frames.mid(std::max<qsizetype>(0, thread.frames.size() - kept)))
+                entries.append(QStringLiteral("T%1:%2").arg(index + 1).arg(symbol));
+            const qsizetype added = entries.join(',').size() + 1;
+            if (length + added > 11500)
+                continue;
+            length += added;
+            symbols += entries;
+        }
+    }
     return symbols.isEmpty() ? QStringLiteral("unavailable") : symbols.join(',');
 #else
     Q_UNUSED(pid);
     Q_UNUSED(directory);
     Q_UNUSED(environment);
-    return QStringLiteral("unavailable");
+    return QStringLiteral("unavailable.no-sampler");
 #endif
 }
 class DeviceSession final {
@@ -270,7 +483,6 @@ public:
             require(this->kind == "tvos" || this->kind == "ios", "unknown mobile journey device");
             device = qEnvironmentVariable("SPOOL_TVOS_DEVICE");
             require(!device.isEmpty(), "Apple journey requires an explicit private simulator UUID");
-            tool = executable("SPOOL_E2E_XCRUN", QStandardPaths::findExecutable("xcrun"));
             bundle = qEnvironmentVariable("SPOOL_E2E_TVOS_BUNDLE", "com.sachk.spool");
             container = ownership("prepare").value("container").toString();
             require(QDir::isAbsolutePath(container) && QDir(container).exists(),
@@ -283,6 +495,11 @@ public:
         deadline.start();
         QJsonObject descriptor;
         while (deadline.elapsed() < 60000) {
+            if (!productRunning()) {
+                propagateObservedCrash();
+                throw std::runtime_error(
+                    describeProductExit("actual mobile product exited during its automation startup").toStdString());
+            }
             QByteArray bytes;
             if (this->kind == "android") {
                 try {
@@ -325,9 +542,12 @@ public:
     ~DeviceSession()
     {
         try {
-            ownership("cleanup", { { "artifacts", QFileInfo(hostDescriptor).absolutePath() } });
-        } catch (const std::exception&) {
+            ownership("cleanup",
+                { { "artifacts", QFileInfo(hostDescriptor).absolutePath() },
+                    { "failed", std::uncaught_exceptions() > 0 } });
+        } catch (const std::exception& error) {
             // The adapter remains the authoritative owner after any host exit.
+            std::cerr << "app-journey: " << error.what() << '\n';
         }
     }
     void propagateObservedCrash()
@@ -358,6 +578,27 @@ public:
             }
             turn(200);
         } while (deadline.elapsed() < 5000);
+#if defined(Q_OS_MACOS)
+        if (kind == "ios" || kind == "tvos") {
+            const auto outcome = appleLaunchdOutcome();
+            // Do not classify external SIGKILL (jetsam, runningboard, harness)
+            // as an OS product crash without an .ips report.
+            if (outcome.signal > 0 && outcome.signal != SIGKILL) {
+                const QJsonObject evidence { { "platform", kind }, { "pid", processPid },
+                    { "signal", outcome.signal } };
+                QSaveFile file(QFileInfo(hostDescriptor).dir().filePath("mobile-crash-evidence.json"));
+                const QByteArray bytes = QJsonDocument(evidence).toJson(QJsonDocument::Compact);
+                const bool saved = file.open(QIODevice::WriteOnly)
+                    && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+                    && file.write(bytes) == bytes.size() && file.commit();
+                std::cerr << "app-journey: actual mobile product OS crash, signal=" << outcome.signal
+                          << "; private artifacts retained at "
+                          << QFileInfo(hostDescriptor).absolutePath().toStdString()
+                          << (saved ? "" : "; crash metadata could not be saved") << std::endl;
+                SpoolTests::propagateCrash(outcome.signal);
+            }
+        }
+#endif
     }
     QString descriptorPath() const
     {
@@ -365,6 +606,10 @@ public:
     }
     QString blockedProcessSample() const
     {
+        // An Android PID names a process on the device; on this host it would
+        // be some unrelated process. Simulator PIDs are host-local.
+        if (kind == "android")
+            return QStringLiteral("unavailable");
         return sampleBlockedProcess(processPid, QFileInfo(hostDescriptor).absolutePath(), environment);
     }
     QString screenshotPath() const
@@ -488,44 +733,129 @@ private:
                 return 0;
             }
 #if defined(Q_OS_MACOS)
-            const QDir reports(QDir::home().filePath("Library/Logs/DiagnosticReports"));
-            for (const QFileInfo& info : reports.entryInfoList({ "Spool*.ips" }, QDir::Files, QDir::Time)) {
-                if (info.lastModified().toUTC() < launchTime || info.size() > 1024 * 1024)
+            static constexpr std::pair<const char *, int> signalMappings[] { { "SIGABRT", SIGABRT },
+                { "SIGBUS", SIGBUS }, { "SIGFPE", SIGFPE }, { "SIGILL", SIGILL }, { "SIGKILL", SIGKILL },
+                { "SIGSEGV", SIGSEGV }, { "SIGSYS", SIGSYS }, { "SIGTRAP", SIGTRAP } };
+            const QString simLogs
+                = QDir::home().filePath("Library/Developer/CoreSimulator/Devices/" + device + "/data/Library/Logs");
+            const QStringList reportRoots {
+                QDir::home().filePath("Library/Logs/DiagnosticReports"),
+                QDir::home().filePath("Library/Logs/DiagnosticReports/Retired"),
+                QStringLiteral("/Library/Logs/DiagnosticReports"),
+                QStringLiteral("/Library/Logs/DiagnosticReports/Retired"),
+                simLogs + QStringLiteral("/DiagnosticReports"),
+                simLogs + QStringLiteral("/DiagnosticReports/Retired"),
+                simLogs + QStringLiteral("/CrashReporter"),
+                simLogs + QStringLiteral("/CrashReporter/Retired"),
+            };
+            const QString expectedCoalition = QStringLiteral("com.apple.CoreSimulator.SimDevice.") + device;
+            for (const QString& rootPath : reportRoots) {
+                const QDir reports(rootPath);
+                if (!reports.exists())
                     continue;
-                QFile file(info.filePath());
-                if (!file.open(QIODevice::ReadOnly))
-                    continue;
-                const QByteArray bytes = file.readAll();
-                const qsizetype boundary = firstJsonEnd(bytes);
-                if (boundary <= 0 || !QJsonDocument::fromJson(bytes.left(boundary)).isObject())
-                    continue;
-                // Apple's .ips format is metadata JSON followed by payload JSON,
-                // not a single JSON document.
-                const auto payload = QJsonDocument::fromJson(bytes.mid(boundary)).object();
-                if (payload["pid"].toInteger() != processPid
-                    || !payload["procPath"].toString().contains(device, Qt::CaseInsensitive))
-                    continue;
-                const auto termination = payload["termination"].toObject();
-                if (termination["namespace"] == "SIGNAL") {
-                    const int value = termination["code"].toInt();
-                    if (value > 0 && value < NSIG)
-                        return value;
+                for (const QFileInfo& info : reports.entryInfoList({ "Spool*.ips" }, QDir::Files, QDir::Time)) {
+                    if (info.lastModified().toUTC() < launchTime.addSecs(-5) || info.size() > 1024 * 1024)
+                        continue;
+                    QFile file(info.filePath());
+                    if (!file.open(QIODevice::ReadOnly))
+                        continue;
+                    const QByteArray bytes = file.readAll();
+                    const qsizetype boundary = firstJsonEnd(bytes);
+                    if (boundary <= 0 || !QJsonDocument::fromJson(bytes.left(boundary)).isObject())
+                        continue;
+                    // Apple's .ips format is metadata JSON followed by payload JSON,
+                    // not a single JSON document.
+                    const auto payload = QJsonDocument::fromJson(bytes.mid(boundary)).object();
+                    if (payload["pid"].toInteger() != processPid)
+                        continue;
+                    const bool procMatches = payload["procPath"].toString().contains(device, Qt::CaseInsensitive);
+                    const bool coalitionMatches
+                        = payload["coalitionName"].toString().compare(expectedCoalition, Qt::CaseInsensitive) == 0
+                        && payload["bundleInfo"].toObject()["CFBundleIdentifier"].toString() == bundle;
+                    if (!procMatches && !coalitionMatches)
+                        continue;
+                    const auto termination = payload["termination"].toObject();
+                    if (termination["namespace"] == "SIGNAL") {
+                        const int value = termination["code"].toInt();
+                        if (value > 0 && value < NSIG)
+                            return value;
+                    }
+                    // AMFI/code-signing deaths use namespace CODESIGNING and code
+                    // is NOT a signal number. Preserve the actual exception signal.
+                    const QString name = payload["exception"].toObject()["signal"].toString().section(' ', 0, 0);
+                    for (const auto& signal : signalMappings)
+                        if (name == QLatin1String(signal.first))
+                            return signal.second;
                 }
-                // AMFI/code-signing deaths use namespace CODESIGNING and code
-                // is NOT a signal number. Preserve the actual exception signal.
-                const QString name = payload["exception"].toObject()["signal"].toString().section(' ', 0, 0);
-                static constexpr std::pair<const char *, int> signalMappings[] { { "SIGABRT", SIGABRT },
-                    { "SIGBUS", SIGBUS }, { "SIGFPE", SIGFPE }, { "SIGILL", SIGILL }, { "SIGKILL", SIGKILL },
-                    { "SIGSEGV", SIGSEGV }, { "SIGSYS", SIGSYS }, { "SIGTRAP", SIGTRAP } };
-                for (const auto& signal : signalMappings)
-                    if (name == QLatin1String(signal.first))
-                        return signal.second;
             }
 #endif
         } catch (const std::runtime_error&) {
             // An unavailable OS diagnostic is not invented crash evidence.
         }
         return 0;
+    }
+#if defined(Q_OS_MACOS)
+    struct AppleLaunchdOutcome {
+        int signal = 0;
+        QString signalName;
+        bool hasExitCode = false;
+        int exitCode = 0;
+    };
+    AppleLaunchdOutcome appleLaunchdOutcome()
+    {
+        AppleLaunchdOutcome outcome;
+        if (processPid <= 0)
+            return outcome;
+        try {
+            const QString xcrun = executable("SPOOL_E2E_XCRUN", QStandardPaths::findExecutable("xcrun"));
+            const QString logs = QString::fromUtf8(run(xcrun,
+                { "simctl", "spawn", device, "log", "show", "--last", "60s", "--style", "compact", "--predicate",
+                    QStringLiteral("process == \"launchd_sim\" OR process == \"runningboardd\"") },
+                environment, {}, 30000));
+            const QRegularExpression pidToken(QStringLiteral("(?<![0-9])%1(?![0-9])").arg(QString::number(processPid)));
+            const QRegularExpression sigPattern(QStringLiteral("exited due to (SIG[A-Z0-9]{2,10})"));
+            const QRegularExpression exitPattern(
+                QStringLiteral("exited (?:due to exit\\(|with exit code: )(-?[0-9]{1,10})"));
+            static constexpr std::pair<const char *, int> signalMappings[] { { "SIGABRT", SIGABRT },
+                { "SIGBUS", SIGBUS }, { "SIGFPE", SIGFPE }, { "SIGILL", SIGILL }, { "SIGKILL", SIGKILL },
+                { "SIGSEGV", SIGSEGV }, { "SIGSYS", SIGSYS }, { "SIGTRAP", SIGTRAP } };
+            for (const QString& line : logs.split('\n')) {
+                if (!pidToken.match(line).hasMatch())
+                    continue;
+                const auto sigMatch = sigPattern.match(line);
+                if (sigMatch.hasMatch()) {
+                    outcome.signalName = sigMatch.captured(1);
+                    for (const auto& mapping : signalMappings)
+                        if (outcome.signalName == QLatin1String(mapping.first))
+                            outcome.signal = mapping.second;
+                    return outcome;
+                }
+                const auto exitMatch = exitPattern.match(line);
+                if (exitMatch.hasMatch()) {
+                    outcome.hasExitCode = true;
+                    outcome.exitCode = exitMatch.captured(1).toInt();
+                }
+            }
+        } catch (const std::runtime_error&) {
+            // Unavailable simulator log leaves the base failure intact.
+        }
+        return outcome;
+    }
+#endif
+    QString describeProductExit(const char *baseMessage)
+    {
+        QString detail;
+#if defined(Q_OS_MACOS)
+        if (kind == "ios" || kind == "tvos") {
+            const auto outcome = appleLaunchdOutcome();
+            if (!outcome.signalName.isEmpty())
+                detail = QStringLiteral("crashed (signal %1)").arg(outcome.signalName);
+            else if (outcome.hasExitCode)
+                detail = QStringLiteral("exited (code %1)").arg(outcome.exitCode);
+        }
+#endif
+        return detail.isEmpty() ? QString::fromLatin1(baseMessage)
+                                : QStringLiteral("%1 (%2)").arg(QString::fromLatin1(baseMessage), detail);
     }
     void launchProduct(const QStringList& arguments)
     {
@@ -566,7 +896,8 @@ private:
         while (deadline.elapsed() < 60000) {
             if (!productRunning()) {
                 propagateObservedCrash();
-                throw std::runtime_error("actual mobile product exited during its normal UI startup");
+                throw std::runtime_error(
+                    describeProductExit("actual mobile product exited during its normal UI startup").toStdString());
             }
             require(!QFileInfo::exists(screenshot) || QFile::remove(screenshot),
                 "previous normal-startup screenshot could not be removed");
@@ -578,7 +909,7 @@ private:
                         && file.write(bytes) == bytes.size() && file.commit(),
                     "actual normal Android UI screenshot could not be retained privately");
             } else {
-                runTool({ "io", device, "screenshot", "--type=png", screenshot });
+                ownership("startup-screenshot", { { "directory", QFileInfo(hostDescriptor).absolutePath() } });
                 require(QFile::setPermissions(screenshot, QFileDevice::ReadOwner | QFileDevice::WriteOwner),
                     "actual normal simulator UI screenshot could not be made private");
             }
@@ -659,16 +990,19 @@ private:
                 break;
         }
         const auto envelope = QJsonDocument::fromJson(response).object();
-        require(envelope["ok"].toBool(), "adapter rejected a mobile journey ownership operation");
+        if (!envelope["ok"].toBool()) {
+            const auto error = envelope["error"].toString();
+            require(!error.isEmpty(), "mobile journey adapter returned an invalid ownership response");
+            const auto message = envelope["message"].toString();
+            const auto detail = message.isEmpty() ? error : QStringLiteral("%1: %2").arg(error, message);
+            throw std::runtime_error(
+                QStringLiteral("mobile journey ownership %1 failed (%2)").arg(operation, detail).toStdString());
+        }
         return envelope["result"].toObject();
     }
     QByteArray runTool(QStringList arguments)
     {
-        if (kind == "android")
-            arguments = QStringList { "-s", device } + arguments;
-        else
-            arguments.prepend("simctl");
-        return run(tool, arguments, environment, {}, 30000);
+        return run(tool, QStringList { "-s", device } + arguments, environment, {}, 30000);
     }
     QString kind;
     QProcessEnvironment environment;
@@ -913,8 +1247,11 @@ public:
             [&] {
                 QJsonObject response;
                 try {
-                    require(command({ "text", "--stdin" }, input, true, {}, &response)["accepted"].toBool(),
-                        "focused editable field did not accept production IME input");
+                    const auto result = command({ "text", "--stdin" }, input, true, {}, &response);
+                    require(result["accepted"].toBool(), "focused editable field did not accept production IME input");
+                    // iOS says whether UIKit's keyboard path typed it.
+                    if (result.contains("keyboard") && !result["keyboard"].toBool())
+                        std::cerr << "app-journey: iOS text bypassed UIKit's keyboard: the window never became key\n";
                 } catch (const std::exception&) {
                     if (!activateTvField || response["error"].toObject()["code"] != "no_text_focus")
                         throw;
@@ -1507,9 +1844,38 @@ public:
     }
     void openLibrary(const QString& title)
     {
-        activate(byLabel(title, "libraryMediaRow"));
+        try {
+            activate(byLabel(title, "libraryMediaRow"));
+        } catch (const std::exception& error) {
+            throw std::runtime_error(std::string(error.what()) + ' ' + sourceState().toStdString());
+        }
         awaitRoute("libraryGrid", "actual library-card activation did not navigate to its browse page");
         await([&] { return !state()["browseLoading"].toBool(); }, "the opened library did not finish browsing");
+    }
+    // What Home is built from: the libraries the app published, consecutive
+    // listings that missed an account, and each account's module and state.
+    QString sourceState()
+    {
+        QJsonObject current;
+        try {
+            current = state(true);
+        } catch (const std::exception&) {
+            return QStringLiteral("(source state unavailable)");
+        }
+        QStringList accounts;
+        for (const auto& value : current["accounts"].toArray()) {
+            const auto account = value.toObject();
+            accounts << QStringLiteral("%1:%2%3%4")
+                            .arg(account["moduleId"].toString(), account["connectionState"].toString(),
+                                account["enabled"].toBool() ? QString() : QStringLiteral(",disabled"),
+                                account["browsed"].toBool() ? QString() : QStringLiteral(",not-browsed"));
+        }
+        return QStringLiteral("(libraries=%1, library_retries=%2, home_loading=%3, app_error=%4, accounts=[%5])")
+            .arg(current["libraries"].toInt(-1))
+            .arg(current["libraryRetries"].toInt(-1))
+            .arg(current["homeLoading"].toBool())
+            .arg(current["appError"].toBool())
+            .arg(accounts.join(QStringLiteral(", ")));
     }
     void openLibraryFilters()
     {
@@ -1835,6 +2201,71 @@ QByteArray media(const QString& directory, const QProcessEnvironment& environmen
     require(bytes.size() > 1024, "finite media fixture is empty");
     return bytes;
 }
+QString redactOfflineLogLine(QString line, const QString& origin)
+{
+    static const QRegularExpression urlPattern(
+        QStringLiteral(R"(\b[a-z][a-z0-9+.-]*://[^\s"'<>]+)"), QRegularExpression::CaseInsensitiveOption);
+    line.replace(urlPattern, QStringLiteral("[redacted-url]"));
+    if (!origin.isEmpty())
+        line.replace(origin, QStringLiteral("[redacted-url]"), Qt::CaseInsensitive);
+    static const QRegularExpression bearerPattern(
+        QStringLiteral(R"(\bBearer\s+[^\s"',;]+)"), QRegularExpression::CaseInsensitiveOption);
+    line.replace(bearerPattern, QStringLiteral("Bearer <redacted>"));
+    static const QRegularExpression secretPattern(
+        QStringLiteral(
+            R"(((?:api[_-]?key|access[_-]?token|refresh[_-]?token|x-emby-token|x-plex-token|authorization|token|password|secret|cookie|user[_-]?id|device[_-]?id)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,&;]+))"),
+        QRegularExpression::CaseInsensitiveOption);
+    line.replace(secretPattern, QStringLiteral("\\1<redacted>"));
+    line.replace(QStringLiteral("journey-loopback-token"), QStringLiteral("<redacted>"));
+    return line.left(512);
+}
+void retainOfflineWindowLog(const QString& rootPath, qint64 offlineOffset, const QString& origin)
+{
+    const QDir dir(rootPath);
+    QFile source(dir.filePath(QStringLiteral("app.stderr.log")));
+    if (!source.exists() || !source.open(QIODevice::ReadOnly))
+        return;
+    const qint64 totalSize = source.size();
+    const qint64 safeOffset = std::clamp<qint64>(offlineOffset, 0, totalSize);
+    constexpr qint64 kPreWindowBytes = 4096;
+    constexpr qint64 kMaxWindowBytes = 64 * 1024;
+    QStringList lines;
+    if (safeOffset > 0) {
+        const qint64 preStart = std::max<qint64>(0, safeOffset - kPreWindowBytes);
+        source.seek(preStart);
+        QByteArray preBytes = source.read(safeOffset - preStart);
+        if (preStart > 0) {
+            const qsizetype firstNewline = preBytes.indexOf('\n');
+            if (firstNewline >= 0)
+                preBytes.remove(0, firstNewline + 1);
+        }
+        const QStringList preLines = QString::fromUtf8(preBytes).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const qsizetype keepPre = std::min<qsizetype>(20, preLines.size());
+        for (qsizetype i = preLines.size() - keepPre; i < preLines.size(); ++i)
+            lines.append(redactOfflineLogLine(preLines[i].trimmed(), origin));
+    }
+    lines.append(QStringLiteral("--- offline cutoff ---"));
+    const qint64 postStart = std::max(safeOffset, totalSize - kMaxWindowBytes);
+    source.seek(postStart);
+    QByteArray postBytes = source.read(totalSize - postStart);
+    if (postStart > safeOffset) {
+        const qsizetype firstNewline = postBytes.indexOf('\n');
+        if (firstNewline >= 0)
+            postBytes.remove(0, firstNewline + 1);
+    }
+    for (const QString& raw : QString::fromUtf8(postBytes).split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+        lines.append(redactOfflineLogLine(raw.trimmed(), origin));
+    const QByteArray payload = (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
+    QSaveFile output(dir.filePath(QStringLiteral("offline-window-app.log")));
+    const bool saved = output.open(QIODevice::WriteOnly)
+        && output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        && output.write(payload) == payload.size() && output.commit();
+    if (!saved)
+        std::cerr << "app-journey: offline window app log could not be retained\n";
+    const qsizetype echoStart = std::max<qsizetype>(0, lines.size() - 100);
+    for (qsizetype i = echoStart; i < lines.size(); ++i)
+        std::cerr << "app-journey-offline-log: " << lines[i].toStdString() << '\n';
+}
 QProcessEnvironment isolatedEnvironment(const QString& directory)
 {
     auto environment = QProcessEnvironment::systemEnvironment();
@@ -1968,6 +2399,8 @@ SPOOL_TEST_MAIN("app-journey")
                 { "detailResponses", fixture.detailResponses }, { "episodeRequests", fixture.episodeRequests },
                 { "episodeDetailRequests", fixture.episodeDetailRequests },
                 { "episodeDetailResponses", fixture.episodeDetailResponses },
+                { "releasedEpisodeDetails", fixture.releasedEpisodeDetails },
+                { "abandonedEpisodeDetails", fixture.abandonedEpisodeDetails },
                 { "playedMutations", fixture.playedItems.size() }, { "playbackReports", fixture.reports.size() },
                 { "unexpectedRequests", fixture.unexpected.size() } };
             QSaveFile diagnostics(root.filePath("fixture-counters.json"));
@@ -1992,6 +2425,32 @@ SPOOL_TEST_MAIN("app-journey")
                 std::cerr << "app-journey: private fixture rejection receipt could not be retained\n";
         });
         require(fixture.listening(), "isolated loopback fixture could not listen");
+        // Verify offline diagnostic redaction never leaks tokens, URLs, or user/device IDs.
+        {
+            const QString redactedTarget = AppJourney::JellyfinFixture::redactedOfflineTarget(QUrl(
+                QStringLiteral("/Users/journey-user/Items?ParentId=journey-library&StartIndex=0&Limit=100"
+                               "&api_key=secret-key&X-Emby-Token=secret-tok&UserId=journey-user&DeviceId=dev-123")));
+            require(redactedTarget.startsWith(QLatin1String("/Users/<redacted>/Items?"))
+                    && redactedTarget.contains(QLatin1String("ParentId=journey-library"))
+                    && redactedTarget.contains(QLatin1String("StartIndex=0"))
+                    && redactedTarget.contains(QLatin1String("Limit=100"))
+                    && redactedTarget.contains(QLatin1String("api_key=<redacted>"))
+                    && redactedTarget.contains(QLatin1String("X-Emby-Token=<redacted>"))
+                    && redactedTarget.contains(QLatin1String("UserId=<redacted>"))
+                    && redactedTarget.contains(QLatin1String("DeviceId=<redacted>"))
+                    && !redactedTarget.contains(QLatin1String("secret-"))
+                    && !redactedTarget.contains(QLatin1String("journey-user"))
+                    && !redactedTarget.contains(QLatin1String("dev-123")),
+                "fixture offline request redaction leaked credentials or dropped browse query");
+            const QString redactedLog = redactOfflineLogLine(
+                QStringLiteral("GET http://127.0.0.1:8096/Items?api_key=leak1 Authorization: Bearer leak2 "
+                               "token=journey-loopback-token"),
+                QStringLiteral("http://127.0.0.1:8096"));
+            require(!redactedLog.contains(QLatin1String("://")) && !redactedLog.contains(QLatin1String("leak1"))
+                    && !redactedLog.contains(QLatin1String("leak2"))
+                    && !redactedLog.contains(QLatin1String("journey-loopback-token")),
+                "offline app log redaction leaked server URL or token");
+        }
         Journey journey(control, environment, root.path());
         journey.launch(app, fixture.origin(), deviceKind);
         journey.label("Welcome to Spool");
@@ -2028,12 +2487,23 @@ SPOOL_TEST_MAIN("app-journey")
                     .toStdString());
         }
         journey.expect(byLabel("Wrong username or password"));
+        // Go on iOS's keyboard dismisses it, and Qt's plugin drops the field's
+        // focus with it. A person taps the field to type again.
+        if (deviceKind == "ios")
+            journey.activate(byObject("signInPassword"));
         journey.text("journey-password", television);
+        // The first library listings fail, as they do when a stalled simulator
+        // runs out the provider's request deadline. Home must keep asking and
+        // show the library once the server answers, without another visit.
+        fixture.setLibraryListingAvailable(false);
         journey.command({ "key", "ok" });
         journey.await([&] { return fixture.successfulLogins == 1 && fixture.authenticatedViews > 0; },
             "login did not activate an authenticated provider library");
         // A sign-in opens straight into Home: no profile or startup question.
         journey.awaitRoute("home", "a finished sign-in did not open the actual Home route by itself");
+        journey.await([&] { return journey.state()["libraryRetries"].toInt() > 0; },
+            "Home did not retry a library listing the server failed");
+        fixture.setLibraryListingAvailable(true);
         journey.openLibrary("Journey Library");
         journey.await([&] { return fixture.authenticatedBrowse > 0 && !journey.state()["browseLoading"].toBool(); },
             "browse did not request the selected library");
@@ -2295,7 +2765,25 @@ SPOOL_TEST_MAIN("app-journey")
                        });
             },
             "the owed connection-speed probe did not finish before the server went offline");
+        // A library listing the provider turned away (its operation limit, a
+        // deadline) is retried in the background, and a download's source
+        // update also triggers a background browse refresh. Wait for Home,
+        // browse and every in-flight provider operation to settle before
+        // cutting off the server.
+        journey.await(
+            [&] {
+                const auto current = journey.state();
+                return current["libraryRetries"].toInt() == 0 && !current["homeLoading"].toBool()
+                    && !current["browseLoading"].toBool() && current["inFlightRequests"].toInt() == 0;
+            },
+            "background provider requests did not settle before the server went offline");
         fixturePhase = QStringLiteral("movie-offline");
+        const qint64 offlineLogOffset = QFileInfo(root.filePath("app.stderr.log")).size();
+        bool movieOfflinePassed = false;
+        const auto retainOfflineLogOnFailure = qScopeGuard([&] {
+            if (!movieOfflinePassed && fixturePhase == QLatin1String("movie-offline"))
+                retainOfflineWindowLog(root.path(), offlineLogOffset, fixture.origin());
+        });
         // Every new authenticated request is unavailable, including playback
         // negotiation, metadata and media. The pre-existing idle event socket
         // cannot supply a playback plan or a stream.
@@ -2414,13 +2902,14 @@ SPOOL_TEST_MAIN("app-journey")
                     .arg(fixture.offlineRequests.join(QStringLiteral("; ")))
                     .toStdString());
         }
+        movieOfflinePassed = true;
 
         fixture.setNewRequestsAvailable(true);
         // Keep server UserData at zero even after accepted stop reports. The
         // real provider must hydrate details/series rows without rolling back
         // the app's newer episode stop state.
         fixturePhase = QStringLiteral("episode-initial");
-        fixture.setEpisodeDetailsHeld(true);
+        fixture.holdEpisodeDetails();
         const int detailsBeforePlayback = fixture.episodeDetailRequests;
         const int episodesBeforePlayback = fixture.episodeRequests;
         const int negotiationsBeforeOnline = fixture.playbackNegotiations;
@@ -2470,7 +2959,6 @@ SPOOL_TEST_MAIN("app-journey")
                 return position > 13.5 && position < 14.5 && frameHasBands(journey.capture(true), 1);
             },
             "online GPU playback did not deliver negotiated media");
-        const int responsesBeforeStop = fixture.episodeDetailResponses;
         journey.command({ "stop" });
         fixturePhase = QStringLiteral("episode-first-stop");
         qint64 firstStopTicks = -1;
@@ -2488,24 +2976,26 @@ SPOOL_TEST_MAIN("app-journey")
             },
             "provider stop receipt did not independently observe the played media position");
         journey.await([&] { return !journey.state()["playback"].toObject()["active"].toBool(); },
-            "episode did not finish stopping before delayed details were released");
-        // The stop report released the held pre-stop details; this only
-        // covers a stop that reached the app without reaching the server.
-        fixture.setEpisodeDetailsHeld(false);
-        try {
-            journey.await([&] { return fixture.episodeDetailResponses > responsesBeforeStop; },
-                "stale episode detail response was not released");
-        } catch (const std::exception& error) {
-            // The app bounds each provider request; a release that comes after
-            // it gave up has no reader. Say so rather than an unexplained miss.
-            throw std::runtime_error(QStringLiteral("%1 (held_ms=%2, abandoned_by_app=%3)")
-                    .arg(QString::fromUtf8(error.what()))
+            "episode playback remained active after the provider stop report");
+        if (fixture.releasedEpisodeDetails == 0 && fixture.abandonedEpisodeDetails == 0) {
+            throw std::runtime_error(
+                QStringLiteral("no held episode detail request was released at stop or abandoned by the app "
+                               "(held_ms=%1)")
                     .arg(fixture.releasedDetailsHeldMs)
-                    .arg(fixture.abandonedEpisodeDetails)
                     .toStdString());
         }
-        // Read the rendered caption without the accent button's focus outline
-        // or the neighboring Start from beginning action in the OCR region.
+        // A fresh provider read still returns pre-stop UserData. Verify the
+        // saved position and the visible action even if the held read was cancelled.
+        const auto stoppedEpisode = journey.command({ "item-state", episodeId });
+        const auto actualStopTicks = qRound64(stoppedEpisode["positionSeconds"].toDouble(-1) * 10'000'000.0);
+        if (actualStopTicks != firstStopTicks || stoppedEpisode["played"] != false) {
+            throw std::runtime_error(QStringLiteral("episode details did not preserve the stopped state "
+                                                    "(expected_ticks=%1, actual_ticks=%2, played=%3)")
+                    .arg(firstStopTicks)
+                    .arg(actualStopTicks)
+                    .arg(stoppedEpisode["played"].toBool())
+                    .toStdString());
+        }
         journey.expect(byObject("detailPrimaryCaption", "Resume"));
 
         const auto resumeEpisode = [&](qint64 expectedTicks) {

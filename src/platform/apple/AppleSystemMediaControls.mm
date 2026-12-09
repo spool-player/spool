@@ -45,8 +45,9 @@ void AppleSystemMediaControls::updateNowPlaying()
     MPNowPlayingInfoCenter.defaultCenter.playbackState
         = player->paused() ? MPNowPlayingPlaybackStatePaused : MPNowPlayingPlaybackStatePlaying;
 #endif
+    NSString *title = [NSString stringWithUTF8String:player->title().toUtf8().constData()] ?: @"";
     MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = @{
-        MPMediaItemPropertyTitle : [NSString stringWithUTF8String:player->title().toUtf8().constData()],
+        MPMediaItemPropertyTitle : title,
         MPMediaItemPropertyPlaybackDuration : @(player->durationSeconds()),
         MPNowPlayingInfoPropertyElapsedPlaybackTime : @(player->estimatedPositionSeconds()),
         MPNowPlayingInfoPropertyPlaybackRate : @(player->paused() ? 0.0 : player->effectivePlaybackSpeed()),

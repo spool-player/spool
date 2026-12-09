@@ -95,6 +95,11 @@ public:
     {
         return &m_libraries;
     }
+    // Consecutive library listings that missed an account.
+    int libraryRetries() const
+    {
+        return m_libraryRetries;
+    }
     BrowseSessionController *browse()
     {
         return m_browse;
@@ -256,7 +261,8 @@ private:
     QCoro::Task<void> initializeAsync();
     void resetApplicationState();
     void resetVisibleModels();
-    void loadLibraries();
+    // A retry reloads quietly and leaves Home alone unless the list changed.
+    void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
     void loadMoreCurrentItems();
     void loadBrowseBlock(int start);
@@ -357,6 +363,10 @@ private:
     bool m_episodeQueuePending = false;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;
+    // A listing that missed an account is retried, backing off to a minute,
+    // until every browsed account has answered.
+    QTimer m_libraryRetry;
+    int m_libraryRetries = 0;
     WatchHistoryModel m_watchHistory;
     // A new lookup may replace m_activePlaybackItem before the old player
     // session emits its final checkpoint, including when the IDs are equal.

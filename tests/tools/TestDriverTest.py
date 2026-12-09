@@ -99,6 +99,10 @@ class ProbeClock:
 
 class TestSimulatorRecovery(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("RUNNER_ENVIRONMENT", None)
         self.sim = simulator.Simulator("d9da6b6f-a9a0-4109-bcd0-6c766c47422b", "ios")
         self.listing = [*self.sim.prefix, "list", "devices", "--json"]
         self.executable = Path("/simulator/test.app/test")
@@ -374,6 +378,74 @@ class TestSimulatorRecovery(unittest.TestCase):
         self.assertIn("(simctl terminate) timed out after 10s", errors.getvalue())
         self.assert_timeout_redacted(log, errors)
 
+    def smoke_launch(self, calls, launches=(), *, recover=None, previous_stall=False):
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        with (tempfile.TemporaryDirectory() as path,
+              patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.dict(smoke["run_smoke"].__globals__, {"prepare": Mock()}),
+              patch.object(self.sim, "recover", side_effect=recover) as recovery,
+              patch.object(simulator, "command") as command,
+              patch.object(simulator, "console_launch", side_effect=launches) as launch,
+              patch.object(simulator, "consumer_seen", return_value=False),
+              redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO()) as errors):
+            app = Path(path)
+            (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "test.bundle",
+                                                          "CFBundleExecutable": "test"}))
+            command.side_effect = [subprocess.CompletedProcess([], 0, path) if step is None else step
+                                   for step in calls]
+
+            def run_phases(*_):
+                if previous_stall:
+                    (app / "traditional-infrastructure.json").write_text(json.dumps({
+                        "phase": "traditional", "failure": "infrastructure: CoreSimulator control plane timed out"}))
+                return int(previous_stall)
+
+            with patch.dict(smoke["run_smoke"].__globals__, {"run_phases": run_phases}):
+                self.assertEqual(smoke["run_smoke"](self.sim, app, app, app), 1)
+            self.assertEqual(json.loads((app / "launch-result.json").read_text()), {"application-ui-rendered": False})
+        return log.getvalue() + errors.getvalue(), launch.call_count, recovery.call_count
+
+    def test_smoke_reports_stalled_launch_after_bounded_recovery(self):
+        stalled = self.timed_out("get_app_container", 15)
+        for recovery, commands, launches in (
+                (None, [None, stalled, stalled], [self.timeout, self.timeout]),
+                (simulator.SimulatorStateError("Apple simulator did not reach Shutdown during recovery"),
+                 [None, stalled], [self.timeout])):
+            with self.subTest(recovery=recovery):
+                log, launch_count, recovery_count = self.smoke_launch(commands, launches, recover=recovery)
+                self.assertEqual(launch_count, len(launches))
+                self.assertEqual(recovery_count, 1)
+                self.assertIn("application UI launch: infrastructure: CoreSimulator control plane timed out", log)
+                self.assertNotIn("application UI launch: FAILED", log)
+
+    def test_smoke_container_rejection_after_control_plane_timeout(self):
+        rejection = subprocess.CalledProcessError(149, [*self.sim.prefix, "get_app_container"])
+        registry_error = subprocess.CalledProcessError(149, [*self.sim.prefix, "listapps"])
+        for commands, previous_stall, retries, expected_infra in (
+                ([self.timed_out("get_app_container", 30), rejection], False, 1, True),
+                ([rejection, self.device_listing("Booted"), registry_error], True, 0, True),
+                ([rejection, self.device_listing("Booted"), self.success, self.success], True, 0, False)):
+            with self.subTest(previous_stall=previous_stall, expected_infra=expected_infra):
+                log, launches, recoveries = self.smoke_launch(commands, previous_stall=previous_stall)
+                self.assertEqual((launches, recoveries), (0, retries))
+                self.assertEqual("application UI launch: FAILED" in log, not expected_infra)
+                self.assertEqual("application UI launch: infrastructure:" in log, expected_infra)
+
+    def test_smoke_keeps_consumer_failures_and_timeouts_with_responsive_simctl(self):
+        stalled = self.timed_out("get_app_container", 15)
+        for commands, launches in (
+                ([None, self.success], [subprocess.CompletedProcess([], -6, "test.bundle: 123\n")]),
+                ([None, self.success], [subprocess.CompletedProcess([], 0, "test.bundle: 123\n")]),
+                ([None, self.success, self.success, self.success], [self.timeout]),
+                ([None, stalled, self.success, self.success, self.success], [self.timeout, self.timeout])):
+            with self.subTest(launches=launches):
+                log, launch_count, recovery_count = self.smoke_launch(commands, launches)
+                self.assertEqual(launch_count, len(launches))
+                self.assertEqual(recovery_count, len(launches) - 1)
+                self.assertIn("application UI launch: FAILED", log)
+                self.assertNotIn("application UI launch: infrastructure:", log)
+
     def test_timeout_detail_ignores_unrecognized_operations_and_string_commands(self):
         for error in (self.timed_out(self.private_nonce, 2.5), subprocess.TimeoutExpired(self.private_container, 2.5)):
             with self.subTest(error=type(error.cmd)):
@@ -396,7 +468,9 @@ class TestSimulatorRecovery(unittest.TestCase):
                 else:
                     self.assertIs(self.launch(), self.success)
                 self.assertEqual(launch.call_count, 2)
-                probe.assert_called_once_with("get_app_container", "test.bundle", "app", timeout=15)
+                self.assertEqual(probe.call_args_list,
+                                 [call("get_app_container", "test.bundle", "app", timeout=15)] *
+                                 (1 + isinstance(second, Exception)))
                 self.assertIn("(simctl launch) timed out after 120s; recovering", log.getvalue())
                 self.assert_timeout_redacted(log, errors)
                 self.assertEqual(consumer.call_count, 2 + isinstance(second, Exception))
@@ -549,8 +623,9 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
                     self.run_main(Mock(side_effect=error))
                 marker = json.loads(self.marker.read_text())
                 self.assertEqual(marker["phase"], "traditional")
-                self.assertIn(f"(simctl {error.cmd[2]})", marker["failure"])
-                self.assertNotIn("DEVICE", marker["failure"])
+                self.assertEqual(marker["failure"], "infrastructure: CoreSimulator control plane timed out")
+                self.assertIn(f"(simctl {error.cmd[2]})", marker["detail"])
+                self.assertNotIn("DEVICE", marker["detail"])
 
     def test_selector_outcomes_and_other_errors_never_mark_the_phase(self):
         def failed_then_stalled(args, output, state_path, results):
@@ -607,6 +682,193 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
                 self.assertEqual(self.adapter["startup_kill"](self.output), expected)
         (self.output / name).unlink()
         self.assertIsNone(self.adapter["startup_kill"](self.output))
+
+
+@unittest.skipUnless(os.name == "posix", "fake simulator commands use executable scripts")
+class TestJourneyControlPlane(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.adapter = runpy.run_path(str(ROOT / "tools/run-device-tests.py"))
+        cls.classify = staticmethod(runpy.run_path(str(ROOT / "tools/ci/infra-failure.py"))["classify"])
+
+    def run_journey(self, hangs, already_running=False, ownership_operation="prepare"):
+        directory = tempfile.TemporaryDirectory(prefix="spool-journey-control-plane-")
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        probes = root / "probes"
+        probes.write_text("")
+        simctl_operation = "launch" if ownership_operation == "launch" else "spawn"
+        xcrun = root / "xcrun"
+        xcrun.write_text(f"""#!{sys.executable}
+from pathlib import Path
+import sys
+import time
+
+operation = sys.argv[2]
+if operation == 'get_app_container':
+    print(Path(__file__).parent)
+    sys.exit(0)
+if operation == 'spawn':
+    assert sys.argv[4:] == ['launchctl', 'list']
+elif operation != 'launch':
+    sys.exit(2)
+if operation == {simctl_operation!r}:
+    probes = Path(__file__).with_name('probes')
+    previous = len(probes.read_text().splitlines())
+    with probes.open('a') as stream:
+        stream.write(operation + '\\n')
+    if previous < {hangs}:
+        time.sleep(30)
+if operation == 'spawn' and {already_running}:
+    print('123 0 UIKitApplication:com.sachk.spool[test]')
+""")
+        controller = root / "controller"
+        controller.write_text(f"""#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+capability = json.loads(Path(os.environ['SPOOL_E2E_DEVICE_JOURNEY_OWNER']).read_text())
+request = dict(nonce=capability['nonce'], token=capability['token'], operation={ownership_operation!r},
+               value=dict(arguments=['--instance=test']))
+with socket.create_connection(('127.0.0.1', capability['port']), timeout=10) as peer:
+    peer.sendall(json.dumps(request).encode() + b'\\n')
+    with peer.makefile('rb') as stream:
+        response = json.loads(stream.readline())
+ok = response['ok']
+if not ok:
+    detail = response['error'] + (': ' + response['message'] if response.get('message') else '')
+    print('app-journey: mobile journey ownership ' + request['operation'] + ' failed (' + detail + ')')
+Path(sys.argv[sys.argv.index('--receipt') + 1]).write_text(json.dumps(dict(
+    format=1, nonce=capability['nonce'], selector='app-journey',
+    status='passed' if ok else 'failed', exitCode=int(not ok))))
+sys.exit(not ok)
+""")
+        for executable in (xcrun, controller):
+            executable.chmod(0o700)
+
+        class IsolatedSimulator:
+            device = "simulator"
+            launch = None
+            launches = 0
+
+            def __init__(self, platform, phase):
+                pass
+
+            def capture(self, directory, selector):
+                pass
+
+        run_phase = self.adapter["run_phase"]
+        original_command = self.adapter["command"]
+
+        def short_simctl_timeout(arguments, **options):
+            if arguments[0] == str(xcrun):
+                options["timeout"] = 0.5
+            return original_command(arguments, **options)
+
+        args = SimpleNamespace(platform="ios", phase="e2e", timeout=180, cleanup_regression=None)
+        results = {}
+        log = io.StringIO()
+        with (patch.dict(os.environ, {"SPOOL_E2E_ISOLATED_DEVICE": "1", "SPOOL_TVOS_DEVICE": "simulator",
+                                      "SPOOL_DEVICE_HOST_E2E": str(controller), "SPOOL_E2E_XCRUN": str(xcrun),
+                                      "SPOOL_E2E_TVOS_BUNDLE": "com.sachk.spool"}),
+              patch.dict(run_phase.__globals__, {"TvOS": IsolatedSimulator, "receipt": Mock(return_value=[]),
+                                                "diagnostics": Mock(), "command": short_simctl_timeout}),
+              redirect_stdout(log)):
+            code = run_phase(args, root, root / "state.json", results)
+        return code, results["app-journey"], log.getvalue(), probes.read_text().splitlines()
+
+    def test_stalled_simctl_is_retried_and_classified_as_infrastructure(self):
+        code, result, log, probes = self.run_journey(hangs=10)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "timed-out")
+        self.assertEqual(probes, ["spawn"] * 4)  # Two calls per selector attempt.
+        self.assertIn("e2e/app-journey: " + self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+        self.assertIn("ownership prepare failed (TimeoutExpired)", log)
+        self.assertEqual(self.classify(log), (True, "simulator-control-plane"))
+
+    def test_simctl_recovers_in_the_same_journey_attempt(self):
+        code, result, log, probes = self.run_journey(hangs=1)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertEqual(probes, ["spawn", "spawn"])
+        self.assertNotIn(self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+
+    def test_non_console_launch_timeout_is_a_control_plane_stall(self):
+        code, result, log, probes = self.run_journey(hangs=10, ownership_operation="launch")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "timed-out")
+        self.assertTrue(result["cleanup"]["productGone"])
+        self.assertEqual(probes, ["launch"] * 4)
+        self.assertIn("ownership launch failed (TimeoutExpired)", log)
+        self.assertEqual(self.classify(log), (True, "simulator-control-plane"))
+
+    def test_running_unowned_app_is_still_a_test_failure(self):
+        code, result, log, probes = self.run_journey(hangs=0, already_running=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(probes, ["spawn"])
+        self.assertEqual(result.get("ownershipOperation"), "prepare")
+        self.assertEqual(result.get("ownershipError"),
+                         "production bundle is already running; refusing unrelated app cleanup")
+        self.assertIn("ownership prepare failed (RuntimeError: production bundle is already running; "
+                      "refusing unrelated app cleanup)", log)
+        self.assertNotIn(self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+        self.assertEqual(self.classify(log), (False, "test outcome: e2e/app-journey: failed"))
+
+    def test_lost_launch_identity_exports_ownership_error_into_journey_result(self):
+        code, result, log, probes = self.run_journey(hangs=0, ownership_operation="launch")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(probes, ["launch"])
+        self.assertEqual(result.get("ownershipOperation"), "launch")
+        self.assertEqual(result.get("ownershipError"),
+                         "production app launch did not expose its OS process identity")
+        safe = self.adapter["safe_result"](result)
+        self.assertEqual(safe.get("ownershipOperation"), "launch")
+        self.assertEqual(safe.get("ownershipError"),
+                         "production app launch did not expose its OS process identity")
+        self.assertNotIn("ownershipError", self.adapter["safe_result"]({"ownershipError": "/private/secret/path"}))
+        self.assertIn("ownership launch failed (RuntimeError: production app launch did not expose "
+                      "its OS process identity)", log)
+        # Without a measured control-plane stall summary, lost launch identity stays a test failure.
+        self.assertEqual(self.classify(log), (False, "test outcome: e2e/app-journey: failed"))
+        # With diagnostics stall evidence (high load + simctl capture timeout), it classifies as infrastructure.
+        with tempfile.TemporaryDirectory(prefix="spool-diag-summary-") as directory:
+            diag = runpy.run_path(str(ROOT / "tools/apple/diagnostics.py"))
+            root = Path(directory)
+            (root / "host-top.txt").write_text(
+                "Processes: 709 total, 226 running, 483 sleeping, 2997 threads\n"
+                "Load Avg: 705.48, 505.34, 260.65\n"
+                "CPU usage: 58.1% user, 41.98% sys, 0.0% idle\n", encoding="utf-8")
+            summary = diag["summarize_capture"](root, [
+                {"file": "host-top.txt", "status": 0, "seconds": 0.8},
+                {"file": "simulator-launchctl.txt", "status": "timeout", "seconds": 30.1},
+            ])
+            self.assertEqual(summary, {"load1": 705.48, "simctlTimeouts": ["simulator-launchctl.txt"]})
+        stalled_log = log.replace(
+            "e2e/app-journey: failed\n",
+            "e2e/app-journey: failed\n"
+            "Apple simulator diagnostics summary (e2e/app-journey failed): "
+            "load1=705.48 simctl_timeouts=simulator-launchctl.txt\n",
+            1,
+        )
+        self.assertEqual(self.classify(stalled_log), (True, "simulator-launch-identity-stall"))
+
+    def test_ci_cleanup_helpers_are_noops_outside_hosted_ci(self):
+        simulator = runpy.run_path(str(ROOT / "tools/apple/simulator.py"))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(simulator["cleanup_stray_processes"](), [])
+            self.assertFalse(simulator["shutdown_other_simulators"]())
+        with (patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "github-hosted", "SPOOL_E2E_ISOLATED_DEVICE": "1"}),
+              patch.dict(simulator["shutdown_other_simulators"].__globals__,
+                         {"command": Mock(return_value=SimpleNamespace(returncode=1))}) as env_globals):
+            self.assertEqual(simulator["cleanup_stray_processes"](), [])
+            self.assertTrue(simulator["shutdown_other_simulators"]())
+            env_globals["command"].assert_any_call(["xcrun", "simctl", "shutdown", "all"], check=False, timeout=60)
 
 
 class TestBatchedSelectors(unittest.TestCase):
@@ -941,11 +1203,22 @@ class TestEarlyBoot(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="spool-early-boot-")
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name)
+        # Hosted-CI cleanup and device creation, in the order they happen.
+        self.order = []
+        self.cleanup = Mock(return_value=[])
+        hooks = patch.dict(self.smoke["main"].__globals__, {
+            "cleanup_stray_processes": self.cleanup,
+            "shutdown_other_simulators": lambda: self.order.append("shutdown") or True})
+        hooks.start()
+        self.addCleanup(hooks.stop)
+
+    def created(self, device):
+        return Mock(side_effect=lambda *_: self.order.append("create") or device)
 
     def boot(self, ready):
         created = simulator.Simulator(self.UDID.upper(), "tvos")
         failure = None if ready else subprocess.TimeoutExpired(["xcrun", "simctl", "bootstatus", "DEVICE"], 480)
-        with (patch.dict(self.smoke["boot"].__globals__, {"create_simulator": Mock(return_value=created),
+        with (patch.dict(self.smoke["boot"].__globals__, {"create_simulator": self.created(created),
                                                            "wait_for_probe": Mock()}),
               patch.object(created, "wait_ready", side_effect=failure),
               patch.object(created, "recover"), patch.dict(os.environ, {}),
@@ -957,7 +1230,7 @@ class TestEarlyBoot(unittest.TestCase):
         used, discarded = [], []
         fresh = simulator.Simulator("FRESH", "tvos")
         with (patch.dict(self.smoke["main"].__globals__, {
-                  "create_simulator": Mock(return_value=fresh),
+                  "create_simulator": self.created(fresh),
                   "run_smoke": lambda device, *_: used.append(device.device) or 0,
                   "discard": lambda device: discarded.append(device.device)}),
               redirect_stdout(io.StringIO())):
@@ -969,8 +1242,13 @@ class TestEarlyBoot(unittest.TestCase):
         record = json.loads((self.path / "simulator-boot.json").read_text())
         self.assertEqual((record["status"], record["device"]), ("ready", self.UDID.upper()))
         self.assertGreaterEqual(record["readySeconds"], 0)
-        # The smoke run tests on it and still discards it at the end.
+        # The boot clears other simulators before creating its own...
+        self.assertEqual(self.order, ["shutdown", "create"])
+        # ...and the smoke run tests on it, shutting nothing else down, and
+        # still discards it at the end.
         self.assertEqual(self.smoke_device(), (self.UDID.upper(), [self.UDID.upper()]))
+        self.assertEqual(self.order, ["shutdown", "create"])
+        self.cleanup.assert_called_once_with()
 
     def test_a_simulator_that_never_became_ready_is_replaced(self):
         self.assertEqual(self.boot(ready=False), 1)
@@ -978,6 +1256,7 @@ class TestEarlyBoot(unittest.TestCase):
         self.assertEqual(record["status"], "failed")
         self.assertIn("simctl bootstatus", record["error"])
         self.assertEqual(self.smoke_device(), ("FRESH", [self.UDID.upper(), "FRESH"]))
+        self.assertEqual(self.order, ["shutdown", "create", "shutdown", "create"])
 
     def running_boot(self):
         """The pid of a stand-in for the background `boot` process: a process
@@ -1019,6 +1298,8 @@ class TestEarlyBoot(unittest.TestCase):
 
     def test_without_an_early_boot_the_smoke_run_creates_its_own(self):
         self.assertEqual(self.smoke_device(), ("FRESH", ["FRESH"]))
+        self.assertEqual(self.order, ["shutdown", "create"])
+        self.cleanup.assert_called_once_with()
         with redirect_stdout(io.StringIO()) as log:
             self.assertEqual(self.smoke["wait"](self.path, limit=0), 0)
         self.assertIn("early boot: missing", log.getvalue())
@@ -1026,6 +1307,10 @@ class TestEarlyBoot(unittest.TestCase):
 
 class TestSmokePhaseRetry(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("RUNNER_ENVIRONMENT", None)
         with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
             self.smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
         directory = tempfile.TemporaryDirectory(prefix="spool-smoke-retry-")
@@ -1325,6 +1610,246 @@ class TestAndroidSelectorCrashReport(unittest.TestCase):
         with patch("time.sleep"):
             self.assertEqual(device.execute(["--nonce", "fresh"], 1), (None, ""))
         self.assertIsNone(device.crash_launch)
+
+
+class TestAppleStartupAbortDiagnostics(unittest.TestCase):
+    def test_termination_extracts_voluntary_exit_status(self):
+        from apple import diagnostics
+        line = ("2026-12-07 02:36:05.582 Df launchd_sim[25520:14b94] "
+                "[system/UIKitApplication:com.sachk.spool[6766][rb-legacy] [35633]:] "
+                "exited due to exit(0), ran for 3095ms\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "simulator-log.txt").write_text(line)
+            facts = diagnostics.termination(35633, (root / "simulator-log.txt",), root / "pid.txt")
+            self.assertEqual(facts, ["launchd: exit(0)"])
+
+    def test_diagnostics_capture_collects_app_log_console_reports_and_spooled_predicate(self):
+        from apple import diagnostics
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_home = root / "home"
+            device = "11111111-2222-3333-4444-555555555555"
+            sim_crash = fake_home / "Library/Developer/CoreSimulator/Devices" / device / "data/Library/Logs/CrashReporter"
+            sim_crash.mkdir(parents=True)
+            ips = sim_crash / "Spool-2026-12-07-000000.ips"
+            ips.write_text('{"bug_type":"309"}\n{"pid":44722}\n')
+            container = root / "container"
+            log_dir = container / "Library/Caches/logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "spool.log").write_text(
+                "[    100 ms] [qt:fatal] test abort reason https://media.private.example:8096/Items?api_key=secret\n"
+                "raw provider payload token=deadbeef0123456789abcdef0123456789abcdef\n"
+            )
+            extra_stderr = root / "stderr.log"
+            extra_stderr.write_text(
+                "[    110 ms] [fatal] std::terminate: boom Authorization: Bearer SecretBearerValue1234567890\n"
+                "non-allowlisted line https://server.private.example/secret\n"
+            )
+            controller_log = root / "host-controller-private.log"
+            controller_log.write_text(
+                "https://controller.private.example/api token=cafebabe0123456789abcdef0123456789abcdef\n"
+            )
+            shot = root / "shot.png"
+            shot.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            dest = root / "diag"
+            seen_commands = []
+
+            def fake_run(argv, **kwargs):
+                seen_commands.append(argv)
+                if "Spool" in " ".join(argv) and 'process == "Spool"' in argv:
+                    return subprocess.CompletedProcess(
+                        argv, 0,
+                        b"Spool[44722]: [qt:fatal] test abort https://oslog.private.example/x token=0123456789abcdef0123456789abcdef\n"
+                    )
+                if "launchd_sim" in " ".join(argv):
+                    return subprocess.CompletedProcess(
+                        argv, 0, b"launchd_sim[1]: [44722]: exited due to SIGABRT | sent by Spool[44722], ran for 703ms\n")
+                return subprocess.CompletedProcess(argv, 0, b"ok\n")
+
+            real_exists = Path.exists
+            with (patch.object(Path, "home", return_value=fake_home),
+                  patch.object(Path, "exists", lambda self: True if self.as_posix() == "/usr/bin/vm_stat" else real_exists(self)),
+                  patch.object(subprocess, "run", side_effect=fake_run),
+                  redirect_stdout(io.StringIO()) as log):
+                result = diagnostics.capture(
+                    dest, device=device, since=time.time() - 10, pid=44722, reason="e2e/app-journey failed",
+                    container=container,
+                    console_output="com.sachk.spool: 44722\n[qt:fatal] boom /Users/alice/private/device.json\n"
+                                   "arbitrary line https://console.private.example/auth\n",
+                    product_logs=((extra_stderr, "product-launch-1-stderr.log"),),
+                    extra_files=((controller_log, "host-controller.log"), (shot, "simulator.png")),
+                    wait_for_reports=True)
+            self.assertEqual(result, dest)
+            self.assertTrue(any('process == "Spool"' in argv for argv in seen_commands))
+            self.assertIn("test abort reason", (dest / "app-spool.log").read_text())
+            self.assertIn("[qt:fatal] boom", (dest / "app-console.log").read_text())
+            self.assertIn("[fatal] std::terminate: boom", (dest / "product-launch-1-stderr.log").read_text())
+            self.assertFalse((dest / "host-controller.log").exists())
+            self.assertTrue((dest / "simulator.png").is_file())
+            self.assertTrue((dest / ips.name).is_file())
+            # Planted tokens, server URLs and user paths must never reach any
+            # uploaded diagnostics file.
+            secrets = (
+                "media.private.example", "server.private.example", "controller.private.example",
+                "oslog.private.example", "console.private.example", "api_key=secret",
+                "deadbeef0123456789abcdef0123456789abcdef", "cafebabe0123456789abcdef0123456789abcdef",
+                "0123456789abcdef0123456789abcdef", "SecretBearerValue1234567890", "/Users/alice/private",
+            )
+            for artifact in dest.rglob("*"):
+                if artifact.is_file() and not artifact.name.endswith(".png"):
+                    content = artifact.read_text(encoding="utf-8", errors="replace")
+                    for secret in secrets:
+                        self.assertNotIn(secret, content, f"{secret} leaked into {artifact.name}")
+            index = json.loads((dest / "index.json").read_text())
+            self.assertEqual(index["termination"], {"pid": 44722, "facts": ["launchd: SIGABRT sent by Spool"]})
+            self.assertEqual([entry["file"] for entry in index["reports"]], [ips.name])
+            self.assertIn("launchd: SIGABRT sent by Spool", log.getvalue())
+
+    def test_smoke_launch_failure_reports_exact_cause_and_passes_diagnostics_inputs(self):
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        outcome = smoke["launch_failure_outcome"]
+        self.assertEqual(outcome(subprocess.CompletedProcess([], -6, "")), "crashed (signal SIGABRT)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 134, "")), "crashed (signal SIGABRT)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 1, ""), termination_facts=("launchd: SIGABRT sent by Spool",)),
+                         "crashed (signal SIGABRT)")
+        # App's launchd exit code takes precedence over simctl's exit status.
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 1, ""), termination_facts=("launchd: exit(2)",)),
+                         "exited (code 2)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 0, "com.sachk.spool: 42\n")),
+                         "exited (code 0, no UI render marker)")
+        self.assertEqual(outcome(subprocess.CompletedProcess([], 1, "launch test: application UI did not render within 30 seconds\n")),
+                         "no UI after 30s")
+        self.assertEqual(outcome(None, timed_out=subprocess.TimeoutExpired(["xcrun", "simctl", "launch"], 90)),
+                         "no UI after 90s")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.sachk.spool",
+                                                             "CFBundleExecutable": "Spool"}))
+            diag_mock = Mock()
+            diag_dir = path / "diagnostics" / "application-ui-launch"
+            diag_dir.mkdir(parents=True)
+            (diag_dir / "index.json").write_text(json.dumps({"termination": {"pid": 44722, "facts": ["launchd: SIGABRT sent by Spool"]}}))
+            diag_mock.capture.return_value = diag_dir
+            device = MagicMock(device="DEVICE-UUID", platform="tvos")
+            device.container.return_value = path
+            device.launch.return_value = subprocess.CompletedProcess([], 1, "com.sachk.spool: 44722\n[qt:fatal] private\n")
+            with (patch.dict(smoke["run_smoke"].__globals__, {"install_bundles": Mock(), "diagnostics": diag_mock}),
+                  patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "")),
+                  redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO())):
+                code = smoke["run_smoke"](device, path, path, path)
+            self.assertEqual(code, 1)
+            self.assertIn("application UI launch: FAILED\n", log.getvalue())
+            self.assertIn("application UI launch detail: crashed (signal SIGABRT)\n", log.getvalue())
+            self.assertNotIn("DEVICE-UUID", log.getvalue())
+            self.assertNotIn("private", log.getvalue())
+            _, kwargs = diag_mock.capture.call_args
+            self.assertEqual(kwargs["pid"], 44722)
+            self.assertEqual(kwargs["bundle"], "com.sachk.spool")
+            self.assertIn("[qt:fatal] private", kwargs["console_output"])
+            self.assertTrue(kwargs["screenshot"])
+            self.assertTrue(kwargs["wait_for_reports"])
+
+    def test_durable_launch_test_marker_recovers_lost_console_line_but_rejects_no_render(self):
+        from apple import diagnostics
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": diagnostics}):
+            smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            container = root / "container"
+            cache = container / "Library/Caches"
+            cache.mkdir(parents=True)
+            marker = cache / "launch-test-result.json"
+            # Direct contract tests on verify_launch_test_marker.
+            marker.write_text(json.dumps({"format": 1, "pid": 35633, "nonce": "n1", "status": "rendered", "rendered": True}))
+            self.assertTrue(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="n1", pid=35633, container=container))
+            self.assertFalse(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="stale", pid=35633, container=container))
+            self.assertFalse(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="n1", pid=99999, container=container))
+            marker.write_text(json.dumps({"format": 1, "pid": 35633, "nonce": "n1", "status": "starting", "rendered": False}))
+            self.assertFalse(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="n1", pid=35633, container=container))
+
+            # End-to-end run_smoke check: lost console marker + exit 0 passes ONLY when durable marker matches.
+            app = root / "app"
+            app.mkdir()
+            (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.sachk.spool",
+                                                             "CFBundleExecutable": "Spool"}))
+            for rendered, expected_code in ((True, 0), (False, 1)):
+                with self.subTest(rendered=rendered):
+                    out = root / f"out-{rendered}"
+                    out.mkdir()
+                    device = MagicMock(device="DEVICE-UUID", platform="tvos")
+                    device.container.return_value = app
+
+                    def fake_launch(bundle, executable, arguments, timeout, **_):
+                        nonce_arg = next(arg for arg in arguments if arg.startswith("--launch-test-nonce="))
+                        nonce = nonce_arg.split("=", 1)[1]
+                        marker.write_text(json.dumps({
+                            "format": 1, "pid": 35633, "nonce": nonce,
+                            "status": "rendered" if rendered else "starting", "rendered": rendered,
+                        }))
+                        return subprocess.CompletedProcess([], 0, "com.sachk.spool: 35633\n")
+
+                    device.launch.side_effect = fake_launch
+                    with (patch.dict(smoke["run_smoke"].__globals__, {"install_bundles": Mock()}),
+                          patch.object(diagnostics, "resolve_data_container", return_value=container),
+                          patch.object(diagnostics, "capture", return_value=None) as capture_mock,
+                          patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "")),
+                          redirect_stdout(io.StringIO()) as log, redirect_stderr(io.StringIO())):
+                        code = smoke["run_smoke"](device, app, out, out)
+                    self.assertEqual(code, expected_code)
+                    self.assertEqual(json.loads((out / "launch-result.json").read_text()),
+                                     {"application-ui-rendered": rendered})
+                    if rendered:
+                        self.assertIn("application UI launch: passed", log.getvalue())
+                        capture_mock.assert_not_called()
+                    else:
+                        self.assertIn("application UI launch: FAILED", log.getvalue())
+                        self.assertIn("exited (code 0, no UI render marker)", log.getvalue())
+                        capture_mock.assert_called_once()
+
+    def test_journey_owner_captures_product_stdout_stderr_and_wires_diagnostics(self):
+        adapter = runpy.run_path(str(ROOT / "tools/run-device-tests.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            container = root / "data"
+            container.mkdir()
+            (root / "host-controller-private.log").write_text(
+                "https://private.server.example/api token=deadbeef0123456789abcdef0123456789abcdef\n"
+            )
+            owner = adapter["JourneyOwner"].__new__(adapter["JourneyOwner"])
+            owner.platform = "ios"
+            owner.directory = root
+            owner.nonce = "a" * 32
+            owner.bundle = "com.sachk.spool"
+            owner.device = "DEVICE-UUID"
+            owner.tool = "xcrun"
+            owner.process = None
+            owner.pending_launch = None
+            owner.mappings = []
+            owner.app_path = str(root / "app")
+            owner.data_path = str(container)
+            owner.launches = []
+            owner.artifact_failure = False
+            owner.running_pid = Mock(return_value=None)
+            owner.identity = Mock(return_value=None)
+            owner.persist = Mock()
+            owner.call = Mock(return_value=subprocess.CompletedProcess([], 0, "com.sachk.spool: 44722\n"))
+            with self.assertRaisesRegex(RuntimeError, "OS process identity"):
+                owner.dispatch("launch", {"arguments": ["--instance=i"]})
+            argv = owner.call.call_args.args
+            self.assertEqual(argv[0], "launch")
+            self.assertTrue(argv[1].startswith("--stdout="))
+            self.assertTrue(argv[2].startswith("--stderr="))
+            options = adapter["journey_diagnostic_options"](root, time.time() + 10)
+            self.assertEqual(options["pid"], 44722)
+            self.assertEqual(options["bundle"], "com.sachk.spool")
+            self.assertEqual(options["container"], str(container))
+            product_log_names = {name for _, name in options["product_logs"]}
+            self.assertEqual(product_log_names, {"product-launch-1-stdout.log", "product-launch-1-stderr.log"})
+            # Raw host-controller-private.log must never be passed to diagnostics.
+            self.assertNotIn("extra_files", options)
 
 
 if __name__ == "__main__":

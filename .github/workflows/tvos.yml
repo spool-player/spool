@@ -33,7 +33,9 @@ jobs:
       # PRs share the constrained macOS arm64 pool; master and tags fan out.
       max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
-        sdk: [appletvos, appletvsimulator]
+        # The device leg only compiles and packages an IPA nobody installs
+        # from a pull request; master pushes, tags and dispatches build it.
+        sdk: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '["appletvsimulator"]' || '["appletvos","appletvsimulator"]') }}
     env:
       APPLE_SDK: ${{ matrix.sdk }}
       APPLE_ARCH: arm64
@@ -43,13 +45,13 @@ jobs:
       QT_TARGET_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/qt
       SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
       CODE_SIGNING_ALLOWED: "NO"
-      JOBS: "3"
-      BUILD_JOBS: "3"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Start runner health sampler
+        run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
       - name: Boot the test simulator during the build
         # The simulator boots and settles while the app compiles; the test
         # step adopts it. Memory is sampled for the whole job (7 GB runners).
@@ -142,7 +144,7 @@ jobs:
         run: |
           cmake -S tests/e2e/host -B build/apple/device-journey-host -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_HOST_PATH"
-          cmake --build build/apple/device-journey-host
+          cmake --build build/apple/device-journey-host --parallel "$(sysctl -n hw.ncpu)"
 
       - name: Wait for the simulator booted during the build
         if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
@@ -181,16 +183,30 @@ jobs:
         run: |
           tar -czf "$RUNNER_TEMP/tvos-simulator-arm64.tar.gz" \
             -C build/tvos/appletvsimulator-arm64 install
-      - name: Keep simulator artifacts internal
-        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'appletvsimulator' }}
+      - name: Keep simulator build internal
+        if: ${{ !inputs.cache_only && matrix.sdk == 'appletvsimulator' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-tvos-simulator-arm64
+          path: ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Summarise runner health
+        if: ${{ always() }}
+        run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+      - name: Keep simulator test diagnostics internal
+        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'appletvsimulator' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: internal-tvos-simulator-arm64-tests
           path: |
-            ${{ runner.temp }}/tvos-simulator-arm64.tar.gz
             build/tvos/smoke/safe-export
             build/tvos/smoke/launch-result.json
+            build/tvos/smoke/simulator.png
+            build/tvos/smoke/simulator-boot-*.log
             build/tvos/smoke/diagnostics
-            build/tvos/smoke/simulator-boot*
+            build/tvos/smoke/simulator-boot.*
             ${{ runner.temp }}/memory.tsv
+            ${{ runner.temp }}/runner-health/samples.log
+          if-no-files-found: warn
           retention-days: 7

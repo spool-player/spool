@@ -198,6 +198,23 @@ void persistence(const QString& path)
     WatchHistoryModel reloaded(path);
     reloaded.setAccounts({ account }, { account });
     require(reloaded.rowCount() == 1, "next checkpoint atomically replaces damaged history");
+
+    MovieItem multiEpisode;
+    multiEpisode.id = account + u":ep-1-2"_s;
+    multiEpisode.itemType = u"Episode"_s;
+    multiEpisode.title = u"Part One / Part Two"_s;
+    multiEpisode.seriesName = u"Double Show"_s;
+    multiEpisode.seasonNumber = 1;
+    multiEpisode.episodeNumber = 1;
+    multiEpisode.episodeNumberEnd = 2;
+    reloaded.record(account, multiEpisode, 200, 400, false, first.addSecs(60));
+    require(role(reloaded, 0, WatchHistoryModel::EpisodeRole).toString() == QStringLiteral("S1 E1\u2013E2"),
+        "watch history formats multi-episode entries with an episode range");
+    multiEpisode.id = account + u":ep-seasonless"_s;
+    multiEpisode.seasonNumber = 0;
+    reloaded.record(account, multiEpisode, 200, 400, false, first.addSecs(120));
+    require(role(reloaded, 0, WatchHistoryModel::EpisodeRole).toString() == QStringLiteral("Episodes 1\u20132"),
+        "seasonless multi-episode watch history entries format as an episode range");
 }
 
 } // namespace

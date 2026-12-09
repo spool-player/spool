@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QQueue>
 #include <QString>
+#include <QStringList>
 
 #include <exception>
 
@@ -34,8 +35,8 @@ public:
     void persistPlaybackWatched(const QString& itemId, quint64 reportId);
     void reset();
     Q_INVOKABLE void setFavorite(const QString& itemId, bool favorite);
-    Q_INVOKABLE void setPlayed(const QString& itemId, bool played);
-    Q_INVOKABLE void clearProgress(const QString& itemId);
+    Q_INVOKABLE void setPlayed(const QString& itemId, bool played, const QStringList& coveredItemIds = {});
+    Q_INVOKABLE void clearProgress(const QString& itemId, const QStringList& coveredItemIds = {});
 
 signals:
     void favoriteChanged(const QString& itemId, bool favorite);
@@ -65,9 +66,13 @@ private:
     HomeModelController *m_home = nullptr;
     ContentModelController *m_content = nullptr;
     SearchController *m_search = nullptr;
+    struct PendingPlaybackWatched {
+        quint64 reportId = 0;
+        QStringList coveredIds;
+    };
     // Pending operations only, not an item-state cache. An explicit mutation
     // cancels a deferred playback completion before its server write.
-    QHash<QString, quint64> m_pendingPlaybackWatched;
+    QHash<QString, PendingPlaybackWatched> m_pendingPlaybackWatched;
     // Manual writes serialize per item and publish only after server success.
     QHash<QString, ItemWrites> m_pendingWrites;
     RequestGeneration m_writeGeneration;

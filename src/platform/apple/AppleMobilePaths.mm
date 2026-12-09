@@ -29,8 +29,10 @@ QString persistentDataRoot()
     const QString root = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 #endif
     QDir().mkpath(root);
-    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:root.toUtf8().constData()]];
-    [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    if (NSString *nsRoot = [NSString stringWithUTF8String:root.toUtf8().constData()]) {
+        NSURL *url = [NSURL fileURLWithPath:nsRoot];
+        [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    }
     return root;
 }
 QStringList appLogDirectories(const QString&)

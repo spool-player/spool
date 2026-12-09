@@ -9,6 +9,11 @@
 #include "common/AsyncTask.h"
 #include "platform/NativeAppWindow.h"
 #include "provider/SourceHub.h"
+#ifdef Q_OS_IOS
+#include "platform/ios/IOSKeyboardInput.h"
+#include <QGuiApplication>
+#include <QInputMethod>
+#endif
 #include <QRegularExpression>
 
 #include <QCoreApplication>
@@ -121,6 +126,48 @@ namespace {
                 tcp->disconnectFromHost();
         }
     }
+
+    // The object keyboard input would reach, if it is an editable field.
+    QObject *editableFocus(QWindow *window)
+    {
+        QObject *focus = window->focusObject();
+        if (!focus)
+            return nullptr;
+        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
+        QCoreApplication::sendEvent(focus, &query);
+        return query.value(Qt::ImEnabled).toBool() && !query.value(Qt::ImReadOnly).toBool() ? focus : nullptr;
+    }
+
+    // A commit sent straight to the field, as an input method would send it.
+    bool commitText(QObject *field, const QString& text)
+    {
+        QInputMethodEvent commit;
+        commit.setCommitString(text);
+        QCoreApplication::sendEvent(field, &commit);
+        return commit.isAccepted();
+    }
+
+#ifdef Q_OS_IOS
+    // Sees whether input typed through UIKit reached the field.
+    class InputWitness final : public QObject {
+    public:
+        explicit InputWitness(QEvent::Type type)
+            : m_type(type)
+        {
+        }
+        bool delivered = false;
+
+    protected:
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            delivered = delivered || event->type() == m_type;
+            return false;
+        }
+
+    private:
+        QEvent::Type m_type;
+    };
+#endif
 }
 
 LocalCommandServer::LocalCommandServer(AppController *app, RouterController *router, NativeAppWindow *window,
@@ -401,6 +448,10 @@ QJsonObject LocalCommandServer::state() const
         { QStringLiteral("appError"), !m_app->property("errorText").toString().isEmpty() },
         { QStringLiteral("browseLoading"), m_app->browse()->loadingMore() },
         { QStringLiteral("homeLoading"), m_app->home()->loading() },
+        { QStringLiteral("libraries"), int(m_app->libraries()->libraries().size()) },
+        { QStringLiteral("libraryRetries"), m_app->libraryRetries() },
+        { QStringLiteral("inFlightRequests"), m_sources->inFlightRequests() },
+        { QStringLiteral("accounts"), QJsonArray::fromVariantList(m_sources->accountStatus()) },
         { QStringLiteral("visual"), QJsonObject::fromVariantMap(m_window->automationVisualState()) },
         { QStringLiteral("focus"), focusState() },
         { QStringLiteral("source"), QJsonObject::fromVariantMap(m_app->streamingQualitySource()) },
@@ -627,6 +678,91 @@ void LocalCommandServer::deliverPointer(const QString& action, const QPointF& lo
         QCoreApplication::sendEvent(m_window, &release);
     }
 }
+
+#ifdef Q_OS_IOS
+// The keyboard types into Qt's text responder only while UIKit has attached
+// the keyboard to it, and UIKit attaches it only to the key window's first
+// responder. An app nothing has touched can have no key window: Qt asks for
+// one when it first shows the window, while the scene is still inactive, and
+// a simulator launched for a test never becomes key on its own. Ask again the
+// way Qt's window activation does, let Qt's responder take the keyboard, then
+// type through it. The wait runs on a timer, so the GUI thread stays free.
+void LocalCommandServer::typeOnIOS(
+    QIODevice *socket, const QString& id, const QString& text, std::function<void(bool keyboard)> typed)
+{
+    constexpr qint64 AttachMs = 3000;
+    constexpr qint64 RetryMs = 500;
+    struct Attach {
+        QElapsedTimer clock;
+        qint64 askedAt = -RetryMs;
+    };
+    const auto attach = std::make_shared<Attach>();
+    attach->clock.start();
+    // Returns true once the request has its answer.
+    const auto step = [this, socket, id, text, typed = std::move(typed), attach] {
+        QObject *focus = editableFocus(m_window);
+        if (!focus) {
+            reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
+            return true;
+        }
+        const IOSKeyboardTarget target = iosKeyboardTarget(m_window);
+        if (target == IOSKeyboardTarget::Ready) {
+            // Return reaches the field as a key press, text as a commit.
+            InputWitness witness(text == QStringLiteral("\n") ? QEvent::KeyPress : QEvent::InputMethod);
+            const QPointer<QObject> field(focus);
+            focus->installEventFilter(&witness);
+            const bool sent = typeThroughIOSKeyboard(m_window, text);
+            if (field)
+                field->removeEventFilter(&witness);
+            if (!sent || !witness.delivered) {
+                reject(socket, id, QStringLiteral("text_not_delivered"),
+                    QStringLiteral("UIKit's text responder did not deliver the input to the focused field"));
+                return true;
+            }
+            typed(true);
+            return true;
+        }
+        const qint64 elapsed = attach->clock.elapsed();
+        if (elapsed >= AttachMs) {
+            if (target == IOSKeyboardTarget::WindowNotKey) {
+                // UIKit keeps no keyboard session for a window that is not
+                // key, so the plugin's outside-edit notice for a direct
+                // delivery has no input delegate to reach: nothing waits on
+                // the keyboard daemon.
+                typed(false);
+                return true;
+            }
+            reject(socket, id, QStringLiteral("no_text_responder"),
+                QStringLiteral("The window is key, but no text responder for the focused field took UIKit's "
+                               "keyboard within %1 ms")
+                    .arg(AttachMs));
+            return true;
+        }
+        if (elapsed - attach->askedAt >= RetryMs) {
+            attach->askedAt = elapsed;
+            // Qt's plugin attaches its text responder when a field gains
+            // focus in the active window, and re-asserts it on an input
+            // method update. Enablement alone reports no text change to UIKit.
+            if (target == IOSKeyboardTarget::WindowNotKey)
+                m_window->requestActivate();
+            else
+                QGuiApplication::inputMethod()->update(Qt::ImEnabled);
+        }
+        return false;
+    };
+    if (step())
+        return;
+    auto *poll = new QTimer(socket);
+    poll->setInterval(20);
+    connect(poll, &QTimer::timeout, poll, [poll, step] {
+        if (step()) {
+            poll->stop();
+            poll->deleteLater();
+        }
+    });
+    poll->start();
+}
+#endif
 
 QJsonObject LocalCommandServer::idleState() const
 {
@@ -862,21 +998,24 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Text must be a string of at most 4096 characters"));
             return;
         }
-        QObject *focus = m_window->focusObject();
+        QObject *focus = editableFocus(m_window);
         if (!focus) {
             reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
             return;
         }
-        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
-        QCoreApplication::sendEvent(focus, &query);
-        if (!query.value(Qt::ImEnabled).toBool() || query.value(Qt::ImReadOnly).toBool()) {
-            reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
-            return;
-        }
-        QInputMethodEvent commit;
-        commit.setCommitString(value.toString());
-        QCoreApplication::sendEvent(focus, &commit);
-        done({ { QStringLiteral("accepted"), commit.isAccepted() } });
+#ifdef Q_OS_IOS
+        // A commit sent straight to the field is an outside edit to Qt's
+        // plugin, which tells UIKit, and UIKit then waits on the main thread
+        // for its keyboard queue: it held a loaded simulator past the client
+        // deadline. The keyboard's own text comes through Qt's text responder,
+        // which UIKit is not told about. Type there, as the keyboard does.
+        typeOnIOS(socket, id, value.toString(), [this, done, text = value.toString()](bool keyboard) {
+            const bool accepted = keyboard || commitText(editableFocus(m_window), text);
+            done({ { QStringLiteral("accepted"), accepted }, { QStringLiteral("keyboard"), keyboard } });
+        });
+#else
+        done({ { QStringLiteral("accepted"), commitText(focus, value.toString()) } });
+#endif
     } else if (command == QStringLiteral("preview")) {
         const double seconds = args.value(QStringLiteral("seconds")).toDouble(-1);
         const double duration = m_app->player()->durationSeconds();
@@ -1217,10 +1356,27 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             { QStringLiteral("space"), Qt::Key_Space }, { QStringLiteral("home"), Qt::Key_Home },
             { QStringLiteral("end"), Qt::Key_End }, { QStringLiteral("pageup"), Qt::Key_PageUp },
             { QStringLiteral("pagedown"), Qt::Key_PageDown } };
-        QKeyEvent press(QEvent::KeyPress, keys.value(name), Qt::NoModifier);
-        QKeyEvent release(QEvent::KeyRelease, keys.value(name), Qt::NoModifier);
-        QCoreApplication::sendEvent(m_window, &press);
-        QCoreApplication::sendEvent(m_window, &release);
+        const auto sendKey = [this, key = keys.value(name)] {
+            QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+            QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+            QCoreApplication::sendEvent(m_window, &press);
+            QCoreApplication::sendEvent(m_window, &release);
+        };
+#ifdef Q_OS_IOS
+        // Return in a field being edited comes from UIKit's keyboard, which
+        // types it as a newline through Qt's text responder. A key event sent
+        // straight to the window makes the field's Return commit report an
+        // outside edit, with the same wait as text above.
+        if (name == QStringLiteral("select") && editableFocus(m_window)) {
+            typeOnIOS(socket, id, QStringLiteral("\n"), [this, done, sendKey](bool keyboard) {
+                if (!keyboard)
+                    sendKey();
+                done(state());
+            });
+            return;
+        }
+#endif
+        sendKey();
         done(state());
     } else if (command == QStringLiteral("play")) {
         QString itemId = args.value(QStringLiteral("id")).toString();

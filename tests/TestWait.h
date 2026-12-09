@@ -8,10 +8,14 @@
 
 namespace SpoolTests {
 
+// The default bound on an asynchronous wait. It only fails a stuck test, so it
+// is sized for the slowest CI runner, not for how long the work usually takes.
+inline constexpr int kHangGuardMs = 30000;
+
 // For predicates changed by Qt events (signals, network replies, queued calls),
 // not external state that can change without waking the Qt event dispatcher.
 // A single deadline bounds failure; successful waits never sleep or poll.
-template <typename Predicate> bool waitForEvent(Predicate predicate, int timeoutMs = 5000)
+template <typename Predicate> bool waitForEvent(Predicate predicate, int timeoutMs = kHangGuardMs)
 {
     QEventLoop events;
     QTimer deadline;
@@ -44,7 +48,7 @@ template <typename Predicate> void waitUntil(Predicate predicate, const char *me
     });
     QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
     poll.start(0);
-    deadline.start(5000);
+    deadline.start(kHangGuardMs);
     loop.exec();
     require(predicate(), message);
 }

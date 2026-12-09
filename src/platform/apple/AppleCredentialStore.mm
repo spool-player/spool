@@ -9,8 +9,10 @@ namespace {
     {
         auto *result = [@{ (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
             (__bridge id)kSecAttrService: @SPOOL_APPLE_CREDENTIAL_SERVICE } mutableCopy];
-        if (!profileId.isEmpty())
-            result[(__bridge id)kSecAttrAccount] = [NSString stringWithUTF8String:profileId.toUtf8().constData()];
+        if (!profileId.isEmpty()) {
+            if (NSString *account = [NSString stringWithUTF8String:profileId.toUtf8().constData()])
+                result[(__bridge id)kSecAttrAccount] = account;
+        }
         return result;
     }
 }

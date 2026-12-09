@@ -67,16 +67,37 @@ void UserItemStateController::applyPlayed(const QString& itemId, bool played)
     emit playedChanged(itemId, played);
 }
 
+namespace {
+
+    QStringList uniqueTargetIds(const QString& primaryId, const QStringList& extraIds)
+    {
+        QStringList ids;
+        const auto add = [&ids](const QString& candidate) {
+            if (!candidate.isEmpty() && !ids.contains(candidate))
+                ids.append(candidate);
+        };
+        add(primaryId);
+        for (const QString& extra : extraIds)
+            add(extra);
+        return ids;
+    }
+
+} // namespace
+
 void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const QString& itemId, qint64 positionTicks,
     bool watched, const MovieItem& successor, quint64 reportId)
 {
+    const QStringList coveredIds = item.id == itemId ? itemCoveredIds(item) : uniqueTargetIds(itemId, {});
     // An older manual write may still finish, but its acknowledgement must
     // not erase progress or completion observed after the user requested it.
-    const auto pending = m_pendingWrites.find(itemId);
-    if (pending != m_pendingWrites.end())
-        pending->playbackRevision.invalidate();
+    for (const QString& id : coveredIds) {
+        const auto pending = m_pendingWrites.find(id);
+        if (pending != m_pendingWrites.end())
+            pending->playbackRevision.invalidate();
+    }
     if (!watched) {
-        applyResumeTicks(itemId, positionTicks);
+        for (const QString& id : coveredIds)
+            applyResumeTicks(id, positionTicks);
         if (m_home && item.id == itemId)
             m_home->upsertResumeItem(item, positionTicks);
         return;
@@ -84,21 +105,24 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
     if (itemId.isEmpty())
         return;
     if (reportId != 0)
-        m_pendingPlaybackWatched.insert(itemId, reportId);
+        m_pendingPlaybackWatched.insert(itemId, { reportId, coveredIds });
     if (m_home && item.id == itemId)
         m_home->advanceNextUp(item, successor);
-    applyPlayed(itemId, true);
+    for (const QString& id : coveredIds)
+        applyPlayed(id, true);
 }
 
 void UserItemStateController::persistPlaybackWatched(const QString& itemId, quint64 reportId)
 {
     const auto pending = m_pendingPlaybackWatched.constFind(itemId);
-    if (pending == m_pendingPlaybackWatched.cend() || pending.value() != reportId)
+    if (pending == m_pendingPlaybackWatched.cend() || pending->reportId != reportId)
         return;
+    const QStringList coveredIds = pending->coveredIds;
     m_pendingPlaybackWatched.remove(itemId);
     // Models already reflect the observed completion; only the server write
-    // remains, serialized behind any earlier manual writes for this item.
-    enqueueWrite(itemId, WriteKind::Played, true, false);
+    // remains, serialized behind any earlier manual writes for each item.
+    for (const QString& id : coveredIds)
+        enqueueWrite(id, WriteKind::Played, true, false);
 }
 
 void UserItemStateController::reset()
@@ -113,16 +137,22 @@ void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
     enqueueWrite(itemId, WriteKind::Favorite, favorite);
 }
 
-void UserItemStateController::setPlayed(const QString& itemId, bool played)
+void UserItemStateController::setPlayed(const QString& itemId, bool played, const QStringList& coveredItemIds)
 {
-    m_pendingPlaybackWatched.remove(itemId);
-    enqueueWrite(itemId, WriteKind::Played, played);
+    const QStringList targetIds = uniqueTargetIds(itemId, coveredItemIds);
+    for (const QString& id : targetIds) {
+        m_pendingPlaybackWatched.remove(id);
+        enqueueWrite(id, WriteKind::Played, played);
+    }
 }
 
-void UserItemStateController::clearProgress(const QString& itemId)
+void UserItemStateController::clearProgress(const QString& itemId, const QStringList& coveredItemIds)
 {
-    m_pendingPlaybackWatched.remove(itemId);
-    enqueueWrite(itemId, WriteKind::ClearProgress, false);
+    const QStringList targetIds = uniqueTargetIds(itemId, coveredItemIds);
+    for (const QString& id : targetIds) {
+        m_pendingPlaybackWatched.remove(id);
+        enqueueWrite(id, WriteKind::ClearProgress, false);
+    }
 }
 
 void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish)
@@ -163,8 +193,8 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     auto pending = m_pendingWrites.find(itemId);
     if (pending == m_pendingWrites.end())
         return;
-    const bool publish = write.publish
-        && (write.kind == WriteKind::Favorite || pending->playbackRevision.isCurrent(write.playbackRevision));
+    const bool revisionCurrent = pending->playbackRevision.isCurrent(write.playbackRevision);
+    const bool publish = write.publish && (write.kind == WriteKind::Favorite || revisionCurrent);
     pending->requests.dequeue();
     const bool more = !pending->requests.isEmpty();
     if (!more)
@@ -172,6 +202,10 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
 
     QPointer<UserItemStateController> guard(this);
     if (error) {
+        // Roll back an optimistic completion write that the server rejected so a
+        // collapsed multi-episode row never claims every covered item is watched.
+        if (!write.publish && write.kind == WriteKind::Played && write.value && revisionCurrent)
+            applyPlayed(itemId, false);
         emit errorOccurred(exceptionMessage(error));
     } else if (publish) {
         if (write.kind == WriteKind::Favorite) {

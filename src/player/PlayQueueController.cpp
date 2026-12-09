@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <algorithm>
 #include <numeric>
 #include <optional>
@@ -141,6 +142,19 @@ namespace {
         return std::clamp(static_cast<double>(resumeTicks) / static_cast<double>(item.runtimeTicks), 0.0, 1.0);
     }
 
+    bool shouldCollapseQueueEpisodes(const MovieItem& existing, const MovieItem& incoming)
+    {
+        if (existing.itemType != QStringLiteral("Episode") || incoming.itemType != QStringLiteral("Episode"))
+            return false;
+        if (!itemsShareMediaFile(existing, incoming))
+            return false;
+        if (existing.seasonNumber != incoming.seasonNumber)
+            return false;
+        if (existing.id != incoming.id)
+            return true;
+        return existing.playlistItemId.isEmpty() && incoming.playlistItemId.isEmpty();
+    }
+
     QVariantMap itemSnapshot(const MovieItem& item)
     {
         return {
@@ -162,6 +176,7 @@ namespace {
             { QStringLiteral("director"), directorText(item) },
             { QStringLiteral("seasonNumber"), item.seasonNumber },
             { QStringLiteral("episodeNumber"), item.episodeNumber },
+            { QStringLiteral("episodeNumberEnd"), item.episodeNumberEnd },
             { QStringLiteral("episodeCode"), itemEpisodeCode(item) },
             { QStringLiteral("genericEpisodeTitle"), isGenericEpisodeTitle(item) },
             { QStringLiteral("playable"), isPlayableItem(item) },
@@ -183,7 +198,9 @@ PlayQueueController::PlayQueueController(PlaybackSource *api, QObject *parent)
     connect(&m_saveTimer, &QTimer::timeout, this, &PlayQueueController::flushPersistence);
     connect(this, &PlayQueueController::queueChanged, this, [this] {
         ++m_persistenceGeneration;
-        if (!m_database || !m_persistenceEnabled || !m_localQueue)
+        if (!m_suppressPersistenceSave)
+            clearDeferredRestore();
+        if (!m_database || !m_persistenceEnabled || !m_localQueue || m_suppressPersistenceSave)
             return;
         if (m_entries.empty())
             discardPersistedQueue();
@@ -205,6 +222,7 @@ void PlayQueueController::setPersistenceEnabled(bool enabled)
         return;
     flushPersistence();
     ++m_persistenceGeneration;
+    clearDeferredRestore();
     m_persistenceEnabled = enabled;
     if (!enabled)
         m_localQueue = false;
@@ -213,6 +231,7 @@ void PlayQueueController::setPersistenceEnabled(bool enabled)
 void PlayQueueController::discardPersistedQueue()
 {
     ++m_persistenceGeneration;
+    clearDeferredRestore();
     m_saveTimer.stop();
     m_persistenceDirty = false;
     if (m_database)
@@ -246,30 +265,102 @@ void PlayQueueController::flushPersistence()
         QString::fromLatin1(kQueueStateKey), QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
 }
 
+void PlayQueueController::clearDeferredRestore()
+{
+    m_deferredRestorePending = false;
+    m_deferredRestoreGeneration = 0;
+    m_deferredRetryAttempts = 0;
+    m_deferredResolver = {};
+    m_deferredAccounts.clear();
+}
+
+void PlayQueueController::armDeferredRestore(ItemResolver resolve, const QStringList& deferredAccounts)
+{
+    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
+        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
+        clearDeferredRestore();
+        return;
+    }
+    m_deferredResolver = std::move(resolve);
+    m_deferredAccounts = QSet<QString>(deferredAccounts.cbegin(), deferredAccounts.cend());
+    m_deferredRestorePending = true;
+    m_deferredRestoreGeneration = m_persistenceGeneration;
+}
+
+bool PlayQueueController::matchesRestoredState(const std::vector<MovieItem>& entries,
+    const std::vector<bool>& userQueued, const std::vector<int>& order, int orderIndex, bool shuffled,
+    const QString& repeat) const
+{
+    if (m_entries.size() != entries.size() || m_userQueued != userQueued || m_order != order
+        || m_orderIndex != orderIndex || m_shuffled != shuffled || m_repeatMode != repeat)
+        return false;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (m_entries[i].id != entries[i].id || m_entries[i].playlistItemId != entries[i].playlistItemId)
+            return false;
+    }
+    return true;
+}
+
 QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolve)
 {
-    if (!m_database || !m_persistenceEnabled || !m_entries.empty())
+    co_await runRestore(std::move(resolve), false);
+}
+
+QCoro::Task<void> PlayQueueController::retryDeferredRestore(QString accountId)
+{
+    if (!m_deferredRestorePending || !m_deferredResolver || m_restoreInFlight)
         co_return;
-    const quint64 generation = m_persistenceGeneration;
+    if (m_deferredRestoreGeneration != m_persistenceGeneration) {
+        clearDeferredRestore();
+        co_return;
+    }
+    if (!accountId.isEmpty() && !m_deferredAccounts.isEmpty() && !m_deferredAccounts.contains(accountId))
+        co_return;
+    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
+        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
+        clearDeferredRestore();
+        co_return;
+    }
+    ++m_deferredRetryAttempts;
+    ItemResolver resolver = m_deferredResolver;
+    co_await runRestore(std::move(resolver), true);
+}
+
+QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isRetry)
+{
+    if (!m_database || !m_persistenceEnabled || m_restoreInFlight || (!isRetry && !m_entries.empty()))
+        co_return;
+    if (!isRetry)
+        clearDeferredRestore();
     const QPointer<PlayQueueController> guard(this);
+    m_restoreInFlight = true;
+    const auto finishInFlight = qScopeGuard([guard] {
+        if (guard)
+            guard->m_restoreInFlight = false;
+    });
+    const quint64 generation = m_persistenceGeneration;
     const QString payload = co_await m_database->loadSettingAsync(QString::fromLatin1(kQueueStateKey));
-    if (!guard || generation != m_persistenceGeneration || payload.isEmpty())
+    if (!guard || generation != m_persistenceGeneration || payload.isEmpty()) {
+        if (guard && payload.isEmpty())
+            clearDeferredRestore();
         co_return;
+    }
     const auto snapshot = decodeQueue(payload);
     if (!snapshot) {
+        clearDeferredRestore();
         discardPersistedQueue();
         co_return;
     }
-    std::vector<MovieItem> resolved;
+    ResolvedItems resolved;
     try {
         resolved = co_await resolve(snapshot->ids);
     } catch (...) {
-        // Unresolvable sources and items are dropped, never turned into stale rows.
+        resolved.hadTransientFailures = true;
     }
     if (!guard || generation != m_persistenceGeneration)
         co_return;
     QHash<QString, MovieItem> byId;
-    for (const MovieItem& item : resolved) {
+    for (const MovieItem& item : resolved.items) {
         if (isQueueable(item))
             byId.insert(item.id, item);
     }
@@ -287,7 +378,26 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
         userQueued.push_back(snapshot->userQueued[static_cast<size_t>(i)]);
     }
     if (entries.empty()) {
+        if (resolved.hadTransientFailures) {
+            qWarning() << "play queue: keeping saved queue snapshot after transient lookup failure";
+            armDeferredRestore(std::move(resolve), resolved.deferredAccounts);
+            co_return;
+        }
+        clearDeferredRestore();
         discardPersistedQueue();
+        if (!m_entries.empty()) {
+            const int previousCurrent = currentIndex();
+            cancelEpisodeSuccessors();
+            beginResetModel();
+            m_entries.clear();
+            m_userQueued.clear();
+            m_order.clear();
+            m_orderIndex = -1;
+            m_shuffled = false;
+            m_repeatMode = QStringLiteral("RepeatNone");
+            endResetModel();
+            emitQueueStateChanged(previousCurrent);
+        }
         co_return;
     }
     std::vector<int> order;
@@ -305,6 +415,35 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
     }
     if (currentOrder < 0)
         currentOrder = static_cast<int>(order.size()) - 1;
+    if (resolved.hadTransientFailures) {
+        quint64 expectedGeneration = generation;
+        if (!matchesRestoredState(entries, userQueued, order, currentOrder, snapshot->shuffled, snapshot->repeat)) {
+            const int previousCurrent = currentIndex();
+            cancelEpisodeSuccessors();
+            m_suppressPersistenceSave = true;
+            const auto restoreSaveFlag = qScopeGuard([guard] {
+                if (guard)
+                    guard->m_suppressPersistenceSave = false;
+            });
+            beginResetModel();
+            m_entries = std::move(entries);
+            m_userQueued = std::move(userQueued);
+            m_order = std::move(order);
+            m_orderIndex = currentOrder;
+            m_shuffled = snapshot->shuffled;
+            m_repeatMode = snapshot->repeat;
+            m_localQueue = true;
+            endResetModel();
+            // Only model notifications: restoration never requests or starts playback.
+            emitQueueStateChanged(previousCurrent);
+            expectedGeneration = generation + 1;
+        }
+        qWarning() << "play queue: restored resolvable items and kept saved snapshot after transient lookup failure";
+        if (guard && m_persistenceGeneration == expectedGeneration)
+            armDeferredRestore(std::move(resolve), resolved.deferredAccounts);
+        co_return;
+    }
+    clearDeferredRestore();
     const int previousCurrent = currentIndex();
     cancelEpisodeSuccessors();
     beginResetModel();
@@ -359,6 +498,8 @@ QVariant PlayQueueController::data(const QModelIndex& index, int role) const
         return item.seasonNumber;
     case EpisodeNumberRole:
         return item.episodeNumber;
+    case EpisodeNumberEndRole:
+        return item.episodeNumberEnd;
     case EpisodeCodeRole:
         return itemEpisodeCode(item);
     case GenericEpisodeTitleRole:
@@ -391,6 +532,7 @@ QHash<int, QByteArray> PlayQueueController::roleNames() const
         { YearRole, "year" },
         { SeasonNumberRole, "seasonNumber" },
         { EpisodeNumberRole, "episodeNumber" },
+        { EpisodeNumberEndRole, "episodeNumberEnd" },
         { EpisodeCodeRole, "episodeCode" },
         { GenericEpisodeTitleRole, "genericEpisodeTitle" },
         { PlayableRole, "playable" },
@@ -447,11 +589,14 @@ MovieItem PlayQueueController::nextUnplayedEpisode(const MovieItem& episode) con
     if (episode.seriesId.isEmpty())
         return {};
     const MovieItem *successor = nullptr;
-    const auto completedOrder = std::pair(episode.seasonNumber, episode.episodeNumber);
+    const auto completedOrder = std::pair(episode.seasonNumber, effectiveEpisodeEnd(episode));
     for (const MovieItem& candidate : m_entries) {
-        const auto order = std::pair(candidate.seasonNumber, candidate.episodeNumber);
         if (candidate.itemType != QStringLiteral("Episode") || !isPlayableItem(candidate) || candidate.played
-            || candidate.seriesId != episode.seriesId || order <= completedOrder)
+            || candidate.seriesId != episode.seriesId || itemCoversId(episode, candidate.id)
+            || itemCoversId(candidate, episode.id) || itemsShareMediaFile(episode, candidate))
+            continue;
+        const auto order = std::pair(candidate.seasonNumber, candidate.episodeNumber);
+        if (order <= completedOrder)
             continue;
         if (!successor || order < std::pair(successor->seasonNumber, successor->episodeNumber))
             successor = &candidate;
@@ -468,7 +613,7 @@ bool PlayQueueController::updateResumeTicks(const QString& itemId, qint64 resume
     for (int row = 0; row < rowCount(); ++row) {
         MovieItem& item = m_entries[static_cast<size_t>(row)];
         const qint64 normalizedTicks = normalizedResumeTicks(resumeTicks, item.runtimeTicks);
-        if (item.id != itemId || item.resumeTicks == normalizedTicks)
+        if (!itemCoversId(item, itemId) || item.resumeTicks == normalizedTicks)
             continue;
         item.resumeTicks = normalizedTicks;
         updated = true;
@@ -487,10 +632,8 @@ bool PlayQueueController::updatePlayed(const QString& itemId, bool played)
     bool updated = false;
     for (int row = 0; row < rowCount(); ++row) {
         MovieItem& item = m_entries[static_cast<size_t>(row)];
-        if (item.id != itemId || (item.played == played && item.resumeTicks == 0))
+        if (!setItemPlayedState(item, itemId, played))
             continue;
-        item.played = played;
-        item.resumeTicks = 0;
         updated = true;
         const QModelIndex changed = index(row);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole });
@@ -665,11 +808,20 @@ bool PlayQueueController::playNow(const std::vector<MovieItem>& items, int start
     nextEntries.reserve(items.size());
     int nextCurrent = -1;
     for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-        if (!isQueueable(items[static_cast<size_t>(i)]))
+        const MovieItem& candidate = items[static_cast<size_t>(i)];
+        if (!isQueueable(candidate))
             continue;
+        const auto existing = std::find_if(nextEntries.begin(), nextEntries.end(),
+            [&candidate](const MovieItem& entry) { return shouldCollapseQueueEpisodes(entry, candidate); });
+        if (existing != nextEntries.end()) {
+            *existing = mergeMultiEpisodeItems(*existing, candidate);
+            if (i == startIndex)
+                nextCurrent = static_cast<int>(std::distance(nextEntries.begin(), existing));
+            continue;
+        }
         if (i == startIndex)
             nextCurrent = static_cast<int>(nextEntries.size());
-        nextEntries.push_back(items[static_cast<size_t>(i)]);
+        nextEntries.push_back(candidate);
     }
     if (nextCurrent < 0)
         return false;
@@ -701,6 +853,19 @@ bool PlayQueueController::playNext(const MovieItem& item)
 
     if (m_entries.empty())
         return playNow(item, true);
+
+    for (int row = 0; row < rowCount(); ++row) {
+        MovieItem& existing = m_entries[static_cast<size_t>(row)];
+        if (!shouldCollapseQueueEpisodes(existing, item))
+            continue;
+        existing = mergeMultiEpisodeItems(existing, item);
+        const QModelIndex changed = index(row);
+        emit dataChanged(changed, changed);
+        if (row == currentIndex())
+            emit queueChanged();
+        flushPersistence();
+        return true;
+    }
 
     const int previousCurrent = currentIndex();
     // Land beside the playing row, not at the end. Appending put the entry at
@@ -735,6 +900,19 @@ bool PlayQueueController::addToQueue(const MovieItem& item)
     if (m_entries.empty())
         return playNow(item, true);
 
+    for (int row = 0; row < rowCount(); ++row) {
+        MovieItem& existing = m_entries[static_cast<size_t>(row)];
+        if (!shouldCollapseQueueEpisodes(existing, item))
+            continue;
+        existing = mergeMultiEpisodeItems(existing, item);
+        const QModelIndex changed = index(row);
+        emit dataChanged(changed, changed);
+        if (row == currentIndex())
+            emit queueChanged();
+        flushPersistence();
+        return true;
+    }
+
     const int previousCurrent = currentIndex();
     const int naturalIndex = rowCount();
     beginInsertRows({}, naturalIndex, naturalIndex);
@@ -750,10 +928,42 @@ bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool n
 {
     std::vector<MovieItem> queueable;
     queueable.reserve(items.size());
-    std::copy_if(items.begin(), items.end(), std::back_inserter(queueable),
-        [](const MovieItem& item) { return isQueueable(item); });
-    if (queueable.empty())
-        return false;
+    bool mergedIntoExisting = false;
+    bool currentUpdated = false;
+    for (const MovieItem& item : items) {
+        if (!isQueueable(item))
+            continue;
+        bool mergedExisting = false;
+        for (int row = 0; row < rowCount(); ++row) {
+            MovieItem& existing = m_entries[static_cast<size_t>(row)];
+            if (!shouldCollapseQueueEpisodes(existing, item))
+                continue;
+            existing = mergeMultiEpisodeItems(existing, item);
+            const QModelIndex changed = index(row);
+            emit dataChanged(changed, changed);
+            if (row == currentIndex())
+                currentUpdated = true;
+            mergedIntoExisting = true;
+            mergedExisting = true;
+            break;
+        }
+        if (mergedExisting)
+            continue;
+        const auto existingIncoming = std::find_if(queueable.begin(), queueable.end(),
+            [&item](const MovieItem& entry) { return shouldCollapseQueueEpisodes(entry, item); });
+        if (existingIncoming != queueable.end()) {
+            *existingIncoming = mergeMultiEpisodeItems(*existingIncoming, item);
+            continue;
+        }
+        queueable.push_back(item);
+    }
+    if (queueable.empty()) {
+        if (currentUpdated)
+            emit queueChanged();
+        if (mergedIntoExisting)
+            flushPersistence();
+        return mergedIntoExisting;
+    }
 
     if (m_entries.empty())
         return playNow(queueable, 0, true);
@@ -838,15 +1048,34 @@ void PlayQueueController::enqueueEpisodeSuccessors(const MovieItem& episode)
             if (generation != m_successorGeneration || currentItem().id != episode.id)
                 return;
             m_successorItemId.clear();
-            auto current = std::find_if(episodes.begin(), episodes.end(),
-                [&episode](const MovieItem& candidate) { return candidate.id == episode.id; });
+            auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
+            });
+            if (current == episodes.end()) {
+                current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                    return candidate.seasonNumber == episode.seasonNumber && itemsShareMediaFile(candidate, episode);
+                });
+            }
             if (current == episodes.end()) {
                 emit successorLookupFinished(false);
                 return;
             }
+            const int completedSeason = current->seasonNumber > 0 ? current->seasonNumber : episode.seasonNumber;
+            const int completedEnd = std::max(effectiveEpisodeEnd(*current), effectiveEpisodeEnd(episode));
             std::vector<MovieItem> successors;
             std::copy_if(++current, episodes.end(), std::back_inserter(successors),
-                [](const MovieItem& item) { return !item.id.isEmpty() && isPlayableItem(item); });
+                [&episode, completedSeason, completedEnd](const MovieItem& item) {
+                    if (item.id.isEmpty() || !isPlayableItem(item))
+                        return false;
+                    if (itemCoversId(episode, item.id) || itemCoversId(item, episode.id)
+                        || itemsShareMediaFile(episode, item))
+                        return false;
+                    if (completedSeason > 0 && completedEnd > 0 && item.seasonNumber == completedSeason
+                        && item.episodeNumber > 0 && item.episodeNumber <= completedEnd)
+                        return false;
+                    return true;
+                });
+            successors = collapseMultiEpisodeItems(std::move(successors));
             const bool ready = playNow(successors, 0);
             emit successorLookupFinished(ready);
         },
