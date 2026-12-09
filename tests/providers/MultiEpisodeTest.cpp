@@ -321,13 +321,22 @@ void testJellyfinMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
     require(doubleEp.episodeNumber == 1 && doubleEp.episodeNumberEnd == 2
             && doubleEp.episodeCode() == QStringLiteral("S01E01\u2013E02")
             && doubleEp.subtitle() == QStringLiteral("S01:E01\u2013E02")
-            && itemDisplaySubtitle(doubleEp) == QStringLiteral("S01:E01\u2013E02 · Part One / Part Two")
+            && doubleEp.title == QStringLiteral("The Doorway")
+            && itemDisplaySubtitle(doubleEp) == QStringLiteral("S01:E01\u2013E02 · The Doorway")
             && ep3.episodeNumber == 3 && ep3.episodeNumberEnd == 0,
         "bundled Jellyfin provider parses IndexNumberEnd into Spool episode range labels");
 
     PlayQueueController queue;
     require(queue.playNow(episodes, 0) && queue.nextUnplayedEpisode(doubleEp).id == ep3.id,
         "Jellyfin multi-episode item advances directly to E03");
+    // The player OSD reads "<series> · <episodeCode>" and the title off the
+    // current queue entry.
+    const QVariantMap playing = queue.currentEntry();
+    require(playing.value(QStringLiteral("episodeCode")).toString() == QStringLiteral("S01E01\u2013E02")
+            && playing.value(QStringLiteral("episodeNumberEnd")).toInt() == 2
+            && playing.value(QStringLiteral("title")).toString() == QStringLiteral("The Doorway")
+            && !playing.value(QStringLiteral("genericEpisodeTitle")).toBool(),
+        "Jellyfin multi-episode queue entry carries the range code and shared title to the player");
 
     UserItemStateController itemState(&hub, nullptr, nullptr, nullptr, nullptr);
     itemState.recordPlaybackStopped(doubleEp, doubleEp.id, doubleEp.runtimeTicks, true, ep3, 7);
