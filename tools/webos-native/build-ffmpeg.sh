@@ -29,8 +29,8 @@ WEBOS_BUILD_MEMORY_RESERVE_MIB="${WEBOS_BUILD_MEMORY_RESERVE_MIB:-2048}"
 WEBOS_BUILD_JOBS="$(recommended_parallel_jobs "$WEBOS_BUILD_MEMORY_PER_JOB_MIB" "$WEBOS_BUILD_MEMORY_RESERVE_MIB")"
 FFMPEG_PGO_FLAGS="$(webos_pgo_flags FFMPEG "$ROOT/build/pgo/ffmpeg")"
 FFMPEG_CAPABILITY_MANIFEST="${FFMPEG_CAPABILITY_MANIFEST:-$ROOT/tools/manifests/ffmpeg-capabilities.json}"
-# Keep unwind tables and debug information out of release libraries unless an
-# instrumented build explicitly supplies FFMPEG_DIAG_CFLAGS.
+# Instrumented builds may add flags here; unwind tables and debug information
+# (webos_debug_cflags) are always on, and split off when the IPK is staged.
 FFMPEG_DIAG_CFLAGS="${FFMPEG_DIAG_CFLAGS:-}"
 
 mkdir -p "$ROOT/build"
@@ -72,8 +72,8 @@ mapfile -t FFMPEG_FEATURE_FLAGS < <(
   --enable-shared \
   --enable-pic \
   --enable-lto \
-  --extra-cflags="--sysroot=$SYSROOT -I$PREFIX/include $(webos_tune_cflags) $FFMPEG_DIAG_CFLAGS $FFMPEG_PGO_FLAGS" \
-  --extra-ldflags="--sysroot=$SYSROOT -L$PREFIX/lib -Wl,-rpath-link,$PREFIX/lib $FFMPEG_PGO_FLAGS"
+  --extra-cflags="--sysroot=$SYSROOT -I$PREFIX/include $(webos_tune_cflags) $(webos_debug_cflags) $FFMPEG_DIAG_CFLAGS $FFMPEG_PGO_FLAGS" \
+  --extra-ldflags="--sysroot=$SYSROOT -L$PREFIX/lib -Wl,-rpath-link,$PREFIX/lib $(webos_debug_ldflags) $FFMPEG_PGO_FLAGS"
 
 python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
   audit-config --platform webos ffbuild/config.log config_components.h
