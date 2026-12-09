@@ -26,6 +26,7 @@
 #include "diagnostics/RenderBenchmark.h"
 #include "diagnostics/SystemPerformanceMonitor.h"
 #include "media/MediaTypes.h"
+#include "platform/CoreDumps.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformApplicationServices.h"
 #include "platform/PlatformCapabilities.h"
@@ -821,6 +822,16 @@ int main(int argc, char **argv)
         static_cast<long long>(processStartupTiming.execToMainMs), processStartupTiming.staticInitializationMs);
     if (!g_logPath.isEmpty())
         logLine("log file: %s", g_logPath.constData());
+    // webOS writes core dumps into the working directory, on a partition the
+    // OS and every developer app share; four of them once filled it.
+    const bool coreDumpsInWorkingDirectory = Spool::CoreDumps::landInWorkingDirectory();
+    if (coreDumpsInWorkingDirectory) {
+        Spool::CoreDumps::limit();
+        const QString executable = QFileInfo(QStringLiteral("/proc/self/exe")).symLinkTarget();
+        for (const QString& removed :
+            Spool::CoreDumps::removeStale({ QDir::currentPath(), QDir::homePath() }, executable))
+            logLine("startup: removed stale core dump %s", qPrintable(removed));
+    }
     if (Spool::diagnosticUrlsUnredacted())
         logLine("WARNING: --unredacted-urls exposes full URLs and URL credentials in local logs. "
                 "Keep these logs private; do not share them without redacting secrets.");
@@ -989,6 +1000,9 @@ int main(int argc, char **argv)
         }
         automationPort = int(port);
     }
+    // A launch parameter may ask for one capped dump (SPOOL_CORE_DUMPS=1).
+    if (coreDumpsInWorkingDirectory)
+        Spool::CoreDumps::limit();
     if (arguments.contains(QStringLiteral("--diagnose-and-exit"))
         || arguments.contains(QStringLiteral("--dump-diagnostics"))) {
         Spool::Diagnostics::dumpDiagnostics(QStringLiteral("command-line"));

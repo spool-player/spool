@@ -201,6 +201,8 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/common/PlatformLocalMediaSession.cpp
     src/platform/common/ScreenSaverInhibitor.cpp
     src/platform/common/PlatformRemoteMediaSession.cpp
+    src/platform/CoreDumps.h
+    src/platform/common/CoreDumps.cpp
 )
 
 # libmpv facade and playback state.
@@ -969,6 +971,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         screensaver-inhibitor tests/platform/ScreenSaverInhibitorTest.cpp
         native-window-input tests/platform/NativeAppWindowInputTest.cpp
         platform-paths tests/platform/PlatformPathsTest.cpp
+        core-dumps tests/platform/CoreDumpsTest.cpp
     )
     if(APPLE)
         list(APPEND SPOOL_TESTS_platform
