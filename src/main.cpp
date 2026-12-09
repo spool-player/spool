@@ -1042,7 +1042,24 @@ int main(int argc, char **argv)
         = Spool::providerSourcesFromName(QString::fromLatin1(SPOOL_PROVIDER_SOURCES))
               .value_or(Spool::ProviderSources::Bundled);
     logLine("providers: sources=%s", SPOOL_PROVIDER_SOURCES);
+    // The name providers register this device under. webOS reports the set's
+    // own name later, on a luna thread, and again whenever it is renamed.
+    QString deviceName = capabilities.deviceName;
     Spool::ProviderRegistry providers(&database);
+#if defined(SPOOL_WEBOS)
+    Spool::requestWebOSDeviceName(
+        [registry = QPointer<Spool::ProviderRegistry>(&providers), &deviceName](const QString& name) {
+            if (!registry)
+                return;
+            QMetaObject::invokeMethod(
+                registry.data(),
+                [registry, &deviceName, name] {
+                    deviceName = name;
+                    registry->setDeviceName(name);
+                },
+                Qt::QueuedConnection);
+        });
+#endif
     if (providerSources != Spool::ProviderSources::Bundled)
         providers.setInstallDirectory(QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("providers")));
     providers.loadModules();
@@ -1316,11 +1333,11 @@ int main(int argc, char **argv)
     // Start provider restoration as soon as the device identity is known,
     // without waiting for the full QML shell to finish loading.
     QObject::connect(controller.get(), &Spool::AppController::deviceIdentityReady, &providers,
-        [&providers, &store, &capabilities, &tlsTrust, loc = localization.get(), settings = controller->settings()](
+        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get(), settings = controller->settings()](
             const QString& deviceId) {
             logLine("startup: restoring saved provider accounts");
             providers.setRuntimeEnvironment(
-                { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), capabilities.deviceName },
+                { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), deviceName },
                     { QStringLiteral("app"), QStringLiteral("Spool") },
                     { QStringLiteral("version"), QString::fromLatin1(kAppVersion) },
                     { QStringLiteral("platform"), QSysInfo::productType() },

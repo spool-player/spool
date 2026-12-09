@@ -368,6 +368,11 @@ void ProviderRegistry::setRuntimeEnvironment(QVariantMap device, ScriptRuntime::
     m_hooks = std::move(hooks);
 }
 
+void ProviderRegistry::setDeviceName(const QString& name)
+{
+    m_device.insert(QStringLiteral("name"), name);
+}
+
 void ProviderRegistry::setInstallDirectory(const QString& path)
 {
     if (m_installDirectory != path) {

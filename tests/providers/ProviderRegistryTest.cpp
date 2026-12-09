@@ -517,6 +517,36 @@ void profileStartupChoices()
     }
 }
 
+// webOS learns the set's own name after startup, and again on a rename.
+void deviceNameForLaterRuntimes()
+{
+    stage("device name for runtimes started later");
+    QTemporaryDir directory;
+    require(directory.isValid(), "device name temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "device name database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "device name fixture installs");
+
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.setRuntimeEnvironment({ { QStringLiteral("id"), QStringLiteral("device-1") },
+                                       { QStringLiteral("name"), QStringLiteral("LG webOS TV") },
+                                       { QStringLiteral("app"), QStringLiteral("Spool") } },
+        {});
+    registry.setDeviceName(QStringLiteral("Living Room"));
+    require(registry.deviceId() == QStringLiteral("device-1"), "renaming the device keeps its identifier");
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"));
+    const QVariantMap device = QCoro::waitFor(registry.callSource(alice, QStringLiteral("deviceIdentity")));
+    require(device.value(QStringLiteral("name")) == QStringLiteral("Living Room")
+            && device.value(QStringLiteral("id")) == QStringLiteral("device-1"),
+        "a runtime started after the rename registers under the new name and the same identifier");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("provider-registry")
@@ -552,6 +582,7 @@ SPOOL_TEST_MAIN("provider-registry")
 #endif
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
+    deviceNameForLaterRuntimes();
     stage("legacy migration, sign-in and source calls");
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");

@@ -48,6 +48,9 @@ export function createSource(config, sourceHost) {
         return {items: rows, cursor: end < total ? 's:' + end : null, exhausted: end >= total};
     };
     return {
+        deviceIdentity: function() {
+            return {id: sourceHost.device.id, name: sourceHost.device.name};
+        },
         testResult: function(args) {
             switch (args.kind) {
             case 'page': return args.page;
