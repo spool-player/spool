@@ -317,8 +317,6 @@ set(SPOOL_SHELL_SOURCES
     src/cache/DatabaseManager.cpp
     src/cache/DatabaseManager.h
     src/common/AsyncTask.h
-    src/common/FontFallbackWarmup.cpp
-    src/common/FontFallbackWarmup.h
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
@@ -394,6 +392,15 @@ set(SPOOL_LOCAL_SOURCES
     src/providers/local/LocalProvider.cpp
     src/providers/local/LocalProvider.h
 )
+
+# Only DirectWrite needs its lazily populated font families warmed off the
+# GUI thread (see FontFallbackWarmup.h); main.cpp starts it on Windows alone.
+if(WIN32)
+    list(APPEND SPOOL_SHELL_SOURCES
+        src/common/FontFallbackWarmup.cpp
+        src/common/FontFallbackWarmup.h
+    )
+endif()
 
 set(SPOOL_CORE_SOURCES
     ${SPOOL_PLATFORM_SOURCES}
@@ -948,7 +955,6 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
-        font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp
         test-supervisor tests/common/TestSupervisorTest.cpp
     )
     set(SPOOL_TESTS_diagnostics
@@ -1044,6 +1050,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform
             windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp
         )
+        list(APPEND SPOOL_TESTS_common font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp)
     endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")
     set_property(CACHE SPOOL_TEST_RENDER_BACKEND PROPERTY STRINGS all opengl)

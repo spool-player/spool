@@ -49,15 +49,10 @@ int populateRemainingFamilies()
 
 SPOOL_TEST_MAIN("font-fallback-warmup")
 {
-    // The native Windows platform uses the DirectWrite font database, whose
-    // lazily populated families are what the warm-up exists for; offscreen
-    // would substitute FreeType there. Fontconfig populates every family at
-    // startup, so elsewhere the population checks hold trivially.
-#if defined(Q_OS_WIN)
+    // Windows-only, like the warm-up: the native platform uses the DirectWrite
+    // font database, whose lazily populated families are what the warm-up
+    // exists for; offscreen would substitute FreeType.
     qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("windows"));
-#elif !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
-    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
-#endif
     QGuiApplication app(argc, argv);
 
     const QDir fonts(SpoolTests::fixturePath("qml/fonts"));

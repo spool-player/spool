@@ -18,7 +18,6 @@
 #include "automation/LocalCommandServer.h"
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
-#include "common/FontFallbackWarmup.h"
 #include "common/LogRotation.h"
 #include "common/TlsTrust.h"
 #include "diagnostics/Diagnostics.h"
@@ -109,6 +108,8 @@
 #include <mutex>
 #include <utility>
 #ifdef Q_OS_WIN
+#include "common/FontFallbackWarmup.h"
+
 #include <qt_windows.h>
 #endif
 #ifdef Q_OS_UNIX
