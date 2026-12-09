@@ -140,14 +140,14 @@ class PlexUpstreamStartup(unittest.TestCase):
                 if self.path == "/activities":
                     return self.reply(200, {"Activity": []})
                 if self.path.startswith("/library/metadata/1"):
-                    delay = cfg.get("metadata_delay", 0.0)
-                    if delay:
-                        stop_event.wait(delay)
+                    if cfg.get("metadata_timeout"):
+                        stop_event.wait()
+                        return
                     return self.reply(200, {"Metadata": [{"ratingKey": "1"}]})
                 return self.reply(404)
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-            thread = Thread(target=server.serve_forever, daemon=True)
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             thread.start()
             try:
                 yield server.server_port, state
@@ -208,10 +208,12 @@ class PlexUpstreamStartup(unittest.TestCase):
                  patch.object(plex.subprocess, "run", side_effect=run), \
                  patch.object(plex.subprocess, "check_output", side_effect=check_output), \
                  patch.object(plex, "IDENTITY_TIMEOUT_SECONDS", 2.0), \
-                 patch.object(plex, "WARMUP_TIMEOUT_SECONDS", 0.25), \
-                 patch.object(plex, "POLL_INTERVAL_SECONDS", 0.02), \
-                 patch.object(plex, "PLUGIN_POLL_INTERVAL_SECONDS", 0.02), \
-                 patch.object(plex, "HEALTH_CHECK_INTERVAL_SECONDS", 0.05), \
+                 patch.object(plex, "SCAN_TIMEOUT_SECONDS", 2.0), \
+                 patch.object(plex, "PLUGIN_STARTUP_TIMEOUT_SECONDS", 2.0), \
+                 patch.object(plex, "WARMUP_TIMEOUT_SECONDS", 0.05), \
+                 patch.object(plex, "POLL_INTERVAL_SECONDS", 0.01), \
+                 patch.object(plex, "PLUGIN_POLL_INTERVAL_SECONDS", 0.01), \
+                 patch.object(plex, "HEALTH_CHECK_INTERVAL_SECONDS", 0.02), \
                  patch.object(sys, "argv", ["runner", "--report", str(report), "--spool-tests", "unused"]), \
                  redirect_stdout(output):
                 code = plex.main()
@@ -249,8 +251,8 @@ class PlexUpstreamStartup(unittest.TestCase):
 
     def test_warmup_timeout_restarts_once_and_recovers(self):
         code, result, text, events, state = self.run_plex([
-            {"metadata_delay": 1.0},
-            {"metadata_delay": 0.0},
+            {"metadata_timeout": True},
+            {"metadata_timeout": False},
         ])
         self.assertEqual(code, 0, text)
         self.assertEqual(state["attempt"], 2)
@@ -259,8 +261,8 @@ class PlexUpstreamStartup(unittest.TestCase):
 
     def test_persistent_startup_timeout_emits_infra_signature_and_keeps_receipt(self):
         code, result, text, events, state = self.run_plex([
-            {"metadata_delay": 1.0},
-            {"metadata_delay": 1.0},
+            {"metadata_timeout": True},
+            {"metadata_timeout": True},
         ])
         self.assertEqual(code, 1, text)
         self.assertEqual(state["attempt"], 2)
