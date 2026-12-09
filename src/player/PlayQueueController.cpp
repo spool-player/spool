@@ -142,17 +142,18 @@ namespace {
         return std::clamp(static_cast<double>(resumeTicks) / static_cast<double>(item.runtimeTicks), 0.0, 1.0);
     }
 
+    // Whether two episode rows play the same file: split items of one file, or
+    // the same episode again, which is all a provider without file IDs can say.
     bool shouldCollapseQueueEpisodes(const MovieItem& existing, const MovieItem& incoming)
     {
         if (existing.itemType != QStringLiteral("Episode") || incoming.itemType != QStringLiteral("Episode"))
             return false;
-        if (!itemsShareMediaFile(existing, incoming))
-            return false;
         if (existing.seasonNumber != incoming.seasonNumber)
             return false;
-        if (existing.id != incoming.id)
-            return true;
-        return existing.playlistItemId.isEmpty() && incoming.playlistItemId.isEmpty();
+        if (existing.id == incoming.id)
+            return existing.playlistItemId.isEmpty() && incoming.playlistItemId.isEmpty();
+        return itemsShareMediaFile(existing, incoming) || itemCoversId(existing, incoming.id)
+            || itemCoversId(incoming, existing.id);
     }
 
     QVariantMap itemSnapshot(const MovieItem& item)
@@ -846,6 +847,26 @@ bool PlayQueueController::playNow(const MovieItem& item, bool userQueued)
     return playNow(std::vector<MovieItem> { item }, 0, userQueued);
 }
 
+int PlayQueueController::mergeTargetRow(const MovieItem& item) const
+{
+    for (int position = std::max(0, m_orderIndex); position < static_cast<int>(m_order.size()); ++position) {
+        const int row = m_order[static_cast<size_t>(position)];
+        if (shouldCollapseQueueEpisodes(m_entries[static_cast<size_t>(row)], item))
+            return row;
+    }
+    return -1;
+}
+
+void PlayQueueController::replaceEntry(int row, const MovieItem& item)
+{
+    m_entries[static_cast<size_t>(row)] = item;
+    const QModelIndex changed = index(row);
+    emit dataChanged(changed, changed);
+    if (row == currentIndex())
+        emit queueChanged();
+    flushPersistence();
+}
+
 bool PlayQueueController::playNext(const MovieItem& item)
 {
     if (!isQueueable(item))
@@ -854,17 +875,16 @@ bool PlayQueueController::playNext(const MovieItem& item)
     if (m_entries.empty())
         return playNow(item, true);
 
-    for (int row = 0; row < rowCount(); ++row) {
-        MovieItem& existing = m_entries[static_cast<size_t>(row)];
-        if (!shouldCollapseQueueEpisodes(existing, item))
-            continue;
-        existing = mergeMultiEpisodeItems(existing, item);
-        const QModelIndex changed = index(row);
-        emit dataChanged(changed, changed);
-        if (row == currentIndex())
-            emit queueChanged();
-        flushPersistence();
-        return true;
+    MovieItem entry = item;
+    if (const int target = mergeTargetRow(item); target >= 0) {
+        entry = mergeMultiEpisodeItems(m_entries[static_cast<size_t>(target)], item);
+        const int position = static_cast<int>(std::find(m_order.cbegin(), m_order.cend(), target) - m_order.cbegin());
+        if (target == currentIndex() || position == m_orderIndex + 1) {
+            replaceEntry(target, entry);
+            return true;
+        }
+        // Queued further on: bring that row up to play next.
+        removeItem(target);
     }
 
     const int previousCurrent = currentIndex();
@@ -874,7 +894,7 @@ bool PlayQueueController::playNext(const MovieItem& item)
     const int naturalIndex = previousCurrent >= 0 ? previousCurrent + 1 : rowCount();
 
     beginInsertRows({}, naturalIndex, naturalIndex);
-    m_entries.insert(m_entries.begin() + naturalIndex, item);
+    m_entries.insert(m_entries.begin() + naturalIndex, entry);
     m_userQueued.insert(m_userQueued.begin() + naturalIndex, true);
     endInsertRows();
 
@@ -900,16 +920,8 @@ bool PlayQueueController::addToQueue(const MovieItem& item)
     if (m_entries.empty())
         return playNow(item, true);
 
-    for (int row = 0; row < rowCount(); ++row) {
-        MovieItem& existing = m_entries[static_cast<size_t>(row)];
-        if (!shouldCollapseQueueEpisodes(existing, item))
-            continue;
-        existing = mergeMultiEpisodeItems(existing, item);
-        const QModelIndex changed = index(row);
-        emit dataChanged(changed, changed);
-        if (row == currentIndex())
-            emit queueChanged();
-        flushPersistence();
+    if (const int target = mergeTargetRow(item); target >= 0) {
+        replaceEntry(target, mergeMultiEpisodeItems(m_entries[static_cast<size_t>(target)], item));
         return true;
     }
 
@@ -933,22 +945,16 @@ bool PlayQueueController::addToQueue(const std::vector<MovieItem>& items, bool n
     for (const MovieItem& item : items) {
         if (!isQueueable(item))
             continue;
-        bool mergedExisting = false;
-        for (int row = 0; row < rowCount(); ++row) {
+        if (const int row = mergeTargetRow(item); row >= 0) {
             MovieItem& existing = m_entries[static_cast<size_t>(row)];
-            if (!shouldCollapseQueueEpisodes(existing, item))
-                continue;
             existing = mergeMultiEpisodeItems(existing, item);
             const QModelIndex changed = index(row);
             emit dataChanged(changed, changed);
             if (row == currentIndex())
                 currentUpdated = true;
             mergedIntoExisting = true;
-            mergedExisting = true;
-            break;
-        }
-        if (mergedExisting)
             continue;
+        }
         const auto existingIncoming = std::find_if(queueable.begin(), queueable.end(),
             [&item](const MovieItem& entry) { return shouldCollapseQueueEpisodes(entry, item); });
         if (existingIncoming != queueable.end()) {
