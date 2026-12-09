@@ -824,13 +824,16 @@ int main(int argc, char **argv)
         logLine("log file: %s", g_logPath.constData());
     // webOS writes core dumps into the working directory, on a partition the
     // OS and every developer app share; four of them once filled it.
-    const bool coreDumpsInWorkingDirectory = Spool::CoreDumps::landInWorkingDirectory();
+    const QByteArray corePattern = Spool::CoreDumps::corePattern();
+    const bool coreDumpsInWorkingDirectory = Spool::CoreDumps::landInWorkingDirectory(corePattern);
     if (coreDumpsInWorkingDirectory) {
         Spool::CoreDumps::limit();
         const QString executable = QFileInfo(QStringLiteral("/proc/self/exe")).symLinkTarget();
-        for (const QString& removed :
-            Spool::CoreDumps::removeStale({ QDir::currentPath(), QDir::homePath() }, executable))
-            logLine("startup: removed stale core dump %s", qPrintable(removed));
+        if (Spool::CoreDumps::sweepable(corePattern)) {
+            for (const QString& removed :
+                Spool::CoreDumps::removeStale({ QDir::currentPath(), QDir::homePath() }, executable))
+                logLine("startup: removed stale core dump %s", qPrintable(removed));
+        }
     }
     if (Spool::diagnosticUrlsUnredacted())
         logLine("WARNING: --unredacted-urls exposes full URLs and URL credentials in local logs. "
