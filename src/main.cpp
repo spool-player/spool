@@ -1030,17 +1030,14 @@ int main(int argc, char **argv)
     // A full volume must cost caches, never accounts and settings: free the
     // app's own regenerable files before SQLite runs out of room.
     if (Spool::StorageSpace::isLow(Spool::persistentDataRoot()) || Spool::StorageSpace::isLow(cachePath)) {
-        QStringList staleLogs;
-        for (const QString& directory : Spool::appLogDirectories(appRootPath)) {
-            const QString mpvLog = QDir(directory).filePath(QStringLiteral("spool-mpv.log"));
-            const QString appLog = QDir(directory).filePath(Spool::appLogFileName());
-            staleLogs << mpvLog << mpvLog + QStringLiteral(".1") << mpvLog + QStringLiteral(".2")
-                      << appLog + QStringLiteral(".1") << appLog + QStringLiteral(".2");
-        }
+        QStringList logs;
+        for (const QString& directory : Spool::appLogDirectories(appRootPath))
+            logs << QDir(directory).filePath(QStringLiteral("spool-mpv.log"))
+                 << QDir(directory).filePath(Spool::appLogFileName());
         const qint64 freed
             = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
                                                          QDir(cachePath).filePath(QStringLiteral("network-cache")) },
-                staleLogs);
+                logs);
         logLine("storage: under %lld MB free; removed %lld bytes of caches and old logs",
             static_cast<long long>(Spool::StorageSpace::LowThresholdBytes / (1024 * 1024)),
             static_cast<long long>(freed));

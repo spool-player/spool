@@ -18,8 +18,10 @@ qint64 availableBytes(const QString& path);
 bool isLow(const QString& path);
 
 // Deletes regenerable files: everything inside each of directories (which
-// stay in place) and each of files. Returns the bytes removed.
-qint64 removeRegenerable(const QStringList& directories, const QStringList& files);
+// stay in place) and the rotated copies (.1, .2) of each of logs. The logs
+// themselves stay: at startup they hold the last session, the evidence of
+// whatever filled the disk. Returns the bytes removed.
+qint64 removeRegenerable(const QStringList& directories, const QStringList& logs);
 
 // Free space for checks on write paths: re-read at most once a second.
 class LowSpaceProbe final {

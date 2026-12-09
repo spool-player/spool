@@ -951,6 +951,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TESTS_common
         request-generation tests/common/RequestGenerationTest.cpp
         diagnostic-redaction tests/common/DiagnosticRedactionTest.cpp
+        storage-space tests/common/StorageSpaceTest.cpp
         user-error-formatter tests/common/UserErrorFormatterTest.cpp
         tls-trust tests/common/TlsTrustTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp

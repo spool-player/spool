@@ -32,7 +32,7 @@ bool isLow(const QString& path)
     return available >= 0 && available < LowThresholdBytes;
 }
 
-qint64 removeRegenerable(const QStringList& directories, const QStringList& files)
+qint64 removeRegenerable(const QStringList& directories, const QStringList& logs)
 {
     qint64 removed = 0;
     const auto removeFile = [&removed](const QFileInfo& file) {
@@ -47,10 +47,11 @@ qint64 removeRegenerable(const QStringList& directories, const QStringList& file
         while (entries.hasNext())
             removeFile(entries.nextFileInfo());
     }
-    for (const QString& file : files) {
-        const QFileInfo info(file);
-        if (info.isFile())
-            removeFile(info);
+    for (const QString& log : logs) {
+        for (const QString& rotated : { log + QStringLiteral(".1"), log + QStringLiteral(".2") }) {
+            if (const QFileInfo info(rotated); info.isFile())
+                removeFile(info);
+        }
     }
     return removed;
 }
