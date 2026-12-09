@@ -1,6 +1,7 @@
 #include "DownloadManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
+#include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
 #include "../platform/AndroidDownloadStorage.h"
 #include "../provider/SourceHub.h"
@@ -748,9 +749,12 @@ bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
 {
     if (job->total <= 0 || job->temporary.startsWith(QStringLiteral("content://")))
         return true;
+    // Leave the low-storage reserve free: on webOS and Android the download
+    // folder shares a volume with accounts and settings.
     const QStorageInfo storage(QFileInfo(job->temporary).absolutePath());
     if (storage.isValid() && storage.isReady() && storage.bytesAvailable() >= 0
-        && storage.bytesAvailable() < std::max<qint64>(0, job->total - job->received)) {
+        && storage.bytesAvailable()
+            < std::max<qint64>(0, job->total - job->received) + StorageSpace::LowThresholdBytes) {
         finish(job, tr("Not enough free space in the download folder. Free up space or choose another folder."), true);
         return false;
     }

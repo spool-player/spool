@@ -19,6 +19,7 @@
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
+#include "common/StorageSpace.h"
 #include "common/TlsTrust.h"
 #include "diagnostics/Diagnostics.h"
 #include "diagnostics/InputLatencyMonitor.h"
@@ -1012,8 +1013,26 @@ int main(int argc, char **argv)
         static_cast<long long>(memoryBudget.demuxerCache.forwardBytes),
         static_cast<long long>(memoryBudget.demuxerCache.backBytes));
 
+    // A full volume must cost caches, never accounts and settings: free the
+    // app's own regenerable files before SQLite runs out of room.
+    if (Spool::StorageSpace::isLow(Spool::persistentDataRoot()) || Spool::StorageSpace::isLow(cachePath)) {
+        QStringList staleLogs;
+        for (const QString& directory : Spool::appLogDirectories(appRootPath)) {
+            const QString mpvLog = QDir(directory).filePath(QStringLiteral("spool-mpv.log"));
+            const QString appLog = QDir(directory).filePath(Spool::appLogFileName());
+            staleLogs << mpvLog << mpvLog + QStringLiteral(".1") << mpvLog + QStringLiteral(".2")
+                      << appLog + QStringLiteral(".1") << appLog + QStringLiteral(".2");
+        }
+        const qint64 freed
+            = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
+                                                         QDir(cachePath).filePath(QStringLiteral("network-cache")) },
+                staleLogs);
+        logLine("storage: under %lld MB free; removed %lld bytes of caches and old logs",
+            static_cast<long long>(Spool::StorageSpace::LowThresholdBytes / (1024 * 1024)),
+            static_cast<long long>(freed));
+    }
     auto *networkAccessManager = new QNetworkAccessManager(&app);
-    auto *diskCache = new QNetworkDiskCache(networkAccessManager);
+    auto *diskCache = new Spool::StorageSpace::GuardedDiskCache(networkAccessManager);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
     diskCache->setCacheDirectory(cachePath + QStringLiteral("/network-cache"));
