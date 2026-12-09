@@ -31,7 +31,8 @@ PLUGIN_STARTUP_TIMEOUT_SECONDS = 300
 WARMUP_TIMEOUT_SECONDS = 60
 LIBRARIES = (('Spool Fixture Movies', '1', 'tv.plex.agents.movie', '/data'),
              ('Spool Fixture Shows', '2', 'tv.plex.agents.series', '/tv'))
-EPISODE_FILES = ('Synthetic Series - S01E01-E02.mkv', 'Synthetic Series - S01E03.mkv')
+# Named apart from the movie, which the selector finds by searching "Synthetic".
+EPISODE_FILES = ('Split Series - S01E01-E02.mkv', 'Split Series - S01E03.mkv')
 POLL_INTERVAL_SECONDS = 0.25
 PLUGIN_POLL_INTERVAL_SECONDS = 0.5
 HEALTH_CHECK_INTERVAL_SECONDS = 2.0
@@ -379,7 +380,7 @@ def main():
         media = root / 'movies' / 'Synthetic Film (2026).mkv'
         # One show whose first file holds two episodes: PMS lists them as two
         # items sharing one part, which the provider must join.
-        season = root / 'tv' / 'Synthetic Series' / 'Season 01'
+        season = root / 'tv' / 'Split Series' / 'Season 01'
         for path in (media, *(season / name for name in EPISODE_FILES)):
             path.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
