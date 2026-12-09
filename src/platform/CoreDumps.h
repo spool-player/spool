@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArrayView>
 #include <QString>
 #include <QStringList>
 
@@ -14,6 +15,8 @@ inline constexpr qint64 RetainedLimitBytes = 256LL * 1024 * 1024;
 // developer app share), and on Linux systems whose core_pattern is a relative
 // path rather than a pipe or an absolute path.
 bool landInWorkingDirectory();
+// The same verdict for one kernel.core_pattern value.
+bool landInWorkingDirectory(QByteArrayView corePattern);
 
 // Stops the kernel writing dumps, unless SPOOL_CORE_DUMPS=1 asks for one,
 // which is then capped at RetainedLimitBytes. Call it again once launch

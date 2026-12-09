@@ -8,6 +8,12 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#ifdef Q_OS_UNIX
+#include <sys/resource.h>
+#endif
+
+#include <algorithm>
+
 using SpoolTests::require;
 
 namespace {
@@ -43,10 +49,55 @@ QStringList names(const QTemporaryDir& directory)
     return QDir(directory.path()).entryList(QDir::Files, QDir::Name);
 }
 
+// Dumps land in the working directory when core_pattern is a relative name,
+// as on webOS; never for a pipe to a handler or an absolute path.
+void testWhereDumpsLand()
+{
+    using Spool::CoreDumps::landInWorkingDirectory;
+    require(landInWorkingDirectory(QByteArrayView("core\n")) && landInWorkingDirectory(QByteArrayView("core.%p")),
+        "a relative core_pattern writes into the working directory");
+    require(!landInWorkingDirectory(QByteArrayView("|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h\n"))
+            && !landInWorkingDirectory(QByteArrayView("/var/crash/core.%e.%p"))
+            && !landInWorkingDirectory(QByteArrayView(" \n")),
+        "a pipe, an absolute path or no pattern does not");
+}
+
+// No dump unless SPOOL_CORE_DUMPS=1 asks for one, which is then capped, and
+// each call follows the environment as it is now.
+void testLimit()
+{
+#ifdef Q_OS_UNIX
+    rlimit original {};
+    require(getrlimit(RLIMIT_CORE, &original) == 0, "the core limit should be readable");
+    const auto current = [] {
+        rlimit core {};
+        require(getrlimit(RLIMIT_CORE, &core) == 0, "the core limit should be readable");
+        return core;
+    };
+    qunsetenv("SPOOL_CORE_DUMPS");
+    Spool::CoreDumps::limit();
+    require(current().rlim_cur == 0 && current().rlim_max == original.rlim_max,
+        "by default no dump is written, and the hard limit stays");
+    qputenv("SPOOL_CORE_DUMPS", "1");
+    Spool::CoreDumps::limit();
+    const rlim_t capped = original.rlim_max == RLIM_INFINITY
+        ? rlim_t(Spool::CoreDumps::RetainedLimitBytes)
+        : std::min(rlim_t(Spool::CoreDumps::RetainedLimitBytes), original.rlim_max);
+    require(current().rlim_cur == capped, "an opted-in dump is capped at the retained limit");
+    qputenv("SPOOL_CORE_DUMPS", "0");
+    Spool::CoreDumps::limit();
+    require(current().rlim_cur == 0, "opting out again stops dumps");
+    qunsetenv("SPOOL_CORE_DUMPS");
+    setrlimit(RLIMIT_CORE, &original);
+#endif
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("core-dumps")
 {
+    testWhereDumpsLand();
+    testLimit();
     QTemporaryDir home;
     QTemporaryDir work;
     require(home.isValid() && work.isValid(), "dump directories should exist");

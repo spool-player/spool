@@ -42,13 +42,16 @@ bool landInWorkingDirectory()
     return true;
 #elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     QFile pattern(QStringLiteral("/proc/sys/kernel/core_pattern"));
-    if (!pattern.open(QIODevice::ReadOnly))
-        return false;
-    const QByteArray value = pattern.readAll().trimmed();
-    return !value.isEmpty() && !value.startsWith('|') && !value.startsWith('/');
+    return pattern.open(QIODevice::ReadOnly) && landInWorkingDirectory(pattern.readAll());
 #else
     return false;
 #endif
+}
+
+bool landInWorkingDirectory(QByteArrayView corePattern)
+{
+    const QByteArrayView value = corePattern.trimmed();
+    return !value.isEmpty() && !value.startsWith('|') && !value.startsWith('/');
 }
 
 void limit()
