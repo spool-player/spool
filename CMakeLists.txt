@@ -395,6 +395,15 @@ set(SPOOL_LOCAL_SOURCES
     src/providers/local/LocalProvider.h
 )
 
+# Only DirectWrite needs its lazily populated font families warmed off the
+# GUI thread (see FontFallbackWarmup.h); main.cpp starts it on Windows alone.
+if(WIN32)
+    list(APPEND SPOOL_SHELL_SOURCES
+        src/common/FontFallbackWarmup.cpp
+        src/common/FontFallbackWarmup.h
+    )
+endif()
+
 set(SPOOL_CORE_SOURCES
     ${SPOOL_PLATFORM_SOURCES}
     ${SPOOL_PLAYER_SOURCES}
@@ -1060,6 +1069,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform
             windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp
         )
+        list(APPEND SPOOL_TESTS_common font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp)
     endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")
     set_property(CACHE SPOOL_TEST_RENDER_BACKEND PROPERTY STRINGS all opengl)
