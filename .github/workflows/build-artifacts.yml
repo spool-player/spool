@@ -289,7 +289,7 @@ jobs:
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
             UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             build/linux-sanitizers/app/spool-tests --run-all \
-            --filter bounded-zstd,provider-package-unpack --workers 1 \
+            --filter bounded-zstd,provider-package-unpack,openssl-provider-pin --workers 1 \
             --results "$PWD/build/linux-sanitizers/app/sanitizer-results.json"
       - name: Prove foreign-owner admission at the actual server boundary
         if: ${{ !cancelled() && steps.sanitizer-build.outcome == 'success' }}
@@ -1308,6 +1308,9 @@ jobs:
           SPOOL_ANDROID_KEYSTORE_STORE_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD || '' }}
           SPOOL_ANDROID_KEYSTORE_KEY_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEY_PASSWORD || '' }}
           ANDROID_ABI: ${{ matrix.abi }}
+          # The restored dependency prefix Qt linked OpenSSL from; the app's
+          # OpenSSL provider pin takes the same libcrypto.
+          ANDROID_DEPS_PREFIX: ${{ github.workspace }}/build/android/deps/${{ matrix.abi }}
           SPOOL_ANDROID_BUILD_TESTS: ${{ matrix.abi == 'x86_64' && 'ON' || 'OFF' }}
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
 
