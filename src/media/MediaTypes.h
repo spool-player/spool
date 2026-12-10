@@ -334,6 +334,8 @@ QStringList itemCoveredIds(const MovieItem& item);
 bool itemCoversId(const MovieItem& item, const QString& itemId);
 bool setItemPlayedState(MovieItem& item, const QString& itemId, bool played);
 bool itemsShareMediaFile(const MovieItem& left, const MovieItem& right);
+// "The Doorway (1) / The Doorway (2)" -> "The Doorway"; any other title is returned as is.
+QString combinedEpisodeTitle(const QString& title);
 MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& other);
 std::vector<MovieItem> collapseMultiEpisodeItems(std::vector<MovieItem> items);
 QString itemSubtitle(const MovieItem& item);

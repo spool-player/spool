@@ -308,6 +308,35 @@ class AppleParallelismPolicy(unittest.TestCase):
                 self.assertNotRegex(text, r"\$\{(?:BUILD_)?JOBS:-[0-9]+\}")
                 self.assertRegex(text, r"sysctl -n hw\.(?:ncpu|logicalcpu)")
 
+    def test_apple_jobs_quiet_spotlight_and_keep_coresimulator_to_simulator_tests(self):
+        quiet, sampler = "run: bash tools/apple/quiet-runner.sh\n", "- name: Start runner health sampler"
+        dmg = (WORKFLOWS / "build-artifacts.yml").read_text().split("\n  macos-dmg:", 1)[1].split("\n  ios:", 1)[0]
+        for name, text in (("build-artifacts.yml", dmg), ("ios-review.yml", (WORKFLOWS / "ios-review.yml").read_text()),
+                           ("tvos.yml", (WORKFLOWS / "tvos.yml").read_text())):
+            with self.subTest(workflow=name):
+                # Spotlight is off before anything is written, and never by a
+                # step that starts CoreSimulator on a build or device leg.
+                self.assertLess(text.index(quiet), text.index(sampler))
+                self.assertEqual(text.count("quiet-runner.sh --simulators"), 0 if name == "build-artifacts.yml" else 1)
+        # The Nix store volume only exists once Nix is installed, before its cache restores into it.
+        self.assertLess(dmg.index("uses: ./.github/actions/install-nix"), dmg.rindex(quiet))
+        self.assertLess(dmg.rindex(quiet), dmg.index("uses: nix-community/cache-nix-action"))
+        platform_sdk = {"ios": "iphonesimulator", "tvos": "appletvsimulator"}
+        for name, platform, device in (("ios-review.yml", "ios", "iphoneos"), ("tvos.yml", "tvos", "appletvos")):
+            text = (WORKFLOWS / name).read_text()
+            with self.subTest(workflow=name):
+                # CoreSimulator starts, with no booted device, only on the
+                # simulator leg and only ahead of the boot that overlaps the build.
+                boot = text.split("- name: Boot the test simulator during the build", 1)[1].split("\n      - name:", 1)[0]
+                simulator_leg = boot.split(f'if [[ "$APPLE_SDK" == {platform_sdk[platform]} ]]; then', 1)[1]
+                simulator_leg = simulator_leg.split("\n          fi", 1)[0]
+                self.assertLess(simulator_leg.index("bash tools/apple/quiet-runner.sh --simulators"),
+                                simulator_leg.index(f"exec python3 tools/apple/smoke-simulator.py boot {platform} "))
+                self.assertLess(text.index(sampler), text.index("- name: Boot the test simulator during the build"))
+                upload = text.split("- name: Keep device runner health internal", 1)[1].split("- name:", 1)[0]
+                self.assertIn(f"matrix.sdk == '{device}'", upload)
+                self.assertIn("${{ runner.temp }}/runner-health/samples.log", upload)
+
     def test_simulator_e2e_runs_serially_with_cleanup_and_bootstatus(self):
         smoke = (ROOT / "tools/apple/smoke-simulator.py").read_text()
         self.assertIn('"--workers", "1"', smoke)

@@ -19,6 +19,7 @@
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
+#include "common/OpenSslProviderPin.h"
 #include "common/TlsTrust.h"
 #include "diagnostics/Diagnostics.h"
 #include "diagnostics/InputLatencyMonitor.h"
@@ -108,6 +109,8 @@
 #include <mutex>
 #include <utility>
 #ifdef Q_OS_WIN
+#include "common/FontFallbackWarmup.h"
+
 #include <qt_windows.h>
 #endif
 #ifdef Q_OS_UNIX
@@ -728,6 +731,9 @@ double splashPixelsPerDp()
 
 int main(int argc, char **argv)
 {
+    // Before anything can hash; see OpenSslProviderPin.h.
+    if (!Spool::pinOpenSslDefaultProvider())
+        std::fprintf(stderr, "OpenSSL refused to load its default provider\n");
 #ifdef Q_OS_UNIX
     umask(S_IRWXG | S_IRWXO);
 #endif
@@ -1285,6 +1291,25 @@ int main(int argc, char **argv)
         logLine("aboutToQuit: QML source cleared");
     });
 
+#ifdef Q_OS_WIN
+    // DirectWrite populates font families lazily, and the first text a bundled
+    // font cannot map (the player seek bar's "Ends at" time) makes Qt populate
+    // every installed family on the GUI thread. Do that once after the first
+    // frame, off the GUI thread. The families are Typography.sans and .subtitle.
+    Spool::FontFallbackWarmup fontFallbackWarmup;
+    QObject::connect(&fontFallbackWarmup, &Spool::FontFallbackWarmup::finished, &app,
+        [](int populated, qint64 elapsedMs, bool interrupted) {
+            logLine("fonts: fallback warm-up %s: %d families in %lld ms", interrupted ? "interrupted" : "finished",
+                populated, static_cast<long long>(elapsedMs));
+        });
+    QObject::connect(
+        &window, &QQuickWindow::frameSwapped, &fontFallbackWarmup,
+        [&fontFallbackWarmup] {
+            fontFallbackWarmup.start({ QStringLiteral("PT Root UI VF"), QStringLiteral("Atkinson Hyperlegible") });
+        },
+        Qt::SingleShotConnection);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &fontFallbackWarmup, &Spool::FontFallbackWarmup::stop);
+#endif
     // Parented to the engine so it outlives every incubator and dies with it.
     window.engine()->setIncubationController(new BoostedIncubationController(window.engine()));
     // Warm all QML in selected provider packages after the first frame. Low-priority,

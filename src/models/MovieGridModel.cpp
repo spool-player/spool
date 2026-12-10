@@ -217,6 +217,15 @@ MovieItem MovieGridModel::movieAt(int index) const
     return m_movies[static_cast<size_t>(slot)];
 }
 
+void MovieGridModel::replaceMovie(int index, MovieItem movie)
+{
+    const int slot = slotOfRow(index);
+    if (slot < 0)
+        return;
+    m_movies[static_cast<size_t>(slot)] = std::move(movie);
+    emit dataChanged(this->index(index, 0), this->index(index, 0));
+}
+
 void MovieGridModel::beginSparse(int count)
 {
     const int oldCount = rowCount();

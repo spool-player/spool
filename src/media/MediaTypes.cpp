@@ -704,10 +704,33 @@ namespace {
         if (anyNonGeneric) {
             parts.erase(std::remove_if(parts.begin(), parts.end(), isGenericAnyEpisodeTitle), parts.end());
         }
-        return parts.join(QStringLiteral(" / "));
+        return combinedEpisodeTitle(parts.join(QStringLiteral(" / ")));
     }
 
 } // namespace
+
+QString combinedEpisodeTitle(const QString& title)
+{
+    const QStringList pieces = title.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
+    if (pieces.size() < 2)
+        return title;
+    // A trailing part marker: "(1)", "(Part 2)", ", Part One", " - Pt. II".
+    static const QRegularExpression partMarker(
+        QStringLiteral("^(.+?)(?:\\s*\\((?:part\\s+)?(?:\\d+|[ivx]+|one|two|three|four|five|six)\\)"
+                       "|\\s*[,:\u2013-]?\\s*(?:part|pt\\.?)\\s+(?:\\d+|[ivx]+|one|two|three|four|five|six))$"),
+        QRegularExpression::CaseInsensitiveOption);
+    QString base;
+    for (const QString& piece : pieces) {
+        const QString trimmed = piece.simplified();
+        const auto match = partMarker.match(trimmed);
+        const QString pieceBase = match.hasMatch() ? match.captured(1).trimmed() : trimmed;
+        if (pieceBase.isEmpty() || (!base.isEmpty() && base.compare(pieceBase, Qt::CaseInsensitive) != 0))
+            return title;
+        if (base.isEmpty())
+            base = pieceBase;
+    }
+    return base;
+}
 
 MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& other)
 {

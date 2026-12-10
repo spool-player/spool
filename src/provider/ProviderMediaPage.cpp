@@ -212,6 +212,8 @@ namespace {
             media.episodeNumber = smallInteger(row.property(QStringLiteral("episode")));
             const int episodeEnd = smallInteger(row.property(QStringLiteral("episodeEnd")));
             media.episodeNumberEnd = (media.episodeNumber > 0 && episodeEnd > media.episodeNumber) ? episodeEnd : 0;
+            if (isMultiEpisode(media))
+                media.title = combinedEpisodeTitle(media.title);
             media.mediaFileId = field(row, "mediaFileId", 1024);
             const QJSValue coveredIds = row.property(QStringLiteral("coveredItemIds"));
             if (!absent(coveredIds)) {

@@ -289,7 +289,7 @@ jobs:
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
             UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             build/linux-sanitizers/app/spool-tests --run-all \
-            --filter bounded-zstd,provider-package-unpack --workers 1 \
+            --filter bounded-zstd,provider-package-unpack,openssl-provider-pin --workers 1 \
             --results "$PWD/build/linux-sanitizers/app/sanitizer-results.json"
       - name: Prove foreign-owner admission at the actual server boundary
         if: ${{ !cancelled() && steps.sanitizer-build.outcome == 'success' }}
@@ -678,6 +678,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Stop Spotlight indexing before the job writes anything
+        run: bash tools/apple/quiet-runner.sh
       - name: Start runner health sampler
         run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
 
@@ -691,6 +693,9 @@ jobs:
             # when a runner has no local copy.
             connect-timeout = 30
             download-attempts = 5
+
+      - name: Stop Spotlight indexing the new Nix store before it is restored
+        run: bash tools/apple/quiet-runner.sh
 
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.1
         with:
@@ -1321,6 +1326,9 @@ jobs:
           SPOOL_ANDROID_KEYSTORE_STORE_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD || '' }}
           SPOOL_ANDROID_KEYSTORE_KEY_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEY_PASSWORD || '' }}
           ANDROID_ABI: ${{ matrix.abi }}
+          # The restored dependency prefix Qt linked OpenSSL from; the app's
+          # OpenSSL provider pin takes the same libcrypto.
+          ANDROID_DEPS_PREFIX: ${{ github.workspace }}/build/android/deps/${{ matrix.abi }}
           SPOOL_ANDROID_BUILD_TESTS: ${{ matrix.abi == 'x86_64' && 'ON' || 'OFF' }}
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
 

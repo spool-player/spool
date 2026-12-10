@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,40 @@ class TestSimulatorRecovery(unittest.TestCase):
     def assert_timeout_redacted(self, stdout, stderr):
         for marker in (self.sim.device, self.private_container, self.private_nonce, "/private/xcrun"):
             self.assertNotIn(marker, stdout.getvalue() + stderr.getvalue())
+
+    def keyboard_daemon(self, kickstart, samples):
+        clock = ProbeClock()
+        kbd = "/Library/Developer/CoreSimulator/Volumes/iOS 26.1.simruntime/RuntimeRoot/System/Library/TextInput/kbd"
+
+        def run(argv, *, timeout, check=True):
+            if argv[0] == "ps":
+                return subprocess.CompletedProcess(argv, 0, samples.pop(0).replace("KBD", kbd) + "\n")
+            return kickstart
+
+        # launchd_sim names the domain by the host uid; Windows has no getuid.
+        with (patch.object(simulator, "time", clock), patch.object(simulator, "command", side_effect=run) as calls,
+              patch.object(simulator.os, "getuid", return_value=501, create=True)):
+            return self.sim.start_keyboard_daemon(), calls.call_args_list
+
+    def test_keyboard_daemon_is_ready_once_kbd_is_exec_and_idle(self):
+        # The kickstarted PID runs xpcproxy_sim until it execs kbd: 16 s on
+        # the loaded runner of 2026-12-09. A PID alone is not a ready kbd.
+        outcome, calls = self.keyboard_daemon(subprocess.CompletedProcess([], 0, "45073\n"), [
+            "Ss 0:00.01 /Library/Developer/CoreSimulator/xpcproxy_sim",
+            "R 0:00.40 KBD", "S 0:00.61 KBD", "S 0:00.61 KBD"])
+        self.assertEqual(outcome, "ready after 3000 ms (pid 45073, exec at 1000 ms)")
+        self.assertEqual(calls[0], call([*self.sim.prefix, "spawn", self.sim.device, "launchctl", "kickstart", "-p",
+                                         "user/501/com.apple.TextInput.kbd"], check=False, timeout=90))
+        self.assertEqual(calls[1], call(["ps", "-o", "stat=", "-o", "time=", "-o", "comm=", "-p", "45073"],
+                                        check=False, timeout=10))
+
+    def test_keyboard_daemon_that_does_not_come_up_is_reported_not_raised(self):
+        outcome, calls = self.keyboard_daemon(subprocess.CompletedProcess([], 113, "Could not find service\n"), [])
+        self.assertEqual(outcome, "not started after 0 ms: launchctl kickstart exited 113")
+        self.assertEqual(len(calls), 1)
+        outcome, _ = self.keyboard_daemon(subprocess.CompletedProcess([], 0, "45073\n"),
+                                          ["Ss 0:00.01 /Library/Developer/CoreSimulator/xpcproxy_sim"] * 120)
+        self.assertEqual(outcome, "pid 45073 not exec'd after 120000 ms")
 
     def test_boot_verifies_a_running_home_screen_and_application_registry(self):
         clock = ProbeClock()
@@ -707,6 +742,8 @@ operation = sys.argv[2]
 if operation == 'get_app_container':
     print(Path(__file__).parent)
     sys.exit(0)
+if sys.argv[4:6] == ['launchctl', 'kickstart']:
+    sys.exit(113)  # This simulator has no keyboard daemon to start.
 if operation == 'spawn':
     assert sys.argv[4:] == ['launchctl', 'list']
 elif operation != 'launch':
@@ -795,6 +832,8 @@ sys.exit(not ok)
         self.assertEqual(len(result["attempts"]), 1)
         self.assertEqual(probes, ["spawn", "spawn"])
         self.assertNotIn(self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+        # A kbd the journey could not start is reported, and the journey runs.
+        self.assertIn("app-journey: ios keyboard daemon not started after", log)
 
     def test_non_console_launch_timeout_is_a_control_plane_stall(self):
         code, result, log, probes = self.run_journey(hangs=10, ownership_operation="launch")
@@ -888,6 +927,7 @@ class TestBatchedSelectors(unittest.TestCase):
         device = object.__new__(self.adapter["TvOS"])
         device.bundle, device.device, device.executable = "com.sachk.spool.tests", "DEVICE", "spool-tests"
         device.container, device.app_path = self.root, str(self.root / "app")
+        device.credentials = self.root / "tmp" / "tvos-credentials-result.json"
         device.binary_identities, device.launches = [], 0
 
         def launch(bundle, executable, arguments, timeout, *, observed, progress, env):
@@ -1015,7 +1055,26 @@ class TestBatchedSelectors(unittest.TestCase):
         outcome, _ = self.device(invalid).run_batch(["a", "b"], 180)["a"]
         self.assertIsInstance(outcome, RuntimeError)
 
-    def run_phase(self, launches, names=("a", "b", "c"), stages=()):
+    def test_the_keychain_consumer_reports_through_its_own_receipt_inside_a_batch(self):
+        name = "tvos-credentials"
+        fresh = {"case": name, "saved": True, "loaded": True, "removed": True, "writable": True}
+        cases = (("round trip", lambda nonce: dict(fresh, nonce=nonce), "passed"),
+                 ("keychain refused", lambda nonce: dict(fresh, nonce=nonce, saved=False), "failed"),
+                 ("stale receipt", lambda nonce: dict(fresh, nonce="0" * 32), "RuntimeError"),
+                 ("no receipt", None, "FileNotFoundError"))
+        for label, nested, expected in cases:
+            with self.subTest(label):
+                def script(directory, nonce, names):
+                    self.write(directory, nonce, name, "passed")
+                    if nested is not None:
+                        (self.root / "tmp" / f"{name}-result.json").write_text(json.dumps(nested(nonce)))
+                # A receipt left by an earlier launch never counts for this one.
+                (self.root / "tmp" / f"{name}-result.json").write_text(json.dumps(dict(fresh, nonce="1" * 32)))
+                outcome, _ = self.device(script).run_batch([name], 180)[name]
+                self.assertEqual(outcome["status"] if isinstance(outcome, dict) else type(outcome).__name__,
+                                 expected)
+
+    def run_phase(self, launches, names=("a", "b", "c"), stages=(), selectors=None):
         """Run the traditional phase loop against scripted batch launches; a
         selector that ends a launch leaves `stages` and no crash evidence."""
         adapter = self.adapter
@@ -1068,7 +1127,8 @@ class TestBatchedSelectors(unittest.TestCase):
                                               "stages": [{"stage": stage} for stage in stages]})
 
         Device.receipt = str(self.root / "receipt.json")
-        args = SimpleNamespace(platform="ios", phase="traditional", timeout=180, cleanup_regression=None)
+        args = SimpleNamespace(platform="ios", phase="traditional", timeout=180, cleanup_regression=None,
+                               selectors=selectors)
         results = {}
         with (patch.dict(adapter["run_phase"].__globals__, {"TvOS": Device, "diagnostics": Mock()}),
               patch.dict(os.environ, {"SPOOL_TVOS_DEVICE": "DEVICE"}),
@@ -1114,6 +1174,20 @@ class TestBatchedSelectors(unittest.TestCase):
         self.assertNotIn("retrying", log)
         self.assertNotIn("startupKilled", results["a"])
 
+    def test_a_known_selector_list_runs_in_one_launch_without_listing(self):
+        listed = self.root / "selectors.txt"
+        listed.write_text("a\nb\nc\n")
+        code, results, batches, summary, _ = self.run_phase(
+            [{name: self.passed(name) for name in "abc"}], selectors=listed)
+        self.assertEqual(code, 0)
+        self.assertEqual(batches, [["a", "b", "c"]])
+        self.assertEqual(summary["appLaunches"], 1)
+        for invalid in ("", "a\na\n", "a b/c\n"):
+            with self.subTest(invalid=invalid):
+                listed.write_text(invalid)
+                with self.assertRaisesRegex(RuntimeError, "selector list"):
+                    self.run_phase([], selectors=listed)
+
     def test_assertions_never_retry_and_the_batch_continues(self):
         failed = {"format": 1, "selector": "b", "status": "failed", "exitCode": 1, "returned": True}
         code, results, batches, summary, log = self.run_phase(
@@ -1154,6 +1228,119 @@ class TestBatchedSelectors(unittest.TestCase):
         self.assertEqual(results["a"]["status"], "timed-out")
         self.assertNotIn("retrying", log)
         self.assertFalse(self.adapter["infrastructure_only"](results))
+
+
+class TestEarlyBoot(unittest.TestCase):
+    """The workflows boot the simulator while the app builds; the smoke run
+    adopts it only once it became ready, and replaces it otherwise."""
+    UDID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+
+    def setUp(self):
+        with patch.dict(sys.modules, {"simulator": simulator, "diagnostics": Mock()}):
+            self.smoke = runpy.run_path(str(ROOT / "tools/apple/smoke-simulator.py"))
+        directory = tempfile.TemporaryDirectory(prefix="spool-early-boot-")
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)
+        # Hosted-CI cleanup and device creation, in the order they happen.
+        self.order = []
+        self.cleanup = Mock(return_value=[])
+        hooks = patch.dict(self.smoke["main"].__globals__, {
+            "cleanup_stray_processes": self.cleanup,
+            "shutdown_other_simulators": lambda: self.order.append("shutdown") or True})
+        hooks.start()
+        self.addCleanup(hooks.stop)
+
+    def created(self, device):
+        return Mock(side_effect=lambda *_: self.order.append("create") or device)
+
+    def boot(self, ready):
+        created = simulator.Simulator(self.UDID.upper(), "tvos")
+        failure = None if ready else subprocess.TimeoutExpired(["xcrun", "simctl", "bootstatus", "DEVICE"], 480)
+        with (patch.dict(self.smoke["boot"].__globals__, {"create_simulator": self.created(created),
+                                                           "wait_for_probe": Mock()}),
+              patch.object(created, "wait_ready", side_effect=failure),
+              patch.object(created, "recover"), patch.dict(os.environ, {}),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            return self.smoke["boot"]("tvos", self.path)
+
+    def smoke_device(self):
+        """The device the smoke run tests on, and the devices it discarded."""
+        used, discarded = [], []
+        fresh = simulator.Simulator("FRESH", "tvos")
+        with (patch.dict(self.smoke["main"].__globals__, {
+                  "create_simulator": self.created(fresh),
+                  "run_smoke": lambda device, *_: used.append(device.device) or 0,
+                  "discard": lambda device: discarded.append(device.device)}),
+              redirect_stdout(io.StringIO())):
+            self.smoke["main"]("tvos", self.path, self.path, self.path)
+        return used[0], discarded
+
+    def test_a_ready_simulator_is_adopted_and_its_boot_time_recorded(self):
+        self.assertEqual(self.boot(ready=True), 0)
+        record = json.loads((self.path / "simulator-boot.json").read_text())
+        self.assertEqual((record["status"], record["device"]), ("ready", self.UDID.upper()))
+        self.assertGreaterEqual(record["readySeconds"], 0)
+        # The boot clears other simulators before creating its own...
+        self.assertEqual(self.order, ["shutdown", "create"])
+        # ...and the smoke run tests on it, shutting nothing else down, and
+        # still discards it at the end.
+        self.assertEqual(self.smoke_device(), (self.UDID.upper(), [self.UDID.upper()]))
+        self.assertEqual(self.order, ["shutdown", "create"])
+        self.cleanup.assert_called_once_with()
+
+    def test_a_simulator_that_never_became_ready_is_replaced(self):
+        self.assertEqual(self.boot(ready=False), 1)
+        record = json.loads((self.path / "simulator-boot.json").read_text())
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("simctl bootstatus", record["error"])
+        self.assertEqual(self.smoke_device(), ("FRESH", [self.UDID.upper(), "FRESH"]))
+        self.assertEqual(self.order, ["shutdown", "create", "shutdown", "create"])
+
+    def running_boot(self):
+        """The pid of a stand-in for the background `boot` process: a process
+        group leader the test does not parent, like the workflows' `nohup &`."""
+        launcher = ("import subprocess, sys; print(subprocess.Popen("
+                    "[sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, "
+                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)")
+        pid = int(subprocess.run([sys.executable, "-c", launcher], capture_output=True, text=True,
+                                 check=True).stdout)
+        self.addCleanup(lambda: self.smoke["alive"](pid) and os.kill(pid, signal.SIGKILL))
+        self.assertTrue(self.smoke["alive"](pid))
+        return pid
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "POSIX process groups")
+    def test_a_boot_still_running_is_stopped_before_it_is_replaced(self):
+        # Left running it would boot a second simulator, or its recovery would
+        # restart CoreSimulatorService under the fresh one.
+        self.assertEqual(self.boot(ready=False), 1)
+        record = json.loads((self.path / "simulator-boot.json").read_text())
+        for status, device, discarded in (("creating", None, ["FRESH"]),
+                                          ("booting", record["device"], [self.UDID.upper(), "FRESH"])):
+            with self.subTest(status):
+                pid = self.running_boot()
+                state = dict(record, status=status, pid=pid, device=device)
+                (self.path / "simulator-boot.json").write_text(json.dumps(state))
+                self.assertEqual(self.smoke_device(), ("FRESH", discarded))
+                self.assertFalse(self.smoke["alive"](pid))
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "POSIX process groups")
+    def test_wait_stops_a_boot_that_outlasts_it(self):
+        pid = self.running_boot()
+        (self.path / "simulator-boot.json").write_text(json.dumps(
+            {"platform": "tvos", "pid": pid, "started": time.time(), "status": "booting"}))
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.smoke["wait"](self.path, limit=0), 0)
+        self.assertFalse(self.smoke["alive"](pid))
+        self.assertIn("early boot: unfinished", log.getvalue())
+        self.assertIn("stopped the early boot (booting)", log.getvalue())
+
+    def test_without_an_early_boot_the_smoke_run_creates_its_own(self):
+        self.assertEqual(self.smoke_device(), ("FRESH", ["FRESH"]))
+        self.assertEqual(self.order, ["shutdown", "create"])
+        self.cleanup.assert_called_once_with()
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.smoke["wait"](self.path, limit=0), 0)
+        self.assertIn("early boot: missing", log.getvalue())
 
 
 class TestSmokePhaseRetry(unittest.TestCase):

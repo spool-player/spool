@@ -159,7 +159,9 @@ def analyse(job, log, annotations):
     if not keys:
         keys = [row for row in tail if row.startswith("##[error]")][:3] or notes[:1]
 
-    # tools/apple/runner-health.sh: the runner's worst load, memory and simctl latency.
+    # tools/apple/runner-health.sh: slowest simctl answer, least free memory, busiest
+    # top-5 CPU and its alert (slow_simctl, low_free). max_load1 is descriptive only:
+    # on 3-vCPU macOS VMs it counts blocked threads, not CPU demand.
     health = next((dict(pair.split("=", 1) for pair in row.split()[1:] if "=" in pair)
                    for row in reversed(tail) if row.startswith("runner-health: ")), None)
     base = platform(job["name"])

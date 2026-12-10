@@ -97,9 +97,9 @@ QJsonObject JellyfinFixture::episode() const
 }
 QJsonObject JellyfinFixture::multiEpisode() const
 {
-    return QJsonObject { { "Id", multiEpisodeId }, { "Name", "Part One / Part Two" }, { "SortName", "Multi Series 01" },
-        { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
-        { "RunTimeTicks", 1800000000 }, { "ProductionYear", 2026 },
+    return QJsonObject { { "Id", multiEpisodeId }, { "Name", "The Doorway (1) / The Doorway (2)" },
+        { "SortName", "Multi Series 01" }, { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false },
+        { "LocationType", "FileSystem" }, { "RunTimeTicks", 1800000000 }, { "ProductionYear", 2026 },
         { "Overview", "A double-length premiere spanning episodes one and two." },
         { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
         { "UserData",

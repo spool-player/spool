@@ -241,9 +241,11 @@ FocusScope {
                              label: favoriteState ? "Remove favourite" : "Add favourite",
                              checked: favoriteState
                          })
-            if (Downloads.supported && queueable && (Downloads.statusFor(itemId).id || (Downloads.enabled
-                                                                                        && Sources.downloadOptions(
-                                                                                            itemId).length > 0)))
+            const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
+            if (Downloads.supported && queueable && (Downloads.statusFor(itemId, fileItems).id || (Downloads.enabled
+                                                                                                   && Sources.downloadOptions(
+                                                                                                       itemId).length
+                                                                                                   > 0)))
                 options.push({
                                  action: "download",
                                  icon: "download",
@@ -417,7 +419,7 @@ FocusScope {
         } else if (action === "favorite") {
             ItemState.setFavorite(itemId, !favoriteState)
         } else if (action === "download") {
-            shell.openDownloads(itemId, anchorItem)
+            shell.openDownloads(itemId, anchorItem, false, item)
         } else if (action === "collectionEditor") {
             shell.openCollectionEditor(editorContainerId, itemType === "Playlist" || itemType === "BoxSet" ? String(
                                                                                                                  item.title

@@ -326,6 +326,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/RequestGeneration.h
     src/common/UserErrorFormatter.cpp
     src/common/UserErrorFormatter.h
+    src/common/OpenSslProviderPin.cpp
+    src/common/OpenSslProviderPin.h
     src/common/TlsTrust.cpp
     src/common/TlsTrust.h
     src/common/VariantUtils.cpp
@@ -392,6 +394,15 @@ set(SPOOL_LOCAL_SOURCES
     src/providers/local/LocalProvider.cpp
     src/providers/local/LocalProvider.h
 )
+
+# Only DirectWrite needs its lazily populated font families warmed off the
+# GUI thread (see FontFallbackWarmup.h); main.cpp starts it on Windows alone.
+if(WIN32)
+    list(APPEND SPOOL_SHELL_SOURCES
+        src/common/FontFallbackWarmup.cpp
+        src/common/FontFallbackWarmup.h
+    )
+endif()
 
 set(SPOOL_CORE_SOURCES
     ${SPOOL_PLATFORM_SOURCES}
@@ -889,6 +900,22 @@ target_link_libraries(spool-core PUBLIC
 if(ANDROID)
     target_link_libraries(spool-core PUBLIC Qt6::CorePrivate)
 endif()
+# Where Qt hashes through OpenSSL 3 (Linux, webOS, Android) QCryptographicHash
+# loads and unloads OpenSSL's default provider per hash;
+# src/common/OpenSslProviderPin.h says why Spool must hold one activation of it.
+# The pin only works on the libcrypto Qt itself uses, so cross builds name the
+# prefix Qt was linked against, and a static copy (its own provider store) is
+# refused.
+get_target_property(SPOOL_QT_CORE_PRIVATE_FEATURES Qt6::Core QT_ENABLED_PRIVATE_FEATURES)
+if("openssl_hash" IN_LIST SPOOL_QT_CORE_PRIVATE_FEATURES)
+    find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+    if(OPENSSL_CRYPTO_LIBRARY MATCHES "\\.a$")
+        message(FATAL_ERROR "The OpenSSL provider pin needs the shared libcrypto Qt loads, "
+                            "not ${OPENSSL_CRYPTO_LIBRARY}")
+    endif()
+    target_link_libraries(spool-core PUBLIC OpenSSL::Crypto)
+    target_compile_definitions(spool-core PUBLIC SPOOL_PIN_OPENSSL_DEFAULT_PROVIDER)
+endif()
 if(NOT ANDROID)
     target_link_libraries(spool-core PUBLIC Qt6::GuiPrivate)
 endif()
@@ -942,6 +969,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         diagnostic-redaction tests/common/DiagnosticRedactionTest.cpp
         user-error-formatter tests/common/UserErrorFormatterTest.cpp
         tls-trust tests/common/TlsTrustTest.cpp
+        openssl-provider-pin tests/common/OpenSslProviderPinTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
@@ -1041,6 +1069,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform
             windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp
         )
+        list(APPEND SPOOL_TESTS_common font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp)
     endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")
     set_property(CACHE SPOOL_TEST_RENDER_BACKEND PROPERTY STRINGS all opengl)
@@ -1117,10 +1146,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(SPOOL_TEST_DEVICE_ARTIFACTS "${CMAKE_CURRENT_SOURCE_DIR}/build/tvos/smoke")
         endif()
         foreach(phase IN ITEMS traditional e2e)
+            set(device_selectors "")
+            if(SPOOL_APPLE_MOBILE AND phase STREQUAL "traditional")
+                # Known at build time: no selector-listing launch.
+                set(device_selectors --selectors "${CMAKE_CURRENT_BINARY_DIR}/spool-tests-selectors.txt")
+            endif()
             add_test(NAME "${phase}-native-device"
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/run-device-tests.py"
                     --platform "${SPOOL_TEST_DEVICE_PLATFORM}" --phase "${phase}"
-                    --artifact-dir "${SPOOL_TEST_DEVICE_ARTIFACTS}")
+                    --artifact-dir "${SPOOL_TEST_DEVICE_ARTIFACTS}" ${device_selectors})
             set_tests_properties("${phase}-native-device" PROPERTIES LABELS "${phase}" TIMEOUT 0)
         endforeach()
     else()
@@ -1274,7 +1308,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     add_test(NAME streaming-candidates
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingCandidatesTest.py")
 
-    foreach(policy_test IN ITEMS ArtifactWorkflowPolicy FailureCensus InfraFailure ProviderCompatibilityRunner)
+    foreach(policy_test IN ITEMS AppleSimulatorSelectors ArtifactWorkflowPolicy FailureCensus InfraFailure
+        ProviderCompatibilityRunner RunnerHealth)
         add_test(NAME ${policy_test} COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/${policy_test}Test.py")
         set_tests_properties(${policy_test} PROPERTIES LABELS traditional TIMEOUT 30)
