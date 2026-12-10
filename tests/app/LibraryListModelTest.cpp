@@ -1,5 +1,6 @@
 #include "models/LibraryListModel.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 #include <QPersistentModelIndex>
@@ -9,13 +10,7 @@
 #include <cstdlib>
 
 namespace {
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        qCritical() << message;
-        std::exit(EXIT_FAILURE);
-    }
-}
+using SpoolTests::require;
 Spool::LibraryItem library(const char *id)
 {
     Spool::LibraryItem result;
