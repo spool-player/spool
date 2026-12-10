@@ -1,6 +1,7 @@
 #include "UserItemStateController.h"
 
 #include "../common/AsyncTask.h"
+#include "../provider/Catalog.h"
 
 #include "BrowseSessionController.h"
 #include "ContentModelController.h"
@@ -10,13 +11,15 @@
 namespace Spool {
 
 UserItemStateController::UserItemStateController(UserItemStateSink *sink, BrowseSessionController *currentItems,
-    HomeModelController *home, ContentModelController *content, SearchController *search, QObject *parent)
+    HomeModelController *home, ContentModelController *content, SearchController *search, Catalog *episodes,
+    QObject *parent)
     : QObject(parent)
     , m_api(sink)
     , m_browse(currentItems)
     , m_home(home)
     , m_content(content)
     , m_search(search)
+    , m_episodes(episodes)
 {
 }
 
@@ -110,6 +113,53 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         m_home->advanceNextUp(item, successor);
     for (const QString& id : coveredIds)
         applyPlayed(id, true);
+    if (reportId != 0 && item.id == itemId && coveredIds.size() == 1)
+        resolveCoveredIds(item, reportId);
+}
+
+void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 reportId)
+{
+    // Search, details and group playback hand over a split file's item
+    // alone. Its season listing joins it with the rest of the file.
+    if (!m_episodes || item.itemType != QStringLiteral("Episode") || item.mediaFileId.isEmpty()
+        || item.seriesId.isEmpty())
+        return;
+    const auto entry = m_pendingPlaybackWatched.find(item.id);
+    if (entry == m_pendingPlaybackWatched.end() || entry->reportId != reportId)
+        return;
+    entry->resolving = true;
+    const QString itemId = item.id;
+    const auto settle = [this, itemId, reportId](const QStringList& ids) {
+        const auto pending = m_pendingPlaybackWatched.find(itemId);
+        if (pending == m_pendingPlaybackWatched.end() || pending->reportId != reportId)
+            return;
+        QStringList added;
+        for (const QString& id : ids) {
+            if (!pending->coveredIds.contains(id))
+                added.append(id);
+        }
+        pending->coveredIds.append(added);
+        pending->resolving = false;
+        const bool persist = pending->persistRequested;
+        QPointer<UserItemStateController> guard(this);
+        for (const QString& id : added) {
+            if (!guard)
+                return;
+            applyPlayed(id, true);
+        }
+        if (guard && persist)
+            persistPlaybackWatched(itemId, reportId);
+    };
+    Async::runLatest(
+        this, m_episodes->fetchEpisodes(item.seriesId, item.seasonId), m_writeGeneration, m_writeGeneration.current(),
+        [settle, item](const std::vector<MovieItem>& episodes) {
+            const auto file = std::find_if(episodes.cbegin(), episodes.cend(), [&item](const MovieItem& episode) {
+                return episode.seasonNumber == item.seasonNumber && itemsShareMediaFile(episode, item)
+                    && itemCoversId(episode, item.id);
+            });
+            settle(file == episodes.cend() ? QStringList {} : itemCoveredIds(*file));
+        },
+        [settle](const std::exception_ptr&) { settle({}); }, "covered episode lookup");
 }
 
 void UserItemStateController::persistPlaybackWatched(const QString& itemId, quint64 reportId)
@@ -117,6 +167,10 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
     const auto pending = m_pendingPlaybackWatched.constFind(itemId);
     if (pending == m_pendingPlaybackWatched.cend() || pending->reportId != reportId)
         return;
+    if (pending->resolving) {
+        m_pendingPlaybackWatched[itemId].persistRequested = true;
+        return;
+    }
     const QStringList coveredIds = pending->coveredIds;
     m_pendingPlaybackWatched.remove(itemId);
     // Models already reflect the observed completion; only the server write

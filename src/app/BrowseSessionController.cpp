@@ -179,6 +179,7 @@ void BrowseSessionController::resetPaging(const QString& cacheKey)
     m_hasMore = false;
     m_totalCount = 0;
     m_nextStartIndex = 0;
+    m_foldedRows = 0;
     m_pageSize = 0;
     m_nextCursor.reset();
     m_seenCursors.clear();
@@ -291,10 +292,25 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         return;
     }
 
+    // A file split into several items is one row, across a page boundary
+    // too. Offsets and totals still count provider items.
+    std::vector<MovieItem> rows;
+    rows.reserve(page.items.size() + 1);
+    const int lastRow = append ? m_items.rowCount() - 1 : -1;
+    if (lastRow >= 0)
+        rows.push_back(m_items.movieAt(lastRow));
+    rows.insert(rows.end(), page.items.cbegin(), page.items.cend());
+    rows = collapseMultiEpisodeItems(std::move(rows));
+    if (lastRow >= 0) {
+        if (rows.front().coveredItemIds != m_items.movieAt(lastRow).coveredItemIds)
+            m_items.replaceMovie(lastRow, rows.front());
+        rows.erase(rows.begin());
+    }
+    m_foldedRows = (append ? m_foldedRows : 0) + static_cast<int>(page.items.size() - rows.size());
     if (append)
-        m_items.appendMovies(page.items);
+        m_items.appendMovies(rows);
     else
-        m_items.setMovies(page.items);
+        m_items.setMovies(rows);
 
     const int loadedCount = m_items.rowCount();
     qInfo() << "browse page: model applied"
@@ -303,8 +319,9 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     const int pageEnd = page.startIndex + static_cast<int>(page.items.size());
     const bool hasServerTotal = page.totalRecordCount > 0;
     m_cacheKey = cacheKey;
-    m_nextStartIndex = std::max(loadedCount, pageEnd);
-    m_totalCount = hasServerTotal ? std::max(page.totalRecordCount, m_nextStartIndex) : m_nextStartIndex;
+    m_nextStartIndex = std::max(loadedCount + m_foldedRows, pageEnd);
+    m_totalCount
+        = (hasServerTotal ? std::max(page.totalRecordCount, m_nextStartIndex) : m_nextStartIndex) - m_foldedRows;
     if (page.limit > 0)
         m_pageSize = page.limit;
     m_hasMore = !page.exhausted;
@@ -314,12 +331,12 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
         m_index.reset(m_items.rowCount(), sortDescending());
         observeRows(0, m_items.movies());
     } else {
-        observeRows(page.startIndex, page.items);
+        observeRows(loadedCount - static_cast<int>(rows.size()), rows);
     }
     noteAlphabetChanged();
 
     if (m_prefetch)
-        m_prefetch->prefetchPosters(page.items);
+        m_prefetch->prefetchPosters(rows);
     emit pagingChanged();
 }
 

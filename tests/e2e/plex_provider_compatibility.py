@@ -29,6 +29,10 @@ IDENTITY_TIMEOUT_SECONDS = 90
 SCAN_TIMEOUT_SECONDS = 120
 PLUGIN_STARTUP_TIMEOUT_SECONDS = 300
 WARMUP_TIMEOUT_SECONDS = 60
+LIBRARIES = (('Spool Fixture Movies', '1', 'tv.plex.agents.movie', '/data'),
+             ('Spool Fixture Shows', '2', 'tv.plex.agents.series', '/tv'))
+# Named apart from the movie, which the selector finds by searching "Synthetic".
+EPISODE_FILES = ('Split Series - S01E01-E02.mkv', 'Split Series - S01E03.mkv')
 POLL_INTERVAL_SECONDS = 0.25
 PLUGIN_POLL_INTERVAL_SECONDS = 0.5
 HEALTH_CHECK_INTERVAL_SECONDS = 2.0
@@ -206,20 +210,26 @@ def provision(origin, version, engine, container):
     # On a starved host its changestamp request to a still-starting PMS can
     # time out; it then exits 0 without a section, and adding it again is safe.
     for _attempt in range(3):
-        subprocess.run([engine, 'exec', '--user', str(os.getuid()),
-                        '-e', 'PLEX_MEDIA_SERVER_APPLICATION_SUPPORT_DIR=/config/Library/Application Support',
-                        '-e', 'LD_LIBRARY_PATH=/usr/lib/plexmediaserver', container,
-                        '/usr/lib/plexmediaserver/Plex Media Scanner', '--add-section', 'Spool Fixture Movies',
-                        '--type', '1', '--agent', 'tv.plex.agents.movie', '--location', '/data', '--lang', 'en-US'],
-                       check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        present = {entry.get('title') for entry in call('/library/sections').get('Directory', [])}
+        for title, kind, agent, location in LIBRARIES:
+            if title in present:
+                continue
+            subprocess.run([engine, 'exec', '--user', str(os.getuid()),
+                            '-e', 'PLEX_MEDIA_SERVER_APPLICATION_SUPPORT_DIR=/config/Library/Application Support',
+                            '-e', 'LD_LIBRARY_PATH=/usr/lib/plexmediaserver', container,
+                            '/usr/lib/plexmediaserver/Plex Media Scanner', '--add-section', title,
+                            '--type', kind, '--agent', agent, '--location', location, '--lang', 'en-US'],
+                           check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         sections = call('/library/sections').get('Directory', [])
-        if sections:
+        if len(sections) == len(LIBRARIES):
             break
-    if len(sections) != 1:
-        raise RuntimeError('PMS scanner must create exactly one local section')
-    section = sections[0]['key']
-    with urlopen(f'{origin}/library/sections/{section}/refresh', timeout=8):
-        pass
+    if len(sections) != len(LIBRARIES):
+        raise RuntimeError('PMS scanner must create the movie and show sections')
+    keys = {entry['type']: entry['key'] for entry in sections}
+    section, shows = keys['movie'], keys['show']
+    for key in (section, shows):
+        with urlopen(f'{origin}/library/sections/{key}/refresh', timeout=8):
+            pass
     # The scanner's first row is a stub. Its media analysis runs after it and,
     # in a fresh container, first fetches the H.264 decoder from plex.tv (15 s
     # per attempt). PMS holds item requests until that analysis ends, so the
@@ -229,7 +239,9 @@ def provision(origin, version, engine, container):
     last_health_check = started
     while time.monotonic() < deadline:
         items = call(f'/library/sections/{section}/all').get('Metadata', [])
-        analysed = any(media.get('videoCodec') for item in items for media in item.get('Media', []))
+        episodes = call(f'/library/sections/{shows}/all?type=4').get('Metadata', [])
+        analysed = all(any(media.get('videoCodec') for media in item.get('Media', []))
+                       for item in items + episodes) and len(items) == 1 and len(episodes) == len(EPISODE_FILES) + 1
         jobs = call('/activities').get('Activity', [])
         if analysed and not any(job.get('type', '').startswith('library.') for job in jobs):
             break
@@ -314,7 +326,8 @@ def upstream_server(root, version, image_digest, engine):
             volume_created = True
             subprocess.run([engine, 'run', '--detach', '--pull=never', '--no-healthcheck', '--name', container,
                             *podman, '--publish', '127.0.0.1::32400', '--volume', f'{volume}:/config',
-                            '--volume', f'{root / "movies"}:/data:ro', '--env', f'PLEX_UID={os.getuid()}',
+                            '--volume', f'{root / "movies"}:/data:ro', '--volume', f'{root / "tv"}:/tv:ro',
+                            '--env', f'PLEX_UID={os.getuid()}',
                             '--env', f'PLEX_GID={os.getgid()}', '--env', 'CHANGE_CONFIG_DIR_OWNERSHIP=false',
                             '--env', 'ALLOWED_NETWORKS=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16', image],
                            check=True, timeout=60, **quiet)
@@ -365,10 +378,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix='spool-plex-compat-') as data:
         root = Path(data)
         media = root / 'movies' / 'Synthetic Film (2026).mkv'
-        media.parent.mkdir()
-        subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
-                        '-i', 'testsrc2=size=160x90:rate=12:duration=15', '-c:v', 'libx264', str(media)],
-                       check=True, timeout=30)
+        # One show whose first file holds two episodes: PMS lists them as two
+        # items sharing one part, which the provider must join.
+        season = root / 'tv' / 'Split Series' / 'Season 01'
+        for path in (media, *(season / name for name in EPISODE_FILES)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+                            '-i', 'testsrc2=size=160x90:rate=12:duration=15', '-c:v', 'libx264', str(path)],
+                           check=True, timeout=30)
         fixtures = {'fake': fake_server(media, args.version),
                     'upstream': upstream_server(root, args.version, args.image_digest, args.container_engine)}
         for name, fixture in fixtures.items():

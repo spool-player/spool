@@ -300,6 +300,40 @@ SPOOL_TEST_MAIN("browse-session-controller")
         warm.applyCachedPage(QStringLiteral("cached")) == 1 && warm.nextCursor() == page.nextCursor && warm.hasMore(),
         "warm cache restores short-page continuation instead of inferring exhaustion from row count");
 
+    // One file split into two episode items, the second on the next page.
+    // The rows join; offsets keep counting provider items, so a provider
+    // paged by offset is not asked for (and does not repeat) a shown row.
+    const auto episode = [](const QString& id, int number, const QString& file) {
+        MovieItem result = item(id, QStringLiteral("Episode %1").arg(number), QStringLiteral("Episode"));
+        result.seriesId = QStringLiteral("series");
+        result.seasonNumber = 1;
+        result.episodeNumber = number;
+        result.mediaFileId = file;
+        return result;
+    };
+    PagedMovieItems splitFirst;
+    splitFirst.items = { episode(QStringLiteral("e0"), 0, QStringLiteral("file-0")),
+        episode(QStringLiteral("e1"), 1, QStringLiteral("file-1-2")) };
+    splitFirst.totalRecordCount = 4;
+    splitFirst.limit = 2;
+    splitFirst.nextCursor = QStringLiteral("split:2");
+    splitFirst.exhausted = false;
+    session.setPage(splitFirst, QStringLiteral("split"), false);
+    PagedMovieItems splitSecond;
+    splitSecond.items = { episode(QStringLiteral("e2"), 2, QStringLiteral("file-1-2")),
+        episode(QStringLiteral("e3"), 3, QStringLiteral("file-3")) };
+    splitSecond.totalRecordCount = 4;
+    splitSecond.startIndex = 2;
+    splitSecond.limit = 2;
+    session.setPage(splitSecond, QStringLiteral("split"), true);
+    const MovieItem joined = session.items()->movieAt(1);
+    require(session.rowCount() == 3 && joined.episodeNumberEnd == 2
+            && joined.coveredItemIds == QStringList({ QStringLiteral("e1"), QStringLiteral("e2") })
+            && session.items()->movieAt(2).id == QStringLiteral("e3"),
+        "a file split across a page boundary shows as one row");
+    require(session.nextStartIndex() == 4 && session.totalCount() == 3,
+        "offsets count provider items while the total counts rows");
+
     session.reset();
     require(!session.descriptor().isValid(), "reset clears descriptor");
     require(session.items()->count() == 0, "reset clears items");
