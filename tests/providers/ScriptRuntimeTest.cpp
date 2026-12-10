@@ -6,11 +6,14 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QSet>
+#include <QSslConfiguration>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
+#include <QWebSocket>
+#include <QWebSocketServer>
 
 #include <algorithm>
 #include <cmath>
@@ -128,6 +131,22 @@ void checkResolveFailuresSettle()
     }
 }
 
+// A provider's first socket or HTTPS request would build Qt's process-wide TLS
+// state on the worker and bill it to that script: on a slow CPU enough to turn
+// the module off (master 635b9781, macOS x86). A module builds it before its
+// watchdog runs, so it is ready once the module answers. Run before anything
+// else in the process touches TLS.
+void checkTlsReadyBeforeScripts()
+{
+    Spool::ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/capabilities.mjs"), QVariantMap {});
+    QCoro::waitFor(runtime.addSource("tls", {}, {}));
+    QElapsedTimer first;
+    first.start();
+    const QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
+    require(!configuration.isNull() && first.nsecsElapsed() < 5'000'000,
+        "a provider module builds TLS state before its watchdog can bill a script for it");
+}
+
 // E12 root cause: a worker that is blocked or descheduled past the budget, as
 // on a loaded runner, has run no script. Held for the whole operation
 // deadline, though, it is released all the same. Runaway CPU is covered below.
@@ -145,7 +164,7 @@ IdleWorker holdIdleWorker()
     Spool::ScriptWatchdog watchdog(&engine);
     QElapsedTimer held;
     held.start();
-    watchdog.arm();
+    watchdog.arm(QStringLiteral("idle"));
     QThread::msleep(800);
     result.interruptedWithinBudget = engine.isInterrupted();
     while (!engine.isInterrupted() && held.elapsed() < 30000)
@@ -160,6 +179,7 @@ SPOOL_TEST_MAIN("script-runtime")
 {
     using SpoolTests::awaitCall;
     QCoreApplication app(argc, argv);
+    checkTlsReadyBeforeScripts();
     checkRetiredOperation();
     checkResolveFailuresSettle();
     IdleWorker idle;
@@ -721,6 +741,28 @@ SPOOL_TEST_MAIN("script-runtime")
         // wall time; 10 s still lies well inside the 15 s operation deadline.
         require(elapsed.elapsed() < 10000 && guiTurns >= 5, "watchdog bounds runaway work without blocking GUI events");
         rejects(runaway.call("a", "state"), "interrupted module is disabled rather than silently reused");
+    }
+    {
+        // Socket messages reach script from a socket notifier, which the
+        // worker's dispatcher runs after it has stopped the watchdog to sleep.
+        QWebSocketServer server(QStringLiteral("spin"), QWebSocketServer::NonSecureMode);
+        require(server.listen(QHostAddress::LocalHost), "listen for the socket fixture");
+        QObject::connect(&server, &QWebSocketServer::newConnection, &server, [&server] {
+            while (QWebSocket *peer = server.nextPendingConnection())
+                peer->sendTextMessage(QStringLiteral("spin"));
+        });
+        ScriptRuntime runaway(entry, QVariantMap {});
+        bool interrupted = false;
+        QObject::connect(&runaway, &ScriptRuntime::interrupted, &app, [&interrupted] { interrupted = true; });
+        QCoro::waitFor(runaway.addSource("a", {}, { QUrl(QStringLiteral("*")) }));
+        QCoro::waitFor(runaway.call(
+            "a", "socketSpin", { { "url", QStringLiteral("ws://127.0.0.1:%1").arg(server.serverPort()) } }));
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!interrupted && elapsed.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(interrupted, "runaway JS in a socket callback is interrupted");
+        rejects(runaway.call("a", "state"), "a module interrupted in a socket callback is disabled");
     }
     idleWorker.join();
     require(!idle.interruptedWithinBudget, "time the worker does not run does not spend the script budget");

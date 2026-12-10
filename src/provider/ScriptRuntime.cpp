@@ -8,6 +8,7 @@
 #include <QFuture>
 #include <QNetworkAccessManager>
 #include <QPromise>
+#include <QSslConfiguration>
 #include <QThread>
 
 #include <algorithm>
@@ -341,6 +342,7 @@ public:
             return fail(promise, error.what());
         }
         ScriptAccess access { m_engine.get(), m_network.get(), origins, m_hooks.socket };
+        access.watchdog = m_watchdog.get();
         access.capabilities = capabilities;
         access.loginDraft = loginDraft;
         access.activationApproval = std::move(activationApproval);
@@ -355,7 +357,7 @@ public:
             m_providerId, id, configuration, this);
         QJSEngine::setObjectOwnership(host, QJSEngine::CppOwnership);
         const QJSValue bridge = m_engine->newQObject(host);
-        m_watchdog->arm();
+        m_watchdog->arm(m_providerId + QStringLiteral(":createSource"));
         const QJSValue jsCapabilities = m_engine->toScriptValue(capabilities);
         m_engine->globalObject()
             .property(QStringLiteral("Object"))
@@ -477,7 +479,7 @@ public:
                 found->operations.remove(operation);
         });
         QJSEngine::setObjectOwnership(operation, QJSEngine::CppOwnership);
-        m_watchdog->arm();
+        m_watchdog->arm(m_providerId + QLatin1Char(':') + method);
         m_glue.property(QStringLiteral("call"))
             .call({ source->object, QJSValue(method), jsArguments, m_engine->newQObject(operation), source->bridge,
                 m_jsDevice, source->capabilities });
@@ -537,26 +539,34 @@ private:
 
     void initialize()
     {
+        // A provider's first socket or HTTPS request builds Qt's process-wide
+        // TLS state on this thread: the backend and, on macOS, Windows and
+        // Android, every system root certificate. On a slow CPU that alone
+        // can outlast a script's budget and turn the module off, so build it
+        // before the watchdog exists to bill it.
+        QSslConfiguration::defaultConfiguration();
         m_engine = std::make_unique<QJSEngine>();
         m_watchdog = std::make_unique<ScriptWatchdog>(m_engine.get());
         m_network = std::make_unique<QNetworkAccessManager>();
         if (m_hooks.network)
             m_hooks.network(m_network.get());
-        // Every callback into JS runs from an event this thread wakes for, so
-        // arming on wake and disarming before sleep covers timers, replies,
-        // socket messages and Promise continuations alike.
+        // Queued calls, network replies and Promise continuations are posted
+        // events, which run between waking and announcing sleep. The Unix
+        // dispatcher runs timers and socket notifiers after that announcement:
+        // a timer only settles a Promise, and socket callbacks arm themselves.
         auto *dispatcher = QAbstractEventDispatcher::instance();
-        connect(dispatcher, &QAbstractEventDispatcher::awake, this, [this] {
-            if (m_watchdog)
-                m_watchdog->arm();
-        });
+        connect(dispatcher, &QAbstractEventDispatcher::awake, this,
+            [this, label = m_providerId + QStringLiteral(":event")] {
+                if (m_watchdog)
+                    m_watchdog->arm(label);
+            });
         connect(dispatcher, &QAbstractEventDispatcher::aboutToBlock, this, [this] {
             if (m_watchdog) {
                 m_watchdog->disarm();
                 checkInterrupted();
             }
         });
-        m_watchdog->arm();
+        m_watchdog->arm(m_providerId + QStringLiteral(":import"));
         const QUrl entry(m_entryPoint);
         // importModule takes a file name: qrc:/x is :/x and file URLs are paths.
         const QString file = entry.scheme() == QStringLiteral("qrc") ? QLatin1Char(':') + entry.path()
