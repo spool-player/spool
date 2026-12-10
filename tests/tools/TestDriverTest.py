@@ -138,7 +138,9 @@ class TestSimulatorRecovery(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, samples.pop(0).replace("KBD", kbd) + "\n")
             return kickstart
 
-        with patch.object(simulator, "time", clock), patch.object(simulator, "command", side_effect=run) as calls:
+        # launchd_sim names the domain by the host uid; Windows has no getuid.
+        with (patch.object(simulator, "time", clock), patch.object(simulator, "command", side_effect=run) as calls,
+              patch.object(simulator.os, "getuid", return_value=501, create=True)):
             return self.sim.start_keyboard_daemon(), calls.call_args_list
 
     def test_keyboard_daemon_is_ready_once_kbd_is_exec_and_idle(self):
@@ -149,7 +151,7 @@ class TestSimulatorRecovery(unittest.TestCase):
             "R 0:00.40 KBD", "S 0:00.61 KBD", "S 0:00.61 KBD"])
         self.assertEqual(outcome, "ready after 3000 ms (pid 45073, exec at 1000 ms)")
         self.assertEqual(calls[0], call([*self.sim.prefix, "spawn", self.sim.device, "launchctl", "kickstart", "-p",
-                                         f"user/{os.getuid()}/com.apple.TextInput.kbd"], check=False, timeout=90))
+                                         "user/501/com.apple.TextInput.kbd"], check=False, timeout=90))
         self.assertEqual(calls[1], call(["ps", "-o", "stat=", "-o", "time=", "-o", "comm=", "-p", "45073"],
                                         check=False, timeout=10))
 
