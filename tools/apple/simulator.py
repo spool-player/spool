@@ -224,8 +224,12 @@ class Simulator:
             # A simulator PID is a host PID. Until xpcproxy_sim has exec'd
             # kbd, the PID runs xpcproxy_sim. The runtime path holds spaces,
             # so the command name comes last.
-            sample = command(["ps", "-o", "stat=", "-o", "time=", "-o", "comm=", "-p", pid],
-                             check=False, timeout=max(1, min(10, deadline - now)))
+            try:
+                sample = command(["ps", "-o", "stat=", "-o", "time=", "-o", "comm=", "-p", pid],
+                                 check=False, timeout=max(1, min(10, deadline - now)))
+            except subprocess.TimeoutExpired:
+                previous = None  # A loaded host; no sample, so no idle second either.
+                continue
             fields = sample.stdout.strip().split(maxsplit=2)
             if sample.returncode or len(fields) != 3:
                 return f"pid {pid} exited after {elapsed()} ms"
