@@ -2776,7 +2776,7 @@ void PlayerController::stop()
 
 bool PlayerController::sampleSettledPlaybackPosition()
 {
-    if (!m_fileLoaded || m_pendingSeek || m_seeking || m_positionTracker.seekInFlight())
+    if (!m_fileLoaded || !m_seekDispatchReady || m_pendingSeek || m_seeking || m_positionTracker.seekInFlight())
         return false;
     auto *handle = m_mpvLifecycle.handle();
     double position = 0.0;
@@ -4342,10 +4342,12 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
 {
     // Tearing down mpv leaves its last position events queued for the main
     // thread, so they land after play() has reset the tracker for the new item
-    // -- and they are about the item that just ended. Until the new file is
-    // loaded the tracker already holds the requested start position, and
-    // nothing mpv says about the old one is worth hearing.
-    if (!m_fileLoaded || !std::isfinite(seconds) || m_positionTracker.seekInFlight())
+    // -- and they are about the item that just ended. Until the new file's
+    // first playback restart the tracker already holds the requested start
+    // position: mpv announces the loaded file before it seeks to that start,
+    // and its clock reads 0 in between. Nothing it says before then is the
+    // viewer's position.
+    if (!m_fileLoaded || !m_seekDispatchReady || !std::isfinite(seconds) || m_positionTracker.seekInFlight())
         return;
 
     const bool firstSample = !m_positionTracker.canEstimatePosition();
