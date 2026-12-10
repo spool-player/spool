@@ -1,7 +1,50 @@
 param(
     [switch] $Clean,
-    [switch] $SkipWrapUpdate
+    # Maintenance only: re-resolve the pinned WrapDB wraps to the newest
+    # releases, rewrite tools/windows/wraps, print the versions and stop.
+    [switch] $UpdateWraps
 )
+
+# The Meson WrapDB dependencies libmpv falls back to, pinned by committed wrap
+# files (exact version, source_hash and, where WrapDB adds a build, patch_hash)
+# so a WrapDB release can neither change the shipped DLL nor break the build.
+$pinnedWraps = Join-Path $PSScriptRoot 'wraps'
+$wrapNames = @('expat', 'freetype2', 'fribidi', 'harfbuzz', 'libpng', 'luajit', 'zlib', 'xxhash')
+
+function Get-WrapDbVersion {
+    param([Parameter(Mandatory)] [string] $Path)
+    $line = Select-String -LiteralPath $Path -Pattern '^wrapdb_version\s*=\s*(\S+)' | Select-Object -First 1
+    if (-not $line) { throw "Pinned wrap has no wrapdb_version: $Path" }
+    return $line.Matches[0].Groups[1].Value
+}
+
+if ($UpdateWraps) {
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) "spool-wrapdb-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Force (Join-Path $scratch 'subprojects') | Out-Null
+    # meson wrap reads the subproject directory from a project file.
+    [IO.File]::WriteAllText((Join-Path $scratch 'meson.build'), "project('spool-wrapdb')`n")
+    Push-Location $scratch
+    try {
+        meson wrap update-db
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to update the Meson WrapDB catalog.' }
+        foreach ($wrap in $wrapNames) {
+            meson wrap install $wrap
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install the Meson wrap: $wrap" }
+            $resolved = Join-Path (Join-Path $scratch 'subprojects') "$wrap.wrap"
+            $text = [IO.File]::ReadAllText($resolved).Replace("`r`n", "`n")
+            [IO.File]::WriteAllText((Join-Path $pinnedWraps "$wrap.wrap"), $text, [Text.UTF8Encoding]::new($false))
+            Write-Host "$wrap $(Get-WrapDbVersion -Path $resolved)"
+        }
+    } finally {
+        Pop-Location
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # WrapDB keeps upstream's URL as the primary source, and some upstreams
+    # serve only their newest release (zlib.net), so check each changed
+    # source_url still resolves; the committed zlib wrap names GitHub instead.
+    Write-Host "Rewrote the pinned wraps in $pinnedWraps; review and commit the diff."
+    return
+}
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 Initialize-WindowsMpvBuildEnvironment
@@ -67,16 +110,11 @@ New-Item -ItemType Directory -Force $subprojects | Out-Null
 
 Push-Location $buildSource
 try {
-    if (-not $SkipWrapUpdate) {
-        meson wrap update-db
-        if ($LASTEXITCODE -ne 0) { throw 'Failed to update the Meson WrapDB catalog.' }
-    }
-
-    foreach ($wrap in @('expat', 'freetype2', 'fribidi', 'harfbuzz', 'libpng', 'luajit', 'zlib', 'xxhash')) {
-        if (-not (Test-Path (Join-Path $subprojects "$wrap.wrap"))) {
-            meson wrap install $wrap
-            if ($LASTEXITCODE -ne 0) { throw "Failed to install the Meson wrap: $wrap" }
-        }
+    # Overwrite on every run, so a pin bump reaches a retained mirror too.
+    foreach ($wrap in $wrapNames) {
+        $pinned = Join-Path $pinnedWraps "$wrap.wrap"
+        Copy-Item -LiteralPath $pinned -Destination (Join-Path $subprojects "$wrap.wrap") -Force
+        Write-Host "Meson wrap: $wrap $(Get-WrapDbVersion -Path $pinned)"
     }
 
     & (Join-Path $PSScriptRoot 'build-streaming-dependencies.ps1') -Clean:$Clean

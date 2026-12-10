@@ -171,6 +171,10 @@ function Get-MpvSourceRevision {
     )) {
         $inputs.Add("$file=$((Get-FileHash -LiteralPath (Join-Path $root $file) -Algorithm SHA256).Hash)")
     }
+    # The pinned WrapDB wraps build into libmpv as well.
+    foreach ($wrap in (Get-ChildItem -LiteralPath (Join-Path $root 'tools/windows/wraps') -Filter '*.wrap' -File | Sort-Object Name)) {
+        $inputs.Add("tools/windows/wraps/$($wrap.Name)=$((Get-FileHash -LiteralPath $wrap.FullName -Algorithm SHA256).Hash)")
+    }
     $toolchain = Get-ToolchainManifest
     $inputs.Add(($toolchain.ffmpeg | ConvertTo-Json -Compress))
     $inputs.Add(($toolchain.shaderTools | ConvertTo-Json -Depth 5 -Compress))
