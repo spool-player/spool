@@ -15,6 +15,7 @@
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -26,7 +27,9 @@
 #include <unwind.h>
 
 #define MAX_FRAMES 24
-#define TABLE_CAP 32768u /* live >threshold allocations tracked at once */
+#define TABLE_BITS 15
+#define TABLE_CAP (1u << TABLE_BITS) /* live >threshold allocations tracked at once */
+#define TABLE_MASK (TABLE_CAP - 1u)
 
 struct entry {
     void *ptr;
@@ -57,14 +60,22 @@ static int is_boot_ptr(void *p)
 {
     return (char *)p >= g_boot && (char *)p < g_boot + sizeof(g_boot);
 }
+static void *boot_alloc_aligned(size_t al, size_t n)
+{
+    if (al < 16u)
+        al = 16u;
+    if (al & (al - 1u) || al > sizeof(g_boot))
+        return NULL;
+    size_t off = (g_boot_off + al - 1u) & ~(al - 1u);
+    n = (n + 15u) & ~(size_t)15u;
+    if (off > sizeof(g_boot) || n > sizeof(g_boot) - off)
+        return NULL;
+    g_boot_off = off + n;
+    return g_boot + off;
+}
 static void *boot_alloc(size_t n)
 {
-    n = (n + 15u) & ~15u;
-    if (g_boot_off + n > sizeof(g_boot))
-        return NULL;
-    void *p = g_boot + g_boot_off;
-    g_boot_off += n;
-    return p;
+    return boot_alloc_aligned(16u, n);
 }
 
 static void resolve(void)
@@ -94,16 +105,18 @@ static _Unwind_Reason_Code bt_cb(struct _Unwind_Context *ctx, void *arg)
     return _URC_NO_REASON;
 }
 
-static size_t hashptr(void *p)
+/* Fibonacci hashing: the top bits of a 64-bit product depend on every address
+ * bit. Big allocations are mmap'd, so their low 12 bits are all the same. */
+static size_t home_slot(void *p)
 {
-    return ((uintptr_t)p >> 4) * 2654435761u;
+    return (size_t)(((uint64_t)(uintptr_t)p * 0x9E3779B97F4A7C15ull) >> (64 - TABLE_BITS));
 }
 
 static void table_insert(void *p, size_t size, void *frames[], int n)
 {
-    size_t i = hashptr(p) % TABLE_CAP;
+    size_t i = home_slot(p);
     for (size_t probe = 0; probe < TABLE_CAP; probe++) {
-        struct entry *e = &g_table[(i + probe) % TABLE_CAP];
+        struct entry *e = &g_table[(i + probe) & TABLE_MASK];
         if (e->ptr == NULL || e->ptr == p) {
             e->ptr = p;
             e->size = size;
@@ -115,20 +128,32 @@ static void table_insert(void *p, size_t size, void *frames[], int n)
     /* table full: silently drop (shouldn't happen for big allocs) */
 }
 
+/* Linear probing treats an empty slot as the end of a chain, so deletion
+ * shifts later chain members back into the hole instead of leaving one. */
 static void table_remove(void *p)
 {
     if (!p)
         return;
-    size_t i = hashptr(p) % TABLE_CAP;
-    for (size_t probe = 0; probe < TABLE_CAP; probe++) {
-        struct entry *e = &g_table[(i + probe) % TABLE_CAP];
-        if (e->ptr == p) {
-            e->ptr = NULL;
+    size_t hole = home_slot(p);
+    for (size_t probe = 0;; probe++) {
+        if (probe == TABLE_CAP || g_table[hole].ptr == NULL)
             return;
-        }
-        if (e->ptr == NULL)
-            return;
+        if (g_table[hole].ptr == p)
+            break;
+        hole = (hole + 1u) & TABLE_MASK;
     }
+    size_t j = hole;
+    for (size_t step = 1; step < TABLE_CAP; step++) {
+        j = (j + 1u) & TABLE_MASK;
+        if (!g_table[j].ptr)
+            break;
+        /* An entry may fill the hole if its home is at or before it. */
+        if (((j - home_slot(g_table[j].ptr)) & TABLE_MASK) >= ((j - hole) & TABLE_MASK)) {
+            g_table[hole] = g_table[j];
+            hole = j;
+        }
+    }
+    g_table[hole].ptr = NULL;
 }
 
 static void track(void *p, size_t size, void *caller)
@@ -237,7 +262,7 @@ void *memalign(size_t al, size_t n)
             in_hook = 0;
         }
         if (!real_memalign)
-            return boot_alloc(n);
+            return boot_alloc_aligned(al, n);
     }
     void *p = real_memalign(al, n);
     track(p, n, __builtin_return_address(0));
@@ -251,6 +276,13 @@ int posix_memalign(void **out, size_t al, size_t n)
             in_hook = 1;
             resolve();
             in_hook = 0;
+        }
+        if (!real_posix_memalign) {
+            void *p = boot_alloc_aligned(al, n);
+            if (!p)
+                return ENOMEM;
+            *out = p;
+            return 0;
         }
     }
     int r = real_posix_memalign(out, al, n);
