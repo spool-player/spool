@@ -3,6 +3,7 @@
 
 #include "RecordingArtworkSource.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -20,10 +21,7 @@ namespace {
 
 void require(bool condition, const QString& message)
 {
-    if (condition)
-        return;
-    std::cerr << message.toStdString() << '\n';
-    std::exit(EXIT_FAILURE);
+    SpoolTests::require(condition, message.toUtf8().constData());
 }
 
 MovieItem sampleItem()

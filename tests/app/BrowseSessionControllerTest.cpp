@@ -3,6 +3,7 @@
 #include "app/LibraryQuery.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 #include <QSettings>
@@ -21,13 +22,7 @@ using Spool::PagedMovieItems;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 void requireBrowse(const BrowseSessionController& session, BrowseKind kind, const QString& id, const QString& name,
     const char *message)

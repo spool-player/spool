@@ -1,6 +1,7 @@
 #include "platform/PlatformLocalMediaSession.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QCoreApplication>
 #include <QEvent>
@@ -16,13 +17,7 @@ using namespace std::chrono_literals;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    std::cerr << message << '\n';
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 struct BackendLog {
     LocalMediaCommandHandler handler;

@@ -1,6 +1,7 @@
 #include "player/PlaybackTrackState.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 #include <QVariantMap>
@@ -16,13 +17,7 @@ using Spool::TrackKind;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 bool commandEquals(const std::optional<QByteArrayList>& command, const QByteArrayList& expected)
 {

@@ -1,6 +1,7 @@
 #include "app/BrowseSessionController.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -25,13 +26,7 @@ using Spool::PagedMovieItems;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 constexpr int kRows = 2500;
 constexpr int kBlock = 100;

@@ -1,5 +1,6 @@
 #include "provider/ProviderExtensionData.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "provider/ScriptBridge.h"
 
 #include <QCoreApplication>
@@ -16,13 +17,7 @@ using namespace Spool;
 using namespace Spool::ProviderExtensionData;
 
 namespace {
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 QString failure(const std::function<void()>& call)
 {
     try {

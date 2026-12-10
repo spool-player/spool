@@ -1,5 +1,6 @@
 #include "provider/ProviderMediaPage.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "provider/ScriptRuntime.h"
 
 #include <QCoreApplication>
@@ -11,13 +12,7 @@
 #include <stdexcept>
 
 namespace {
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 template <typename T> void rejects(QCoro::Task<T> task, const char *code, const char *message)
 {
     bool rejected = false;
