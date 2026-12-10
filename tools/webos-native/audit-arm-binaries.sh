@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# < 4 )); then
+usage() {
   echo "usage: $0 <readelf> <objdump> <--thumb|--thumb-archive|--stripped> <path>..." >&2
+  echo "       $0 <readelf> <objdump> --debuggable --debug-dir <dir> <path>..." >&2
   exit 2
-fi
+}
+(( $# >= 4 )) || usage
 
 READELF_BIN="$1"
 OBJDUMP_BIN="$2"
 MODE="$3"
 shift 3
 
-[[ "$MODE" == "--thumb" || "$MODE" == "--thumb-archive" || "$MODE" == "--stripped" ]] || {
+[[ "$MODE" == "--thumb" || "$MODE" == "--thumb-archive" || "$MODE" == "--stripped" \
+  || "$MODE" == "--debuggable" ]] || {
   echo "error: unknown ARM audit mode: $MODE" >&2
   exit 2
 }
+DEBUG_DIR=""
+if [[ "$MODE" == "--debuggable" ]]; then
+  (( $# >= 3 )) && [[ "$1" == "--debug-dir" && -n "$2" ]] || usage
+  DEBUG_DIR="$2"
+  shift 2
+fi
 
 for elf in "$@"; do
   [[ -f "$elf" ]] || {
@@ -47,6 +56,27 @@ for elf in "$@"; do
     echo "error: expected a 32-bit ARM ELF: $elf" >&2
     exit 1
   }
+
+  # A shipped ELF a TV core can be read against: a build-id naming its split
+  # debug file, and unwind index entries beyond the one crt0 contributes.
+  if [[ "$MODE" == "--debuggable" ]]; then
+    build_id="$("$READELF_BIN" -n "$elf" | awk '/Build ID:/ { print $3; exit }')"
+    [[ -n "$build_id" ]] || {
+      echo "error: ELF has no build-id, so a core cannot be matched to its symbols: $elf" >&2
+      exit 1
+    }
+    [[ -s "$DEBUG_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug" ]] || {
+      echo "error: no split debug file for build-id $build_id: $elf" >&2
+      exit 1
+    }
+    exidx_size="$("$READELF_BIN" -SW "$elf" \
+      | sed -n 's/.*\.ARM\.exidx *ARM_EXIDX *[0-9a-f]* [0-9a-f]* \([0-9a-f]*\) .*/\1/p')"
+    (( 16#${exidx_size:-0} > 8 )) || {
+      echo "error: ELF has no ARM unwind tables (.ARM.exidx is ${exidx_size:-missing}): $elf" >&2
+      exit 1
+    }
+    continue
+  fi
 
   if [[ "$MODE" == "--stripped" ]]; then
     sections="$("$READELF_BIN" -S "$elf")"

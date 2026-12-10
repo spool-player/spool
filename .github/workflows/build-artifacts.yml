@@ -1168,6 +1168,19 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      # The debug sections build-ipk.sh split off every staged ELF, keyed by
+      # build-id (docs/debug/webos-crash-dumps.md). Never in the IPK, and named
+      # outside spool-* so the release job does not publish it; release runs
+      # keep it longest because their IPKs are the ones TVs crash.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
+        with:
+          name: internal-webos-debug-symbols
+          path: build/webos-debug
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: ${{ inputs.release && 90 || 14 }}
+
   android-apks:
     name: Android ${{ matrix.abi }} APK
     runs-on: ubuntu-24.04

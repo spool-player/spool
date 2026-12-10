@@ -83,6 +83,10 @@ STAGE_BIN="$APP_DIR/bin"
 STRIP_BIN="$SDK_ROOT/bin/arm-webos-linux-gnueabi-strip"
 READELF_BIN="${WEBOS_READELF_BIN:-$SDK_ROOT/bin/arm-webos-linux-gnueabi-readelf}"
 OBJDUMP_BIN="${WEBOS_OBJDUMP_BIN:-$SDK_ROOT/bin/arm-webos-linux-gnueabi-objdump}"
+OBJCOPY_BIN="${WEBOS_OBJCOPY_BIN:-$SDK_ROOT/bin/arm-webos-linux-gnueabi-objcopy}"
+# Debug sections split off the staged ELFs, laid out as gdb's
+# debug-file-directory expects. Never part of the IPK; CI uploads it.
+DEBUG_DIR="${WEBOS_DEBUG_DIR:-$ROOT/build/webos-debug}"
 GCC_AR_BIN="$SDK_ROOT/bin/arm-webos-linux-gnueabi-gcc-ar"
 GCC_RANLIB_BIN="$SDK_ROOT/bin/arm-webos-linux-gnueabi-gcc-ranlib"
 MPV_LTO_CROSS_FILE="$BUILD_DIR/webos-lto.cross.ini"
@@ -136,6 +140,18 @@ if (( DO_BUILD || DO_STAGE )); then
     echo "       Run: bash $WEBOS_TOOLS_ROOT/build-qcoro.sh" >&2
     exit 1
   fi
+
+  # Static Qt and QCoro end up in bin/spool; a prefix built before
+  # webos_debug_cflags reached them would leave their frames unreadable.
+  require_debug_archive() {
+    if ! "$READELF_BIN" -SW "$1" 2>/dev/null | grep -F '.debug_line' >/dev/null; then
+      echo "error: $1 has no line tables; it predates webos_debug_cflags." >&2
+      echo "       Rerun: $2" >&2
+      exit 1
+    fi
+  }
+  require_debug_archive "$QT6_PREFIX/lib/libQt6Core.a" "QT_STATIC=1 bash $WEBOS_TOOLS_ROOT/build-qt6.sh target"
+  require_debug_archive "$QT6_PREFIX/lib/libQCoro6Core.a" "bash $WEBOS_TOOLS_ROOT/build-qcoro.sh build"
 fi
 
 if (( DO_BUILD )); then
@@ -195,16 +211,17 @@ else
   DOVI_LIB="$DOVI_TOOL_ROOT/dolby_vision/target/arm-unknown-linux-gnueabi/release/libdovi.a"
 fi
 
-# Profiling tooling may opt into unwind tables explicitly. Canonical release
-# builds leave them out.
+# Profiling tooling may add its own unwind flags. Unwind tables and debug
+# information (webos_debug_cflags) are always on; staging splits them off.
 HEAPTRACK_UNWIND_FLAGS="${HEAPTRACK_UNWIND_FLAGS:-}"
-WEBOS_TUNE_CFLAGS_EXPANDED="$(webos_tune_cflags)"
+WEBOS_TUNE_CFLAGS_EXPANDED="$(webos_tune_cflags) $(webos_debug_cflags)"
+WEBOS_DEBUG_LDFLAGS="$(webos_debug_ldflags)"
 MPV_PGO_FLAGS="$(webos_pgo_flags MPV "$BUILD_DIR/pgo/mpv")"
 APP_PGO_FLAGS="$(webos_pgo_flags APP "$BUILD_DIR/pgo/app")"
 COMMON_WEBOS_CFLAGS="-I$DOVI_INC $WEBOS_TUNE_CFLAGS_EXPANDED $HEAPTRACK_UNWIND_FLAGS"
 export CFLAGS="${CFLAGS:-} $COMMON_WEBOS_CFLAGS"
 export CXXFLAGS="${CXXFLAGS:-} $COMMON_WEBOS_CFLAGS"
-export LDFLAGS="${LDFLAGS:-} -L$(dirname "$DOVI_LIB")"
+export LDFLAGS="${LDFLAGS:-} -L$(dirname "$DOVI_LIB") $WEBOS_DEBUG_LDFLAGS"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig"
 export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
@@ -237,8 +254,8 @@ EOF
     --cross-file "$WEBOS_CROSS_FILE"
     --cross-file "$MPV_LTO_CROSS_FILE"
     "${MPV_NATIVE_ARGS[@]}"
-    "-Dc_link_args=-L$(dirname "$DOVI_LIB") -ldovi $MPV_PGO_FLAGS"
-    "-Dcpp_link_args=-L$(dirname "$DOVI_LIB") -ldovi $MPV_PGO_FLAGS"
+    "-Dc_link_args=-L$(dirname "$DOVI_LIB") -ldovi $WEBOS_DEBUG_LDFLAGS $MPV_PGO_FLAGS"
+    "-Dcpp_link_args=-L$(dirname "$DOVI_LIB") -ldovi $WEBOS_DEBUG_LDFLAGS $MPV_PGO_FLAGS"
     # Explicit c_args/cpp_args: meson --reconfigure does not re-read CFLAGS env,
     # so pass the tuning + opt-in heaptrack/PGO flags here too.
     "-Dc_args=$WEBOS_TUNE_CFLAGS_EXPANDED $HEAPTRACK_UNWIND_FLAGS $MPV_PGO_FLAGS $MPV_IMAGE_SUBTITLE_DIAGNOSTICS_FLAG"
@@ -412,21 +429,43 @@ fi
   "$STAGE_BIN/spool" "$MPV_STAGED_LIBRARY" "$CURL_STAGED_LIBRARY" \
   "$FFMPEG_STAGED_LIBRARY" "$AVFORMAT_STAGED_LIBRARY"
 
-echo "Stripping every staged webOS ELF"
+# Each ELF with a build-id leaves its debug sections and static symbols in
+# $DEBUG_DIR/.build-id/<xx>/<rest>.debug before it is stripped, so a TV core
+# can be symbolised against exactly this build (docs/debug/webos-crash-dumps.md).
+echo "Splitting debug symbols into $DEBUG_DIR and stripping every staged webOS ELF"
+rm -rf "$DEBUG_DIR"
+mkdir -p "$DEBUG_DIR"
+printf 'build_id\tpath\n' >"$DEBUG_DIR/build-ids.tsv"
 declare -A STRIPPED_ELF_INODES=()
 while IFS= read -r -d '' elf; do
   "$READELF_BIN" -h "$elf" >/dev/null 2>&1 || continue
   inode="$(stat -Lc '%d:%i' "$elf")"
   [[ -z "${STRIPPED_ELF_INODES[$inode]:-}" ]] || continue
+  build_id="$("$READELF_BIN" -n "$elf" | awk '/Build ID:/ { print $3; exit }')"
+  if [[ -n "$build_id" ]]; then
+    debug_file="$DEBUG_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug"
+    mkdir -p "$(dirname "$debug_file")"
+    "$OBJCOPY_BIN" --only-keep-debug "$elf" "$debug_file"
+    printf '%s\t%s\n' "$build_id" "${elf#"$APP_DIR/"}" >>"$DEBUG_DIR/build-ids.tsv"
+  fi
   "$STRIP_BIN" --strip-unneeded "$elf"
   STRIPPED_ELF_INODES[$inode]=1
 done < <(find "$APP_DIR" -type f -print0)
 
-"$ROOT/tools/webos-native/audit-arm-binaries.sh" \
-  "$READELF_BIN" "$OBJDUMP_BIN" --stripped \
-  "$STAGE_BIN/spool" "$MPV_STAGED_LIBRARY" "$CURL_STAGED_LIBRARY" \
-  "$FFMPEG_STAGED_LIBRARY" "$AVFORMAT_STAGED_LIBRARY" "$OPENSSL_STAGED_LIBRARY" \
+# Every shipped ELF built from source, not the firmware copies staged beside
+# them: each must be stripped and still readable from its split debug file.
+SOURCE_BUILT_ELFS=(
+  "$STAGE_BIN/spool" "$MPV_STAGED_LIBRARY" "$CURL_STAGED_LIBRARY"
+  "$FFMPEG_STAGED_LIBRARY" "$AVFORMAT_STAGED_LIBRARY" "$OPENSSL_STAGED_LIBRARY"
   "$OPENSSL_CRYPTO_STAGED_LIBRARY"
+  "$STAGE_LIB"/libavfilter.so.*.* "$STAGE_LIB"/libavutil.so.*.* "$STAGE_LIB"/libswresample.so.*.*
+  "$STAGE_LIB"/libswscale.so.*.* "$STAGE_LIB"/libnghttp2.so.*.* "$STAGE_LIB"/libnghttp3.so.*.*
+  "$STAGE_LIB"/libngtcp2.so.*.* "$STAGE_LIB"/libngtcp2_crypto_ossl.so.*.*
+)
+"$ROOT/tools/webos-native/audit-arm-binaries.sh" \
+  "$READELF_BIN" "$OBJDUMP_BIN" --stripped "${SOURCE_BUILT_ELFS[@]}"
+"$ROOT/tools/webos-native/audit-arm-binaries.sh" \
+  "$READELF_BIN" "$OBJDUMP_BIN" --debuggable --debug-dir "$DEBUG_DIR" "${SOURCE_BUILT_ELFS[@]}"
 
 WEBOS_ELF_AUDIT_ARGS=(
   elf "$APP_DIR"
