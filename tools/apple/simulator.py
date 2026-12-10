@@ -9,6 +9,8 @@ import time
 
 
 CONTROL_PLANE_TIMEOUT = "infrastructure: CoreSimulator control plane timed out"
+KEYBOARD_DAEMON = "com.apple.TextInput.kbd"
+KEYBOARD_EXECUTABLE = "kbd"
 
 
 class SimulatorStateError(RuntimeError):
@@ -189,6 +191,55 @@ class Simulator:
         wait_for_probe([*self.prefix, "spawn", self.device, "launchctl", "list"], deadline,
                        timeout=90, ready=home_screen_running)
         wait_for_probe([*self.prefix, "listapps", self.device], deadline, timeout=90)
+
+    def start_keyboard_daemon(self, budget=120, *, sample_seconds=1):
+        """Start the keyboard daemon before an app types, and wait until it is idle.
+
+        A text field that gives up the keyboard makes UIKit hold the app's main
+        thread until kbd has answered for the field's session. launchd starts
+        kbd on demand when the first field takes the keyboard. On a loaded
+        runner, xpcproxy took 16 s to exec it (2026-12-09) and the main thread
+        resumed 1.5 s later, past spoolet's 10 s deadline. A device in use has
+        kbd running long before that. Returns a one-line outcome; a kbd that
+        does not come up is reported, not raised, so the journey shows what it
+        meets.
+        """
+        started = time.monotonic()
+        deadline = started + budget
+
+        def elapsed():
+            return int((time.monotonic() - started) * 1000)
+
+        target = f"user/{os.getuid()}/{KEYBOARD_DAEMON}"
+        try:
+            result = self.call("spawn", "launchctl", "kickstart", "-p", target, check=False, timeout=90)
+        except subprocess.TimeoutExpired as error:
+            return f"not started after {elapsed()} ms: {timeout_detail(error)}"
+        pid = next((word for word in reversed(result.stdout.split()) if word.isdecimal()), None)
+        if result.returncode or pid is None:
+            return f"not started after {elapsed()} ms: launchctl kickstart exited {result.returncode}"
+        executed = None
+        previous = None
+        while (now := time.monotonic()) < deadline:
+            # A simulator PID is a host PID. Until xpcproxy_sim has exec'd
+            # kbd, the PID runs xpcproxy_sim. The runtime path holds spaces,
+            # so the command name comes last.
+            sample = command(["ps", "-o", "stat=", "-o", "time=", "-o", "comm=", "-p", pid],
+                             check=False, timeout=max(1, min(10, deadline - now)))
+            fields = sample.stdout.strip().split(maxsplit=2)
+            if sample.returncode or len(fields) != 3:
+                return f"pid {pid} exited after {elapsed()} ms"
+            state, cpu, name = fields
+            if Path(name).name == KEYBOARD_EXECUTABLE:
+                executed = executed if executed is not None else elapsed()
+                # Asleep with no CPU used over a sample: started up and waiting.
+                if state[0] in "SI" and cpu == previous:
+                    return f"ready after {elapsed()} ms (pid {pid}, exec at {executed} ms)"
+                previous = cpu if state[0] in "SI" else None
+            time.sleep(max(0, min(sample_seconds, deadline - time.monotonic())))
+        if executed is None:
+            return f"pid {pid} not exec'd after {elapsed()} ms"
+        return f"pid {pid} still busy after {elapsed()} ms (exec at {executed} ms)"
 
     def record_boot(self, output):
         if self.boot_log is not None and output:

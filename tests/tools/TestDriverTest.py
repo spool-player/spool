@@ -129,6 +129,38 @@ class TestSimulatorRecovery(unittest.TestCase):
         for marker in (self.sim.device, self.private_container, self.private_nonce, "/private/xcrun"):
             self.assertNotIn(marker, stdout.getvalue() + stderr.getvalue())
 
+    def keyboard_daemon(self, kickstart, samples):
+        clock = ProbeClock()
+        kbd = "/Library/Developer/CoreSimulator/Volumes/iOS 26.1.simruntime/RuntimeRoot/System/Library/TextInput/kbd"
+
+        def run(argv, *, timeout, check=True):
+            if argv[0] == "ps":
+                return subprocess.CompletedProcess(argv, 0, samples.pop(0).replace("KBD", kbd) + "\n")
+            return kickstart
+
+        with patch.object(simulator, "time", clock), patch.object(simulator, "command", side_effect=run) as calls:
+            return self.sim.start_keyboard_daemon(), calls.call_args_list
+
+    def test_keyboard_daemon_is_ready_once_kbd_is_exec_and_idle(self):
+        # The kickstarted PID runs xpcproxy_sim until it execs kbd: 16 s on
+        # the loaded runner of 2026-12-09. A PID alone is not a ready kbd.
+        outcome, calls = self.keyboard_daemon(subprocess.CompletedProcess([], 0, "45073\n"), [
+            "Ss 0:00.01 /Library/Developer/CoreSimulator/xpcproxy_sim",
+            "R 0:00.40 KBD", "S 0:00.61 KBD", "S 0:00.61 KBD"])
+        self.assertEqual(outcome, "ready after 3000 ms (pid 45073, exec at 1000 ms)")
+        self.assertEqual(calls[0], call([*self.sim.prefix, "spawn", self.sim.device, "launchctl", "kickstart", "-p",
+                                         f"user/{os.getuid()}/com.apple.TextInput.kbd"], check=False, timeout=90))
+        self.assertEqual(calls[1], call(["ps", "-o", "stat=", "-o", "time=", "-o", "comm=", "-p", "45073"],
+                                        check=False, timeout=10))
+
+    def test_keyboard_daemon_that_does_not_come_up_is_reported_not_raised(self):
+        outcome, calls = self.keyboard_daemon(subprocess.CompletedProcess([], 113, "Could not find service\n"), [])
+        self.assertEqual(outcome, "not started after 0 ms: launchctl kickstart exited 113")
+        self.assertEqual(len(calls), 1)
+        outcome, _ = self.keyboard_daemon(subprocess.CompletedProcess([], 0, "45073\n"),
+                                          ["Ss 0:00.01 /Library/Developer/CoreSimulator/xpcproxy_sim"] * 120)
+        self.assertEqual(outcome, "pid 45073 not exec'd after 120000 ms")
+
     def test_boot_verifies_a_running_home_screen_and_application_registry(self):
         clock = ProbeClock()
         with (patch.object(simulator, "command", side_effect=[
@@ -707,6 +739,8 @@ operation = sys.argv[2]
 if operation == 'get_app_container':
     print(Path(__file__).parent)
     sys.exit(0)
+if sys.argv[4:6] == ['launchctl', 'kickstart']:
+    sys.exit(113)  # This simulator has no keyboard daemon to start.
 if operation == 'spawn':
     assert sys.argv[4:] == ['launchctl', 'list']
 elif operation != 'launch':
@@ -795,6 +829,8 @@ sys.exit(not ok)
         self.assertEqual(len(result["attempts"]), 1)
         self.assertEqual(probes, ["spawn", "spawn"])
         self.assertNotIn(self.adapter["CONTROL_PLANE_TIMEOUT"], log)
+        # A kbd the journey could not start is reported, and the journey runs.
+        self.assertIn("app-journey: ios keyboard daemon not started after", log)
 
     def test_non_console_launch_timeout_is_a_control_plane_stall(self):
         code, result, log, probes = self.run_journey(hangs=10, ownership_operation="launch")

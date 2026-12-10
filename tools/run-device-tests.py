@@ -1527,6 +1527,11 @@ def app_journey(platform, output, timeout, regression=None):
                        SPOOL_E2E_ARTIFACT_DIR=str(output))
     if platform == "android":
         environment["SPOOL_E2E_ADB"] = owner.tool
+    if platform == "ios":
+        # The journey's first text field would otherwise start kbd while the
+        # app waits on it (Simulator.start_keyboard_daemon).
+        outcome = Simulator(owner.device, platform, owner.tool).start_keyboard_daemon()
+        print(f"app-journey: ios keyboard daemon {outcome}", flush=True)
     thread = threading.Thread(target=service.serve_forever, daemon=True)
     thread.start()
     process = None
