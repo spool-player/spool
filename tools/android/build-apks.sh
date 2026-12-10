@@ -127,6 +127,9 @@ build_app() {
     build="$ROOT/build/android/app-$ABI-release"
   fi
   rm -rf "$build"
+  # Qt Core hashes through the OpenSSL that build-qt6.sh linked from DEPS_PREFIX;
+  # the app's provider pin must take the same shared libcrypto, which
+  # androiddeployqt bundles from there.
   "$QT_PREFIX/bin/qt-cmake" -S "$ROOT" -B "$build" -GNinja \
     -DQt6_DIR="$QT_PREFIX/lib/cmake/Qt6" \
     -DQt6Core_DIR="$QT_PREFIX/lib/cmake/Qt6Core" \
@@ -150,6 +153,10 @@ build_app() {
     -DANDROID_ABI="$ABI" \
     -DANDROID_PLATFORM="android-$MINIMUM_SDK" \
     -DANDROID_DEPS_PREFIX="$DEPS_PREFIX" \
+    -DOPENSSL_ROOT_DIR="$DEPS_PREFIX" \
+    -DOPENSSL_INCLUDE_DIR="$DEPS_PREFIX/include" \
+    -DOPENSSL_CRYPTO_LIBRARY="$DEPS_PREFIX/lib/libcrypto.so" \
+    -DOPENSSL_USE_STATIC_LIBS=OFF \
     -DQT_ANDROID_SIGN_APK=ON
   # androiddeployqt scans SOURCE_DIR recursively and does not forward
   # QT_QML_IMPORT_SCANNER_EXTRA_ARGS. A cache miss leaves Qt's sources under

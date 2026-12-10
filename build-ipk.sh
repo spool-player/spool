@@ -278,6 +278,8 @@ if [[ -n "$APP_PGO_FLAGS" ]]; then
   export LDFLAGS="$LDFLAGS $APP_PGO_FLAGS"
 fi
 
+# Qt was linked against the OpenSSL in $PREFIX, which the IPK ships; the
+# app's provider pin must build against that one, not the SDK's older copy.
 cmake -S "$ROOT" -B "$CMAKE_BUILD_DIR" -GNinja \
   --fresh \
   -DCMAKE_BUILD_TYPE=MinSizeRel \
@@ -289,6 +291,10 @@ cmake -S "$ROOT" -B "$CMAKE_BUILD_DIR" -GNinja \
   -DCMAKE_PREFIX_PATH="$QT6_PREFIX;$QT6_PREFIX/lib/cmake" \
   -DQt6_DIR="$QT6_PREFIX/lib/cmake/Qt6" \
   -DQT_HOST_PATH="$QT6_HOST_PREFIX" \
+  -DOPENSSL_ROOT_DIR="$PREFIX" \
+  -DOPENSSL_INCLUDE_DIR="$PREFIX/include" \
+  -DOPENSSL_CRYPTO_LIBRARY="$PREFIX/lib/libcrypto.so" \
+  -DOPENSSL_USE_STATIC_LIBS=OFF \
   -DMPV_SOURCE_DIR="$MPV_SRC" \
   -DMPV_WEBOS_BUILD_DIR="$MPV_BUILD" \
   -DCMAKE_INSTALL_PREFIX=/usr/palm/applications/com.sachk.spool \

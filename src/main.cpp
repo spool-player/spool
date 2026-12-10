@@ -19,6 +19,7 @@
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
+#include "common/OpenSslProviderPin.h"
 #include "common/StorageSpace.h"
 #include "common/TlsTrust.h"
 #include "diagnostics/Diagnostics.h"
@@ -730,6 +731,9 @@ double splashPixelsPerDp()
 
 int main(int argc, char **argv)
 {
+    // Before anything can hash; see OpenSslProviderPin.h.
+    if (!Spool::pinOpenSslDefaultProvider())
+        std::fprintf(stderr, "OpenSSL refused to load its default provider\n");
 #ifdef Q_OS_UNIX
     umask(S_IRWXG | S_IRWXO);
 #endif
