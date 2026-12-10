@@ -157,13 +157,15 @@ void checkTlsReadyBeforeScripts()
     // Building the state costs this thread both time and CPU; a lookup costs
     // microseconds of each. Either clock alone can read high for a lookup: the
     // wall clock counts other threads that run meanwhile, as on a 2-core
-    // Android TV emulator, and Windows bills CPU in whole scheduler ticks.
+    // Android TV emulator, and Windows bills CPU in whole scheduler ticks. A
+    // host stalling that emulator's vCPU inflates both: its lookups reached
+    // 2.9 ms, while building the state takes 13 ms even on a fast Linux desktop.
     QElapsedTimer wall;
     const qint64 cpuStart = threadCpuNanoseconds();
     wall.start();
     const QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
     const qint64 spent = std::min(wall.nsecsElapsed(), threadCpuNanoseconds() - cpuStart);
-    require(!configuration.isNull() && spent < 5'000'000,
+    require(!configuration.isNull() && spent < 10'000'000,
         "a provider module builds TLS state before its watchdog can bill a script for it");
 }
 
