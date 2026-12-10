@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
 import Spool
+import "ViewIncubation.js" as Incubation
 
 TestCase {
     id: testCase
@@ -178,6 +179,30 @@ TestCase {
         verify(page.optionTarget === null)
         tryCompare(control("historyList"), "activeFocus", true)
         tryCompare(control("historyList"), "count", 1)
+    }
+
+    // Filtering or clearing the list while a buffer row is still incubating
+    // must not make the view cancel a row that no longer exists.
+    function test_filterWhileRowsIncubate() {
+        App.seedMany(40, 2)
+        const list = control("historyList")
+        tryCompare(list, "count", 40)
+        Incubation.startBufferIncubation(testCase, list)
+        page.historyModel.filter = 1
+        // In progress
+        list.forceLayout()
+        compare(list.count, 2)
+    }
+
+    function test_clearAllWhileRowsIncubate() {
+        App.seedMany(40, 2)
+        const list = control("historyList")
+        tryCompare(list, "count", 40)
+        Incubation.startBufferIncubation(testCase, list)
+        page.historyModel.clearAll()
+        list.forceLayout()
+        compare(list.count, 0)
+        tryCompare(control("historyEmpty"), "visible", true)
     }
 
     function test_smallViewportAndPointer() {

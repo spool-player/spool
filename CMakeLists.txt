@@ -256,6 +256,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/TrickplayDecoder.h
     src/app/TrickplayService.cpp
     src/app/TrickplayService.h
+    src/app/PendingRowGuard.cpp
+    src/app/PendingRowGuard.h
     src/app/TrickplayPreviewItem.cpp
     src/app/TrickplayPreviewItem.h
     src/app/BrowseIndex.cpp
@@ -901,6 +903,10 @@ target_link_libraries(spool-core PUBLIC
     Qt6::WebSockets
     libzstd_static
 )
+# PendingRowGuard reaches an item view's pending row, which only the view's
+# private state holds.
+find_package(Qt6 REQUIRED COMPONENTS QuickPrivate)
+target_link_libraries(spool-core PUBLIC Qt6::QuickPrivate)
 if(ANDROID)
     target_link_libraries(spool-core PUBLIC Qt6::CorePrivate)
 endif()
@@ -1483,6 +1489,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_RouteStack.qml
                 tests/qml/tst_HomeSearch.qml
                 tests/qml/SurfaceTestUtils.js
+                tests/qml/ViewIncubation.js
                 tests/qml/tst_PlayerQueuePanel.qml
                 tests/qml/tst_ItemContextMenu.qml
                 tests/qml/tst_CollectionEditorPage.qml
