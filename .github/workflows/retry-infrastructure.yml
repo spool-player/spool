@@ -12,6 +12,9 @@ name: Retry infrastructure failures
 #   simulator-control-plane   "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
 #                             or "application UI launch: infrastructure: CoreSimulator control plane timed out"
 #                             (simctl stopped answering, still after its in-job retry)
+#   simulator-enumeration-kill  "device test infrastructure failed: SelectorEnumerationKilled"
+#                             (both selector-listing launches of a phase died with no receipt, crash
+#                             report or crash cause, after the in-harness relaunch)
 #   simulator-launch-identity-stall  "e2e/app-journey: failed" with lost launch identity
 #                             ("production app launch did not expose its OS process identity")
 #                             during a measured control-plane stall (simctl capture timeout plus
@@ -45,10 +48,14 @@ name: Retry infrastructure failures
 # "Plex fake: failed", job timeouts, manual or superseded cancellations, and any
 # failure without a signature. Release runs are left to a person.
 #
-# Merge-queue runs are not retried either. A failed job fails ci-gate, and the
-# queue drops the entry and its gh-readonly-queue ref as soon as the run ends,
-# so a re-run would test a candidate that can no longer land. Re-queueing the
-# pull request builds a fresh candidate on the current master.
+# Merge-queue runs are never re-run. A failed job fails ci-gate, and the queue
+# drops the entry and its gh-readonly-queue ref as soon as the run ends, so a
+# re-run would test a candidate that can no longer land. When every failure is
+# infrastructure, tools/ci/merge-queue-verdict.py says in the job summary
+# whether the pull request is safe to re-queue (this run's failed checks
+# removed it and its head has not moved) and at which head. It cannot re-queue
+# it: an entry enqueued with GITHUB_TOKEN gets no merge_group run and stalls
+# the queue, so re-queueing needs a person or a GitHub App token.
 
 on:
   workflow_run:
@@ -59,6 +66,7 @@ permissions:
   actions: write
   checks: read
   contents: read
+  pull-requests: read
 
 concurrency:
   group: retry-infrastructure-${{ github.event.workflow_run.id }}
@@ -70,7 +78,7 @@ jobs:
       contains(fromJSON('["failure","cancelled"]'), github.event.workflow_run.conclusion) &&
       github.event.workflow_run.run_attempt == 1 &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      contains(fromJSON('["push","pull_request"]'), github.event.workflow_run.event)
+      contains(fromJSON('["push","pull_request","merge_group"]'), github.event.workflow_run.event)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -91,8 +99,9 @@ jobs:
           run="$(gh api "$endpoint")"
           # Re-check the attempt so a manual re-run already started wins.
           jq -e '.run_attempt == 1 and .status == "completed"' <<<"$run" >/dev/null || exit 0
+          event="$(jq -r .event <<<"$run")"
           # A re-run rejoins the PR's concurrency group and would cancel a newer head.
-          if [[ "$(jq -r .event <<<"$run")" == pull_request ]]; then
+          if [[ "$event" == pull_request ]]; then
             latest="$(gh api -X GET "repos/$GH_REPO/actions/workflows/$(jq -r .workflow_id <<<"$run")/runs" \
               -f event=pull_request -f branch="$(jq -r .head_branch <<<"$run")" -F per_page=1 \
               --jq '.workflow_runs[0].id')"
@@ -114,8 +123,14 @@ jobs:
               2>/dev/null || : >"$evidence/$job.log"
           done < <(jq -r '.[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id' \
             "$evidence/jobs.json")
-          if python3 -I tools/ci/infra-failure.py --jobs "$evidence/jobs.json" --evidence "$evidence" \
+          if ! python3 -I tools/ci/infra-failure.py --jobs "$evidence/jobs.json" --evidence "$evidence" \
               | tee -a "$GITHUB_STEP_SUMMARY"; then
-            gh api --method POST "$endpoint/rerun-failed-jobs"
-            echo "Re-ran failed jobs once." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          if [[ "$event" == merge_group ]]; then
+            printf '%s\n' "$run" >"$evidence/run.json"
+            python3 -I tools/ci/merge-queue-verdict.py --run "$evidence/run.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api --method POST "$endpoint/rerun-failed-jobs"
+          echo "Re-ran failed jobs once." | tee -a "$GITHUB_STEP_SUMMARY"

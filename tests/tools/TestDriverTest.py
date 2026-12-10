@@ -692,6 +692,36 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
                 self.assertEqual(self.run_main(run_phase), 1)
                 self.assertEqual(self.marker.exists(), marked)
 
+    def test_only_a_listing_killed_twice_marks_the_phase(self):
+        killed = self.adapter["SelectorEnumerationKilled"]("selector listing was killed twice before listing")
+        with self.assertRaises(self.adapter["SelectorCrash"]):
+            self.run_main(Mock(side_effect=killed))
+        self.assertEqual(json.loads(self.marker.read_text()),
+                         {"phase": "traditional", "failure": "infrastructure: killed before listing selectors"})
+        crashed = self.adapter["SelectorCrash"]("native selector exited without a final receipt")
+        with self.assertRaises(self.adapter["SelectorCrash"]):
+            self.run_main(Mock(side_effect=crashed))
+        self.assertFalse(self.marker.exists())
+
+    def test_enumeration_kill_allows_fixture_setup_but_no_crash_evidence(self):
+        name = self.adapter["NATIVE_DIAGNOSTIC_NAME"]
+        killed = {"format": 1, "pid": 27153, "launchStarted": 1796285343.0, "launchFinished": 1796285349.8,
+                  "collection": "unavailable", "launcherExitCode": 0, "crashCauses": 0,
+                  "stages": [{"stage": "runner-entry"}, {"stage": "fixtures-ready"}]}
+        expected = self.adapter["ENUMERATION_KILLED"]
+        for change, result in (({}, expected), ({"stages": []}, expected),
+                               # A listing launch is never slow enough to have hung before it was killed.
+                               ({"launchFinished": 1796285343.0 + 60}, expected),
+                               ({"stages": [{"stage": "selector-entry"}]}, None), ({"stages": None}, None),
+                               ({"crashCauses": 1}, None), ({"collection": "matched"}, None),
+                               ({"collection": "launch-unidentified"}, None),
+                               ({"launcherExitCode": 1}, None), ({"pid": None}, None)):
+            with self.subTest(change=change):
+                (self.output / name).write_text(json.dumps(dict(killed, **change)))
+                self.assertEqual(self.adapter["enumeration_kill"](self.output), result)
+        (self.output / name).unlink()
+        self.assertIsNone(self.adapter["enumeration_kill"](self.output))
+
     def test_startup_kill_requires_no_test_code_and_no_crash_evidence(self):
         name = self.adapter["NATIVE_DIAGNOSTIC_NAME"]
         before, after = self.adapter["STARTUP_KILLED"], self.adapter["RUNNER_ENTRY_KILLED"]
@@ -1074,14 +1104,24 @@ class TestBatchedSelectors(unittest.TestCase):
                 self.assertEqual(outcome["status"] if isinstance(outcome, dict) else type(outcome).__name__,
                                  expected)
 
-    def run_phase(self, launches, names=("a", "b", "c"), stages=(), selectors=None):
+    # How a scripted selector-listing launch ends; "listed" writes its receipt.
+    LISTING_DIAGNOSTICS = {
+        "killed": {"stages": [{"stage": "runner-entry"}, {"stage": "fixtures-ready"}]},
+        "reported": {"collection": "matched", "stages": [{"stage": "runner-entry"}]},
+        "cause": {"crashCauses": 1, "stages": [{"stage": "runner-entry"}]},
+        "unidentified": {"collection": "launch-unidentified", "pid": None, "stages": []},
+    }
+
+    def run_phase(self, launches, names=("a", "b", "c"), stages=(), selectors=None, listings=()):
         """Run the traditional phase loop against scripted batch launches; a
-        selector that ends a launch leaves `stages` and no crash evidence."""
+        selector that ends a launch leaves `stages` and no crash evidence.
+        Each listing launch ends as the next of `listings` says, then lists."""
         adapter = self.adapter
         test = self
         output = self.root / "artifacts"
         output.mkdir(exist_ok=True)
         scripts = iter(launches)
+        listing = iter(listings)
         batches = []
 
         class Device(adapter["TvOS"]):
@@ -1093,12 +1133,14 @@ class TestBatchedSelectors(unittest.TestCase):
 
             def execute(self, arguments, timeout):
                 self.launches += 1
+                self.launch = {"selector": adapter["ENUMERATION"], "started": 10.0, "pid": 7}
+                self.listing = next(listing, "listed")
                 self.list_receipt = {"format": 1, "nonce": arguments[-1], "status": "passed", "exitCode": 0,
                                      "selectors": list(names)}
                 return 0, ""
 
             def read(self, path):
-                if path == self.receipt:
+                if path == self.receipt and self.listing == "listed":
                     return json.dumps(self.list_receipt)
                 raise FileNotFoundError(path)
 
@@ -1121,19 +1163,25 @@ class TestBatchedSelectors(unittest.TestCase):
 
             def collect_native_diagnostic(self, output, selector):
                 if self.launch["selector"] == selector:
-                    adapter["write_journal"](output / adapter["NATIVE_DIAGNOSTIC_NAME"],
-                                             {"collection": "unavailable", "pid": 7, "launcherExitCode": 0,
-                                              "launchStarted": 10.0, "launchFinished": 11.5, "crashCauses": 0,
-                                              "stages": [{"stage": stage} for stage in stages]})
+                    value = {"collection": "unavailable", "pid": 7, "launcherExitCode": 0,
+                             "launchStarted": 10.0, "launchFinished": 11.5, "crashCauses": 0,
+                             "stages": [{"stage": stage} for stage in stages]}
+                    if selector == adapter["ENUMERATION"]:
+                        value.update(test.LISTING_DIAGNOSTICS[self.listing])
+                    adapter["write_journal"](output / adapter["NATIVE_DIAGNOSTIC_NAME"], value)
 
         Device.receipt = str(self.root / "receipt.json")
         args = SimpleNamespace(platform="ios", phase="traditional", timeout=180, cleanup_regression=None,
                                selectors=selectors)
         results = {}
-        with (patch.dict(adapter["run_phase"].__globals__, {"TvOS": Device, "diagnostics": Mock()}),
+        self.diagnostics = Mock()
+        with (patch.dict(adapter["run_phase"].__globals__, {"TvOS": Device, "diagnostics": self.diagnostics}),
               patch.dict(os.environ, {"SPOOL_TVOS_DEVICE": "DEVICE"}),
               redirect_stdout(io.StringIO()) as log):
-            code = adapter["run_phase"](args, output, output / "traditional-result.json", results)
+            try:
+                code = adapter["run_phase"](args, output, output / "traditional-result.json", results)
+            finally:
+                self.log = log.getvalue()
         summary = json.loads((output / "safe-export" / "traditional-summary.json").read_text())
         return code, results, batches, summary, log.getvalue()
 
@@ -1173,6 +1221,45 @@ class TestBatchedSelectors(unittest.TestCase):
         self.assertNotIn("traditional/a: infrastructure", log)
         self.assertNotIn("retrying", log)
         self.assertNotIn("startupKilled", results["a"])
+
+    def test_a_listing_launch_killed_before_listing_relaunches_once(self):
+        # Master run 48441775235 (2d67f3db): the listing launch died without a receipt on an overloaded
+        # runner and the phase failed as a product SelectorCrash before any selector ran.
+        code, results, batches, summary, log = self.run_phase(
+            [{name: self.passed(name) for name in "abc"}], listings=("killed",))
+        self.assertEqual(code, 0)
+        self.assertEqual(batches, [["a", "b", "c"]])
+        self.assertEqual(summary["appLaunches"], 3)
+        self.assertEqual(summary["infrastructureRetries"],
+                         [{"selector": "selector-enumeration", "reason": "enumeration-killed", "status": "passed"}])
+        self.assertIn("traditional/selector-enumeration: infrastructure: killed before listing selectors", log)
+        self.assertEqual(log.count("retrying once"), 1)
+        self.diagnostics.capture.assert_not_called()
+
+    def test_a_listing_launch_killed_twice_ends_the_phase_as_infrastructure(self):
+        with self.assertRaises(self.adapter["SelectorEnumerationKilled"]):
+            self.run_phase([], listings=("killed", "killed"))
+        self.assertEqual(self.log.count("traditional/selector-enumeration: infrastructure: killed before listing "
+                                        "selectors"), 2)
+        self.assertEqual(self.log.count("retrying once"), 1)
+        self.diagnostics.capture.assert_called_once()
+        self.assertEqual(self.diagnostics.capture.call_args.kwargs["pid"], 7)
+
+    def test_a_listing_launch_with_crash_evidence_is_a_product_crash(self):
+        # A crash report, a crash cause or no launch pid to look one up by: never retried.
+        for ending in ("reported", "cause", "unidentified"):
+            with self.subTest(ending=ending):
+                with self.assertRaises(self.adapter["SelectorCrash"]) as raised:
+                    self.run_phase([], listings=(ending,))
+                self.assertNotIsInstance(raised.exception, self.adapter["SelectorEnumerationKilled"])
+                self.assertIn("traditional/selector-enumeration: crashed", self.log)
+                self.assertNotIn("infrastructure", self.log)
+                self.assertNotIn("retrying", self.log)
+                self.diagnostics.capture.assert_called_once()
+        # A relaunch that then crashes is a product crash too.
+        with self.assertRaises(self.adapter["SelectorCrash"]) as raised:
+            self.run_phase([], listings=("killed", "reported"))
+        self.assertNotIsInstance(raised.exception, self.adapter["SelectorEnumerationKilled"])
 
     def test_a_known_selector_list_runs_in_one_launch_without_listing(self):
         listed = self.root / "selectors.txt"
@@ -1692,17 +1779,47 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
             shot.write_bytes(b"\x89PNG\r\n\x1a\nfake")
             dest = root / "diag"
             seen_commands = []
+            # A planted access token, server URL, user id and device id in every `log show` query the
+            # harness makes, in Spool's own lines (allowlisted or not, and in a continuation line) and in
+            # system processes' lines.
+            token, server = "5f0c3a7e9b1d4c2a8e6f0b3d7a9c1e5f", "https://media.private.example:8096"
+            user, install = "a1b2c3d4e5f60718293a4b5c6d7e8f90", "9c2f1a3e-5b7d-4e6f-8a9b-0c1d2e3f4a5b"
+            spool = (
+                "Timestamp               Ty Process[PID:TID]\n"
+                "2026-12-07 00:00:01.000 Df Spool[44722:1a2b] [com.sachk.spool:app] [    100 ms] startup: "
+                "constructing QGuiApplication\n"
+                "2026-12-07 00:00:01.100 F  Spool[44722:1a2b] [com.sachk.spool:app] [qt:fatal] test abort "
+                "https://oslog.private.example/x token=0123456789abcdef0123456789abcdef\n"
+                f"2026-12-07 00:00:01.200 Df Spool[44722:1a2b] [com.sachk.spool:app] providers: {user} on {install}\n"
+                f"2026-12-07 00:00:01.250 Df Spool[44722:1a2b] [com.sachk.spool:app] signed in as {user} "
+                f"from {install} with {token}\n"
+                "2026-12-07 00:00:01.300 E  Spool[44722:1a2b] [com.apple.CFNetwork:Default] Task failed {\n"
+                f"    NSErrorFailingURLKey={server}/Users/{user}/Items?api_key={token}\n"
+                f"    DeviceId {install} AccessToken {token}\n"
+                "}\n")
+            answers = {
+                diagnostics.APP_LOG: spool,
+                diagnostics.SIMULATOR_LOG: spool + (
+                    f"2026-12-07 00:00:01.350 Df spool-e2e-tests[4242:9] [com.sachk.spool:app] fixture {server} "
+                    f"user {user}\n"
+                    "2026-12-07 00:00:01.400 Df runningboardd[33:44] [com.apple.runningboard:process] "
+                    f"[app<com.sachk.spool({install})>:44722] launch --server={server} --user={user} "
+                    f"--token={token}\n"
+                    "2026-12-07 00:00:01.500 Df launchd_sim[1:2] [com.apple.xpc:launchd] [44722]: exited due to "
+                    "SIGABRT | sent by Spool[44722], ran for 703ms\n"),
+                diagnostics.HOST_LOG: (
+                    "2026-12-07 00:00:01.600 Df CoreSimulatorService[55:66] [com.apple.CoreSimulator:Device] "
+                    f"launch /Users/alice/Library/Developer/CoreSimulator/Devices/{device}/data {server} {token}\n"),
+            }
+            answered = set()
 
             def fake_run(argv, **kwargs):
                 seen_commands.append(argv)
-                if "Spool" in " ".join(argv) and 'process == "Spool"' in argv:
-                    return subprocess.CompletedProcess(
-                        argv, 0,
-                        b"Spool[44722]: [qt:fatal] test abort https://oslog.private.example/x token=0123456789abcdef0123456789abcdef\n"
-                    )
-                if "launchd_sim" in " ".join(argv):
-                    return subprocess.CompletedProcess(
-                        argv, 0, b"launchd_sim[1]: [44722]: exited due to SIGABRT | sent by Spool[44722], ran for 703ms\n")
+                if "show" in argv and "--predicate" in argv:
+                    predicate = argv[argv.index("--predicate") + 1]
+                    self.assertIn(predicate, answers, "every log query the harness makes has a planted answer")
+                    answered.add(predicate)
+                    return subprocess.CompletedProcess(argv, 0, answers[predicate].encode())
                 return subprocess.CompletedProcess(argv, 0, b"ok\n")
 
             real_exists = Path.exists
@@ -1719,7 +1836,13 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
                     extra_files=((controller_log, "host-controller.log"), (shot, "simulator.png")),
                     wait_for_reports=True)
             self.assertEqual(result, dest)
-            self.assertTrue(any('process == "Spool"' in argv for argv in seen_commands))
+            self.assertEqual(answered, set(answers))
+            # Allowlisted startup and fatal lines and the system's record of the ending survive.
+            for name in ("app-process-log.txt", "simulator-log.txt"):
+                self.assertIn("startup: constructing QGuiApplication", (dest / name).read_text())
+                self.assertIn("[qt:fatal] test abort <redacted:url>", (dest / name).read_text())
+            self.assertIn("exited due to SIGABRT", (dest / "simulator-log.txt").read_text())
+            self.assertIn("exited due to SIGABRT", (dest / "pid-44722-log.txt").read_text())
             self.assertIn("test abort reason", (dest / "app-spool.log").read_text())
             self.assertIn("[qt:fatal] boom", (dest / "app-console.log").read_text())
             self.assertIn("[fatal] std::terminate: boom", (dest / "product-launch-1-stderr.log").read_text())
@@ -1732,13 +1855,14 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
                 "media.private.example", "server.private.example", "controller.private.example",
                 "oslog.private.example", "console.private.example", "api_key=secret",
                 "deadbeef0123456789abcdef0123456789abcdef", "cafebabe0123456789abcdef0123456789abcdef",
-                "0123456789abcdef0123456789abcdef", "SecretBearerValue1234567890", "/Users/alice/private",
+                "0123456789abcdef0123456789abcdef", "SecretBearerValue1234567890", "/Users/alice",
+                token, server, user, install, device,
             )
             for artifact in dest.rglob("*"):
                 if artifact.is_file() and not artifact.name.endswith(".png"):
-                    content = artifact.read_text(encoding="utf-8", errors="replace")
+                    content = artifact.read_text(encoding="utf-8", errors="replace").casefold()
                     for secret in secrets:
-                        self.assertNotIn(secret, content, f"{secret} leaked into {artifact.name}")
+                        self.assertNotIn(secret.casefold(), content, f"{secret} leaked into {artifact.name}")
             index = json.loads((dest / "index.json").read_text())
             self.assertEqual(index["termination"], {"pid": 44722, "facts": ["launchd: SIGABRT sent by Spool"]})
             self.assertEqual([entry["file"] for entry in index["reports"]], [ips.name])
@@ -1809,13 +1933,14 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
             self.assertFalse(diagnostics.verify_launch_test_marker("DEV", "com.sachk.spool", nonce="n1", pid=35633, container=container))
 
             # End-to-end run_smoke check: lost console marker + exit 0 passes ONLY when durable marker matches.
+            # A rendered receipt never outweighs a nonzero simctl exit: the app died after it rendered.
             app = root / "app"
             app.mkdir()
             (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.sachk.spool",
                                                              "CFBundleExecutable": "Spool"}))
-            for rendered, expected_code in ((True, 0), (False, 1)):
-                with self.subTest(rendered=rendered):
-                    out = root / f"out-{rendered}"
+            for rendered, returncode, expected_code in ((True, 0, 0), (False, 0, 1), (True, 134, 1), (True, 1, 1)):
+                with self.subTest(rendered=rendered, returncode=returncode):
+                    out = root / f"out-{rendered}-{returncode}"
                     out.mkdir()
                     device = MagicMock(device="DEVICE-UUID", platform="tvos")
                     device.container.return_value = app
@@ -1827,7 +1952,7 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
                             "format": 1, "pid": 35633, "nonce": nonce,
                             "status": "rendered" if rendered else "starting", "rendered": rendered,
                         }))
-                        return subprocess.CompletedProcess([], 0, "com.sachk.spool: 35633\n")
+                        return subprocess.CompletedProcess([], returncode, "com.sachk.spool: 35633\n")
 
                     device.launch.side_effect = fake_launch
                     with (patch.dict(smoke["run_smoke"].__globals__, {"install_bundles": Mock()}),
@@ -1838,13 +1963,15 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
                         code = smoke["run_smoke"](device, app, out, out)
                     self.assertEqual(code, expected_code)
                     self.assertEqual(json.loads((out / "launch-result.json").read_text()),
-                                     {"application-ui-rendered": rendered})
-                    if rendered:
+                                     {"application-ui-rendered": expected_code == 0})
+                    if expected_code == 0:
                         self.assertIn("application UI launch: passed", log.getvalue())
                         capture_mock.assert_not_called()
                     else:
                         self.assertIn("application UI launch: FAILED", log.getvalue())
-                        self.assertIn("exited (code 0, no UI render marker)", log.getvalue())
+                        self.assertNotIn("durable launch receipt", log.getvalue())
+                        self.assertIn({0: "exited (code 0, no UI render marker)", 134: "crashed (signal SIGABRT)",
+                                       1: "exited (code 1)"}[returncode], log.getvalue())
                         capture_mock.assert_called_once()
 
     def test_journey_owner_captures_product_stdout_stderr_and_wires_diagnostics(self):

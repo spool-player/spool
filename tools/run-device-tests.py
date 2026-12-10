@@ -37,6 +37,10 @@ class SelectorStartFailure(RuntimeError):
     """The platform rejected starting the native consumer."""
 
 
+class SelectorEnumerationKilled(SelectorCrash):
+    """Both selector-listing launches were killed from outside before listing."""
+
+
 class OwnershipError(RuntimeError):
     """A controlled, privacy-safe adapter ownership rejection."""
 
@@ -266,6 +270,9 @@ NATIVE_DIAGNOSTIC_NAME = "native-crash-diagnostic.json"
 # Printed after a selector's status; tools/ci/infra-failure.py matches each.
 STARTUP_KILLED = "infrastructure: killed before runner entry"
 RUNNER_ENTRY_KILLED = "infrastructure: killed right after runner entry"
+# The selector-listing launch, which runs no selector.
+ENUMERATION = "selector-enumeration"
+ENUMERATION_KILLED = "infrastructure: killed before listing selectors"
 # A launch that ended at runner-entry alone is a kill only this soon after it
 # started; recorded kills took 0.9-6.2 s from `simctl launch`.
 RUNNER_ENTRY_KILL_SECONDS = 10
@@ -273,23 +280,34 @@ RUNNER_ENTRY_KILL_SECONDS = 10
 DIAGNOSTIC_CAPTURES = 4
 
 
-def startup_kill(attempt_directory):
-    """The infrastructure line for a simulator selector killed during startup, else None.
+def killed_launch(attempt_directory):
+    """The native diagnostic of a simulator launch ended from outside, else None.
 
     A launched pid, a clean launcher exit, no .ips and no spool-test-crash
     line: the process was ended from outside, not by a catchable fault.
-    TestRunner writes runner-entry right after opening its log; until
-    fixtures-ready it only sets up its receipt and extracts fixtures, and the
-    crash handler and every selector come after that. So no breadcrumb, or
-    runner-entry alone within seconds of the launch, means no test code ran.
     """
     try:
         value = json.loads((attempt_directory / NATIVE_DIAGNOSTIC_NAME).read_text())
     except (OSError, ValueError):
         return None
-    if not (isinstance(value, dict) and value.get("collection") == "unavailable" and
+    if (isinstance(value, dict) and value.get("collection") == "unavailable" and
             type(value.get("pid")) is int and value.get("launcherExitCode") == 0 and
-            value.get("crashCauses") == 0):
+            value.get("crashCauses") == 0 and isinstance(value.get("stages"), list)):
+        return value
+    return None
+
+
+def startup_kill(attempt_directory):
+    """The infrastructure line for a simulator selector killed during startup, else None.
+
+    TestRunner writes runner-entry right after opening its log; until
+    fixtures-ready it only sets up its receipt and extracts fixtures, and the
+    crash handler and every selector come after that. So a kill (killed_launch)
+    with no breadcrumb, or runner-entry alone within seconds of the launch,
+    means no test code ran.
+    """
+    value = killed_launch(attempt_directory)
+    if value is None:
         return None
     if value.get("stages") == []:
         return STARTUP_KILLED
@@ -298,6 +316,20 @@ def startup_kill(attempt_directory):
             all(type(stamp) in (int, float) for stamp in (started, finished)) and
             0 <= finished - started <= RUNNER_ENTRY_KILL_SECONDS):
         return RUNNER_ENTRY_KILLED
+    return None
+
+
+def enumeration_kill(attempt_directory):
+    """ENUMERATION_KILLED for a selector-listing launch killed from outside, else None.
+
+    `--list` runs no selector and installs no crash handler: TestRunner
+    extracts fixtures, prints the registry and only then writes its receipt.
+    A kill (killed_launch) before that receipt says nothing about Spool's code.
+    """
+    value = killed_launch(attempt_directory)
+    if value is not None and all(stage in ({"stage": "runner-entry"}, {"stage": "fixtures-ready"})
+                                 for stage in value["stages"]):
+        return ENUMERATION_KILLED
     return None
 
 
@@ -741,7 +773,8 @@ class TvOS:
         self.launch = {"bundle": self.bundle, "device": self.device, "appPath": self.app_path,
                        "executable": self.executable, "binaryIdentities": self.binary_identities,
                        "started": time.time(), "pid": None,
-                       "selector": arguments[1] if len(arguments) >= 2 and arguments[0] == "--child" else None,
+                       "selector": (arguments[1] if len(arguments) >= 2 and arguments[0] == "--child" else
+                                    ENUMERATION if arguments[:1] == ["--list"] else None),
                        "nonce": arguments[-1]}
         self.console = ""
         self.launches += 1
@@ -1961,6 +1994,9 @@ def main():
     results = {}
     try:
         code = run_phase(args, output, state_path, results)
+    except SelectorEnumerationKilled:
+        write_journal(marker, {"phase": args.phase, "failure": ENUMERATION_KILLED})
+        raise
     except subprocess.TimeoutExpired as error:
         if control_plane_timeout(error) and infrastructure_only(results):
             write_journal(marker, {"phase": args.phase, "failure": CONTROL_PLANE_TIMEOUT,
@@ -2026,16 +2062,15 @@ def suffix(args):
     return f"-cleanup-{args.cleanup_regression}" if args.cleanup_regression else ""
 
 
-def run_phase(args, output, state_path, results):
-    device = Android(args.phase) if args.platform == "android" else TvOS(args.platform, args.phase)
-    if args.cleanup_regression:
-        names = [f"app-journey-cleanup-{args.cleanup_regression}"]
-    elif getattr(args, "selectors", None):
-        names = args.selectors.read_text(encoding="utf-8").split()
-        if (not names or len(set(names)) != len(names) or
-                any(not re.fullmatch(r"[a-zA-Z0-9_-]+", name) for name in names)):
-            raise RuntimeError("selector list is empty or invalid")
-    else:
+def list_selectors(device, args, output, retried):
+    """The bundle's selectors, from a listing launch.
+
+    A simulator listing launch that dies without a receipt is relaunched once
+    when it was killed from outside (enumeration_kill); a second such death
+    raises SelectorEnumerationKilled so main() marks the phase. Any crash
+    evidence makes the death a product crash, never retried.
+    """
+    for attempt in (1, 2):
         try:
             names = receipt(device, ["--list"], args.timeout)
         except (TimeoutError, subprocess.TimeoutExpired):
@@ -2045,6 +2080,45 @@ def run_phase(args, output, state_path, results):
                 except subprocess.SubprocessError:
                     pass
             raise
+        except SelectorCrash as error:
+            if not isinstance(device, TvOS):
+                raise
+            directory = output / ENUMERATION / f"attempt-{attempt}-{uuid.uuid4().hex[:8]}"
+            directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+            try:
+                device.collect_native_diagnostic(directory, ENUMERATION)
+            except (OSError, ValueError, RuntimeError):
+                print(f"{ENUMERATION}: native crash diagnostic unavailable", flush=True)
+            kill = enumeration_kill(directory)
+            print(f"{args.phase}/{ENUMERATION}: {kill or 'crashed'}", flush=True)
+            if kill and attempt == 1:
+                print(f"{args.phase}/{ENUMERATION}: retrying once after infrastructure failure (enumeration-killed)",
+                      flush=True)
+                continue
+            launch = device.launch or {}
+            diagnostics.capture(output / "diagnostics" / args.phase / f"{ENUMERATION}-{directory.name}",
+                                device=device.device, since=launch.get("started"), pid=launch.get("pid"),
+                                reason=f"{args.phase}/{ENUMERATION} {'killed' if kill else 'crashed'}")
+            if kill:
+                raise SelectorEnumerationKilled("selector listing was killed twice before listing") from error
+            raise
+        if attempt == 2:
+            retried.append({"selector": ENUMERATION, "reason": "enumeration-killed", "status": "passed"})
+        return names
+
+
+def run_phase(args, output, state_path, results):
+    device = Android(args.phase) if args.platform == "android" else TvOS(args.platform, args.phase)
+    retried = []
+    if args.cleanup_regression:
+        names = [f"app-journey-cleanup-{args.cleanup_regression}"]
+    elif getattr(args, "selectors", None):
+        names = args.selectors.read_text(encoding="utf-8").split()
+        if (not names or len(set(names)) != len(names) or
+                any(not re.fullmatch(r"[a-zA-Z0-9_-]+", name) for name in names)):
+            raise RuntimeError("selector list is empty or invalid")
+    else:
+        names = list_selectors(device, args, output, retried)
         if args.phase == "e2e":
             # Complete native GPU selectors even when other selectors fail.
             names.append("app-journey")
@@ -2096,7 +2170,6 @@ def run_phase(args, output, state_path, results):
                       int(os.environ.get("SPOOL_DEVICE_TEST_BATCH", "0")))
     phase_started = time.time()
     captures = 0
-    retried = []
     persist()
     for name in todo:
         infrastructure_retry = None

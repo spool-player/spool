@@ -207,12 +207,21 @@ os_log_type_t appleOsLogType(QtMsgType level)
     return OS_LOG_TYPE_DEFAULT;
 }
 
+// Devices mirror only fatal and critical lines; the simulator mirrors all.
+bool appleOsLogMirrors(QtMsgType level)
+{
+#if TARGET_OS_SIMULATOR
+    Q_UNUSED(level);
+    return true;
+#else
+    return level == QtFatalMsg || level == QtCriticalMsg;
+#endif
+}
+
 void writeAppleOsLog(QtMsgType level, const QByteArray& redactedLine)
 {
-#if !TARGET_OS_SIMULATOR
-    if (level != QtFatalMsg && level != QtCriticalMsg)
+    if (!appleOsLogMirrors(level))
         return;
-#endif
     QByteArray message = redactedLine;
     while (message.endsWith('\n'))
         message.chop(1);
@@ -414,10 +423,15 @@ void logLineWithLevel(QtMsgType level, const char *fmt, va_list ap)
     const QString formatted = QString::vasprintf(fmt, ap);
     const QByteArray prefix
         = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7) + QByteArrayLiteral(" ms] ");
-    const QByteArray message = Spool::sanitizedLogMessage(formatted).toUtf8();
-    const QByteArray line = prefix + message + '\n';
+    // Read once, so a line written without --unredacted-urls is the strict line.
+    const bool unredactedUrls = Spool::diagnosticUrlsUnredacted();
+    const QByteArray line = prefix + Spool::sanitizedLogMessage(formatted, unredactedUrls).toUtf8() + '\n';
 #ifdef SPOOL_APPLE_MOBILE
-    const QByteArray redactedLine = prefix + Spool::sanitizedLogMessage(formatted, false).toUtf8() + '\n';
+    // os_log never carries unredacted URLs. Sanitize again only when `line`
+    // disclosed them and this level reaches os_log at all.
+    const QByteArray redactedLine = unredactedUrls && appleOsLogMirrors(level)
+        ? prefix + Spool::sanitizedLogMessage(formatted, false).toUtf8() + '\n'
+        : QByteArray();
 #else
     const QByteArray redactedLine;
 #endif

@@ -142,6 +142,10 @@ REDACTIONS = (
     (re.compile(r"\b[A-Za-z0-9+/_-]{40,}={0,2}\b"), "<redacted:token>"),
 )
 MAX_SAFE_LINES = 512
+# `log show --style compact`: date, time, type, process[pid:tid], then the
+# message. A line without that head continues the message above it.
+LOG_SHOW_HEAD = re.compile(r"^\S+ \S+ +\S+ +(?P<process>[^\s\[\]]+)\[[0-9]+(?::[0-9A-Fa-fx]+)?\] (?P<message>.*)$")
+SUBSYSTEM_TAG = re.compile(r"^\[[^\]\s]+\] ")
 
 
 def redact_line(line):
@@ -151,21 +155,42 @@ def redact_line(line):
     return text
 
 
+def safe_app_line(text):
+    """One app/product log line as it may be exported, or None."""
+    stripped = text.strip()
+    if not stripped or stripped.startswith(("{", "[{")) or not SAFE_APP_LINE.search(stripped):
+        return None
+    cleaned = redact_line(stripped)
+    return None if "://" in cleaned or "retained at" in cleaned else cleaned
+
+
 def sanitize_app_log(text):
     """Filter raw app/product stdout, stderr or spool.log down to allowlisted
     startup/fatal lines with URLs, credentials, paths and long tokens scrubbed."""
-    kept = []
-    for raw in text.splitlines():
-        stripped = raw.strip()
-        if not stripped or stripped.startswith(("{", "[{")):
-            continue
-        if not SAFE_APP_LINE.search(stripped):
-            continue
-        cleaned = redact_line(stripped)
-        if "://" in cleaned or "retained at" in cleaned:
-            continue
-        kept.append(cleaned)
+    kept = [line for line in map(safe_app_line, text.splitlines()) if line is not None]
     return "".join(line + "\n" for line in kept[-MAX_SAFE_LINES:])[-TEXT_LIMIT:]
+
+
+def sanitize_log_show(text, own=False):
+    """A `log show` capture as it may be exported. Messages of Spool's own
+    processes (every message when `own`) pass only the app-log allowlist, with
+    their continuation lines dropped; everyone else's lines are scrubbed."""
+    kept = []
+    mine = own
+    for raw in text.splitlines():
+        if head := LOG_SHOW_HEAD.match(raw):
+            mine = own or head["process"] in PROCESSES
+            if mine:
+                line = safe_app_line(SUBSYSTEM_TAG.sub("", head["message"], count=1))
+                if line is not None:
+                    kept.append(raw[:head.start("message")] + line)
+                continue
+        elif mine:
+            continue
+        line = redact_line(raw)
+        if "://" not in line:
+            kept.append(line)
+    return "".join(line + "\n" for line in kept)[-TEXT_LIMIT:]
 
 
 def export_safe_log(source, destination):
@@ -299,6 +324,8 @@ def capture(destination, *, device=None, since=None, pid=None, reason="", bundle
     destination.mkdir(parents=True, exist_ok=True)
     since = since if since is not None else time.time() - 120
     window = f"{max(60, int(time.time() - since) + 30)}s"
+    # Every `log show` capture, and whether it holds only Spool's own process.
+    log_streams = {"host-log.txt": False, "simulator-log.txt": False, "app-process-log.txt": True}
     commands = [
         (["/usr/bin/vm_stat"], "host-vm_stat.txt", 10),
         (["/usr/bin/memory_pressure"], "host-memory_pressure.txt", 15),
@@ -315,11 +342,11 @@ def capture(destination, *, device=None, since=None, pid=None, reason="", bundle
               "--predicate", APP_LOG], "app-process-log.txt", 30),
         ]
     command_results = [run(argv, destination / name, timeout) for argv, name, timeout in commands]
-    app_process_log = destination / "app-process-log.txt"
-    if app_process_log.is_file():
-        redacted = "\n".join(redact_line(line) for line in app_process_log.read_text(
-            encoding="utf-8", errors="replace").splitlines())
-        app_process_log.write_text((redacted + "\n") if redacted else "", encoding="utf-8")
+    for name, own in log_streams.items():
+        stream = destination / name
+        if stream.is_file():
+            stream.write_text(sanitize_log_show(stream.read_text(encoding="utf-8", errors="replace"), own),
+                              encoding="utf-8")
     artifacts = []
     if console_output is not None:
         text = (console_output.decode("utf-8", errors="replace")

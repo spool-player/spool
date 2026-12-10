@@ -202,6 +202,8 @@ def run_smoke(simulator, app, output, build_dir, fresh=None):
         process = simulator.launch(bundle, installed / metadata["CFBundleExecutable"],
                                    ["--launch-test", f"--launch-test-nonce={launch_nonce}"], 90)
         console_output = process.stdout
+        # A nonzero exit after the UI rendered is a teardown crash or a failed
+        # exit: a product failure, whatever the launch receipt says.
         if process.returncode == 0:
             if "launch test: application UI rendered" in process.stdout:
                 passed = True
