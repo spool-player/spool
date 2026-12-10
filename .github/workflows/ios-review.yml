@@ -49,6 +49,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Stop Spotlight indexing before the job writes anything
+        run: bash tools/apple/quiet-runner.sh
       - name: Start runner health sampler
         run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
       - name: Boot the test simulator during the build
@@ -60,7 +62,10 @@ jobs:
           mkdir -p build/ios/smoke
           nohup python3 tools/ci/memory-sampler.py record "$RUNNER_TEMP/memory.tsv" >/dev/null 2>&1 &
           if [[ "$APPLE_SDK" == iphonesimulator ]]; then
-            nohup python3 tools/apple/smoke-simulator.py boot ios build/ios/smoke \
+            # Only simulator legs start CoreSimulator: with no booted device
+            # and its runtime volumes unindexed, then the boot.
+            nohup bash -c 'bash tools/apple/quiet-runner.sh --simulators
+              exec python3 tools/apple/smoke-simulator.py boot ios build/ios/smoke' \
               >build/ios/smoke/simulator-boot.log 2>&1 &
           fi
       - name: Validate immutable package version
@@ -191,6 +196,14 @@ jobs:
       - name: Summarise runner health
         if: ${{ always() }}
         run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+      - name: Keep device runner health internal
+        if: ${{ !inputs.cache_only && always() && matrix.sdk == 'iphoneos' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: internal-ios-device-${{ matrix.arch }}-runner-health
+          path: ${{ runner.temp }}/runner-health/samples.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Keep simulator test diagnostics internal
         if: ${{ !inputs.cache_only && always() && matrix.sdk == 'iphonesimulator' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
