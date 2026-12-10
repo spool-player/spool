@@ -42,6 +42,67 @@ GITHUB_FUNCTIONS = {"contains": lambda values, value: value in values, "fromJSON
                     "format": lambda template, *args: template.format(*args)}
 
 
+class MergeQueueVerdict(unittest.TestCase):
+    """A queue run that failed only on infrastructure names the pull request and head safe to re-queue."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = runpy.run_path(str(ROOT / "tools/ci/merge-queue-verdict.py"))
+
+    HEAD, GROUP = "3524502dadfe7af58d050f823711590f06d9888c", "9a0bc83c1b880337bbb3c9a9239d1124ee9697ed"
+    # Merge-queue run 48415131430 of pull request #78 on 2026-12-09.
+    RUN = {"event": "merge_group", "head_sha": GROUP,
+           "head_branch": "gh-readonly-queue/master/pr-78-3a05ddc0190aaa3e28056521a95bc84258b8127f"}
+    ADDED, COMMIT = {"__typename": "AddedToMergeQueueEvent"}, {"__typename": "PullRequestCommit"}
+
+    @staticmethod
+    def removed(reason="failed_checks", oid=GROUP):
+        return {"__typename": "RemovedFromMergeQueueEvent", "reason": reason, "beforeCommit": {"oid": oid}}
+
+    def pull_request(self, *items, **change):
+        return dict({"state": "OPEN", "isInMergeQueue": False, "headRefOid": self.HEAD,
+                     "timelineItems": {"nodes": [self.COMMIT, *items]}}, **change)
+
+    def test_the_queue_run_names_its_pull_request(self):
+        number = self.script["pull_request_number"]
+        self.assertEqual(number(self.RUN), 78)
+        self.assertIsNone(number(dict(self.RUN, event="push")))
+        for branch in ("master", "gh-readonly-queue/master/pr-78", "gh-readonly-queue/master/pr-x-" + self.GROUP):
+            with self.subTest(branch=branch):
+                self.assertIsNone(number(dict(self.RUN, head_branch=branch)))
+
+    def test_safe_only_when_this_failure_removed_the_head_it_queued(self):
+        decide = self.script["decide"]
+        earlier = self.removed(oid="1debc7536d" + "0" * 30)
+        # Recorded #78: queued by hand again after an earlier queue failure.
+        for items in ((self.ADDED, self.removed()), (self.ADDED, earlier, self.ADDED, self.removed())):
+            with self.subTest(items=items):
+                self.assertEqual(decide(self.RUN, self.pull_request(*items)), (True, self.HEAD))
+        refused = {
+            "another run removed it": self.pull_request(self.ADDED, earlier),
+            "removed by hand": self.pull_request(self.ADDED, self.removed("manual")),
+            "merged": self.pull_request(self.ADDED, self.removed("merged")),
+            "pushed since": self.pull_request(self.ADDED, self.removed(), self.COMMIT),
+            "queued again since": self.pull_request(self.ADDED, self.removed(), self.ADDED),
+            "pushed while queued": self.pull_request(self.ADDED, self.COMMIT, self.removed()),
+            "force-pushed while queued": self.pull_request(self.ADDED, {"__typename": "HeadRefForcePushedEvent"},
+                                                           self.removed()),
+            "still queued": self.pull_request(self.ADDED, self.removed(), isInMergeQueue=True),
+            "closed": self.pull_request(self.ADDED, self.removed(), state="CLOSED"),
+            "no head": self.pull_request(self.ADDED, self.removed(), headRefOid=None),
+        }
+        for label, pull_request in refused.items():
+            with self.subTest(label):
+                safe, reason = decide(self.RUN, pull_request)
+                self.assertFalse(safe, reason)
+
+    def test_the_workflow_never_writes_to_pull_requests(self):
+        # GITHUB_TOKEN queue entries get no merge_group run: re-queueing needs a person or an App token.
+        text = (WORKFLOWS / "retry-infrastructure.yml").read_text()
+        self.assertIn("  pull-requests: read\n", text)
+        self.assertNotIn("enqueuePullRequest", text + (ROOT / "tools/ci/merge-queue-verdict.py").read_text())
+
+
 class ArtifactAdmission(unittest.TestCase):
     def test_checked_in_toolchain_job_predicate(self):
         workflow = (Path(__file__).parents[2] / ".github/workflows/build-artifacts.yml").read_text()
@@ -152,13 +213,30 @@ class InfrastructureRetry(unittest.TestCase):
         functions = {"contains": lambda values, value: value in values, "fromJSON": json.loads}
         base = {"conclusion": "failure", "attempt": 1, "head": "spool-player/spool", "event": "pull_request",
                 "repository": "spool-player/spool"}
-        # A failed merge-queue run has already dropped its entry; nothing it reruns can land.
+        # A failed merge-queue run is never re-run but gets a re-queue verdict.
         for change, expected in (({}, True), ({"conclusion": "cancelled"}, True), ({"event": "push"}, True),
+                                 ({"event": "merge_group"}, True),
                                  ({"attempt": 2}, False), ({"conclusion": "success"}, False),
                                  ({"head": "fork/spool"}, False), ({"event": "schedule"}, False),
-                                 ({"event": "workflow_dispatch"}, False), ({"event": "merge_group"}, False)):
+                                 ({"event": "workflow_dispatch"}, False)):
             with self.subTest(change=change):
                 self.assertEqual(evaluate(condition, names, **functions, **dict(base, **change)), expected)
+
+    def test_only_infrastructure_queue_runs_get_a_verdict_and_never_re_run(self):
+        script = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", (WORKFLOWS / "retry-infrastructure.yml").read_text(),
+                           re.MULTILINE).group(1)
+        classify, verdict = script.index("tools/ci/infra-failure.py"), script.index("tools/ci/merge-queue-verdict.py")
+        rerun = script.index("rerun-failed-jobs")
+        # The classifier decides first and ends the step on any real failure.
+        self.assertLess(classify, verdict)
+        self.assertLess(classify, rerun)
+        self.assertRegex(script[classify:verdict], r"\| tee -a \"\$GITHUB_STEP_SUMMARY\"; then\n\s+exit 0\n")
+        # A queue run gets its verdict and never reaches the re-run.
+        branch = re.search(r'if \[\[ "\$event" == merge_group \]\]; then\n(.*?)\n          fi\n', script, re.DOTALL)
+        self.assertIsNotNone(branch)
+        self.assertIn("merge-queue-verdict.py", branch.group(1))
+        self.assertTrue(branch.group(1).rstrip().endswith("exit 0"))
+        self.assertLess(branch.end(), rerun)
 
     def test_documented_signatures_match_the_classifier(self):
         classifier = runpy.run_path(str(ROOT / "tools/ci/infra-failure.py"))
