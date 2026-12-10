@@ -6,6 +6,7 @@
 #include "app/DownloadManager.h"
 #include "app/GraphicsStartup.h"
 #include "app/GroupPlaybackController.h"
+#include "app/LaunchParameters.h"
 #include "app/LocalizationManager.h"
 #include "app/MemoryBudget.h"
 #include "app/RemoteTargetsController.h"
@@ -995,22 +996,11 @@ int main(int argc, char **argv)
 
     const QStringList arguments = app.arguments();
     for (int i = 1; i < arguments.size(); ++i) {
-        const QString& arg = arguments.at(i);
-        if (arg.startsWith(QLatin1Char('{')) && arg.endsWith(QLatin1Char('}'))) {
-            const QJsonDocument doc = QJsonDocument::fromJson(arg.toUtf8());
-            if (doc.isObject()) {
-                const QJsonObject obj = doc.object();
-                const QJsonObject params = obj.contains(QStringLiteral("parameters"))
-                    ? obj.value(QStringLiteral("parameters")).toObject()
-                    : (obj.contains(QStringLiteral("params")) ? obj.value(QStringLiteral("params")).toObject() : obj);
-                for (auto it = params.begin(); it != params.end(); ++it) {
-                    const QString key = it.key();
-                    const QString val = it.value().toVariant().toString();
-                    if (!val.isEmpty())
-                        qputenv(key.toUtf8(), val.toUtf8());
-                }
-            }
-        }
+        const Spool::LaunchParameters launch = Spool::parseLaunchParameters(arguments.at(i));
+        for (auto it = launch.accepted.cbegin(); it != launch.accepted.cend(); ++it)
+            qputenv(it.key().toUtf8(), it.value().toUtf8());
+        for (const QString& key : launch.ignored)
+            logLine("launch parameter ignored: %s", qPrintable(key));
     }
     // Luna JSON launch parameters are applied above, after the early argv pass.
     // Parse the opt-in here as well so a normal packaged webOS launch can use it.
@@ -1105,7 +1095,24 @@ int main(int argc, char **argv)
         = Spool::providerSourcesFromName(QString::fromLatin1(SPOOL_PROVIDER_SOURCES))
               .value_or(Spool::ProviderSources::Bundled);
     logLine("providers: sources=%s", SPOOL_PROVIDER_SOURCES);
+    // The name providers register this device under. webOS reports the set's
+    // own name later, on a luna thread, and again whenever it is renamed.
+    QString deviceName = capabilities.deviceName;
     Spool::ProviderRegistry providers(&database);
+#if defined(SPOOL_WEBOS)
+    Spool::requestWebOSDeviceName(
+        [registry = QPointer<Spool::ProviderRegistry>(&providers), &deviceName](const QString& name) {
+            if (!registry)
+                return;
+            QMetaObject::invokeMethod(
+                registry.data(),
+                [registry, &deviceName, name] {
+                    deviceName = name;
+                    registry->setDeviceName(name);
+                },
+                Qt::QueuedConnection);
+        });
+#endif
     if (providerSources != Spool::ProviderSources::Bundled)
         providers.setInstallDirectory(QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("providers")));
     providers.loadModules();
@@ -1398,11 +1405,11 @@ int main(int argc, char **argv)
     // Start provider restoration as soon as the device identity is known,
     // without waiting for the full QML shell to finish loading.
     QObject::connect(controller.get(), &Spool::AppController::deviceIdentityReady, &providers,
-        [&providers, &store, &capabilities, &tlsTrust, loc = localization.get(), settings = controller->settings()](
+        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get(), settings = controller->settings()](
             const QString& deviceId) {
             logLine("startup: restoring saved provider accounts");
             providers.setRuntimeEnvironment(
-                { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), capabilities.deviceName },
+                { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), deviceName },
                     { QStringLiteral("app"), QStringLiteral("Spool") },
                     { QStringLiteral("version"), QString::fromLatin1(kAppVersion) },
                     { QStringLiteral("platform"), QSysInfo::productType() },

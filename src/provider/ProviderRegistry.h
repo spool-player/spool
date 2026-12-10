@@ -86,6 +86,9 @@ public:
     ~ProviderRegistry() override;
 
     void setRuntimeEnvironment(QVariantMap device, ScriptRuntime::NetworkHooks hooks);
+    // The device name runtimes started from now on are given; running
+    // providers keep the name they started with.
+    void setDeviceName(const QString& name);
     // Left unset, nothing is installed or loaded from disk.
     void setInstallDirectory(const QString& path);
     QString installDirectory() const
