@@ -680,6 +680,13 @@ void LocalCommandServer::deliverPointer(const QString& action, const QPointF& lo
 }
 
 #ifdef Q_OS_IOS
+void LocalCommandServer::IOSTyping::addTo(QJsonObject& result) const
+{
+    result.insert(QStringLiteral("keyboard"), keyboard);
+    result.insert(QStringLiteral("keyboardAttachMs"), double(attachMs));
+    result.insert(QStringLiteral("keyboardMs"), double(typeMs));
+}
+
 // The keyboard types into Qt's text responder only while UIKit has attached
 // the keyboard to it, and UIKit attaches it only to the key window's first
 // responder. An app nothing has touched can have no key window: Qt asks for
@@ -688,7 +695,7 @@ void LocalCommandServer::deliverPointer(const QString& action, const QPointF& lo
 // way Qt's window activation does, let Qt's responder take the keyboard, then
 // type through it. The wait runs on a timer, so the GUI thread stays free.
 void LocalCommandServer::typeOnIOS(
-    QIODevice *socket, const QString& id, const QString& text, std::function<void(bool keyboard)> typed)
+    QIODevice *socket, const QString& id, const QString& text, std::function<void(IOSTyping)> typed)
 {
     constexpr qint64 AttachMs = 3000;
     constexpr qint64 RetryMs = 500;
@@ -711,7 +718,9 @@ void LocalCommandServer::typeOnIOS(
             InputWitness witness(text == QStringLiteral("\n") ? QEvent::KeyPress : QEvent::InputMethod);
             const QPointer<QObject> field(focus);
             focus->installEventFilter(&witness);
+            const qint64 attachMs = attach->clock.elapsed();
             const bool sent = typeThroughIOSKeyboard(m_window, text);
+            const qint64 typeMs = attach->clock.elapsed() - attachMs;
             if (field)
                 field->removeEventFilter(&witness);
             if (!sent || !witness.delivered) {
@@ -719,7 +728,7 @@ void LocalCommandServer::typeOnIOS(
                     QStringLiteral("UIKit's text responder did not deliver the input to the focused field"));
                 return true;
             }
-            typed(true);
+            typed({ true, attachMs, typeMs });
             return true;
         }
         const qint64 elapsed = attach->clock.elapsed();
@@ -729,7 +738,7 @@ void LocalCommandServer::typeOnIOS(
                 // key, so the plugin's outside-edit notice for a direct
                 // delivery has no input delegate to reach: nothing waits on
                 // the keyboard daemon.
-                typed(false);
+                typed({ false, elapsed, 0 });
                 return true;
             }
             reject(socket, id, QStringLiteral("no_text_responder"),
@@ -1009,9 +1018,11 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         // for its keyboard queue: it held a loaded simulator past the client
         // deadline. The keyboard's own text comes through Qt's text responder,
         // which UIKit is not told about. Type there, as the keyboard does.
-        typeOnIOS(socket, id, value.toString(), [this, done, text = value.toString()](bool keyboard) {
-            const bool accepted = keyboard || commitText(editableFocus(m_window), text);
-            done({ { QStringLiteral("accepted"), accepted }, { QStringLiteral("keyboard"), keyboard } });
+        typeOnIOS(socket, id, value.toString(), [this, done, text = value.toString()](IOSTyping typing) {
+            QJsonObject result;
+            result.insert(QStringLiteral("accepted"), typing.keyboard || commitText(editableFocus(m_window), text));
+            typing.addTo(result);
+            done(result);
         });
 #else
         done({ { QStringLiteral("accepted"), commitText(focus, value.toString()) } });
@@ -1368,10 +1379,12 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
         // straight to the window makes the field's Return commit report an
         // outside edit, with the same wait as text above.
         if (name == QStringLiteral("select") && editableFocus(m_window)) {
-            typeOnIOS(socket, id, QStringLiteral("\n"), [this, done, sendKey](bool keyboard) {
-                if (!keyboard)
+            typeOnIOS(socket, id, QStringLiteral("\n"), [this, done, sendKey](IOSTyping typing) {
+                if (!typing.keyboard)
                     sendKey();
-                done(state());
+                QJsonObject result = state();
+                typing.addTo(result);
+                done(result);
             });
             return;
         }

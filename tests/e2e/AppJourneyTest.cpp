@@ -1193,6 +1193,9 @@ public:
                 // A missed deadline is a stalled product thread. Record where
                 // the app is blocked while the stall is still in progress.
                 std::cerr << "app-journey-stack: " << blockedProcessSample().toStdString() << '\n';
+                if (keyboard.inputs)
+                    std::cerr << "app-journey: " << keyboardTimings() << " before this " << args.value(0).toStdString()
+                              << '\n';
             }
             QString geometry;
             if (args.value(0) == "screenshot" && code == "not_exposed") {
@@ -1212,7 +1215,30 @@ public:
                     .arg(geometry)
                     .toStdString());
         }
-        return response["ok"].toBool() ? response["result"].toObject() : QJsonObject {};
+        const QJsonObject result = response["ok"].toBool() ? response["result"].toObject() : QJsonObject {};
+        if (result.contains("keyboardMs")) {
+            ++keyboard.inputs;
+            const auto typeMs = qint64(result["keyboardMs"].toDouble());
+            if (typeMs > keyboard.slowestMs) {
+                keyboard.slowestMs = typeMs;
+                keyboard.slowestCommand = args.value(0);
+            }
+            keyboard.slowestAttachMs
+                = std::max(keyboard.slowestAttachMs, qint64(result["keyboardAttachMs"].toDouble()));
+        }
+        return result;
+    }
+    // iOS measures each input it types through UIKit's keyboard: how long the
+    // field waited for the keyboard, and how long insertText: held the GUI
+    // thread, a Return's first-responder change included.
+    std::string keyboardTimings() const
+    {
+        return QStringLiteral("ios keyboard inputs=%1 slowest_ms=%2 (%3) slowest_attach_ms=%4")
+            .arg(keyboard.inputs)
+            .arg(keyboard.slowestMs)
+            .arg(keyboard.slowestCommand)
+            .arg(keyboard.slowestAttachMs)
+            .toStdString();
     }
     void assertControlBoundaries()
     {
@@ -2146,6 +2172,12 @@ private:
     QString screenshotPath;
     QString ocr;
     QJsonObject capturedState;
+    struct {
+        int inputs = 0;
+        qint64 slowestMs = -1;
+        QString slowestCommand;
+        qint64 slowestAttachMs = -1;
+    } keyboard;
     std::unique_ptr<DeviceSession> device;
     const QString instance = QStringLiteral("app-journey-%1").arg(QCoreApplication::applicationPid());
 };
@@ -2501,6 +2533,8 @@ SPOOL_TEST_MAIN("app-journey")
             "login did not activate an authenticated provider library");
         // A sign-in opens straight into Home: no profile or startup question.
         journey.awaitRoute("home", "a finished sign-in did not open the actual Home route by itself");
+        if (deviceKind == "ios")
+            std::cout << "app-journey: login " << journey.keyboardTimings() << std::endl;
         journey.await([&] { return journey.state()["libraryRetries"].toInt() > 0; },
             "Home did not retry a library listing the server failed");
         fixture.setLibraryListingAvailable(true);
