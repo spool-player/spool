@@ -484,6 +484,11 @@ foreach(target IN LISTS SPOOL_TARGETS)
         endif()
     endif()
 endforeach()
+# PendingRowGuard reads Qt's private item-view state, a class Qt does not
+# export, so UBSan's vptr check could not link against its typeinfo.
+if(SPOOL_SANITIZERS AND NOT MSVC)
+    set_source_files_properties(src/app/PendingRowGuard.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=vptr)
+endif()
 
 if(SPOOL_SANITIZERS AND MSVC)
     message(FATAL_ERROR "SPOOL_SANITIZERS requires GCC or Clang")
