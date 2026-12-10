@@ -262,21 +262,6 @@ launch_category() {
 adb_retry install -r "$APK"
 adb_retry install -r "$TEST_APK"
 adb_retry install -r "$E2E_APK"
-# TEMPORARY (fix-queue 46, removed before merge): repeat script-runtime on the
-# freshly booted TV emulator to catch its intermittent failure with causes.
-if [[ "$SPOOL_ANDROID_FORM_FACTOR" == tv ]]; then
-  printf 'script-runtime\n' >"$emulator_work/stress-selectors.txt"
-  # Only the probe's counts leave logcat.
-  "$ADB" -s "$ANDROID_SERIAL" logcat -G 8M >/dev/null 2>&1 || true
-  nix develop "$ROOT#android-journey" -c bash -c '
-    for round in $(seq 1 20); do
-      "$4" -s "$ANDROID_SERIAL" logcat -c >/dev/null 2>&1 || true
-      ANDROID_LAUNCH_TEST_DIR="$1/tv-stress-$round" python "$2/tools/run-device-tests.py" --platform android \
-        --phase traditional --artifact-dir "$1" --selectors "$3" | sed "s/^/stress $round: /" || true
-      "$4" -s "$ANDROID_SERIAL" logcat -d 2>/dev/null | grep -oE "tls-lookup-probe( [a-z_]+=[0-9]+)+" \
-        | sed "s/^/stress $round: /" || true
-    done' _ "$(dirname "$ARTIFACT_DIR")" "$ROOT" "$emulator_work/stress-selectors.txt" "$ADB" || true
-fi
 status=0
 # The shared driver finishes every traditional native selector before starting
 # real GUI selectors and retains both phase failures.
