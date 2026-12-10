@@ -35,6 +35,8 @@
   "host": {
     "tests/app/GroupPlaybackControllerTest.cpp": "only skips a host-only case on mobile",
     "tests/app/SettingsSyncControllerTest.cpp": "sync logic has no Apple mobile branch; settings-schema runs SettingsSchema's",
+    "tests/cache/DatabaseIoErrorTest.cpp": "Linux-only selectors (seccomp fault injection; CMake registers them only on Linux x86_64/arm64); database-manager covers DatabaseManager with the Keychain CredentialStore on the simulator",
+    "tests/cache/DatabaseStorageFullTest.cpp": "Linux-only selectors (seccomp fault injection; CMake registers them only on Linux x86_64/arm64); database-manager covers DatabaseManager with the Keychain CredentialStore on the simulator",
     "tests/platform/LinuxMemoryPolicyTest.cpp": "Linux-only selector; uses PlatformSystemProbes' Linux backend",
     "tests/platform/MacOSMenuTest.mm": "macOS-only selector (AppKit menu)",
     "tests/platform/MacOSTitlebarTest.mm": "macOS-only selector (AppKit titlebar)",
