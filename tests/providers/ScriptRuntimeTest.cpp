@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QSet>
 #include <QSslConfiguration>
 #include <QTcpServer>
@@ -200,6 +201,43 @@ SPOOL_TEST_MAIN("script-runtime")
     using SpoolTests::awaitCall;
     QCoreApplication app(argc, argv);
     checkTlsReadyBeforeScripts();
+    // TEMPORARY (fix-queue 46, removed before merge): sample the warmed TLS
+    // lookup on this device, first as the check meets it, then spread over 5 s.
+    {
+        int samples = 0, wallOver = 0, cpuOver = 0, minOver = 0;
+        qint64 maxWall = 0, maxCpu = 0, maxMin = 0;
+        const auto sample = [&] {
+            QElapsedTimer wall;
+            const qint64 cpuStart = threadCpuNanoseconds();
+            wall.start();
+            QSslConfiguration::defaultConfiguration();
+            const qint64 w = wall.nsecsElapsed();
+            const qint64 c = threadCpuNanoseconds() - cpuStart;
+            ++samples;
+            wallOver += w >= 5'000'000;
+            cpuOver += c >= 5'000'000;
+            minOver += std::min(w, c) >= 5'000'000;
+            maxWall = std::max(maxWall, w);
+            maxCpu = std::max(maxCpu, c);
+            maxMin = std::max(maxMin, std::min(w, c));
+        };
+        for (int round = 0; round < 20; ++round) {
+            Spool::ScriptRuntime runtime(
+                SpoolTests::fixturePath("tests/providers/fixtures/capabilities.mjs"), QVariantMap {});
+            QCoro::waitFor(runtime.addSource("tls", {}, {}));
+            sample();
+        }
+        const int sequenceWallOver = wallOver;
+        QElapsedTimer spread;
+        spread.start();
+        while (spread.elapsed() < 5000) {
+            QThread::usleep(QRandomGenerator::global()->bounded(2000));
+            sample();
+        }
+        qInfo("tls-lookup-probe samples=%d sequence_wall_over=%d wall_over=%d cpu_over=%d min_over=%d "
+              "max_wall_us=%lld max_cpu_us=%lld max_min_us=%lld",
+            samples, sequenceWallOver, wallOver, cpuOver, minOver, maxWall / 1000, maxCpu / 1000, maxMin / 1000);
+    }
     checkRetiredOperation();
     checkResolveFailuresSettle();
     IdleWorker idle;
