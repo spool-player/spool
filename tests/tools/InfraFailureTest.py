@@ -118,6 +118,25 @@ class Signatures(unittest.TestCase):
         self.assert_not_retried(log(STEP, crash, "traditional/other: infrastructure: killed before runner entry",
                                     FAILED), reason="crashed")
 
+    def test_only_a_selector_listing_killed_twice_before_listing_is_infrastructure(self):
+        # Master run 48441775235 (2d67f3db), iOS: the listing launch died in an overloaded runner and the
+        # harness printed only "device test infrastructure failed: SelectorCrash".
+        self.assert_not_retried(log(STEP, "device test infrastructure failed: SelectorCrash", FAILED),
+                                reason="no infrastructure signature")
+        kill = "e2e/selector-enumeration: infrastructure: killed before listing selectors"
+        retry = "e2e/selector-enumeration: retrying once after infrastructure failure (enumeration-killed)"
+        final = "device test infrastructure failed: SelectorEnumerationKilled"
+        self.assertEqual(classify(log(STEP, kill, retry, kill, final, FAILED)), (True, "simulator-enumeration-kill"))
+        # One kill the relaunch recovered explains nothing about a later failure.
+        self.assert_not_retried(log(STEP, kill, retry, "e2e/mpv-video-item: failed", FAILED), reason="test outcome")
+        self.assert_not_retried(log(STEP, kill, retry, "device test infrastructure failed: RuntimeError", FAILED),
+                                reason="no infrastructure signature")
+        # A listing launch with crash evidence is a product crash.
+        self.assert_not_retried(log(STEP, "e2e/selector-enumeration: crashed",
+                                    "device test infrastructure failed: SelectorCrash", FAILED), reason="crashed")
+        self.assert_not_retried(log(STEP, kill, retry, "e2e/selector-enumeration: crashed",
+                                    "device test infrastructure failed: SelectorCrash", FAILED), reason="crashed")
+
     def test_only_timeouts_with_a_stalled_control_plane_are_infrastructure(self):
         timeout = "traditional/meta-json: timed-out"
         stall = "traditional/meta-json: infrastructure: CoreSimulator control plane timed out"

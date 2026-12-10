@@ -658,6 +658,36 @@ class TestPhaseInfrastructureMarker(unittest.TestCase):
                 self.assertEqual(self.run_main(run_phase), 1)
                 self.assertEqual(self.marker.exists(), marked)
 
+    def test_only_a_listing_killed_twice_marks_the_phase(self):
+        killed = self.adapter["SelectorEnumerationKilled"]("selector listing was killed twice before listing")
+        with self.assertRaises(self.adapter["SelectorCrash"]):
+            self.run_main(Mock(side_effect=killed))
+        self.assertEqual(json.loads(self.marker.read_text()),
+                         {"phase": "traditional", "failure": "infrastructure: killed before listing selectors"})
+        crashed = self.adapter["SelectorCrash"]("native selector exited without a final receipt")
+        with self.assertRaises(self.adapter["SelectorCrash"]):
+            self.run_main(Mock(side_effect=crashed))
+        self.assertFalse(self.marker.exists())
+
+    def test_enumeration_kill_allows_fixture_setup_but_no_crash_evidence(self):
+        name = self.adapter["NATIVE_DIAGNOSTIC_NAME"]
+        killed = {"format": 1, "pid": 27153, "launchStarted": 1796285343.0, "launchFinished": 1796285349.8,
+                  "collection": "unavailable", "launcherExitCode": 0, "crashCauses": 0,
+                  "stages": [{"stage": "runner-entry"}, {"stage": "fixtures-ready"}]}
+        expected = self.adapter["ENUMERATION_KILLED"]
+        for change, result in (({}, expected), ({"stages": []}, expected),
+                               # A listing launch is never slow enough to have hung before it was killed.
+                               ({"launchFinished": 1796285343.0 + 60}, expected),
+                               ({"stages": [{"stage": "selector-entry"}]}, None), ({"stages": None}, None),
+                               ({"crashCauses": 1}, None), ({"collection": "matched"}, None),
+                               ({"collection": "launch-unidentified"}, None),
+                               ({"launcherExitCode": 1}, None), ({"pid": None}, None)):
+            with self.subTest(change=change):
+                (self.output / name).write_text(json.dumps(dict(killed, **change)))
+                self.assertEqual(self.adapter["enumeration_kill"](self.output), result)
+        (self.output / name).unlink()
+        self.assertIsNone(self.adapter["enumeration_kill"](self.output))
+
     def test_startup_kill_requires_no_test_code_and_no_crash_evidence(self):
         name = self.adapter["NATIVE_DIAGNOSTIC_NAME"]
         before, after = self.adapter["STARTUP_KILLED"], self.adapter["RUNNER_ENTRY_KILLED"]
@@ -1036,14 +1066,24 @@ class TestBatchedSelectors(unittest.TestCase):
                 self.assertEqual(outcome["status"] if isinstance(outcome, dict) else type(outcome).__name__,
                                  expected)
 
-    def run_phase(self, launches, names=("a", "b", "c"), stages=(), selectors=None):
+    # How a scripted selector-listing launch ends; "listed" writes its receipt.
+    LISTING_DIAGNOSTICS = {
+        "killed": {"stages": [{"stage": "runner-entry"}, {"stage": "fixtures-ready"}]},
+        "reported": {"collection": "matched", "stages": [{"stage": "runner-entry"}]},
+        "cause": {"crashCauses": 1, "stages": [{"stage": "runner-entry"}]},
+        "unidentified": {"collection": "launch-unidentified", "pid": None, "stages": []},
+    }
+
+    def run_phase(self, launches, names=("a", "b", "c"), stages=(), selectors=None, listings=()):
         """Run the traditional phase loop against scripted batch launches; a
-        selector that ends a launch leaves `stages` and no crash evidence."""
+        selector that ends a launch leaves `stages` and no crash evidence.
+        Each listing launch ends as the next of `listings` says, then lists."""
         adapter = self.adapter
         test = self
         output = self.root / "artifacts"
         output.mkdir(exist_ok=True)
         scripts = iter(launches)
+        listing = iter(listings)
         batches = []
 
         class Device(adapter["TvOS"]):
@@ -1055,12 +1095,14 @@ class TestBatchedSelectors(unittest.TestCase):
 
             def execute(self, arguments, timeout):
                 self.launches += 1
+                self.launch = {"selector": adapter["ENUMERATION"], "started": 10.0, "pid": 7}
+                self.listing = next(listing, "listed")
                 self.list_receipt = {"format": 1, "nonce": arguments[-1], "status": "passed", "exitCode": 0,
                                      "selectors": list(names)}
                 return 0, ""
 
             def read(self, path):
-                if path == self.receipt:
+                if path == self.receipt and self.listing == "listed":
                     return json.dumps(self.list_receipt)
                 raise FileNotFoundError(path)
 
@@ -1083,19 +1125,25 @@ class TestBatchedSelectors(unittest.TestCase):
 
             def collect_native_diagnostic(self, output, selector):
                 if self.launch["selector"] == selector:
-                    adapter["write_journal"](output / adapter["NATIVE_DIAGNOSTIC_NAME"],
-                                             {"collection": "unavailable", "pid": 7, "launcherExitCode": 0,
-                                              "launchStarted": 10.0, "launchFinished": 11.5, "crashCauses": 0,
-                                              "stages": [{"stage": stage} for stage in stages]})
+                    value = {"collection": "unavailable", "pid": 7, "launcherExitCode": 0,
+                             "launchStarted": 10.0, "launchFinished": 11.5, "crashCauses": 0,
+                             "stages": [{"stage": stage} for stage in stages]}
+                    if selector == adapter["ENUMERATION"]:
+                        value.update(test.LISTING_DIAGNOSTICS[self.listing])
+                    adapter["write_journal"](output / adapter["NATIVE_DIAGNOSTIC_NAME"], value)
 
         Device.receipt = str(self.root / "receipt.json")
         args = SimpleNamespace(platform="ios", phase="traditional", timeout=180, cleanup_regression=None,
                                selectors=selectors)
         results = {}
-        with (patch.dict(adapter["run_phase"].__globals__, {"TvOS": Device, "diagnostics": Mock()}),
+        self.diagnostics = Mock()
+        with (patch.dict(adapter["run_phase"].__globals__, {"TvOS": Device, "diagnostics": self.diagnostics}),
               patch.dict(os.environ, {"SPOOL_TVOS_DEVICE": "DEVICE"}),
               redirect_stdout(io.StringIO()) as log):
-            code = adapter["run_phase"](args, output, output / "traditional-result.json", results)
+            try:
+                code = adapter["run_phase"](args, output, output / "traditional-result.json", results)
+            finally:
+                self.log = log.getvalue()
         summary = json.loads((output / "safe-export" / "traditional-summary.json").read_text())
         return code, results, batches, summary, log.getvalue()
 
@@ -1135,6 +1183,45 @@ class TestBatchedSelectors(unittest.TestCase):
         self.assertNotIn("traditional/a: infrastructure", log)
         self.assertNotIn("retrying", log)
         self.assertNotIn("startupKilled", results["a"])
+
+    def test_a_listing_launch_killed_before_listing_relaunches_once(self):
+        # Master run 48441775235 (2d67f3db): the listing launch died without a receipt on an overloaded
+        # runner and the phase failed as a product SelectorCrash before any selector ran.
+        code, results, batches, summary, log = self.run_phase(
+            [{name: self.passed(name) for name in "abc"}], listings=("killed",))
+        self.assertEqual(code, 0)
+        self.assertEqual(batches, [["a", "b", "c"]])
+        self.assertEqual(summary["appLaunches"], 3)
+        self.assertEqual(summary["infrastructureRetries"],
+                         [{"selector": "selector-enumeration", "reason": "enumeration-killed", "status": "passed"}])
+        self.assertIn("traditional/selector-enumeration: infrastructure: killed before listing selectors", log)
+        self.assertEqual(log.count("retrying once"), 1)
+        self.diagnostics.capture.assert_not_called()
+
+    def test_a_listing_launch_killed_twice_ends_the_phase_as_infrastructure(self):
+        with self.assertRaises(self.adapter["SelectorEnumerationKilled"]):
+            self.run_phase([], listings=("killed", "killed"))
+        self.assertEqual(self.log.count("traditional/selector-enumeration: infrastructure: killed before listing "
+                                        "selectors"), 2)
+        self.assertEqual(self.log.count("retrying once"), 1)
+        self.diagnostics.capture.assert_called_once()
+        self.assertEqual(self.diagnostics.capture.call_args.kwargs["pid"], 7)
+
+    def test_a_listing_launch_with_crash_evidence_is_a_product_crash(self):
+        # A crash report, a crash cause or no launch pid to look one up by: never retried.
+        for ending in ("reported", "cause", "unidentified"):
+            with self.subTest(ending=ending):
+                with self.assertRaises(self.adapter["SelectorCrash"]) as raised:
+                    self.run_phase([], listings=(ending,))
+                self.assertNotIsInstance(raised.exception, self.adapter["SelectorEnumerationKilled"])
+                self.assertIn("traditional/selector-enumeration: crashed", self.log)
+                self.assertNotIn("infrastructure", self.log)
+                self.assertNotIn("retrying", self.log)
+                self.diagnostics.capture.assert_called_once()
+        # A relaunch that then crashes is a product crash too.
+        with self.assertRaises(self.adapter["SelectorCrash"]) as raised:
+            self.run_phase([], listings=("killed", "reported"))
+        self.assertNotIsInstance(raised.exception, self.adapter["SelectorEnumerationKilled"])
 
     def test_a_known_selector_list_runs_in_one_launch_without_listing(self):
         listed = self.root / "selectors.txt"

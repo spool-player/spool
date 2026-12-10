@@ -12,6 +12,9 @@ name: Retry infrastructure failures
 #   simulator-control-plane   "<phase>/<selector>: infrastructure: CoreSimulator control plane timed out"
 #                             or "application UI launch: infrastructure: CoreSimulator control plane timed out"
 #                             (simctl stopped answering, still after its in-job retry)
+#   simulator-enumeration-kill  "device test infrastructure failed: SelectorEnumerationKilled"
+#                             (both selector-listing launches of a phase died with no receipt, crash
+#                             report or crash cause, after the in-harness relaunch)
 #   simulator-launch-identity-stall  "e2e/app-journey: failed" with lost launch identity
 #                             ("production app launch did not expose its OS process identity")
 #                             during a measured control-plane stall (simctl capture timeout plus
