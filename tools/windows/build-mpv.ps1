@@ -46,6 +46,25 @@ if ($UpdateWraps) {
     return
 }
 
+# Patch a fetched dependency's source in the disposable mirror. A pin bump can
+# move the text a patch targets, and a silent no-op then surfaces much later as
+# an unrelated configure or link error, so a patch that matches nothing stops
+# the build here, by name. A retained mirror may already carry the patch.
+function Edit-DependencySource {
+    param(
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $OldText,
+        [Parameter(Mandatory)] [string] $NewText
+    )
+    $text = [IO.File]::ReadAllText($Path)
+    if ($text.Contains($NewText)) { return }
+    if (-not $text.Contains($OldText)) {
+        throw "The $Name patch no longer applies: '$OldText' is not in $Path. Its pinned revision moved; update the patch (or rebuild with -Clean if this mirror holds an older patched copy)."
+    }
+    [IO.File]::WriteAllText($Path, $text.Replace($OldText, $NewText), [Text.UTF8Encoding]::new($false))
+}
+
 . (Join-Path $PSScriptRoot 'common.ps1')
 Initialize-WindowsMpvBuildEnvironment
 $msysRoot = Get-Msys2Root
@@ -175,7 +194,6 @@ clone-recursive = true
     & git -C $libplaceboRoot submodule update --init --recursive
     if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize libplacebo submodules.' }
     $libplaceboMeson = Join-Path $libplaceboRoot 'meson.build'
-    $libplaceboText = Get-Content -LiteralPath $libplaceboMeson -Raw
     $pythonExecutable = if (Get-Command py.exe -ErrorAction SilentlyContinue) {
         (& py.exe -3 -c 'import sys; print(sys.executable)').Trim()
     } elseif (Get-Command python.exe -ErrorAction SilentlyContinue) {
@@ -184,13 +202,12 @@ clone-recursive = true
         throw 'A system Python interpreter is required by libplacebo build-time generators.'
     }
     $pythonMesonPath = $pythonExecutable.Replace('\', '/')
-    $libplaceboText = $libplaceboText.Replace(
-        "thirdparty = meson.project_source_root()/'3rdparty'",
-        "thirdparty = meson.current_source_dir()/'3rdparty'")
-    $libplaceboText = $libplaceboText.Replace(
-        "python = import('python').find_installation()",
-        "python = import('python').find_installation('$pythonMesonPath')")
-    [IO.File]::WriteAllText($libplaceboMeson, $libplaceboText, [Text.UTF8Encoding]::new($false))
+    Edit-DependencySource -Name 'libplacebo 3rdparty path' -Path $libplaceboMeson `
+        -OldText "thirdparty = meson.project_source_root()/'3rdparty'" `
+        -NewText "thirdparty = meson.current_source_dir()/'3rdparty'"
+    Edit-DependencySource -Name 'libplacebo Python interpreter' -Path $libplaceboMeson `
+        -OldText "python = import('python').find_installation()" `
+        -NewText "python = import('python').find_installation('$pythonMesonPath')"
 
     # libplacebo hands vulkan-sdk/lib to the SPIRV lookup but not to the
     # glslang one beside it. Meson resolves a static find_library from
@@ -198,12 +215,10 @@ clone-recursive = true
     # never reads LIB, so glslang is looked for where it cannot be and is
     # missed silently -- the link then fails on glslang::InitializeProcess.
     # Give that call the same search path its neighbour already gets.
-    $glslangMeson = Join-Path $libplaceboRoot 'src\glsl\meson.build'
-    $glslangText = Get-Content -LiteralPath $glslangMeson -Raw
-    $glslangText = $glslangText.Replace(
-        "cxx.find_library('glslang', required: required, static: static)",
-        "cxx.find_library('glslang', required: required, static: static, dirs: vulkan_lib_dirs)")
-    [IO.File]::WriteAllText($glslangMeson, $glslangText, [Text.UTF8Encoding]::new($false))
+    Edit-DependencySource -Name 'libplacebo glslang search path' `
+        -Path (Join-Path $libplaceboRoot 'src\glsl\meson.build') `
+        -OldText "cxx.find_library('glslang', required: required, static: static)" `
+        -NewText "cxx.find_library('glslang', required: required, static: static, dirs: vulkan_lib_dirs)"
 
     $setupArguments = @(
         'setup',
