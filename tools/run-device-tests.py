@@ -1550,6 +1550,13 @@ def app_journey(platform, output, timeout, regression=None):
     try:
         descriptor = os.open(output / "host-controller-private.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         log = os.fdopen(descriptor, "wb")
+        if platform == "ios":
+            # The journey's first text field would otherwise start kbd while
+            # the app waits on it (Simulator.start_keyboard_daemon). The safe
+            # export relays this line with the journey's own, pass or fail.
+            outcome = Simulator(owner.device, platform, owner.tool).start_keyboard_daemon()
+            log.write(f"app-journey: ios keyboard daemon {outcome}\n".encode())
+            log.flush()
         process = subprocess.Popen([str(Path(path_string).resolve()), "--child", "app-journey",
                                     "--device", platform, "--receipt", str(path), "--nonce", nonce],
                                    stdout=log, stderr=subprocess.STDOUT, env=environment)
