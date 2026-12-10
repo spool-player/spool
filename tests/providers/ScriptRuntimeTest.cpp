@@ -1,6 +1,7 @@
 #include "provider/ScriptRuntime.h"
 #include "TestAwait.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "provider/ScriptBridge.h"
 
 #include <QCoreApplication>
@@ -18,21 +19,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
-#include <iostream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 
 namespace {
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
+
 void rejects(QCoro::Task<QVariantMap> task, const char *message)
 {
     bool failed = false;
