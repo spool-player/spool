@@ -321,13 +321,18 @@ class AppleParallelismPolicy(unittest.TestCase):
         # The Nix store volume only exists once Nix is installed, before its cache restores into it.
         self.assertLess(dmg.index("uses: ./.github/actions/install-nix"), dmg.rindex(quiet))
         self.assertLess(dmg.rindex(quiet), dmg.index("uses: nix-community/cache-nix-action"))
+        platform_sdk = {"ios": "iphonesimulator", "tvos": "appletvsimulator"}
         for name, platform, device in (("ios-review.yml", "ios", "iphoneos"), ("tvos.yml", "tvos", "appletvos")):
             text = (WORKFLOWS / name).read_text()
             with self.subTest(workflow=name):
-                warm = text.split("run: bash tools/apple/quiet-runner.sh --simulators", 1)
-                self.assertIn(f"if: ${{{{ !inputs.cache_only && steps.{platform}-test-host.outcome == 'success' }}}}",
-                              warm[0].rsplit("- name:", 1)[1])
-                self.assertTrue(warm[1].lstrip().startswith("- name: Run "), "warm CoreSimulator right before its tests")
+                # CoreSimulator starts, with no booted device, only on the
+                # simulator leg and only ahead of the boot that overlaps the build.
+                boot = text.split("- name: Boot the test simulator during the build", 1)[1].split("\n      - name:", 1)[0]
+                simulator_leg = boot.split(f'if [[ "$APPLE_SDK" == {platform_sdk[platform]} ]]; then', 1)[1]
+                simulator_leg = simulator_leg.split("\n          fi", 1)[0]
+                self.assertLess(simulator_leg.index("bash tools/apple/quiet-runner.sh --simulators"),
+                                simulator_leg.index(f"exec python3 tools/apple/smoke-simulator.py boot {platform} "))
+                self.assertLess(text.index(sampler), text.index("- name: Boot the test simulator during the build"))
                 upload = text.split("- name: Keep device runner health internal", 1)[1].split("- name:", 1)[0]
                 self.assertIn(f"matrix.sdk == '{device}'", upload)
                 self.assertIn("${{ runner.temp }}/runner-health/samples.log", upload)

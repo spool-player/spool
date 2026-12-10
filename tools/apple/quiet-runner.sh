@@ -4,16 +4,17 @@
 #   quiet-runner.sh               every Apple job, first step: record Spotlight's
 #                                 state, then stop indexing every mounted volume
 #                                 (boot, data, /nix) and the workspace
-#   quiet-runner.sh --simulators  simulator legs only, just before the tests:
-#                                 start CoreSimulator with no booted device, then
-#                                 stop indexing the runtime volumes it mounted
+#   quiet-runner.sh --simulators  simulator legs only, just before the early
+#                                 simulator boot: start CoreSimulator with no
+#                                 booted device, then stop indexing the runtime
+#                                 volumes it mounted
 #
 # Load on these runners is mostly blocked threads, not our CPU: Spotlight
 # (mds, mds_stores, several mdworker_shared) indexing freshly written build
 # trees, the Nix store and simulator runtime images, and CoreSimulator, whose
 # service mounts every runtime image the first time anything asks it a
 # question. Build and device legs never start CoreSimulator, and simulator
-# legs start it here, bounded, rather than inside the first test command.
+# legs start it here, bounded, ahead of the boot that overlaps the build.
 # Every action is best effort: a runner this cannot quiet still runs the job.
 set -uo pipefail
 
