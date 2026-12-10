@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import Spool
 import "../theme"
 import "../primitives"
 
@@ -405,6 +406,11 @@ OverlayDialog {
         model: downloadRows
         spacing: Metrics.scaled(8)
         currentIndex: 0
+
+        // Ended jobs are removed in place and closing tears the list down:
+        // neither may leave it a stale pending row.
+        PendingRowGuard {}
+
         onCurrentIndexChanged: {
             if (!root.reconcilingRows && !root.selecting && root.visibleJobs[currentIndex])
                 root.selectedJobId = root.visibleJobs[currentIndex].id

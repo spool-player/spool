@@ -9,6 +9,7 @@
 #include "app/LaunchParameters.h"
 #include "app/LocalizationManager.h"
 #include "app/MemoryBudget.h"
+#include "app/PendingRowGuard.h"
 #include "app/RemoteTargetsController.h"
 #include "app/RouterController.h"
 #include "app/SettingsSyncController.h"
@@ -1548,6 +1549,7 @@ int main(int argc, char **argv)
         "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
+    qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
     // Give completed identity/credential reads a chance to start provider HTTP
     // work before compiling the full shell. Never wait on network or user input.
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, QDeadlineTimer(5));
