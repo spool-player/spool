@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <cwchar>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -263,7 +264,6 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
     }
     return symbols.isEmpty() ? QStringLiteral("unavailable.no-frames") : symbols.join(',');
 #elif defined(Q_OS_WIN)
-    Q_UNUSED(environment);
     if (pid <= 0)
         return QStringLiteral("unavailable");
     const DWORD targetPid = static_cast<DWORD>(pid);
@@ -335,8 +335,47 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
     if (rawThreads.size() > 32)
         rawThreads.resize(32);
 
-    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
-    const std::wstring symbolPath = QDir::toNativeSeparators(QCoreApplication::applicationDirPath()).toStdWString();
+    SymSetOptions(
+        SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS);
+    QStringList symbolPaths;
+    const auto appendSymbolPath = [&symbolPaths](const QString& path) {
+        const QString native = QDir::toNativeSeparators(path.trimmed());
+        if (!native.isEmpty() && !symbolPaths.contains(native, Qt::CaseInsensitive))
+            symbolPaths.append(native);
+    };
+    wchar_t processImage[MAX_PATH * 4] {};
+    DWORD processImageLen = static_cast<DWORD>(sizeof(processImage) / sizeof(processImage[0]));
+    if (QueryFullProcessImageNameW(process, 0, processImage, &processImageLen) && processImageLen > 0) {
+        appendSymbolPath(
+            QFileInfo(QString::fromWCharArray(processImage, static_cast<qsizetype>(processImageLen))).absolutePath());
+    }
+    appendSymbolPath(QCoreApplication::applicationDirPath());
+    const QString envSymbolPath = environment.value(QStringLiteral("_NT_SYMBOL_PATH"));
+    if (!envSymbolPath.isEmpty()) {
+        for (const QString& entry : envSymbolPath.split(QLatin1Char(';'), Qt::SkipEmptyParts))
+            appendSymbolPath(entry);
+    } else if (environment.value(QStringLiteral("SPOOL_WINDOWS_SYMBOL_SERVER")) != QLatin1String("0")) {
+        const QString cacheDir
+            = QDir::toNativeSeparators(QDir(QDir::tempPath()).filePath(QStringLiteral("spool-windows-symbols")));
+        QDir().mkpath(cacheDir);
+        symbolPaths.append(QStringLiteral("srv*%1*https://msdl.microsoft.com/download/symbols").arg(cacheDir));
+    }
+    // System32's dbghelp reaches a srv* path only through symsrv.dll, which
+    // Windows ships solely with the SDK debuggers. dbghelp loads it by bare
+    // name, so a copy loaded here first is the one it gets.
+    if (symbolPaths.join(QLatin1Char(';')).contains(QLatin1String("srv*"), Qt::CaseInsensitive)
+        && !GetModuleHandleW(L"symsrv.dll")) {
+#if defined(_M_ARM64)
+        const QString debuggerArch = QStringLiteral("arm64");
+#else
+        const QString debuggerArch = QStringLiteral("x64");
+#endif
+        const QString symsrv = QDir::toNativeSeparators(qEnvironmentVariable("ProgramFiles(x86)")
+            + QStringLiteral("/Windows Kits/10/Debuggers/%1/symsrv.dll").arg(debuggerArch));
+        if (QFileInfo::exists(symsrv))
+            LoadLibraryW(reinterpret_cast<const wchar_t *>(symsrv.utf16()));
+    }
+    const std::wstring symbolPath = symbolPaths.join(QLatin1Char(';')).toStdWString();
     const bool symbolsReady = SymInitializeW(process, symbolPath.empty() ? nullptr : symbolPath.c_str(), TRUE) != FALSE;
     const auto cleanupSymbols = qScopeGuard([process, symbolsReady] {
         if (symbolsReady)
@@ -394,23 +433,36 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
 
     for (RawThread& item : rawThreads) {
         QStringList leafToRoot;
-        alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + 256] {};
+        constexpr ULONG kMaxSymbolChars = 255;
+        alignas(SYMBOL_INFOW) char storage[sizeof(SYMBOL_INFOW) + kMaxSymbolChars * sizeof(wchar_t)] {};
         for (qsizetype depth = 0; depth < item.addresses.size(); ++depth) {
             const DWORD64 address = item.addresses.at(depth);
             const DWORD64 lookup = depth > 0 && address > 0 ? address - 1 : address;
-            auto *symbol = reinterpret_cast<SYMBOL_INFO *>(storage);
+            auto *symbol = reinterpret_cast<SYMBOL_INFOW *>(storage);
             std::memset(storage, 0, sizeof(storage));
-            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-            symbol->MaxNameLen = 255;
+            symbol->SizeOfStruct = sizeof(SYMBOL_INFOW);
+            symbol->MaxNameLen = kMaxSymbolChars;
             DWORD64 displacement = 0;
             QString formatted;
-            if (SymFromAddr(process, lookup, &displacement, symbol)) {
-                formatted = stackSymbol(QString::fromUtf8(symbol->Name));
+            if (SymFromAddrW(process, lookup, &displacement, symbol)) {
+                // Pass explicit length: SYMBOL_INFOW::Name is WCHAR[1], so
+                // array-length overloads would truncate every symbol to 1 char.
+                const qsizetype nameLen = symbol->NameLen > 0
+                    ? static_cast<qsizetype>(std::min<ULONG>(symbol->NameLen, kMaxSymbolChars))
+                    : static_cast<qsizetype>(wcsnlen(symbol->Name, kMaxSymbolChars));
+                formatted = stackSymbol(QString::fromWCharArray(symbol->Name, nameLen));
+                if (!formatted.isEmpty() && (symbol->Flags & SYMFLAG_EXPORT) && displacement > 0x1000) {
+                    formatted = QStringLiteral("%1_0x%2").arg(
+                        formatted, QString::number(static_cast<qulonglong>(displacement), 16));
+                }
             } else {
-                IMAGEHLP_MODULE64 moduleInfo {};
+                IMAGEHLP_MODULEW64 moduleInfo {};
                 moduleInfo.SizeOfStruct = sizeof(moduleInfo);
-                if (SymGetModuleInfo64(process, lookup, &moduleInfo)) {
-                    const QString mod = stackSymbol(QFileInfo(QString::fromLatin1(moduleInfo.ImageName)).baseName());
+                if (SymGetModuleInfoW64(process, lookup, &moduleInfo)) {
+                    const qsizetype imageLen = static_cast<qsizetype>(
+                        wcsnlen(moduleInfo.ImageName, sizeof(moduleInfo.ImageName) / sizeof(moduleInfo.ImageName[0])));
+                    const QString mod
+                        = stackSymbol(QFileInfo(QString::fromWCharArray(moduleInfo.ImageName, imageLen)).baseName());
                     const DWORD64 rva = address >= moduleInfo.BaseOfImage ? address - moduleInfo.BaseOfImage : 0;
                     formatted = QStringLiteral("%1_0x%2").arg(
                         mod.isEmpty() ? QStringLiteral("mod") : mod, QString::number(static_cast<qulonglong>(rva), 16));
@@ -424,8 +476,9 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
     }
 
     static const QStringList interesting { "Spool", "mpv_", "mp_", "vo_", "ao_", "render_", "QSG", "QQuick", "QRhi",
-        "QOpenGL", "QWindows", "gl", "wgl", "llvmpipe", "D3D", "DXGI", "winrt", "Windows", "NtWait", "WaitFor",
-        "MsgWait", "QNetwork", "QSql", "sqlite3", "QJS", "QV4", "QQml", "QEvent", "QCoreApplication", "Sym", "Cert" };
+        "QOpenGL", "QWindows", "QFont", "QText", "DWrite", "gl", "wgl", "llvmpipe", "D3D", "DXGI", "winrt", "Windows",
+        "NtWait", "WaitFor", "MsgWait", "QNetwork", "QSql", "sqlite3", "QJS", "QV4", "QQml", "QEvent",
+        "QCoreApplication", "Sym", "Cert" };
     const auto relevant = [](const RawThread& thread) {
         return std::any_of(thread.frames.cbegin(), thread.frames.cend(), [](const QString& symbol) {
             return std::any_of(interesting.cbegin(), interesting.cend(),

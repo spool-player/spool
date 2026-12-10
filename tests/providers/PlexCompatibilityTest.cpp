@@ -128,8 +128,9 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         require(episodes.size() == 2, "Plex split episodes sharing Part.file collapse into one multi-episode entry");
         const MovieItem& multi = episodes[0];
         const MovieItem& after = episodes[1];
-        require(multi.episodeNumber == 1 && multi.episodeNumberEnd == 2
-                && multi.title == QLatin1String("Part One / Part Two")
+        // A real PMS names unmatched episodes itself; multi-episode-providers
+        // pins the joined title against fixture names.
+        require(multi.episodeNumber == 1 && multi.episodeNumberEnd == 2 && !multi.title.isEmpty()
                 && multi.episodeCode() == QStringLiteral("S01E01\u2013E02") && !multi.mediaFileId.isEmpty()
                 && !multi.mediaFileId.contains(QLatin1String("/tv/")) && multi.coveredItemIds.size() == 2
                 && after.episodeNumber == 3,

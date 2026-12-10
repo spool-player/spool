@@ -399,6 +399,15 @@ set(SPOOL_LOCAL_SOURCES
     src/providers/local/LocalProvider.h
 )
 
+# Only DirectWrite needs its lazily populated font families warmed off the
+# GUI thread (see FontFallbackWarmup.h); main.cpp starts it on Windows alone.
+if(WIN32)
+    list(APPEND SPOOL_SHELL_SOURCES
+        src/common/FontFallbackWarmup.cpp
+        src/common/FontFallbackWarmup.h
+    )
+endif()
+
 set(SPOOL_CORE_SOURCES
     ${SPOOL_PLATFORM_SOURCES}
     ${SPOOL_PLAYER_SOURCES}
@@ -1075,6 +1084,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform
             windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp
         )
+        list(APPEND SPOOL_TESTS_common font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp)
     endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")
     set_property(CACHE SPOOL_TEST_RENDER_BACKEND PROPERTY STRINGS all opengl)
@@ -1151,10 +1161,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(SPOOL_TEST_DEVICE_ARTIFACTS "${CMAKE_CURRENT_SOURCE_DIR}/build/tvos/smoke")
         endif()
         foreach(phase IN ITEMS traditional e2e)
+            set(device_selectors "")
+            if(SPOOL_APPLE_MOBILE AND phase STREQUAL "traditional")
+                # Known at build time: no selector-listing launch.
+                set(device_selectors --selectors "${CMAKE_CURRENT_BINARY_DIR}/spool-tests-selectors.txt")
+            endif()
             add_test(NAME "${phase}-native-device"
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/run-device-tests.py"
                     --platform "${SPOOL_TEST_DEVICE_PLATFORM}" --phase "${phase}"
-                    --artifact-dir "${SPOOL_TEST_DEVICE_ARTIFACTS}")
+                    --artifact-dir "${SPOOL_TEST_DEVICE_ARTIFACTS}" ${device_selectors})
             set_tests_properties("${phase}-native-device" PROPERTIES LABELS "${phase}" TIMEOUT 0)
         endforeach()
     else()
@@ -1308,7 +1323,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     add_test(NAME streaming-candidates
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingCandidatesTest.py")
 
-    foreach(policy_test IN ITEMS ArtifactWorkflowPolicy FailureCensus InfraFailure ProviderCompatibilityRunner)
+    foreach(policy_test IN ITEMS AppleSimulatorSelectors ArtifactWorkflowPolicy FailureCensus InfraFailure
+        ProviderCompatibilityRunner)
         add_test(NAME ${policy_test} COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/${policy_test}Test.py")
         set_tests_properties(${policy_test} PROPERTIES LABELS traditional TIMEOUT 30)

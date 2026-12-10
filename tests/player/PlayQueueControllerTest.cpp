@@ -826,6 +826,33 @@ SPOOL_TEST_MAIN("play-queue-controller")
         require(multiReady == 1 && multiQueue.count() == 1 && multiQueue.currentItem().id == jfE3.id,
             "enqueueEpisodeSuccessors skips covered episodes and advances to E03");
 
+        // A queued episode joins only a row that is playing or still to play.
+        // A file in played history is queued again, so playNext always moves
+        // something, and a Plex split item behaves like a Jellyfin re-add.
+        MovieItem later = item(QStringLiteral("acc:ep-5"), QStringLiteral("Later"));
+        later.seriesId = ep1.seriesId;
+        later.seasonNumber = 1;
+        later.episodeNumber = 5;
+        later.mediaFileId = QStringLiteral("acc:file:5");
+        require(multiQueue.playNow({ ep1, ep3, later }, 1) && multiQueue.currentIndex() == 1,
+            "queue starts after a played split item");
+        require(multiQueue.playNext(ep2) && multiQueue.count() == 4 && multiQueue.itemAt(2).id == ep2.id
+                && multiQueue.itemAt(0).episodeNumberEnd == 0 && multiQueue.itemAt(0).coveredItemIds.isEmpty(),
+            "playNext of a sibling whose file is in played history queues it after the playing row");
+        require(multiQueue.addToQueue(ep1) && multiQueue.count() == 4
+                && multiQueue.itemAt(2).coveredItemIds == QStringList({ ep1.id, ep2.id })
+                && multiQueue.itemAt(0).coveredItemIds.isEmpty(),
+            "re-adding the played split item joins its file's upcoming row, not the history row");
+        require(multiQueue.playNext(later) && multiQueue.count() == 4 && multiQueue.itemAt(2).id == later.id
+                && multiQueue.itemAt(3).episodeNumberEnd == 2,
+            "playNext of an episode queued further on moves that row up to play next");
+
+        require(multiQueue.playNow({ jfE3, later, jfRange }, 0), "Jellyfin-style queue starts");
+        require(multiQueue.addToQueue(jfRange) && multiQueue.count() == 3,
+            "re-adding an upcoming Jellyfin episode joins its row, as a Plex split item does");
+        require(multiQueue.playNext(jfRange) && multiQueue.count() == 3 && multiQueue.itemAt(1).id == jfRange.id,
+            "playNext of an upcoming Jellyfin episode moves it up instead of duplicating it");
+
         // Explicit playlists with repeated occurrences of the same item ID (distinct entryIds) stay intact.
         MovieItem repeatA = ep1;
         repeatA.playlistItemId = QStringLiteral("pl-1");

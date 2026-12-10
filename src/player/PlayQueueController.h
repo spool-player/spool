@@ -197,6 +197,11 @@ signals:
 
 private:
     static bool isQueueable(const MovieItem& item);
+    // The row an incoming episode joins instead of adding one: a row for the
+    // same file that is playing or still to play. Played history is left as
+    // it was, so queueing that file again adds it again.
+    int mergeTargetRow(const MovieItem& item) const;
+    void replaceEntry(int row, const MovieItem& item);
     QCoro::Task<void> runRestore(ItemResolver resolve, bool isRetry);
     void armDeferredRestore(ItemResolver resolve, const QStringList& deferredAccounts);
     void clearDeferredRestore();
