@@ -1,7 +1,69 @@
 param(
     [switch] $Clean,
-    [switch] $SkipWrapUpdate
+    # Maintenance only: re-resolve the pinned WrapDB wraps to the newest
+    # releases, rewrite tools/windows/wraps, print the versions and stop.
+    [switch] $UpdateWraps
 )
+
+# The Meson WrapDB dependencies libmpv falls back to, pinned by committed wrap
+# files (exact version, source_hash and, where WrapDB adds a build, patch_hash)
+# so a WrapDB release can neither change the shipped DLL nor break the build.
+$pinnedWraps = Join-Path $PSScriptRoot 'wraps'
+$wrapNames = @('expat', 'freetype2', 'fribidi', 'harfbuzz', 'libpng', 'luajit', 'zlib', 'xxhash')
+
+function Get-WrapDbVersion {
+    param([Parameter(Mandatory)] [string] $Path)
+    $line = Select-String -LiteralPath $Path -Pattern '^wrapdb_version\s*=\s*(\S+)' | Select-Object -First 1
+    if (-not $line) { throw "Pinned wrap has no wrapdb_version: $Path" }
+    return $line.Matches[0].Groups[1].Value
+}
+
+if ($UpdateWraps) {
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) "spool-wrapdb-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Force (Join-Path $scratch 'subprojects') | Out-Null
+    # meson wrap reads the subproject directory from a project file.
+    [IO.File]::WriteAllText((Join-Path $scratch 'meson.build'), "project('spool-wrapdb')`n")
+    Push-Location $scratch
+    try {
+        meson wrap update-db
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to update the Meson WrapDB catalog.' }
+        foreach ($wrap in $wrapNames) {
+            meson wrap install $wrap
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install the Meson wrap: $wrap" }
+            $resolved = Join-Path (Join-Path $scratch 'subprojects') "$wrap.wrap"
+            $text = [IO.File]::ReadAllText($resolved).Replace("`r`n", "`n")
+            [IO.File]::WriteAllText((Join-Path $pinnedWraps "$wrap.wrap"), $text, [Text.UTF8Encoding]::new($false))
+            Write-Host "$wrap $(Get-WrapDbVersion -Path $resolved)"
+        }
+    } finally {
+        Pop-Location
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # WrapDB keeps upstream's URL as the primary source, and some upstreams
+    # serve only their newest release (zlib.net), so check each changed
+    # source_url still resolves; the committed zlib wrap names GitHub instead.
+    Write-Host "Rewrote the pinned wraps in $pinnedWraps; review and commit the diff."
+    return
+}
+
+# Patch a fetched dependency's source in the disposable mirror. A pin bump can
+# move the text a patch targets, and a silent no-op then surfaces much later as
+# an unrelated configure or link error, so a patch that matches nothing stops
+# the build here, by name. A retained mirror may already carry the patch.
+function Edit-DependencySource {
+    param(
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $OldText,
+        [Parameter(Mandatory)] [string] $NewText
+    )
+    $text = [IO.File]::ReadAllText($Path)
+    if ($text.Contains($NewText)) { return }
+    if (-not $text.Contains($OldText)) {
+        throw "The $Name patch no longer applies: '$OldText' is not in $Path. Its pinned revision moved; update the patch (or rebuild with -Clean if this mirror holds an older patched copy)."
+    }
+    [IO.File]::WriteAllText($Path, $text.Replace($OldText, $NewText), [Text.UTF8Encoding]::new($false))
+}
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 Initialize-WindowsMpvBuildEnvironment
@@ -67,16 +129,11 @@ New-Item -ItemType Directory -Force $subprojects | Out-Null
 
 Push-Location $buildSource
 try {
-    if (-not $SkipWrapUpdate) {
-        meson wrap update-db
-        if ($LASTEXITCODE -ne 0) { throw 'Failed to update the Meson WrapDB catalog.' }
-    }
-
-    foreach ($wrap in @('expat', 'freetype2', 'fribidi', 'harfbuzz', 'libpng', 'luajit', 'zlib', 'xxhash')) {
-        if (-not (Test-Path (Join-Path $subprojects "$wrap.wrap"))) {
-            meson wrap install $wrap
-            if ($LASTEXITCODE -ne 0) { throw "Failed to install the Meson wrap: $wrap" }
-        }
+    # Overwrite on every run, so a pin bump reaches a retained mirror too.
+    foreach ($wrap in $wrapNames) {
+        $pinned = Join-Path $pinnedWraps "$wrap.wrap"
+        Copy-Item -LiteralPath $pinned -Destination (Join-Path $subprojects "$wrap.wrap") -Force
+        Write-Host "Meson wrap: $wrap $(Get-WrapDbVersion -Path $pinned)"
     }
 
     & (Join-Path $PSScriptRoot 'build-streaming-dependencies.ps1') -Clean:$Clean
@@ -137,7 +194,6 @@ clone-recursive = true
     & git -C $libplaceboRoot submodule update --init --recursive
     if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize libplacebo submodules.' }
     $libplaceboMeson = Join-Path $libplaceboRoot 'meson.build'
-    $libplaceboText = Get-Content -LiteralPath $libplaceboMeson -Raw
     $pythonExecutable = if (Get-Command py.exe -ErrorAction SilentlyContinue) {
         (& py.exe -3 -c 'import sys; print(sys.executable)').Trim()
     } elseif (Get-Command python.exe -ErrorAction SilentlyContinue) {
@@ -146,13 +202,12 @@ clone-recursive = true
         throw 'A system Python interpreter is required by libplacebo build-time generators.'
     }
     $pythonMesonPath = $pythonExecutable.Replace('\', '/')
-    $libplaceboText = $libplaceboText.Replace(
-        "thirdparty = meson.project_source_root()/'3rdparty'",
-        "thirdparty = meson.current_source_dir()/'3rdparty'")
-    $libplaceboText = $libplaceboText.Replace(
-        "python = import('python').find_installation()",
-        "python = import('python').find_installation('$pythonMesonPath')")
-    [IO.File]::WriteAllText($libplaceboMeson, $libplaceboText, [Text.UTF8Encoding]::new($false))
+    Edit-DependencySource -Name 'libplacebo 3rdparty path' -Path $libplaceboMeson `
+        -OldText "thirdparty = meson.project_source_root()/'3rdparty'" `
+        -NewText "thirdparty = meson.current_source_dir()/'3rdparty'"
+    Edit-DependencySource -Name 'libplacebo Python interpreter' -Path $libplaceboMeson `
+        -OldText "python = import('python').find_installation()" `
+        -NewText "python = import('python').find_installation('$pythonMesonPath')"
 
     # libplacebo hands vulkan-sdk/lib to the SPIRV lookup but not to the
     # glslang one beside it. Meson resolves a static find_library from
@@ -160,12 +215,10 @@ clone-recursive = true
     # never reads LIB, so glslang is looked for where it cannot be and is
     # missed silently -- the link then fails on glslang::InitializeProcess.
     # Give that call the same search path its neighbour already gets.
-    $glslangMeson = Join-Path $libplaceboRoot 'src\glsl\meson.build'
-    $glslangText = Get-Content -LiteralPath $glslangMeson -Raw
-    $glslangText = $glslangText.Replace(
-        "cxx.find_library('glslang', required: required, static: static)",
-        "cxx.find_library('glslang', required: required, static: static, dirs: vulkan_lib_dirs)")
-    [IO.File]::WriteAllText($glslangMeson, $glslangText, [Text.UTF8Encoding]::new($false))
+    Edit-DependencySource -Name 'libplacebo glslang search path' `
+        -Path (Join-Path $libplaceboRoot 'src\glsl\meson.build') `
+        -OldText "cxx.find_library('glslang', required: required, static: static)" `
+        -NewText "cxx.find_library('glslang', required: required, static: static, dirs: vulkan_lib_dirs)"
 
     $setupArguments = @(
         'setup',
