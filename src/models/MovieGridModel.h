@@ -34,6 +34,8 @@ public:
     void appendMovies(const std::vector<MovieItem>& movies);
     void clear();
     MovieItem movieAt(int index) const;
+    // Replaces the loaded item at row `index` in place.
+    void replaceMovie(int index, MovieItem movie);
     // Every row holding an item, in row order. In sparse mode that is only
     // the loaded rows, so an index into it is not a row number there.
     const std::vector<MovieItem>& movies() const;

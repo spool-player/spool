@@ -7,41 +7,15 @@
 
 #include <QGuiApplication>
 #include <QMetaObject>
-#include <QString>
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #import <TargetConditionals.h>
-
-// UIKit exposes no first-responder getter. An action sent to a nil target
-// reaches it first; every responder answers this one by naming itself.
-@interface UIResponder (SpoolFirstResponder)
-- (void)spool_reportFirstResponder:(NSMutableArray *)found;
-@end
-
-@implementation UIResponder (SpoolFirstResponder)
-- (void)spool_reportFirstResponder:(NSMutableArray *)found
-{
-    [found addObject:self];
-}
-@end
 
 namespace Spool {
 namespace {
     std::atomic_bool renderingAllowed { true };
 }
 bool appleMobileRenderingAllowed() { return renderingAllowed.load(std::memory_order_acquire); }
-
-bool appleKeyboardInsertText(const QString& text)
-{
-    NSMutableArray *found = [NSMutableArray array];
-    [UIApplication.sharedApplication sendAction:@selector(spool_reportFirstResponder:) to:nil from:found forEvent:nil];
-    id responder = found.firstObject;
-    if (![responder conformsToProtocol:@protocol(UIKeyInput)])
-        return false;
-    [(id<UIKeyInput>)responder insertText:text.toNSString()];
-    return true;
-}
-
 struct PlatformApplicationServices::PlatformData : QObject {
     ApplicationHooks& hooks;
     NativeAppWindow& window;

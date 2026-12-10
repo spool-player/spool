@@ -10,10 +10,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
+#include <QLoggingCategory>
+#include <QRegularExpression>
 #ifndef SPOOL_MOBILE_TEST_BUNDLE
 #include <QProcess>
 #endif
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QThread>
 #include <algorithm>
 #include <cerrno>
@@ -36,6 +40,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+extern char **environ;
 #endif
 #ifdef Q_OS_LINUX
 #include <sys/prctl.h>
@@ -206,6 +211,66 @@ private:
     bool ready = false;
 #endif
 };
+
+// A selector the watchdog is about to kill leaves every thread's stack in its
+// own log, so a hang names the wait it never left instead of ending in silence.
+// Each tool is bounded; when none can attach, the log says that instead.
+void appendStuckStacks(qint64 pid, const QString& logPath)
+{
+    struct Tool {
+        QString program;
+        QStringList arguments;
+        QString reportPath;
+    };
+    const QString id = QString::number(pid);
+    std::vector<Tool> tools;
+#if defined(Q_OS_MACOS)
+    const QString report = logPath + QStringLiteral(".sample.txt");
+    tools.push_back({ QStringLiteral("/usr/bin/sample"),
+        { id, QStringLiteral("2"), QStringLiteral("-mayDie"), QStringLiteral("-file"), report }, report });
+#elif defined(Q_OS_LINUX)
+    tools.push_back({ QStringLiteral("gdb"),
+        { QStringLiteral("-nx"), QStringLiteral("-batch"), QStringLiteral("-ex"),
+            QStringLiteral("set print frame-arguments none"), QStringLiteral("-ex"),
+            QStringLiteral("thread apply all bt"), QStringLiteral("-p"), id },
+        {} });
+    tools.push_back({ QStringLiteral("eu-stack"), { QStringLiteral("-p"), id }, {} });
+#endif
+    QByteArray section = "\nspool-test-watchdog: selector timed out; stacks of pid " + id.toUtf8() + ":\n";
+    for (const Tool& tool : tools) {
+        QProcess dumper;
+        dumper.setProcessChannelMode(QProcess::MergedChannels);
+        dumper.start(tool.program, tool.arguments);
+        if (!dumper.waitForStarted(5000)) {
+            section += "spool-test-watchdog: " + tool.program.toUtf8() + " unavailable\n";
+            continue;
+        }
+        const bool finished = dumper.waitForFinished(20000);
+        if (!finished) {
+            dumper.kill();
+            dumper.waitForFinished(1000);
+        }
+        QByteArray output = dumper.readAll();
+        if (!tool.reportPath.isEmpty()) {
+            QFile reportFile(tool.reportPath);
+            if (reportFile.open(QIODevice::ReadOnly))
+                output += reportFile.readAll();
+            QFile::remove(tool.reportPath);
+        }
+        const bool dumped = finished && dumper.exitStatus() == QProcess::NormalExit && dumper.exitCode() == 0;
+        section += "spool-test-watchdog: " + tool.program.toUtf8()
+            + (dumped ? QByteArray(":\n")
+                      : (finished ? QByteArray(" failed:\n") : QByteArray(" did not finish in 20 s:\n")))
+            + output;
+        if (dumped)
+            break;
+    }
+    if (tools.empty())
+        section += "spool-test-watchdog: no stack tool on this platform\n";
+    QFile log(logPath);
+    if (log.open(QIODevice::WriteOnly | QIODevice::Append))
+        log.write(section);
+}
 
 // These selectors are only available to the runner's own subprocess regression.
 // They exercise OS exit/crash semantics rather than mocking QProcess results.
@@ -402,6 +467,145 @@ bool initializeReceipt(int argc, char **argv)
     std::atexit(finishReceipt);
     return true;
 }
+
+#ifdef Q_OS_UNIX
+// Process-wide state a selector may change, captured before the first one runs.
+class ProcessState {
+public:
+    ProcessState()
+        : directory(QDir::currentPath())
+    {
+        for (char **entry = environ; *entry; ++entry)
+            environment.emplace_back(*entry);
+    }
+
+    void restore() const
+    {
+        std::vector<std::string> names;
+        for (char **entry = environ; *entry; ++entry) {
+            const std::string_view variable(*entry);
+            names.emplace_back(variable.substr(0, variable.find('=')));
+        }
+        for (const auto& name : names)
+            unsetenv(name.c_str());
+        for (const auto& variable : environment) {
+            const auto separator = variable.find('=');
+            setenv(variable.substr(0, separator).c_str(), variable.substr(separator + 1).c_str(), 1);
+        }
+        QDir::setCurrent(directory);
+        QCoreApplication::setOrganizationName({});
+        QCoreApplication::setOrganizationDomain({});
+        QCoreApplication::setApplicationName({});
+        QCoreApplication::setApplicationVersion({});
+        QStandardPaths::setTestModeEnabled(false);
+        QLocale::setDefault(QLocale::system());
+        QLoggingCategory::setFilterRules({});
+        qInstallMessageHandler(nullptr);
+    }
+
+private:
+    std::vector<std::string> environment;
+    QString directory;
+};
+
+// Point stdout and stderr at the next selector's log. dup2() swaps each
+// descriptor in one step, so another thread can never be handed fd 1 or 2.
+bool redirectSelectorLog(const QString& path)
+{
+    const QByteArray nativePath = QFile::encodeName(path);
+    const int log = ::open(nativePath.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (log < 0)
+        return false;
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const bool redirected = ::dup2(log, STDOUT_FILENO) >= 0 && ::dup2(log, STDERR_FILENO) >= 0;
+    ::close(log);
+    return redirected;
+}
+
+// Run several selectors in one process, in order. Every simctl launch is a
+// CoreSimulator round trip that can stall or be killed, so the Apple host
+// batches traditional selectors instead of launching each one. Each selector
+// still gets a fresh application object, its own receipt and log, restored
+// process state and freshly extracted fixtures. One that exits or crashes ends
+// the process; its receipt says so and the host relaunches the rest.
+int runBatch(const char *program, const QString& selectors, const QString& directory, const QString& nonce)
+{
+    const QStringList names = selectors.split(QLatin1Char(','));
+    const auto& tests = SpoolTests::registry();
+    for (const QString& name : names) {
+        if (!QRegularExpression(QStringLiteral("^[a-zA-Z0-9_-]+$")).match(name).hasMatch()
+            || !tests.contains(name.toStdString()) || names.count(name) != 1) {
+            std::cerr << "batch selectors must be distinct registered names\n";
+            return 2;
+        }
+    }
+    if (!QDir::isAbsolutePath(directory) || nonce.isEmpty() || nonce.size() > 128)
+        return 2;
+    const QDir root(directory);
+    const ProcessState state;
+    std::atexit(finishReceipt);
+    int result = 0;
+    for (qsizetype index = 0; index < names.size(); ++index) {
+        const QString& name = names[index];
+        if (!redirectSelectorLog(root.filePath(name + QStringLiteral(".log"))))
+            return 2;
+        receipt = { { QStringLiteral("format"), 1 }, { QStringLiteral("nonce"), nonce },
+            { QStringLiteral("selector"), name }, { QStringLiteral("pid"), QCoreApplication::applicationPid() },
+            { QStringLiteral("status"), QStringLiteral("failed") }, { QStringLiteral("exitCode"), 1 } };
+        QJsonObject started = receipt;
+        started.insert(QStringLiteral("status"), QStringLiteral("running"));
+        receiptPath = root.filePath(name + QStringLiteral(".json"));
+        if (!save(receiptPath, started))
+            return 2;
+        // Reset after this selector's log and receipt exist: a failed fixture
+        // re-extraction is then its failed receipt and log line, never a
+        // receipt-less, breadcrumb-less exit the host reads as a startup kill.
+        if (index > 0) {
+            state.restore();
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+            SpoolTests::cleanupMobileFixtures();
+            if (!SpoolTests::prepareMobileFixtures()) {
+                std::cerr << "cannot re-extract mobile test fixtures\n";
+                return 2;
+            }
+            nativeStage("fixtures-ready");
+#endif
+        }
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+        nativeStage("selector-entry");
+#endif
+        std::string argument0(program);
+        // The credentials consumer echoes the launch nonce in its own receipt.
+        QByteArray credentialNonce = nonce.toUtf8();
+        char *arguments[] = { argument0.data(), nullptr, nullptr };
+        int count = 1;
+        if (name == QLatin1String("tvos-credentials"))
+            arguments[count++] = credentialNonce.data();
+        result = tests.at(name.toStdString())(count, arguments);
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+        std::fprintf(stderr, "native stage: selector-return exitCode=%d\n", result);
+        std::fflush(stderr);
+#endif
+        // Without this mark the selector ended the process itself (exit or
+        // a failed requirement) and the atexit handler wrote its receipt.
+        receipt.insert(QStringLiteral("returned"), true);
+        receipt.insert(QStringLiteral("exitCode"), result);
+        receipt.insert(QStringLiteral("status"),
+            result == 0                  ? QStringLiteral("passed")
+                : result == skipExitCode ? QStringLiteral("skipped")
+                                         : QStringLiteral("failed"));
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+        nativeStage("status-assigned");
+#endif
+        finishReceipt();
+    }
+#ifdef SPOOL_MOBILE_TEST_BUNDLE
+    SpoolTests::cleanupMobileFixtures();
+#endif
+    return result;
+}
+#endif
 
 #ifndef SPOOL_MOBILE_TEST_BUNDLE
 int supervise(QCoreApplication& app)
@@ -613,6 +817,9 @@ int supervise(QCoreApplication& app)
             const bool fixtureStartupFailed = active && waitingForTree && it->elapsed.hasExpired(20000);
             const bool timedOut = active && !waitingForTree && it->elapsed.hasExpired(timeout);
             if (timedOut || fixtureStartupFailed || journalFailed) {
+                if (timedOut)
+                    appendStuckStacks(process.processId(),
+                        results.value(it->name).toObject().value(QStringLiteral("log")).toString());
                 treeFailed |= !it->process->stopTree();
                 process.waitForFinished(10000);
             } else {
@@ -729,6 +936,27 @@ int main(int argc, char **argv)
         return 2;
     nativeStage("fixtures-ready");
 #endif
+    for (int index = 1; index + 1 < argc; ++index) {
+        if (std::string_view(argv[index]) != "--batch")
+            continue;
+#ifdef Q_OS_UNIX
+        QString directory;
+        QString nonce;
+        for (int option = 1; option + 1 < argc; ++option) {
+            if (std::string_view(argv[option]) == "--batch-dir")
+                directory = QString::fromUtf8(argv[option + 1]);
+            if (std::string_view(argv[option]) == "--nonce")
+                nonce = QString::fromUtf8(argv[option + 1]);
+        }
+        // As for --child: a batched selector that dies says why in its own
+        // log, which runBatch points stderr at while that selector runs.
+        SpoolTests::installCrashReport();
+        return runBatch(argv[0], QString::fromUtf8(argv[index + 1]), directory, nonce);
+#else
+        std::cerr << "--batch is only available on Unix test bundles\n";
+        return 2;
+#endif
+    }
     // Construct QCoreApplication ONLY in supervisor/list mode. The isolated
     // selector owns its one Q(Core/Gui)Application and its complete environment.
     int selectorIndex = 1;
@@ -788,6 +1016,11 @@ int main(int argc, char **argv)
     // A selector that dies names its signal or exception and its stack in
     // its own log; the supervisor otherwise sees only the exit status.
     SpoolTests::installCrashReport();
+#if defined(Q_OS_LINUX) && defined(PR_SET_PTRACER)
+    // Under Yama ptrace_scope 1, let the supervisor's stack dumper attach
+    // to a selector its watchdog is about to kill.
+    ::prctl(PR_SET_PTRACER, ::getppid(), 0, 0, 0);
+#endif
     if (fixtures) {
 #ifdef SPOOL_MOBILE_TEST_BUNDLE
         std::cerr << "host subprocess fixtures are unavailable in a mobile phase bundle\n";

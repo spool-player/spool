@@ -4,6 +4,7 @@ import Spool
 import "../../qml/pages" as Pages
 import "../../qml/theme" as ThemeModule
 import "SurfaceTestUtils.js" as Utils
+import "ViewIncubation.js" as Incubation
 
 TestCase {
     id: testCase
@@ -99,6 +100,18 @@ TestCase {
         panel.focusRow(0)
         tryVerify(() => list.currentItem !== null && list.activeFocus)
         dismissSpy.target = panel
+    }
+
+    // Clearing the queue while an outline row is still incubating must not
+    // make the panel cancel a row that no longer exists.
+    function test_clearWhileRowsIncubate() {
+        failOnWarning(/DelegateModel/)
+        SurfaceFixture.resetQueue(false, 40)
+        tryCompare(list, "count", 40)
+        Incubation.startBufferIncubation(testCase, list)
+        PlayQueue.clear()
+        list.forceLayout()
+        compare(list.count, 0)
     }
 
     function test_renderJumpAndRemove() {

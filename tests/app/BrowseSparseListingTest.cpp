@@ -322,6 +322,28 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
         require(session.items()->isLoaded(1222), "the retried block fills the screen");
     }
 
+    // Cancelling retries or beginning a refresh stops queued sparse block and index retries.
+    {
+        BrowseSessionController session(nullptr);
+        int indexRequests = 0;
+        QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
+        const auto titles = libraryTitles(false);
+        FakeServer server(session, titles);
+        openLibrary(session, titles, false);
+        indexRequests = 0;
+        session.prefetchVisibleRange(1210, 1245);
+        server.awaitRequest();
+        for (const int start : std::exchange(server.requests, {}))
+            session.blockFailed(start);
+        session.indexFailed(session.cacheKey());
+        session.cancelPendingRetries();
+        QEventLoop loop;
+        QTimer::singleShot(1200, &loop, &QEventLoop::quit);
+        loop.exec();
+        require(server.requests.empty() && indexRequests == 0,
+            "cancelled block and index retries do not fire after leaving the grid or starting playback");
+    }
+
     // The server's counts place every letter, ascending or descending.
     for (const bool descending : { false, true }) {
         BrowseSessionController session(nullptr);

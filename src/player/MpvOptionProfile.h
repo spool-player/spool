@@ -70,7 +70,7 @@ public:
     };
 
     static NetworkProfile networkProfile(Platform platform);
-    static bool applyRequestHeaders(mpv_handle *handle, QByteArray headers);
+    static bool applyRequestHeaders(mpv_handle *handle, QByteArray headers, bool async = false);
     static QByteArray renderQualityName(RenderQuality quality);
     static RenderQuality renderQualityFromName(const QString& name);
     static std::vector<MpvOption> renderQualityOptions(RenderQuality quality);

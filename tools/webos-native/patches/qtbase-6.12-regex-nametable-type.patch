@@ -1,0 +1,16 @@
+--- a/src/corelib/text/qregularexpression.cpp
++++ b/src/corelib/text/qregularexpression.cpp
+@@ -1026,5 +1026,5 @@
+
+     // See the other usages of pcre2_pattern_info_16 for more details about this
+-    PCRE2_SPTR16 *namedCapturingTable;
++    PCRE2_SPTR16 namedCapturingTable;
+     unsigned int namedCapturingTableEntryCount;
+     unsigned int namedCapturingTableEntrySize;
+@@ -1495,5 +1495,5 @@
+     // The ushort is the numerical index of the name in the pattern.
+     // The length of each entry is namedCapturingTableEntrySize.
+-    PCRE2_SPTR16 *namedCapturingTable;
++    PCRE2_SPTR16 namedCapturingTable;
+     unsigned int namedCapturingTableEntryCount;
+     unsigned int namedCapturingTableEntrySize;

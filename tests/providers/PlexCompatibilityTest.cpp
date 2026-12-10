@@ -2,7 +2,9 @@
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "player/PlayQueueController.h"
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -70,10 +72,12 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
         "open the local PMS-only source");
 
     const auto libraries = awaitCall("plex fetchLibraries", hub.fetchLibraries());
-    require(libraries.size() == 1, "list the synthetic local library");
+    const auto movieLibraryIt = std::find_if(libraries.cbegin(), libraries.cend(),
+        [](const LibraryItem& lib) { return lib.collectionType == QLatin1String("movies"); });
+    require(movieLibraryIt != libraries.cend(), "list the synthetic local movie library");
     const auto page = awaitCall("plex fetchBrowsePage",
-        hub.fetchBrowsePage(BrowseDescriptor::library(libraries.front().id, libraries.front().collectionType), 0, 10,
-            {}, std::nullopt));
+        hub.fetchBrowsePage(
+            BrowseDescriptor::library(movieLibraryIt->id, movieLibraryIt->collectionType), 0, 10, {}, std::nullopt));
     require(
         page.items.size() == 1 && hub.accountOf(page.items.front().id) == accountId, "browse one scoped local movie");
     const auto item = awaitCall("plex fetchItemDetails", hub.fetchItemDetails(page.items.front().id));
@@ -109,5 +113,47 @@ SPOOL_TEST_MAIN("plex-provider-compatibility")
     awaitCall("plex reportPlaybackStart", provider->reportPlaybackStart(playback, 1.0, 100, false));
     ProviderCompatibility::verifyDecodedVideo(playback, provider->mediaRequestHeaders());
     awaitCall("plex reportPlaybackStopped", provider->reportPlaybackStopped(playback, 30'000'000, false, 1.0));
+
+    const auto showLibraryIt = std::find_if(libraries.cbegin(), libraries.cend(),
+        [](const LibraryItem& lib) { return lib.collectionType == QLatin1String("tvshows"); });
+    if (showLibraryIt != libraries.cend()) {
+        const auto showPage = awaitCall("plex fetchBrowsePage(shows)",
+            hub.fetchBrowsePage(
+                BrowseDescriptor::library(showLibraryIt->id, showLibraryIt->collectionType), 0, 10, {}, std::nullopt));
+        require(showPage.items.size() == 1, "browse the synthetic TV show library");
+        const auto seasons = awaitCall("plex fetchSeasons", hub.fetchSeasons(showPage.items.front().id));
+        require(seasons.size() == 1, "fetch seasons for synthetic TV show");
+        const auto episodes
+            = awaitCall("plex fetchEpisodes", hub.fetchEpisodes(showPage.items.front().id, seasons.front().id));
+        require(episodes.size() == 2, "Plex split episodes sharing Part.file collapse into one multi-episode entry");
+        const MovieItem& multi = episodes[0];
+        const MovieItem& after = episodes[1];
+        // A real PMS names unmatched episodes itself; multi-episode-providers
+        // pins the joined title against fixture names.
+        require(multi.episodeNumber == 1 && multi.episodeNumberEnd == 2 && !multi.title.isEmpty()
+                && multi.episodeCode() == QStringLiteral("S01E01\u2013E02") && !multi.mediaFileId.isEmpty()
+                && !multi.mediaFileId.contains(QLatin1String("/tv/")) && multi.coveredItemIds.size() == 2
+                && after.episodeNumber == 3,
+            "collapsed Plex episode exposes range, joined title, opaque file identity and covered IDs");
+        PlayQueueController queue;
+        require(queue.playNow(episodes, 0) && queue.count() == 2 && queue.nextUnplayedEpisode(multi).id == after.id,
+            "play queue deduplicates shared-file Plex episodes and advances directly to E03");
+        UserItemStateController itemState(&hub, nullptr, nullptr, nullptr, nullptr);
+        itemState.recordPlaybackStopped(multi, multi.id, multi.runtimeTicks, true, after, 1);
+        itemState.persistPlaybackWatched(multi.id, 1);
+        QElapsedTimer watchTimer;
+        watchTimer.start();
+        while (watchTimer.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            const auto firstDetail = awaitCall("plex details(ep1)", hub.fetchItemDetails(multi.coveredItemIds[0]));
+            const auto secondDetail = awaitCall("plex details(ep2)", hub.fetchItemDetails(multi.coveredItemIds[1]));
+            if (firstDetail.played && secondDetail.played)
+                break;
+            QThread::msleep(10);
+        }
+        require(awaitCall("plex details(ep1) final", hub.fetchItemDetails(multi.coveredItemIds[0])).played
+                && awaitCall("plex details(ep2) final", hub.fetchItemDetails(multi.coveredItemIds[1])).played,
+            "finishing a Plex multi-episode file marks every covered episode watched");
+    }
     return 0;
 }

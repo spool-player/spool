@@ -96,6 +96,7 @@ stop_on_exit=${STOP_ON_EXIT:-0}
 start=$(date +%s)
 wait_deadline=$((start + WAIT_TIMEOUT))
 observed_pid=
+sampled=0
 
 printf '%s\n' 'epoch,pid,vmrss_kb,vmsize_kb,vmdata_kb,vmswap_kb,pss_kb,threads,mem_total_kb,mem_free_kb,mem_available_kb,buffers_kb,cached_kb,swap_total_kb,swap_free_kb'
 
@@ -139,7 +140,7 @@ fi
 
 while :; do
   now=$(date +%s)
-  if { [ "$wait_for_process" != "1" ] || [ -n "$observed_pid" ]; } && [ $((now - start)) -ge "$duration" ]; then
+  if [ "$sampled" = "1" ] && [ $((now - start)) -ge "$duration" ]; then
     break
   fi
 
@@ -182,8 +183,10 @@ while :; do
     "$(meminfo_value MemAvailable)" "$(meminfo_value Buffers)" \
     "$(meminfo_value Cached)" "$(meminfo_value SwapTotal)" \
     "$(meminfo_value SwapFree)"
+  sampled=1
 
   remaining=$((duration - ($(date +%s) - start)))
+  [ "$remaining" -gt 0 ] || break
   pause=$interval
   [ "$pause" -le "$remaining" ] || pause=$remaining
   [ "$pause" -le 0 ] || sleep "$pause"

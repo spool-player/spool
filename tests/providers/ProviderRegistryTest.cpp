@@ -1,8 +1,10 @@
 #include "provider/ProviderRegistry.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestStageWatchdog.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
+#include "cache/DatabaseManagerTestAccess.h"
 #include "common/AsyncTask.h"
 #include "platform/CredentialStore.h"
 #include "provider/Provider.h"
@@ -27,14 +29,26 @@
 #include <unistd.h>
 #endif
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <thread>
 
 using namespace Spool;
 
 namespace {
+
+SpoolTests::StageWatchdog *stages = nullptr;
+
+// Names the stage in progress, so a wait that never ends fails with its name.
+void stage(const char *name)
+{
+    if (stages)
+        stages->enter(name);
+}
 
 void require(bool condition, const char *message)
 {
@@ -96,6 +110,7 @@ QString signIn(ProviderRegistry& registry, const QString& key, const QString& gr
 
 void credentialRecordRestore()
 {
+    stage("credential records: sign-in, fault injection and restore");
     QTemporaryDir directory;
     require(directory.isValid(), "credential record temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -223,8 +238,58 @@ void credentialRecordRestore()
     }
 }
 
+#if !defined(SPOOL_APPLE_MOBILE) && !defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+QVariantMap row(const ProviderRegistry& registry, const QString& id);
+
+void credentialSaveFailureSurfacesError()
+{
+    stage("credential save failure: surface error on account");
+    QTemporaryDir directory;
+    require(directory.isValid(), "credential save failure temporary directory");
+    const QString blockedCredentials = directory.filePath(QStringLiteral("blocked-credentials"));
+    {
+        QFile blocker(blockedCredentials);
+        require(blocker.open(QIODevice::WriteOnly), "credential store blocker file is created");
+    }
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", blockedCredentials.toUtf8());
+    require(!CredentialStore::save(QStringLiteral("probe"), QStringLiteral("{}")),
+        "blocked credential store path causes save() to fail");
+
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))),
+        "credential save failure database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(),
+        "credential save failure fixture installs");
+
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+
+    int accountsChangedCount = 0;
+    QObject::connect(&registry, &ProviderRegistry::accountsChanged, &registry, [&] { ++accountsChangedCount; });
+    const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"));
+    const QString expectedError = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
+    waitUntil([&] { return row(registry, alice).value(QStringLiteral("errorText")).toString() == expectedError; },
+        "a failing credential save surfaces an account error");
+    require(registry.sourceRunning(alice) && accountsChangedCount > 0 && CredentialStore::load(alice).isEmpty(),
+        "a failing credential save keeps the session running while reporting that the credential was not stored");
+
+    require(QFile::remove(blockedCredentials), "removing the blocker makes the credential store writable");
+    registry.updateConfiguration(alice, { { QStringLiteral("token"), QStringLiteral("alice-saved") } });
+    waitUntil([&] { return row(registry, alice).value(QStringLiteral("errorText")).toString().isEmpty(); },
+        "a subsequent successful credential save clears the credential save error");
+    require(QJsonDocument::fromJson(CredentialStore::load(alice).toUtf8()).object().value(QStringLiteral("token"))
+            == QStringLiteral("alice-saved"),
+        "the recovered credential store persists the updated configuration");
+}
+#endif
+
 void networkProfileCleanupDuringRestore()
 {
+    stage("network profile: seeding the saved account");
     QTemporaryDir directory;
     require(directory.isValid(), "network profile temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -252,6 +317,7 @@ void networkProfileCleanupDuringRestore()
     const QString credentialPath = CredentialStore::FileBackend::path(accountId);
     const QByteArray fifoPath = QFile::encodeName(credentialPath);
     require(QFile::remove(credentialPath) && ::mkfifo(fifoPath.constData(), 0600) == 0, "credential FIFO is created");
+    stage("network profile: suspending restore at the credential read");
     auto interrupted = std::make_unique<ProviderRegistry>(&database);
     interrupted->setInstallDirectory(installs);
     interrupted->loadModules();
@@ -268,7 +334,26 @@ void networkProfileCleanupDuringRestore()
         "restore reaches the pending credential read");
     require(!interrupted->restored() && interrupted->accountList().empty(), "credential restore is suspended");
     ::close(writer);
+    // Closing the probe ends the read with EOF only if the worker's open() is
+    // the one the probe met. If the worker ends up blocked in open() again
+    // with no writer (a restarted open on XNU, whose fifo_open does not count
+    // writer generations as Linux does, or another opener that met the probe
+    // first), destroying the registry waits on its credential pool forever.
+    // Keep offering EOF until the registry, and with it the pool, is gone.
+    stage("network profile: quitting during the suspended credential read");
+    std::atomic<bool> quit = false;
+    std::thread releaser([&] {
+        while (!quit.load()) {
+            const int eof = ::open(fifoPath.constData(), O_WRONLY | O_NONBLOCK);
+            if (eof != -1)
+                ::close(eof);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
     interrupted.reset();
+    quit = true;
+    releaser.join();
+    stage("network profile: finishing the interrupted restore");
     QCoro::waitFor(std::move(restore));
     require(QCoro::waitFor(database.loadSettingAsync(accountsKey)) == saved,
         "quitting during credential restore must preserve the saved account envelope");
@@ -276,6 +361,7 @@ void networkProfileCleanupDuringRestore()
         "credential becomes readable for the next startup");
 #endif
 
+    stage("network profile: completed restore and cleanup save");
     {
         ProviderRegistry registry(&database);
         registry.setInstallDirectory(installs);
@@ -308,6 +394,7 @@ QVariantMap row(const ProviderRegistry& registry, const QString& id)
 // set's startup choice survives a restart without waiting on anyone.
 void profileStartupChoices()
 {
+    stage("startup choices");
     QTemporaryDir directory;
     require(directory.isValid(), "startup choice temporary directory");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -431,11 +518,196 @@ void profileStartupChoices()
     }
 }
 
+// webOS learns the set's own name after startup, and again on a rename.
+void deviceNameForLaterRuntimes()
+{
+    stage("device name for runtimes started later");
+    QTemporaryDir directory;
+    require(directory.isValid(), "device name temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "device name database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "device name fixture installs");
+
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.setRuntimeEnvironment({ { QStringLiteral("id"), QStringLiteral("device-1") },
+                                       { QStringLiteral("name"), QStringLiteral("LG webOS TV") },
+                                       { QStringLiteral("app"), QStringLiteral("Spool") } },
+        {});
+    registry.setDeviceName(QStringLiteral("Living Room"));
+    require(registry.deviceId() == QStringLiteral("device-1"), "renaming the device keeps its identifier");
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"));
+    const QVariantMap device = QCoro::waitFor(registry.callSource(alice, QStringLiteral("deviceIdentity")));
+    require(device.value(QStringLiteral("name")) == QStringLiteral("Living Room")
+            && device.value(QStringLiteral("id")) == QStringLiteral("device-1"),
+        "a runtime started after the rename registers under the new name and the same identifier");
+}
+
 } // namespace
+
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+// A session that cannot save durable state (here a read-only file) refuses
+// to add or remove an account and says why, so the account list on disk and
+// the credential store never part: a removal made in the credential store
+// alone would bring the account back next launch without its credential.
+void unsavedSessionRefusesAccountChanges()
+{
+    stage("unsaved session: account changes are refused");
+    if (geteuid() == 0)
+        return; // File modes do not bind root.
+    QTemporaryDir directory;
+    require(directory.isValid(), "unsaved session temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    require(
+        ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "unsaved session fixture installs");
+    QString kept;
+    {
+        DatabaseManager database;
+        require(database.initialize(cachePath), "unsaved session seed database opens");
+        QCoro::waitFor(database.schemaVersionAsync());
+        ProviderRegistry registry(&database);
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+        kept = signIn(registry, QStringLiteral("kept"), QStringLiteral("kept"));
+    }
+    const QString credential = CredentialStore::load(kept);
+    require(!credential.isEmpty(), "the signed-in account has a saved credential");
+
+    QFile::setPermissions(statePath, QFileDevice::ReadOwner);
+    {
+        DatabaseManager database;
+        require(database.initialize(cachePath), "a read-only state opens");
+        QCoro::waitFor(database.schemaVersionAsync());
+        require(!database.unsavedReason().isEmpty(), "a read-only state saves nothing this session");
+        ProviderRegistry registry(&database);
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+        waitUntil([&] { return registry.sourceRunning(kept); }, "the saved account still signs in read-only");
+        QStringList problems;
+        QObject::connect(&registry, &ProviderRegistry::problem,
+            [&problems](const QString& message, bool) { problems.append(message); });
+
+        registry.removeAccount(kept);
+        require(problems.size() == 1 && problems.front().startsWith(QStringLiteral("Account not removed. "))
+                && problems.front().endsWith(database.unsavedReason()),
+            "removing an account the session cannot save is refused with the reason");
+        require(find(registry, QStringLiteral("Kept")), "a refused removal keeps the account");
+
+        auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test")));
+        require(login, "setup still starts read-only");
+        login->complete({ { QStringLiteral("account"), QStringLiteral("added") },
+            { QStringLiteral("label"), QStringLiteral("Added") }, { QStringLiteral("group"), QStringLiteral("added") },
+            { QStringLiteral("configuration"),
+                QVariantMap { { QStringLiteral("token"), QStringLiteral("added-secret") } } } });
+        require(problems.size() == 2 && problems.back().startsWith(QStringLiteral("Account not added. ")),
+            "adding an account the session cannot save is refused with the reason");
+        require(!find(registry, QStringLiteral("Added")) && registry.accountList().size() == 1,
+            "a refused sign-in adds nothing");
+    }
+    require(CredentialStore::load(kept) == credential, "a refused removal leaves the credential where it was");
+    QFile::setPermissions(statePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    {
+        DatabaseManager database;
+        require(database.initialize(cachePath), "the writable state reopens");
+        QCoro::waitFor(database.schemaVersionAsync());
+        ProviderRegistry registry(&database);
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+        waitUntil([&] { return registry.sourceRunning(kept); },
+            "next launch the account and its credential are both still there");
+        require(registry.accountList().size() == 1, "and nothing refused was added");
+        registry.removeAccount(kept);
+        waitUntil([&] { return !find(registry, QStringLiteral("Kept")); }, "a writable session removes the account");
+    }
+    require(CredentialStore::load(kept).isEmpty(), "a writable removal deletes the credential");
+}
+#endif
+
+#if !defined(SPOOL_APPLE_MOBILE) && !defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+// Durable state stops taking writes mid-session (the volume filled, or was
+// remounted read-only): the account removal that could not be saved must
+// not delete the credential, so the next launch finds the account and its
+// credential together. The session then refuses account changes and says why.
+void failedAccountSaveKeepsTheCredential()
+{
+    stage("account save fails mid-session: credentials follow the account list");
+    QTemporaryDir directory;
+    require(directory.isValid(), "failed save temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    const QString statePath = directory.filePath(QStringLiteral("state.sqlite"));
+    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "failed save fixture installs");
+    const auto open = [&](DatabaseManager& database, ProviderRegistry& registry) {
+        require(database.initialize(cachePath), "failed save database opens");
+        QCoro::waitFor(database.schemaVersionAsync());
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+    };
+    QString kept;
+    QString credential;
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        kept = signIn(registry, QStringLiteral("kept"), QStringLiteral("kept"));
+        waitUntil([&] { return !CredentialStore::load(kept).isEmpty(); }, "the saved account's credential is stored");
+        credential = CredentialStore::load(kept);
+        QStringList notices;
+        QObject::connect(
+            &database, &DatabaseManager::recoveryNotice, [&notices](const QString& notice) { notices.append(notice); });
+        QStringList problems;
+        QObject::connect(&registry, &ProviderRegistry::problem,
+            [&problems](const QString& message, bool) { problems.append(message); });
+
+        SpoolTests::refuseDurableWrites(database, statePath);
+        registry.removeAccount(kept);
+        waitUntil([&] { return !find(registry, QStringLiteral("Kept")); }, "the removal runs in the session");
+        waitUntil([&] { return !database.unsavedReason().isEmpty(); }, "the refused save stops the session saving");
+        waitUntil([&] { return notices.contains(database.unsavedReason()); }, "and tells the user why");
+
+        auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test")));
+        require(login, "setup still starts once saving stopped");
+        login->complete({ { QStringLiteral("account"), QStringLiteral("added") },
+            { QStringLiteral("label"), QStringLiteral("Added") }, { QStringLiteral("group"), QStringLiteral("added") },
+            { QStringLiteral("configuration"),
+                QVariantMap { { QStringLiteral("token"), QStringLiteral("added-secret") } } } });
+        require(!problems.isEmpty() && problems.back().startsWith(QStringLiteral("Account not added. ")),
+            "a sign-in after saving stopped is refused with the reason");
+    }
+    require(CredentialStore::load(kept) == credential, "a removal that was not saved must keep the credential");
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        waitUntil([&] { return registry.sourceRunning(kept); },
+            "next launch the account and its credential are both still there");
+        require(registry.accountList().size() == 1, "and nothing refused was added");
+        registry.removeAccount(kept);
+        waitUntil([&] { return !find(registry, QStringLiteral("Kept")); }, "a saving session removes the account");
+    }
+    require(CredentialStore::load(kept).isEmpty(), "a saved removal deletes the credential");
+}
+#endif
 
 SPOOL_TEST_MAIN("provider-registry")
 {
     QCoreApplication app(argc, argv);
+    SpoolTests::StageWatchdog watchdog("provider-registry");
+    stages = &watchdog;
+    stage("staging admission");
     {
         QPromise<int> staging;
         staging.start();
@@ -457,8 +729,18 @@ SPOOL_TEST_MAIN("provider-registry")
         require(observed == 42 && published == 0, "already-finished staging yields before checking admission");
     }
     credentialRecordRestore();
+#if !defined(SPOOL_APPLE_MOBILE) && !defined(Q_OS_IOS) && !defined(Q_OS_TVOS)
+    // AppleCredentialStore uses Keychain directly on iOS/tvOS and ignores SPOOL_CREDENTIAL_STORE_DIR.
+    credentialSaveFailureSurfacesError();
+    failedAccountSaveKeepsTheCredential();
+#endif
+#if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    unsavedSessionRefusesAccountChanges();
+#endif
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
+    deviceNameForLaterRuntimes();
+    stage("legacy migration, sign-in and source calls");
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
     const QString credentials = directory.filePath(QStringLiteral("credentials"));
@@ -600,6 +882,7 @@ SPOOL_TEST_MAIN("provider-registry")
         waitUntil([&] { return changed == QStringLiteral("x"); }, "events a source emits reach its provider");
     }
 
+    stage("restart, package update and uninstall");
     // Everything above survives a restart; tokens only in the credential store.
     for (QDirIterator it(directory.path(), QDir::Files, QDirIterator::Subdirectories); it.hasNext();) {
         const QString path = it.next();
@@ -721,6 +1004,7 @@ export function createSource(config, sourceHost) {
     };
 }
 )JS";
+    stage("capabilities and account storage");
     QCoro::waitFor(registry.install(std::move(capabilitiesPackage)));
     SourceHub hub(&registry);
     hub.setPlaybackActive(true);
@@ -860,6 +1144,7 @@ export function createSource(config, sourceHost) {
             == namedProperties,
         "JSON object keys remain data rather than changing JavaScript prototypes");
 
+    stage("origin consent and later account operations");
     QTcpServer local;
     require(local.listen(QHostAddress::LocalHost), "origin fixture listens on loopback only");
     int requests = 0;
@@ -1068,6 +1353,7 @@ export function createSource(config, sourceHost) {
         "restart cancels old operations and establishes the new generation's offers");
     require(!pendingSucceeded && registry.hasCapability(extendedAlice, "suggestions"),
         "an old result cannot succeed against the restarted account");
+    stage("bundled provider upgrade");
     {
         const QString upgradeDirectory = directory.filePath(QStringLiteral("bundle-upgrades"));
         ProviderRegistry upgraded(&database);
@@ -1090,5 +1376,6 @@ export function createSource(config, sourceHost) {
                 && reloaded.module(id)->bundled && reloaded.module(id)->root.scheme() == QStringLiteral("qrc"),
             "removing the upgrade restores the packaged provider");
     }
+    stages = nullptr;
     return 0;
 }

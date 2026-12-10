@@ -62,6 +62,15 @@ namespace {
             || item.itemType == QStringLiteral("MusicAlbum") || item.itemType == QStringLiteral("MusicArtist");
     }
 
+    QCoro::Task<PlayQueueController::ResolvedItems> resolveQueueItems(QPointer<SourceHub> provider, QStringList ids)
+    {
+        if (!provider)
+            co_return PlayQueueController::ResolvedItems { {}, true, {} };
+        auto lookup = co_await provider->fetchItemLookup(std::move(ids));
+        co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+            std::move(lookup.transientFailedAccounts) };
+    }
+
 }
 
 AppController::AppController(
@@ -81,9 +90,16 @@ AppController::AppController(
     connect(provider, &SourceHub::startupSourcesReady, this, [this] {
         Async::runScoped(
             this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
-                return m_catalog->fetchItemsByIds(std::move(ids));
+                return resolveQueueItems(m_provider, std::move(ids));
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
+    });
+    connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& accountId) {
+        if (!m_playQueue->hasDeferredRestore() || m_player->sessionActive())
+            return;
+        Async::runScoped(
+            this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
+            "retry local queue restore");
     });
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
@@ -171,7 +187,13 @@ AppController::AppController(
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
-    m_itemState = new UserItemStateController(provider->itemState(), m_browse, m_home, m_content, m_search, this);
+    m_itemState
+        = new UserItemStateController(provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this);
+    m_libraryRetry.setSingleShot(true);
+    connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
+        if (!m_shuttingDown)
+            loadLibraries(true);
+    });
     m_sleepTimerClock.start();
     m_sleepTimer.setInterval(1000);
     connect(&m_sleepTimer, &QTimer::timeout, this, [this]() {
@@ -206,17 +228,21 @@ AppController::AppController(
                     QStringLiteral("This provider could not synchronize the playback queue. Playback continues."));
         });
     connect(provider, &SourceHub::streamingQualityChanged, this, &AppController::streamingQualityChanged);
-    // Probes must not compete with playback or foreground catalogue requests.
+    // Probes and background library prefetches must not compete with playback or foreground catalogue requests.
     const auto updateProbeActivity = [this] {
-        m_provider->setPlaybackActive(m_busy || m_playbackTransition || m_player->sessionActive()
-            || m_browse->loadingMore() || m_search->busy() || m_search->suggestionsBusy() || m_home->loading()
-            || m_content->detailRowsBusy() || m_content->personItemsBusy());
+        const bool active = m_busy || m_playbackTransition || m_player->sessionActive() || m_browse->loadingMore()
+            || m_search->busy() || m_search->suggestionsBusy() || m_home->loading() || m_content->detailRowsBusy()
+            || m_content->personItemsBusy();
+        m_provider->setPlaybackActive(active);
+        m_prefetch->setPaused(active);
     };
     connect(this, &AppController::busyChanged, this, updateProbeActivity);
     connect(this, &AppController::playbackTransitionChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
-        if (!m_player->sessionActive())
+        if (m_player->sessionActive())
+            m_browse->cancelPendingRetries();
+        else
             m_playingAccountId.clear();
     });
     connect(m_browse, &BrowseSessionController::pagingChanged, this, updateProbeActivity);
@@ -581,6 +607,8 @@ void AppController::resetVisibleModels()
         m_artwork->cancelRequests();
     m_libraries.clear();
     m_librariesLoading = false;
+    m_libraryRetry.stop();
+    m_libraryRetries = 0;
     m_browse->clear();
     m_home->reset();
     m_content->reset();
@@ -627,6 +655,7 @@ void AppController::goHome()
     qInfo() << "app: go home viewKind=" << m_browse->viewKind();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
+    m_browse->cancelPendingRetries();
     m_catalog->cancelRequests(BrowseScope);
     setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
@@ -1141,7 +1170,9 @@ void AppController::updateUpNext()
 {
     const bool eligible = upNextEligible();
     MovieItem next = eligible ? m_playQueue->itemAt(m_playQueue->nextIndex()) : MovieItem {};
-    if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id)
+    if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id
+        || itemCoversId(m_activePlaybackItem, next.id) || itemCoversId(next, m_activePlaybackItem.id)
+        || itemsShareMediaFile(m_activePlaybackItem, next))
         next = {};
 
     const auto countdown = m_upNextPolicy.update({
@@ -1521,8 +1552,14 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             for (MovieItem& item : episodes)
                 m_catalog->applyLocalPlaybackState(item);
-            const auto current = std::find_if(episodes.begin(), episodes.end(),
-                [&episode](const MovieItem& candidate) { return candidate.id == episode.id; });
+            auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
+            });
+            if (current == episodes.end()) {
+                current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                    return candidate.seasonNumber == episode.seasonNumber && itemsShareMediaFile(candidate, episode);
+                });
+            }
             if (current == episodes.end()) {
                 setBusy(false);
                 if (direction == 0)
@@ -1534,8 +1571,10 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             if (direction == 0) {
                 // The selected item's state is newer than a series listing;
                 // a stop during this request is newer still.
-                current->resumeTicks = episode.resumeTicks;
-                current->played = episode.played;
+                if (current->id == episode.id || episode.resumeTicks > current->resumeTicks)
+                    current->resumeTicks = episode.resumeTicks;
+                if (current->id == episode.id)
+                    current->played = episode.played;
                 m_catalog->applyLocalPlaybackState(*current);
             }
 
@@ -1794,6 +1833,7 @@ void AppController::shutdown()
     cancelSleepTimer();
     m_player->prepareForShutdown();
     m_prefetch->stop();
+    m_libraryRetry.stop();
     m_provider->shutdown();
     m_player->teardownMpv();
 }
@@ -1883,22 +1923,41 @@ bool AppController::hasMissingSourceLibraries() const
     return false;
 }
 
-void AppController::loadLibraries()
+void AppController::loadLibraries(bool retry)
 {
-    m_prefetch->stop();
-    m_librariesLoading = true;
-    m_home->setLibrariesLoading(true);
+    m_libraryRetry.stop();
+    if (!retry) {
+        m_libraryRetries = 0;
+        m_prefetch->stop();
+        m_librariesLoading = true;
+        m_home->setLibrariesLoading(true);
+    }
     const RequestGeneration::Token generation = m_libraryListGeneration.next();
     Async::runLatest(
-        this, m_catalog->fetchLibraries(), m_libraryListGeneration, generation,
-        [this](const std::vector<LibraryItem>& libraries) {
-            m_libraries.setLibraries(libraries);
-            setBusy(false);
-            refreshHomeRows();
-            m_librariesLoading = false;
-            m_home->setLibrariesLoading(false);
+        this, m_provider->fetchLibraryListing(), m_libraryListGeneration, generation,
+        [this, retry](const SourceHub::LibraryListing& listing) {
+            const std::vector<LibraryItem> previous = m_libraries.libraries();
+            m_libraries.setLibraries(listing.libraries);
+            if (!retry) {
+                setBusy(false);
+                refreshHomeRows();
+                m_librariesLoading = false;
+                m_home->setLibrariesLoading(false);
+            } else if (m_libraries.libraries() != previous) {
+                refreshHomeRows();
+            }
+            if (listing.unavailableAccounts.isEmpty()) {
+                m_libraryRetries = 0;
+                return;
+            }
+            // A server that failed once, even on a slow start, answers later;
+            // waiting for the next visit to Home would leave its libraries out.
+            m_libraryRetry.start(std::min(2000 << std::min(m_libraryRetries, 5), 60000));
+            ++m_libraryRetries;
         },
-        [this](const std::exception_ptr& error) {
+        [this, retry](const std::exception_ptr& error) {
+            if (retry)
+                return;
             setBusy(false);
             m_librariesLoading = false;
             m_home->setLibrariesLoading(false);

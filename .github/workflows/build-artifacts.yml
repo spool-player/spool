@@ -5,13 +5,17 @@ on:
     branches:
       - "**"
       - "!feature/tvos"
+      # The merge queue's temporary branches are built by merge_group below.
+      - "!gh-readonly-queue/**"
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
+  # No paths filter: ci-gate is the check a pull request must pass to enter the
+  # merge queue, so every pull request has to report it, documentation included.
   pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
+  # The merge queue's candidate commit, which is exactly what lands on master.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       build_linux:
@@ -98,11 +102,19 @@ on:
 permissions:
   contents: read
 env:
-  # Same-repository PRs write within their own merge-ref cache scope.
+  # Same-repository PRs write within their own merge-ref cache scope. Merge
+  # groups only read: each builds on a one-off gh-readonly-queue ref whose cache
+  # scope nothing else can restore from, so a save there would only spend the
+  # repository quota and evict master's entries. Master's push run, on the
+  # commit the queue just landed, writes what later runs restore. Merge groups
+  # are not trusted builds either: they publish nothing, like pull requests.
   SPOOL_CACHE_WRITE: ${{ inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
   SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 concurrency:
-  # Superseded PR builds release their runner slots for the new head.
+  # Superseded PR builds release their runner slots for the new head. Every
+  # other event, merge groups included, gets a group of its own ref and commit:
+  # each queue entry has a unique gh-readonly-queue ref, so no queue run
+  # cancels another or a pull request run.
   group: build-artifacts-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}${{ inputs.cache_only && '-cache' || '' }}
   cancel-in-progress: true
 
@@ -277,7 +289,7 @@ jobs:
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
             UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             build/linux-sanitizers/app/spool-tests --run-all \
-            --filter bounded-zstd,provider-package-unpack --workers 1 \
+            --filter bounded-zstd,provider-package-unpack,openssl-provider-pin --workers 1 \
             --results "$PWD/build/linux-sanitizers/app/sanitizer-results.json"
       - name: Prove foreign-owner admission at the actual server boundary
         if: ${{ !cancelled() && steps.sanitizer-build.outcome == 'success' }}
@@ -502,6 +514,7 @@ jobs:
             build/linux-release/app/*-results.json*
             build/linux-release/app/test-phases.json
             build/linux-release/app/test-artifacts/app-journey-*/*.png
+            build/linux-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -655,16 +668,20 @@ jobs:
       # architecture should still let the other produce its DMG.
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
+        # Pull requests and merge-queue entries build Apple Silicon only. The
+        # Intel leg runs the same suites for about 50 runner-minutes, a third
+        # of a run's Apple time under the 5-job macOS cap. Master pushes, tags,
+        # dispatches and cache warming still build and test it.
+        include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '[{"arch":"arm64","runner":"macos-15"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Stop Spotlight indexing before the job writes anything
+        run: bash tools/apple/quiet-runner.sh
+      - name: Start runner health sampler
+        run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
 
       - uses: ./.github/actions/install-nix
         with:
@@ -676,6 +693,9 @@ jobs:
             # when a runner has no local copy.
             connect-timeout = 30
             download-attempts = 5
+
+      - name: Stop Spotlight indexing the new Nix store before it is restored
+        run: bash tools/apple/quiet-runner.sh
 
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.1
         with:
@@ -782,7 +802,10 @@ jobs:
         continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_RENDER_API: opengl
-        run: nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers 4
+        run: |
+          cores="$(sysctl -n hw.ncpu)"
+          workers=$((cores > 1 ? cores - 1 : 1))
+          nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers "$workers"
 
       - name: Report macOS release runtime test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && steps.macos-tests.outcome == 'failure' }}
@@ -792,7 +815,7 @@ jobs:
 
       - name: Lint compiled QML
         if: ${{ !inputs.cache_only }}
-        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --target spool_qmllint_strict
+        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --parallel "$(sysctl -n hw.ncpu)" --target spool_qmllint_strict
 
       - name: Deploy and verify macOS bundle
         if: ${{ !inputs.cache_only && !cancelled() && steps.macos-build.outcome == 'success' }}
@@ -900,6 +923,10 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      - name: Summarise runner health
+        if: ${{ always() }}
+        run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+
       - name: Collect macOS crash reports for spool-tests
         if: ${{ !inputs.cache_only && always() }}
         shell: bash
@@ -930,7 +957,9 @@ jobs:
             build/macos/app/test-phases.json
             build/macos/app/Testing/Temporary/LastTest.log
             build/macos/app/test-artifacts/app-journey-*/frame.png
+            build/macos/app/test-artifacts/app-journey-*/offline-window-app.log
             build/macos/app/crash-reports/*
+            ${{ runner.temp }}/runner-health/samples.log
           if-no-files-found: warn
           retention-days: 7
 
@@ -1139,6 +1168,19 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      # The debug sections build-ipk.sh split off every staged ELF, keyed by
+      # build-id (docs/debug/webos-crash-dumps.md). Never in the IPK, and named
+      # outside spool-* so the release job does not publish it; release runs
+      # keep it longest because their IPKs are the ones TVs crash.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
+        with:
+          name: internal-webos-debug-symbols
+          path: build/webos-debug
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: ${{ inputs.release && 90 || 14 }}
+
   android-apks:
     name: Android ${{ matrix.abi }} APK
     runs-on: ubuntu-24.04
@@ -1284,6 +1326,9 @@ jobs:
           SPOOL_ANDROID_KEYSTORE_STORE_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD || '' }}
           SPOOL_ANDROID_KEYSTORE_KEY_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEY_PASSWORD || '' }}
           ANDROID_ABI: ${{ matrix.abi }}
+          # The restored dependency prefix Qt linked OpenSSL from; the app's
+          # OpenSSL provider pin takes the same libcrypto.
+          ANDROID_DEPS_PREFIX: ${{ github.workspace }}/build/android/deps/${{ matrix.abi }}
           SPOOL_ANDROID_BUILD_TESTS: ${{ matrix.abi == 'x86_64' && 'ON' || 'OFF' }}
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
 
@@ -1731,5 +1776,37 @@ jobs:
             build/windows-release/app/*-results.json.*.log
             build/windows-release/app/test-phases.json
             build/windows-release/app/Testing/Temporary/LastTest.log
+            build/windows-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: warn
           retention-days: 7
+
+  # The one check the merge-queue ruleset requires, so the matrix legs need not
+  # be listed there. Pull request and merge group runs build and test
+  # everything, so anything short of success fails it; other events skip jobs
+  # by branch or input. Only those two events give it the required name: a
+  # push run of the same commit skips the matrix and must not stand in for it.
+  ci-gate:
+    name: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && 'ci-gate' || format('ci-gate ({0})', github.event_name) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [toolchain, lint, linux-sanitizers, linux-packages, macos-dmg, ios, tvos, webos-ipk, android-apks, android-universal-apk, windows-x64]
+    # Even after a failure or cancellation: a skipped required check passes.
+    if: always()
+    steps:
+      - name: Require every build and test job
+        if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          REQUIRE_ALL: ${{ contains(fromJSON('["pull_request","merge_group"]'), github.event_name) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          accepted = {"success"} if os.environ["REQUIRE_ALL"] == "true" else {"success", "skipped"}
+          results = {job: need["result"] for job, need in json.loads(os.environ["NEEDS"]).items()}
+          for job, result in sorted(results.items()):
+              print(f"{job}: {result}" + ("" if result in accepted else "  <- not accepted"))
+          sys.exit(any(result not in accepted for result in results.values()))
+          PY

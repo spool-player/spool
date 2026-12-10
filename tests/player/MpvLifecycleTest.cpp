@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -25,6 +26,7 @@ struct mpv_handle {
     mpv_event event {};
     bool wakePending = false;
     bool holdWaitEntry = false;
+    bool holdDestroy = false;
     bool eventThreadExited = false;
     int waitCalls = 0;
     int timedWaits = 0;
@@ -76,7 +78,8 @@ void mpv_wakeup(mpv_handle *handle)
 
 void mpv_terminate_destroy(mpv_handle *handle)
 {
-    std::lock_guard lock(handle->mutex);
+    std::unique_lock lock(handle->mutex);
+    handle->changed.wait(lock, [&] { return !handle->holdDestroy; });
     ++handle->destroyed;
     handle->changed.notify_all();
 }
@@ -227,6 +230,29 @@ void asynchronousDestroyJoinsCallbacksThenAllowsReuse()
     require(oldHandle.waitCalls == 1, "old event loop resumed after lifecycle reuse");
 }
 
+void asynchronousDestroyReportsRetirement()
+{
+    mpv_handle handle;
+    handle.holdDestroy = true;
+    MpvLifecycle lifecycle;
+    require(!lifecycle.destroyAsync().valid(), "no core leaves no retirement to wait for");
+    require(lifecycle.adopt(&handle, {}), "retirement adoption failed");
+    waitFor(handle, [&] { return handle.waitCalls == 1; }, "retirement event loop did not start");
+    // A stalled terminate_destroy stands in for a network core slow to exit.
+    const std::shared_future<void> retirement = lifecycle.destroyAsync();
+    require(retirement.valid() && !lifecycle.handle(), "async teardown withdraws the core and reports retirement");
+    require(retirement.wait_for(50ms) == std::future_status::timeout,
+        "retirement stays pending while terminate_destroy runs");
+    {
+        std::lock_guard lock(handle.mutex);
+        handle.holdDestroy = false;
+        handle.changed.notify_all();
+    }
+    require(retirement.wait_for(2s) == std::future_status::ready, "retirement resolves once the core is destroyed");
+    std::lock_guard lock(handle.mutex);
+    require(handle.destroyed == 1, "the retired core is destroyed exactly once");
+}
+
 } // namespace
 
 int main()
@@ -235,5 +261,6 @@ int main()
     wakeBeforeWait();
     shutdownEventStopsItsOwnLoop();
     asynchronousDestroyJoinsCallbacksThenAllowsReuse();
+    asynchronousDestroyReportsRetirement();
     return EXIT_SUCCESS;
 }

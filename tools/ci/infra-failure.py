@@ -22,17 +22,64 @@ LOG_SIGNATURES = {
     "simctl-timeout": re.compile(
         r"^(?:device test|Apple simulator smoke) infrastructure failed: TimeoutExpired \(simctl [a-z_]+\)"),
     "simulator-startup-kill": re.compile(
-        r"^(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*: infrastructure: killed before runner entry$"),
+        r"^(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*: "
+        r"infrastructure: killed (?:before|right after) runner entry$"),
+    "simulator-control-plane": re.compile(
+        r"^(?:(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*|application UI launch): "
+        r"infrastructure: CoreSimulator control plane timed out$"),
+    # Printed only when both selector-listing launches of a phase were killed
+    # from outside before listing (no receipt, crash report or crash cause).
+    "simulator-enumeration-kill": re.compile(r"^device test infrastructure failed: SelectorEnumerationKilled$"),
     "download-http-5xx-6xx": re.compile(r"The requested URL returned error: [56][0-9]{2}\b"),
     "maven-http-429-5xx": re.compile(r"Could not GET '[^']+'\. Received status code (?:429|5[0-9]{2}) from server"),
     "chocolatey-5xx": re.compile(
         r"community\.chocolatey\.org.*Response status code does not indicate success: 5[0-9]{2}\b"),
+    "plex-upstream-startup": re.compile(r"^Plex upstream: server never became ready \(infrastructure\)$"),
     "runner-shutdown": re.compile(r"The runner has received a shutdown signal"),
+}
+ACTIONS_SERVICE_STEP = re.compile(
+    r"##\[group\]Run actions/(?:upload-artifact|download-artifact|cache(?:/restore|/save)?)@\S+")
+ACTIONS_SERVICE_SIGNATURES = {
+    "actions-service-network": re.compile(
+        r"(?:Unable to make request|Failed to (?:Create|Finalize)Artifact): "
+        r"(?:ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b"),
+    "actions-service-5xx": re.compile(
+        r"Failed request: \(5[0-9]{2}\)|Unexpected HTTP response from blob storage: 5[0-9]{2}\b|"
+        r"Unable to download artifact\. Unexpected status: 5[0-9]{2}\b"),
 }
 # Check-run annotations of a job; a job that never started has no log.
 ANNOTATION_SIGNATURES = {
     "runner-not-acquired": re.compile(r"^The job was not acquired by Runner of type hosted even after multiple attempts"),
     "runner-shutdown": LOG_SIGNATURES["runner-shutdown"],
+}
+# Compound multi-line signatures in the failing step.
+HIGH_LOAD_THRESHOLD = 50.0
+LOST_LAUNCH_IDENTITY = re.compile(
+    r"^app-journey: mobile journey ownership launch failed "
+    r"\(RuntimeError: production app launch did not expose its OS process identity\)$")
+DIAGNOSTICS_STALL_SUMMARY = re.compile(
+    r"^Apple simulator diagnostics summary \((?P<selector>(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*) failed\): "
+    r"load1=(?P<load>[0-9]+(?:\.[0-9]+)?) simctl_timeouts=(?P<timeouts>[A-Za-z0-9._,-]+)$")
+SIMCTL_STALL_CAPTURES = frozenset({"simulator-launchctl.txt", "simulator-log.txt"})
+COMPOUND_SIGNATURES = frozenset({"simulator-launch-identity-stall"})
+# Aggregate ci-gate job whose only failure is needs already classified as
+# infrastructure in the same run.
+GATE_SIGNATURE = "gate-follows-infra"
+GATE_JOB = re.compile(r"^ci-gate(?: \([^()]+\))?$")
+GATE_RESULT = re.compile(r"^(?P<need>[A-Za-z_][A-Za-z0-9_-]*): (?P<result>[a-z_-]+)(?P<rejected>  <- not accepted)?$")
+# Map each `ci-gate` need key in build-artifacts.yml to its Actions job name(s).
+GATE_NEEDS = {
+    "toolchain": re.compile(r"^Toolchain versions$"),
+    "lint": re.compile(r"^Lint scripts$"),
+    "linux-sanitizers": re.compile(r"^Linux real decoder and package consumer ASan/UBSan$"),
+    "linux-packages": re.compile(r"^Linux packages$"),
+    "macos-dmg": re.compile(r"^macOS DMG \(.+\)$"),
+    "ios": re.compile(r"^iOS / "),
+    "tvos": re.compile(r"^tvos / "),
+    "webos-ipk": re.compile(r"^webOS IPK$"),
+    "android-apks": re.compile(r"^Android (?!universal ).+ APK$"),
+    "android-universal-apk": re.compile(r"^Android universal APK$"),
+    "windows-x64": re.compile(r"^Windows x64 portable and installer$"),
 }
 # A person or a newer run cancelled it; never undo that.
 ANNOTATION_VETOES = (re.compile(r"^The run was canceled by "),
@@ -40,10 +87,18 @@ ANNOTATION_VETOES = (re.compile(r"^The run was canceled by "),
 # Any test outcome anywhere in the log vetoes a retry.
 OUTCOME = re.compile(r"^(?P<selector>(?:(?:traditional|e2e)/)?[A-Za-z0-9][A-Za-z0-9._-]*): "
                      r"(?P<status>failed|crashed|timed-out|start-failed|interrupted)$")
-STARTUP_KILLED = re.compile(r"^(?P<selector>(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*): "
-                            r"infrastructure: killed before runner entry$")
-VETOES = (re.compile(r"spool-test-require:"), re.compile(r"^FAIL!  : "),
-          re.compile(r"^application UI launch: FAILED$"))
+# The status each selector-level infrastructure line accounts for.
+INFRASTRUCTURE = re.compile(r"^(?P<selector>(?:traditional|e2e)/[A-Za-z0-9][A-Za-z0-9._-]*): infrastructure: "
+                            r"(?P<cause>killed (?:before|right after) runner entry|"
+                            r"CoreSimulator control plane timed out)$")
+EXPLAINS = {"killed before runner entry": "crashed", "killed right after runner entry": "crashed",
+            "CoreSimulator control plane timed out": "timed-out"}
+# A selector that printed a crash cause died of its own fault, whatever else
+# the log says about it.
+VETOES = (re.compile(r"spool-test-require:"), re.compile(r"spool-test-crash: "), re.compile(r"^FAIL!  : "),
+          re.compile(r"^application UI launch: FAILED$"),
+          re.compile(r"^[A-Za-z0-9_-]+: selector exited -?\d+"),
+          re.compile(r"^Plex fake: failed$"))
 
 PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?(?:﻿)?(?:\d{4}-\d\d-\d\dT[0-9:.]+Z ?)?")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -62,22 +117,84 @@ def failing_step(rows):
     return rows[start:end + 1]
 
 
-def veto(rows):
-    crashes, killed = Counter(), Counter()
+def actions_service_failure(rows):
+    # A later step can fail before emitting a selector outcome. Require every
+    # error to match so an earlier service outage cannot hide that failure.
+    service_step = False
+    signature = None
     for row in rows:
-        if match := STARTUP_KILLED.match(row):
-            killed[match["selector"]] += 1
+        if row.startswith("##[group]Run "):
+            service_step = ACTIONS_SERVICE_STEP.fullmatch(row) is not None
+        elif row.startswith("##[error]"):
+            if not service_step:
+                return None
+            match = next((name for name, pattern in ACTIONS_SERVICE_SIGNATURES.items() if pattern.search(row)), None)
+            if not match:
+                return None
+            signature = signature or match
+    return signature
+
+
+def launch_identity_stall_count(rows):
+    """Count e2e/app-journey failures explained by a lost launch identity
+    during a measured CoreSimulator control-plane stall (simctl capture
+    timeout plus very high host load)."""
+    count = 0
+    in_attempt = False
+    lost_identity = False
+    stalled_capture = False
+
+    def flush():
+        nonlocal count, in_attempt, lost_identity, stalled_capture
+        if in_attempt and lost_identity and stalled_capture:
+            count += 1
+        in_attempt = False
+        lost_identity = False
+        stalled_capture = False
+
+    for row in rows:
+        if row.startswith("##[group]Run ") or row.startswith("##[error]"):
+            flush()
+            continue
+        if match := OUTCOME.match(row):
+            flush()
+            if match["selector"] == "e2e/app-journey" and match["status"] == "failed":
+                in_attempt = True
+            continue
+        if not in_attempt:
+            continue
+        if LOST_LAUNCH_IDENTITY.match(row):
+            lost_identity = True
+        elif match := DIAGNOSTICS_STALL_SUMMARY.match(row):
+            timeouts = set(match["timeouts"].split(","))
+            if (match["selector"] == "e2e/app-journey" and float(match["load"]) >= HIGH_LOAD_THRESHOLD
+                    and (timeouts & SIMCTL_STALL_CAPTURES)):
+                stalled_capture = True
+    flush()
+    return count
+
+
+def veto(rows):
+    outcomes, explained = Counter(), Counter()
+    for row in rows:
+        if match := INFRASTRUCTURE.match(row):
+            explained[match["selector"], EXPLAINS[match["cause"]]] += 1
         elif match := OUTCOME.match(row):
-            if match["status"] != "crashed":
+            if match["status"] not in ("crashed", "timed-out") and not (
+                    match["selector"] == "e2e/app-journey" and match["status"] == "failed"):
                 return f"test outcome: {row}"
-            crashes[match["selector"]] += 1
+            outcomes[match["selector"], match["status"]] += 1
         elif any(pattern.search(row) for pattern in VETOES):
             return f"test outcome: {row}"
+    explained["e2e/app-journey", "failed"] += launch_identity_stall_count(rows)
     # A crash is infrastructure only when its own diagnostic showed a kill
-    # before the runner's first breadcrumb; any other crash is a real one.
-    for selector, count in crashes.items():
-        if count > killed[selector]:
-            return f"test outcome: {selector}: crashed"
+    # before any test code ran (no breadcrumb, or runner-entry alone), a
+    # timeout only when simctl, not the selector, stopped answering, and a
+    # lost launch identity only during a measured control-plane stall; any
+    # other one is real.
+    for (selector, status), count in outcomes.items():
+        if count > explained[selector, status]:
+            return f"test outcome: {selector}: {status}"
     return None
 
 
@@ -93,10 +210,15 @@ def classify(log="", annotations=""):
         for name, pattern in ANNOTATION_SIGNATURES.items():
             if pattern.search(row):
                 return True, name
-    for row in failing_step(rows) if rows else ():
+    step = failing_step(rows) if rows else ()
+    for row in step:
         for name, pattern in LOG_SIGNATURES.items():
             if pattern.search(row):
                 return True, name
+    if launch_identity_stall_count(step) > 0:
+        return True, "simulator-launch-identity-stall"
+    if signature := actions_service_failure(rows):
+        return True, signature
     return False, "no infrastructure signature in the failing step"
 
 
@@ -107,18 +229,85 @@ def read(path):
         return ""
 
 
+def is_gate_job(name):
+    return GATE_JOB.fullmatch(name) is not None
+
+
+def gate_not_accepted(rows):
+    """Return the not-accepted needs of a ci-gate step, or None if it failed another way."""
+    errors = [index for index, row in enumerate(rows) if row.startswith("##[error]")]
+    if len(errors) != 1 or rows[errors[0]] != "##[error]Process completed with exit code 1.":
+        return None
+    step = failing_step(rows)
+    if not step or step[-1] != "##[error]Process completed with exit code 1.":
+        return None
+    body = step[:-1]
+    if body and body[0].startswith("##[group]Run "):
+        body = body[1:]
+        if "##[endgroup]" in body:
+            body = body[body.index("##[endgroup]") + 1:]
+    if not body:
+        return None
+    rejected = []
+    for row in body:
+        match = GATE_RESULT.fullmatch(row)
+        if not match:
+            return None
+        if match["rejected"]:
+            rejected.append(match["need"])
+    return rejected or None
+
+
+def need_matches_job(need, job_name):
+    if job_name == need or job_name.startswith(f"{need} / "):
+        return True
+    pattern = GATE_NEEDS.get(need)
+    return pattern is not None and pattern.search(job_name) is not None
+
+
 def decide(jobs, evidence):
     failed = [job for job in jobs if job.get("conclusion") in ("failure", "cancelled", "timed_out")]
     if not failed:
         print("no failed or cancelled jobs")
         return False
+    logs = {}
+    results = {}
+    for job in failed:
+        job_id = job["id"]
+        if job.get("conclusion") == "timed_out":
+            results[job_id] = (False, "job timed out")
+        else:
+            log_text = read(evidence / f"{job_id}.log")
+            logs[job_id] = log_text
+            results[job_id] = classify(log_text, read(evidence / f"{job_id}.annotations"))
+
+    non_gate_failed = [job for job in failed if not is_gate_job(job.get("name", ""))]
+    for job in failed:
+        job_id = job["id"]
+        name = job.get("name", "")
+        infrastructure, detail = results[job_id]
+        if infrastructure or not is_gate_job(name) or detail != "no infrastructure signature in the failing step":
+            continue
+        rejected = gate_not_accepted(lines(logs.get(job_id, "")))
+        if not rejected:
+            continue
+        missing, non_infra = [], []
+        for need in rejected:
+            matched = [other for other in non_gate_failed if need_matches_job(need, other.get("name", ""))]
+            if not matched:
+                missing.append(need)
+            elif not all(results[other["id"]][0] for other in matched):
+                non_infra.append(need)
+        if not missing and not non_infra:
+            results[job_id] = (True, GATE_SIGNATURE)
+        elif missing:
+            results[job_id] = (False, f"gate need not in failed jobs: {', '.join(missing)}")
+        else:
+            results[job_id] = (False, f"gate waits on non-infrastructure failure: {', '.join(non_infra)}")
+
     retry = True
     for job in failed:
-        if job.get("conclusion") == "timed_out":
-            infrastructure, detail = False, "job timed out"
-        else:
-            infrastructure, detail = classify(read(evidence / f"{job['id']}.log"),
-                                              read(evidence / f"{job['id']}.annotations"))
+        infrastructure, detail = results[job["id"]]
         print(f"{job.get('name', job['id'])}: {'infrastructure' if infrastructure else 'not retried'} ({detail})")
         retry &= infrastructure
     return retry

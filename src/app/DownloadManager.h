@@ -25,6 +25,7 @@ class DownloadManager final : public QObject {
     Q_PROPERTY(QVariantList destinationChoices READ destinationChoices CONSTANT)
     Q_PROPERTY(bool opened READ opened NOTIFY openedChanged)
     Q_PROPERTY(QString selectionItemId READ selectionItemId NOTIFY openedChanged)
+    Q_PROPERTY(QStringList selectionCoveredItemIds READ selectionCoveredItemIds NOTIFY openedChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
 public:
     DownloadManager(
@@ -55,11 +56,18 @@ public:
     {
         return m_selectionItemId;
     }
+    QStringList selectionCoveredItemIds() const
+    {
+        return m_selectionCoveredIds;
+    }
     QString problem() const
     {
         return m_problem;
     }
-    Q_INVOKABLE void open(const QString& itemId = {});
+    // A multi-episode row names the other items of its file and the file, so
+    // a download of any of them counts as this item's download.
+    Q_INVOKABLE void open(
+        const QString& itemId = {}, const QStringList& coveredItemIds = {}, const QString& mediaFileId = {});
     Q_INVOKABLE QVariantList folderEntries(const QString& path) const;
     Q_INVOKABLE void close();
     Q_INVOKABLE void start(const QString& itemId, const QVariantMap& option);
@@ -72,7 +80,7 @@ public:
     Q_INVOKABLE void resetDestination();
     Q_INVOKABLE void chooseFolder();
     Q_INVOKABLE QString offlineItemId(const QString& id) const;
-    Q_INVOKABLE QVariantMap statusFor(const QString& itemId) const;
+    Q_INVOKABLE QVariantMap statusFor(const QString& itemId, const QStringList& coveredItemIds = {}) const;
     Q_INVOKABLE void cancelAll();
     Q_INVOKABLE void clearFinished();
 signals:
@@ -96,8 +104,13 @@ private:
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void consume(const std::shared_ptr<Job>& job);
     void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
+    void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     bool persist();
     void restore();
+    // The job already holding this file, if one is underway or complete.
+    std::shared_ptr<Job> liveJobFor(
+        const QStringList& itemIds, const QString& mediaFileId, const QString& except) const;
+    static void mergeFile(Job& job, const QStringList& itemIds, const QString& mediaFileId);
     static QString defaultDestination();
     QPointer<SourceHub> m_sources;
     QString m_dataRoot;
@@ -121,5 +134,7 @@ private:
 #endif
     bool m_opened = false;
     QString m_selectionItemId;
+    QStringList m_selectionCoveredIds;
+    QString m_selectionMediaFileId;
 };
 } // namespace Spool

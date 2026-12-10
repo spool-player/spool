@@ -1,5 +1,6 @@
 #include "ArtworkService.h"
 #include "../common/HttpRequest.h"
+#include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "ArtworkConcurrency.h"
@@ -281,7 +282,7 @@ private:
             m_tlsTrust->attachNetworkAccessManager(m_network, QStringLiteral("Artwork"));
         if (!m_cacheDirectory.isEmpty() && m_networkCacheBytes > 0) {
             QDir().mkpath(m_cacheDirectory);
-            auto *diskCache = new QNetworkDiskCache(m_network);
+            auto *diskCache = new StorageSpace::GuardedDiskCache(m_network);
             diskCache->setCacheDirectory(m_cacheDirectory);
             diskCache->setMaximumCacheSize(m_networkCacheBytes);
             m_network->setCache(diskCache);

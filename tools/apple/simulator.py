@@ -8,6 +8,11 @@ import tempfile
 import time
 
 
+CONTROL_PLANE_TIMEOUT = "infrastructure: CoreSimulator control plane timed out"
+KEYBOARD_DAEMON = "com.apple.TextInput.kbd"
+KEYBOARD_EXECUTABLE = "kbd"
+
+
 class SimulatorStateError(RuntimeError):
     """A safe diagnostic about the owned simulator state."""
 
@@ -15,6 +20,19 @@ class SimulatorStateError(RuntimeError):
 def command(arguments, *, check=True, timeout=30, env=None):
     return subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, check=check, timeout=timeout, env=env)
+
+
+STRAY_CI_PROCESSES = (
+    "xcodebuild",
+    "XCBBuildService",
+    "SWBBuildService",
+    "ninja",
+    "spool-tests",
+    "spool-e2e-tests",
+    "spool-device-journey",
+    "spoolet",
+    "Spool",
+)
 
 
 def restart_service():
@@ -27,6 +45,38 @@ def restart_service():
         # No matching process means launchd will start the service on demand.
         if result.returncode != 1:
             result.check_returncode()
+
+
+def cleanup_stray_processes(*, pkill="/usr/bin/pkill", pgrep="/usr/bin/pgrep", wait_seconds=5):
+    """Stop stray build or test processes before simulator e2e on hosted CI."""
+    if os.name != "posix" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        return []
+    uid = str(os.getuid())
+    signaled = []
+    for name in STRAY_CI_PROCESSES:
+        result = command([pkill, "-TERM", "-u", uid, "-x", name], check=False, timeout=10)
+        if result.returncode == 0:
+            signaled.append(name)
+    if not signaled:
+        return []
+    deadline = time.monotonic() + wait_seconds
+    remaining = list(signaled)
+    while remaining and time.monotonic() < deadline:
+        remaining = [name for name in remaining
+                     if command([pgrep, "-u", uid, "-x", name], check=False, timeout=5).returncode == 0]
+        if remaining:
+            time.sleep(0.2)
+    for name in remaining:
+        command([pkill, "-KILL", "-u", uid, "-x", name], check=False, timeout=10)
+    return signaled
+
+
+def shutdown_other_simulators(*, xcrun="xcrun"):
+    """Ensure no unrelated simulators stay booted on hosted CI before e2e."""
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("SPOOL_E2E_ISOLATED_DEVICE") != "1":
+        return False
+    command([xcrun, "simctl", "shutdown", "all"], check=False, timeout=60)
+    return True
 
 
 def timeout_detail(error):
@@ -74,6 +124,13 @@ def recovery_notice(operation, error):
     print(f"Apple simulator: {operation}: {detail}; recovering CoreSimulator", flush=True)
 
 
+def fail_control_plane(timeout, cause):
+    detail = timeout_detail(cause) if isinstance(cause, subprocess.TimeoutExpired) else failure_detail(cause)
+    print(f"Apple simulator recovery failed: {detail}", flush=True)
+    timeout.control_plane = True
+    raise timeout from cause
+
+
 def wait_for_probe(argv, deadline, *, timeout, ready=lambda _: True, max_delay=1):
     budget = max(0, deadline - time.monotonic())
     delay = 1
@@ -110,13 +167,16 @@ class Simulator:
     def call(self, operation, *arguments, **options):
         return command([*self.prefix, operation, self.device, *arguments], **options)
 
-    def wait_ready(self):
+    def wait_bootstatus(self):
         try:
             status = self.call("bootstatus", "-b", timeout=480).stdout
         except subprocess.SubprocessError as error:
             self.record_boot(getattr(error, "output", ""))
             raise
         self.record_boot(status)
+
+    def wait_ready(self):
+        self.wait_bootstatus()
         ui = "com.apple.SpringBoard" if self.platform == "ios" else "com.apple.PineBoard"
 
         def home_screen_running(output):
@@ -125,10 +185,65 @@ class Simulator:
 
         # System jobs and LaunchServices can still be busy after a cold boot.
         # Give each probe time but share one deadline before restarting anything.
-        deadline = time.monotonic() + 180
+        # arm64 iOS runners spent up to ~170s here after bootstatus (2026-12-01),
+        # so 180s forced needless reboots that cost far more than waiting.
+        deadline = time.monotonic() + 300
         wait_for_probe([*self.prefix, "spawn", self.device, "launchctl", "list"], deadline,
                        timeout=90, ready=home_screen_running)
         wait_for_probe([*self.prefix, "listapps", self.device], deadline, timeout=90)
+
+    def start_keyboard_daemon(self, budget=120, *, sample_seconds=1):
+        """Start the keyboard daemon before an app types, and wait until it is idle.
+
+        A text field that gives up the keyboard makes UIKit hold the app's main
+        thread until kbd has answered for the field's session. launchd starts
+        kbd on demand when the first field takes the keyboard. On a loaded
+        runner, xpcproxy took 16 s to exec it (2026-12-09) and the main thread
+        resumed 1.5 s later, past spoolet's 10 s deadline. A device in use has
+        kbd running long before that. Returns a one-line outcome; a kbd that
+        does not come up is reported, not raised, so the journey shows what it
+        meets.
+        """
+        started = time.monotonic()
+        deadline = started + budget
+
+        def elapsed():
+            return int((time.monotonic() - started) * 1000)
+
+        target = f"user/{os.getuid()}/{KEYBOARD_DAEMON}"
+        try:
+            result = self.call("spawn", "launchctl", "kickstart", "-p", target, check=False, timeout=90)
+        except subprocess.TimeoutExpired as error:
+            return f"not started after {elapsed()} ms: {timeout_detail(error)}"
+        pid = next((word for word in reversed(result.stdout.split()) if word.isdecimal()), None)
+        if result.returncode or pid is None:
+            return f"not started after {elapsed()} ms: launchctl kickstart exited {result.returncode}"
+        executed = None
+        previous = None
+        while (now := time.monotonic()) < deadline:
+            # A simulator PID is a host PID. Until xpcproxy_sim has exec'd
+            # kbd, the PID runs xpcproxy_sim. The runtime path holds spaces,
+            # so the command name comes last.
+            try:
+                sample = command(["ps", "-o", "stat=", "-o", "time=", "-o", "comm=", "-p", pid],
+                                 check=False, timeout=max(1, min(10, deadline - now)))
+            except subprocess.TimeoutExpired:
+                previous = None  # A loaded host; no sample, so no idle second either.
+                continue
+            fields = sample.stdout.strip().split(maxsplit=2)
+            if sample.returncode or len(fields) != 3:
+                return f"pid {pid} exited after {elapsed()} ms"
+            state, cpu, name = fields
+            if Path(name).name == KEYBOARD_EXECUTABLE:
+                executed = executed if executed is not None else elapsed()
+                # Asleep with no CPU used over a sample: started up and waiting.
+                if state[0] in "SI" and cpu == previous:
+                    return f"ready after {elapsed()} ms (pid {pid}, exec at {executed} ms)"
+                previous = cpu if state[0] in "SI" else None
+            time.sleep(max(0, min(sample_seconds, deadline - time.monotonic())))
+        if executed is None:
+            return f"pid {pid} not exec'd after {elapsed()} ms"
+        return f"pid {pid} still busy after {elapsed()} ms (exec at {executed} ms)"
 
     def record_boot(self, output):
         if self.boot_log is not None and output:
@@ -196,19 +311,34 @@ class Simulator:
             if isinstance(error, subprocess.CalledProcessError) and not self.is_owned_and_shutdown():
                 raise
             recovery_notice("simctl get_app_container", error)
-            self.recover()
-            result = self.call("get_app_container", bundle, kind)
+            try:
+                self.recover()
+                result = self.call("get_app_container", bundle, kind)
+            except (SimulatorStateError, subprocess.SubprocessError) as failure:
+                if isinstance(error, subprocess.TimeoutExpired):
+                    fail_control_plane(error, failure)
+                raise
         path = Path(result.stdout.strip())
         if not path.is_absolute() or not path.is_dir():
             raise SimulatorStateError("installed simulator bundle container is unavailable")
         return path
 
-    def launch(self, bundle, executable, arguments, timeout, *, observed=lambda: False, env=None):
+    def unresponsive_launch_probe(self, bundle):
+        try:
+            self.call("get_app_container", bundle, "app", timeout=15)
+        except subprocess.TimeoutExpired as error:
+            return error
+        except subprocess.CalledProcessError as rejection:
+            if self.is_owned_and_shutdown():
+                return rejection
+        return None
+
+    def launch(self, bundle, executable, arguments, timeout, *, observed=lambda: False, progress=None, env=None):
         argv = [*self.prefix, "launch", "--console", "--terminate-running-process", self.device, bundle, *arguments]
         started = time.time()
 
         def run():
-            return console_launch(argv, timeout, observed, env)
+            return console_launch(argv, timeout, observed, env, progress)
 
         try:
             return run()
@@ -217,21 +347,16 @@ class Simulator:
                 raise
             # Only retry if the control plane also timed out or the owned device
             # is confirmed shut down. A missing bundle on a booted device is not recoverable.
-            cause = error
+            cause = self.unresponsive_launch_probe(bundle)
+            if cause is None or observed() or consumer_seen(executable, started):
+                raise
+            recovery_notice("simctl launch", error if isinstance(cause, subprocess.TimeoutExpired) else cause)
             try:
-                self.call("get_app_container", bundle, "app", timeout=15)
-            except subprocess.TimeoutExpired:
-                pass
-            except subprocess.CalledProcessError as rejection:
-                if not self.is_owned_and_shutdown():
-                    raise error from None
-                cause = rejection
-            else:
-                raise
-            if observed() or consumer_seen(executable, started):
-                raise
-            recovery_notice("simctl launch", cause)
-            self.recover()
+                self.recover()
+            except (SimulatorStateError, subprocess.SubprocessError) as failure:
+                if observed() or consumer_seen(executable, started):
+                    raise error from failure
+                fail_control_plane(error, failure)
             # A launch queued in CoreSimulator may have reached the app just
             # as recovery started. Preserve any late receipt or crash report.
             if observed() or consumer_seen(executable, started):
@@ -240,6 +365,7 @@ class Simulator:
             return run()
         except subprocess.TimeoutExpired as error:
             error.control_plane = not (getattr(error, "consumer_started", False) or error.output or
+                                       self.unresponsive_launch_probe(bundle) is None or
                                        observed() or consumer_seen(executable, started))
             raise
 
@@ -261,11 +387,13 @@ def consumer_seen(executable, started):
     return False
 
 
-def console_launch(argv, timeout, observed, env):
+def console_launch(argv, timeout, observed, env, progress=None):
     # Keep the real console exit status. Use a separate startup deadline and
-    # give the native selector its full execution budget once it starts.
+    # give the native selector its full execution budget once it starts; a
+    # batch launch renews that budget whenever progress() changes value.
     # A file avoids waiting on inherited console pipes after killing simctl.
     startup_timeout = 120
+    last = None
     with tempfile.TemporaryFile() as console, subprocess.Popen(
             argv, stdout=console, stderr=subprocess.STDOUT, env=env) as process:
         deadline = time.monotonic() + startup_timeout
@@ -274,6 +402,9 @@ def console_launch(argv, timeout, observed, env):
             while process.poll() is None:
                 if not running and (os.fstat(console.fileno()).st_size or observed()):
                     running = True
+                    deadline = time.monotonic() + timeout
+                if running and progress is not None and (token := progress()) != last:
+                    last = token
                     deadline = time.monotonic() + timeout
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

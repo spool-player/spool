@@ -1,15 +1,19 @@
 #include "provider/ScriptRuntime.h"
+#include "TestAwait.h"
 #include "TestMain.h"
 #include "provider/ScriptBridge.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QSet>
+#include <QSslConfiguration>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
+#include <QWebSocket>
+#include <QWebSocketServer>
 
 #include <algorithm>
 #include <cmath>
@@ -127,6 +131,22 @@ void checkResolveFailuresSettle()
     }
 }
 
+// A provider's first socket or HTTPS request would build Qt's process-wide TLS
+// state on the worker and bill it to that script: on a slow CPU enough to turn
+// the module off (master 635b9781, macOS x86). A module builds it before its
+// watchdog runs, so it is ready once the module answers. Run before anything
+// else in the process touches TLS.
+void checkTlsReadyBeforeScripts()
+{
+    Spool::ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/capabilities.mjs"), QVariantMap {});
+    QCoro::waitFor(runtime.addSource("tls", {}, {}));
+    QElapsedTimer first;
+    first.start();
+    const QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
+    require(!configuration.isNull() && first.nsecsElapsed() < 5'000'000,
+        "a provider module builds TLS state before its watchdog can bill a script for it");
+}
+
 // E12 root cause: a worker that is blocked or descheduled past the budget, as
 // on a loaded runner, has run no script. Held for the whole operation
 // deadline, though, it is released all the same. Runaway CPU is covered below.
@@ -144,7 +164,7 @@ IdleWorker holdIdleWorker()
     Spool::ScriptWatchdog watchdog(&engine);
     QElapsedTimer held;
     held.start();
-    watchdog.arm();
+    watchdog.arm(QStringLiteral("idle"));
     QThread::msleep(800);
     result.interruptedWithinBudget = engine.isInterrupted();
     while (!engine.isInterrupted() && held.elapsed() < 30000)
@@ -157,7 +177,9 @@ IdleWorker holdIdleWorker()
 
 SPOOL_TEST_MAIN("script-runtime")
 {
+    using SpoolTests::awaitCall;
     QCoreApplication app(argc, argv);
+    checkTlsReadyBeforeScripts();
     checkRetiredOperation();
     checkResolveFailuresSettle();
     IdleWorker idle;
@@ -300,6 +322,8 @@ SPOOL_TEST_MAIN("script-runtime")
                     require(start >= 0 && end >= start && end < 4 * 1024 * 1024,
                         "media samples stay within the declared minimum resource size");
                     require(request.contains("Authorization: a-token"), "media ranges use account authentication");
+                    socket->setProperty("speedActive", true);
+                    ++speedActive;
                     const int bytes = end - start + 1;
                     QByteArray responseRange = "bytes " + range + "/8388608";
                     if (target.path() == QStringLiteral("/range-wrong"))
@@ -308,8 +332,11 @@ SPOOL_TEST_MAIN("script-runtime")
                         responseRange = "bytes " + range + '/' + QByteArray::number(end);
                     const QByteArray status
                         = target.path() == QStringLiteral("/range-ignored") ? "200 OK" : "206 Partial Content";
-                    socket->write("HTTP/1.1 " + status + "\r\nContent-Range: " + responseRange
-                        + "\r\nContent-Length: " + QByteArray::number(bytes) + "\r\nConnection: close\r\n\r\n");
+                    QByteArray headers = "HTTP/1.1 " + status + "\r\nContent-Range: " + responseRange
+                        + "\r\nContent-Length: " + QByteArray::number(bytes) + "\r\n";
+                    if (target.path() == QStringLiteral("/range-h3"))
+                        headers += "Alt-Svc: h3=\":443\"; ma=86400\r\n";
+                    socket->write(headers + "Connection: close\r\n\r\n");
                     socket->write(QByteArray(bytes, 'm'));
                     socket->disconnectFromHost();
                     return;
@@ -355,6 +382,8 @@ SPOOL_TEST_MAIN("script-runtime")
                         cancelSlow();
                         return;
                     }
+                    if (target.path() == QStringLiteral("/speed-stall"))
+                        return; // Leave the request open with no headers or body.
                     if (target.path() == QStringLiteral("/speed-peer-error") && bytes == 2 * 1024 * 1024) {
                         failingRound.append(socket);
                         if (failingRound.size() == 2) {
@@ -392,14 +421,9 @@ SPOOL_TEST_MAIN("script-runtime")
                         responseBytes *= 2;
                     // Warmup is quick enough to exercise adaptive larger batches;
                     // measured larger samples still have a real parallel benefit.
-                    const bool advertiseH3 = target.path() == QStringLiteral("/speed-h3");
-                    QTimer::singleShot(20 + bytes / (32 * 1024), socket, [socket, responseBytes, advertiseH3] {
-                        QByteArray headers = "HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(responseBytes)
-                            + "\r\nSet-Cookie: speed=private\r\n";
-                        if (advertiseH3)
-                            headers += "Alt-Svc: h3=\":443\"; ma=86400\r\n";
-                        headers += "Connection: close\r\n\r\n";
-                        socket->write(headers);
+                    QTimer::singleShot(20 + bytes / (32 * 1024), socket, [socket, responseBytes] {
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(responseBytes)
+                            + "\r\nSet-Cookie: speed=private\r\nConnection: close\r\n\r\n");
                         socket->write(QByteArray(responseBytes, 'x'));
                         socket->disconnectFromHost();
                     });
@@ -569,7 +593,7 @@ SPOOL_TEST_MAIN("script-runtime")
     QTimer speedResponsiveness;
     QObject::connect(&speedResponsiveness, &QTimer::timeout, &app, [&] { ++speedGuiTurns; });
     speedResponsiveness.start(10);
-    const auto measurement = QCoro::waitFor(runtime->call("a", "speedTest"));
+    const auto measurement = awaitCall("generated speed probe", runtime->call("a", "speedTest"));
     speedResponsiveness.stop();
     waitForSpeedAbort();
     require(measurement.value("bitrate").toLongLong() > 0, "successful benchmark returns a usable streaming ceiling");
@@ -610,19 +634,20 @@ SPOOL_TEST_MAIN("script-runtime")
     require(speedSizes.front() == 512 * 1024 && probeBytes <= 512 * 1024 + curve.size() * 64 * 1024 * 1024,
         "warmup and adaptive complete-curve measurements have a bounded total byte budget");
     require(speedMaximum >= 4 && speedGuiTurns >= 5, "lane requests overlap without blocking GUI events");
-    const auto h3Advertised = QCoro::waitFor(runtime->call("a", "speedTest", { { "path", "speed-h3" } }));
+    // Check Alt-Svc on the existing immediate range fixture. The artificial
+    // pacing used to measure parallelism only adds deadline risk to this check.
+    const auto ranged = awaitCall("ranged speed probe with Alt-Svc",
+        runtime->call("a", "speedTest", { { "url", origin + "/range-h3" }, { "range", true } }));
     waitForSpeedAbort();
-    require(h3Advertised.value("h3-advertised").toBool() && h3Advertised.value("http-version").toInt() == 11,
+    require(ranged.value("h3-advertised").toBool() && ranged.value("http-version").toInt() == 11,
         "speed probe detects Alt-Svc h3 advertisement while reporting negotiated protocol");
     require(received.back().contains("Authorization: a-token"), "benchmark passes source authentication headers");
-    const auto overlapping = QCoro::waitFor(runtime->call("a", "overlappingSpeedTests"));
+    require(ranged.value("bitrate").toLongLong() >= 1000000,
+        "an authenticated media resource yields a native throughput ceiling without URL placeholders");
+    const auto overlapping = awaitCall("overlapping speed probes", runtime->call("a", "overlappingSpeedTests"));
     require(overlapping.value("error") == "request_denied" && overlapping.value("bitrate").toLongLong() >= 1000000,
         "overlapping benchmark cannot multiply the operation's request budget");
     waitForSpeedAbort();
-    const auto ranged
-        = QCoro::waitFor(runtime->call("a", "speedTest", { { "url", origin + "/range" }, { "range", true } }));
-    require(ranged.value("bitrate").toLongLong() >= 1000000,
-        "an authenticated media resource yields a native throughput ceiling without URL placeholders");
     require(speedCode({ { "url", origin + "/range-ignored" }, { "range", true } }) == "http_200",
         "a server ignoring Range cannot benchmark a full media download");
     require(speedCode({ { "url", origin + "/range-wrong" }, { "range", true } }) == "invalid_sample",
@@ -650,6 +675,9 @@ SPOOL_TEST_MAIN("script-runtime")
     require(!speedCode({ { "path", "speed-truncated" } }).isEmpty(), "incomplete samples cannot yield a bitrate");
     require(speedCode({ { "path", "speed-oversized" } }) == "response_limit", "benchmark bounds streamed bytes");
     require(speedCode({ { "path", "speed-peer-error" } }) == "http_401", "one failed lane rejects its whole round");
+    waitForSpeedAbort();
+    require(speedCode({ { "path", "speed-stall" } }) == "network_error",
+        "a benchmark that receives no bytes rejects with a network error");
     waitForSpeedAbort();
     cancelSlow = [&] { runtime->cancelScope("a", "speed-cancel"); };
     rejects(runtime->call("a", "speedTest", { { "path", "speed-slow" } }, "speed-cancel"),
@@ -713,6 +741,28 @@ SPOOL_TEST_MAIN("script-runtime")
         // wall time; 10 s still lies well inside the 15 s operation deadline.
         require(elapsed.elapsed() < 10000 && guiTurns >= 5, "watchdog bounds runaway work without blocking GUI events");
         rejects(runaway.call("a", "state"), "interrupted module is disabled rather than silently reused");
+    }
+    {
+        // Socket messages reach script from a socket notifier, which the
+        // worker's dispatcher runs after it has stopped the watchdog to sleep.
+        QWebSocketServer server(QStringLiteral("spin"), QWebSocketServer::NonSecureMode);
+        require(server.listen(QHostAddress::LocalHost), "listen for the socket fixture");
+        QObject::connect(&server, &QWebSocketServer::newConnection, &server, [&server] {
+            while (QWebSocket *peer = server.nextPendingConnection())
+                peer->sendTextMessage(QStringLiteral("spin"));
+        });
+        ScriptRuntime runaway(entry, QVariantMap {});
+        bool interrupted = false;
+        QObject::connect(&runaway, &ScriptRuntime::interrupted, &app, [&interrupted] { interrupted = true; });
+        QCoro::waitFor(runaway.addSource("a", {}, { QUrl(QStringLiteral("*")) }));
+        QCoro::waitFor(runaway.call(
+            "a", "socketSpin", { { "url", QStringLiteral("ws://127.0.0.1:%1").arg(server.serverPort()) } }));
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!interrupted && elapsed.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(interrupted, "runaway JS in a socket callback is interrupted");
+        rejects(runaway.call("a", "state"), "a module interrupted in a socket callback is disabled");
     }
     idleWorker.join();
     require(!idle.interruptedWithinBudget, "time the worker does not run does not spend the script budget");

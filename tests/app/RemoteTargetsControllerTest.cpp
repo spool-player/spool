@@ -18,7 +18,22 @@
 #include <iostream>
 
 using namespace Spool;
+
+namespace Spool {
+struct RemoteTargetsControllerTestAccess {
+    static void setClock(RemoteTargetsController& controller, std::function<qint64()> clock)
+    {
+        controller.m_clockNow = std::move(clock);
+    }
+    static void tickQueueRefresh(RemoteTargetsController& controller)
+    {
+        controller.handleQueueRefreshTick();
+    }
+};
+} // namespace Spool
+
 namespace {
+using Access = RemoteTargetsControllerTestAccess;
 void require(bool value, const char *message)
 {
     if (!value) {
@@ -353,6 +368,87 @@ SPOOL_TEST_MAIN("remote-targets")
     waitUntil(
         [&] { return stats().value("stateReads").toList().size() > background.value("stateReads").toList().size(); },
         "foreground resumes the selected target only");
+
+    // Deterministic timer-jitter and double-refresh guard checks.
+    {
+        qint64 fakeNow = 10'000;
+        Access::setClock(remote, [&] { return fakeNow; });
+        struct ClockReset {
+            RemoteTargetsController& controller;
+            ~ClockReset()
+            {
+                Access::setClock(controller, {});
+            }
+        } resetClock { remote };
+
+        setup({ { "noRevision", true } });
+        select();
+        remote.setQueueVisible(true);
+        waitUntil([&] { return !remote.queueBusy(); }, "revisionless queue opens under fake clock");
+        int reads = stats().value("queueReads").toList().size();
+
+        fakeNow = 10'000 + 2'500;
+        Access::tickQueueRefresh(remote);
+        require(!remote.queueBusy() && stats().value("queueReads").toList().size() == reads,
+            "premature periodic tick well before the five-second deadline is ignored");
+
+        fakeNow = 10'000 + 4'749;
+        Access::tickQueueRefresh(remote);
+        require(!remote.queueBusy() && stats().value("queueReads").toList().size() == reads,
+            "periodic tick outside timer slack before the deadline is ignored");
+
+        fakeNow = 10'000 + 4'999;
+        Access::tickQueueRefresh(remote);
+        waitUntil([&] { return !remote.queueBusy() && stats().value("queueReads").toList().size() == reads + 1; },
+            "periodic tick 1 ms early before the deadline refreshes instead of skipping an interval", 1000);
+        reads = stats().value("queueReads").toList().size();
+
+        fakeNow = 14'999 + 4'750;
+        Access::tickQueueRefresh(remote);
+        waitUntil([&] { return !remote.queueBusy() && stats().value("queueReads").toList().size() == reads + 1; },
+            "periodic tick within coarse timer granularity of the deadline refreshes immediately", 1000);
+        reads = stats().value("queueReads").toList().size();
+
+        fakeNow = 19'749 + 3'000;
+        remote.requestQueuePage(true);
+        waitUntil([&] { return !remote.queueBusy() && stats().value("queueReads").toList().size() == reads + 1; },
+            "manual queue refresh completes");
+        reads = stats().value("queueReads").toList().size();
+
+        fakeNow = 24'749;
+        Access::tickQueueRefresh(remote);
+        require(!remote.queueBusy() && stats().value("queueReads").toList().size() == reads,
+            "periodic tick does not double-refresh shortly after a manual refresh");
+
+        fakeNow = 22'749 + 4'999;
+        Access::tickQueueRefresh(remote);
+        waitUntil([&] { return !remote.queueBusy() && stats().value("queueReads").toList().size() == reads + 1; },
+            "due periodic tick after a manual refresh fires even when 1 ms early", 1000);
+        reads = stats().value("queueReads").toList().size();
+
+        fakeNow = 27'748 + 1'000;
+        remote.send({ { "action", "queueRemove" }, { "entryId", "second" } });
+        settledCommand();
+        waitUntil([&] { return !remote.queueBusy() && stats().value("queueReads").toList().size() == reads + 1; },
+            "command-driven queue refresh completes");
+        reads = stats().value("queueReads").toList().size();
+
+        fakeNow = 27'748 + 5'000;
+        Access::tickQueueRefresh(remote);
+        require(!remote.queueBusy() && stats().value("queueReads").toList().size() == reads,
+            "periodic tick does not double-refresh shortly after a command-driven refresh");
+
+        setup();
+        select();
+        remote.setQueueVisible(true);
+        waitUntil([&] { return !remote.queueBusy(); }, "revisioned queue opens under fake clock");
+        reads = stats().value("queueReads").toList().size();
+        fakeNow += 10'000;
+        Access::tickQueueRefresh(remote);
+        require(!remote.queueBusy() && stats().value("queueReads").toList().size() == reads,
+            "revisioned queue ignores periodic refresh ticks");
+        remote.setQueueVisible(false);
+    }
 
     setup({ { "origin", "http://127.0.0.1:23456" } });
     remote.selectTarget(targetA);

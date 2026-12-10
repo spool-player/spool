@@ -36,7 +36,9 @@ if [[ -z "${QT_BUILD_PRUNE_COMPLETED+x}" ]]; then
   esac
 fi
 JOBS="$(recommended_parallel_jobs "$QT_BUILD_MEMORY_PER_JOB_MIB" "$QT_BUILD_MEMORY_RESERVE_MIB")"
-QT_TARGET_TUNE_CFLAGS="$(webos_tune_cflags)"
+# Static Qt is linked into bin/spool, so its frames need the same unwind tables
+# and line tables as Spool's own code (webos_debug_cflags).
+QT_TARGET_TUNE_CFLAGS="$(webos_tune_cflags) $(webos_debug_cflags)"
 
 SRC_DIR="$ROOT/build/qt6-src"
 
@@ -264,6 +266,7 @@ apply_local_patches() {
   apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-webos-wayland-no-opengl-forward-decl.patch"
   apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-webos-qplatformwindow-private-moc.patch"
   apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-webos-mt-tool-palm.patch"
+  apply_patch_if_needed "$QTBASE_SRC" "$PATCH_DIR/qtbase-$QT_SERIES-regex-nametable-type.patch"
   apply_patch_if_needed "$QTDECLARATIVE_SRC" \
     "$PATCH_DIR/qtdeclarative-$QT_SERIES-qmlimportscanner-exclude-subtrees.patch"
   apply_patch_if_needed "$QTWAYLAND_SRC" "$PATCH_DIR/qtwayland-$QT_SERIES-webos-wayland-version.patch"
@@ -613,6 +616,7 @@ target_qtbase_up_to_date() {
   [[ -f "$TARGET_STAGING/.spool-private-tls-v1" ]] || return 1
   [[ -f "$TARGET_STAGING/.jellyfin-openssl-shared" ]] || return 1
   [[ -f "$TARGET_STAGING/.spool-no-testlib-v1" ]] || return 1
+  [[ -f "$TARGET_STAGING/.spool-webos-debug-v1" ]] || return 1
   if [[ "$QT_STATIC" == "1" ]]; then
     [[ -f "$TARGET_STAGING/.jellyfin-static-size-profile-v1" ]] || return 1
     [[ -f "$TARGET_STAGING/.jellyfin-static-pic-profile-v1" ]] || return 1
@@ -628,6 +632,9 @@ target_qtbase_up_to_date() {
   [[ -d "$TARGET_STAGING/lib/cmake/Qt6WaylandClient" ]] || return 1
   grep -aqF 'SPOOL_QT_NO_CURSOR_SURFACE' \
     "$TARGET_STAGING/$(target_lib_marker Qt6WaylandClient)" || return 1
+  # A revised qtbase patch must reach the static libraries, not just the source.
+  [[ "$(cat "$TARGET_STAGING/.spool-qtbase-patches-sha256" 2>/dev/null)" == "$(qt_module_patch_hash qtbase)" ]] \
+    || return 1
   return 0
 }
 
@@ -646,8 +653,10 @@ build_target_qtbase() {
   cmake_install "$TARGET_BUILD_ROOT/qtbase"
   printf 'shared\n' >"$TARGET_STAGING/.jellyfin-openssl-shared"
   printf '1\n' >"$TARGET_STAGING/.spool-private-tls-v1"
+  printf '1\n' >"$TARGET_STAGING/.spool-webos-debug-v1"
   prune_completed_build_dir "$TARGET_BUILD_ROOT/qtbase"
   printf '1\n' >"$TARGET_STAGING/.spool-no-testlib-v1"
+  qt_module_patch_hash qtbase >"$TARGET_STAGING/.spool-qtbase-patches-sha256"
 }
 
 configure_target_module() {

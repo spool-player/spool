@@ -51,8 +51,10 @@ ares-launch --device tv --params \
 
 The equivalent application-manager launch payload is
 `{"id":"com.sachk.spool","params":{"SPOOL_AUTOMATION_PORT":"0","SPOOL_AUTOMATION_INSTANCE":"streaming-measure"}}`.
-If Spool is already running, close it normally first: this is a launch-only
-opt-in, not a relaunch command handler. `SPOOL_AUTOMATION_PORT` accepts
+These two keys are the only launch parameters Spool applies; it ignores any
+other key and logs only its name, since any app on the set can launch Spool
+with any parameters. If Spool is already running, close it normally first:
+this is a launch-only opt-in, not a relaunch command handler. `SPOOL_AUTOMATION_PORT` accepts
 `0..65535` (zero selects a free port); direct executable launches also accept
 `--automation-port PORT` and `--instance ID`. An invalid explicit port or
 instance fails startup rather than silently disabling the requested endpoint.

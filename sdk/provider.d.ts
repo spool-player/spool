@@ -191,6 +191,12 @@ export interface Item {
     favorite?: boolean; played?: boolean; playCount?: number; childCount?: number; virtual?: boolean;
     datePlayed?: string; dateCreated?: string; dateUpdated?: string; premiereDate?: string; endDate?: string; status?: string;
     seriesId?: string; seriesName?: string; seasonId?: string; season?: number; episode?: number;
+    /** Inclusive ending episode number when one file spans multiple episodes (e.g. episode 1, episodeEnd 2 for E1–E2). */
+    episodeEnd?: number;
+    /** Opaque account-local identity of the underlying media file; shared across split episode items backed by one file. */
+    mediaFileId?: string;
+    /** Optional item IDs covered by a pre-collapsed multi-episode item; scoped by the host like other item IDs. */
+    coveredItemIds?: string[];
     album?: string; albumId?: string; albumArtist?: string;
     /** Passed back as `{tag}` in the artwork template, or used as-is when it is an https URL and there is no template. */
     posterTag?: string; backdropTag?: string; logoTag?: string; bannerTag?: string; thumbTag?: string;

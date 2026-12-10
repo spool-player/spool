@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QUuid>
@@ -41,7 +42,9 @@ void ProviderRegistry::reportProblem(const QString& message, bool background)
 }
 
 namespace {
-    const QString kAccountsKey = QStringLiteral("providers/accounts/2");
+    const QString kAccountsKey = QString(ProviderAccountsKey);
+    const QString kCredentialSaveError
+        = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
 
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
@@ -357,12 +360,21 @@ ProviderRegistry::~ProviderRegistry()
         persist(false);
     for (const QString& id : m_running.keys())
         stop(id);
+    // Each account save hands its credentials to m_credentialPool from the
+    // database thread: every queued save gets there before the pool goes.
+    if (m_database)
+        m_database->flush();
 }
 
 void ProviderRegistry::setRuntimeEnvironment(QVariantMap device, ScriptRuntime::NetworkHooks hooks)
 {
     m_device = std::move(device);
     m_hooks = std::move(hooks);
+}
+
+void ProviderRegistry::setDeviceName(const QString& name)
+{
+    m_device.insert(QStringLiteral("name"), name);
 }
 
 void ProviderRegistry::setInstallDirectory(const QString& path)
@@ -499,8 +511,10 @@ QCoro::Task<void> ProviderRegistry::restore()
     const bool prunedNetworkProfiles = m_networkProfiles.size() != savedProfiles;
     m_lanApprovedModules = root.value(QStringLiteral("lanApproved")).toVariant().toStringList();
     std::vector<ProviderAccount> accounts;
+    m_savedAccountIds.clear();
     for (const QJsonValue& row : root.value(QStringLiteral("accounts")).toArray()) {
         ProviderAccount account = fromJson(row.toObject());
+        m_savedAccountIds.insert(account.id);
         if (!QUuid(account.id).isNull() && m_modules.contains(account.module))
             accounts.push_back(std::move(account));
     }
@@ -1120,9 +1134,11 @@ void ProviderRegistry::restartModule(const QString& moduleId)
 void ProviderRegistry::persist(bool credentials)
 {
     QJsonArray rows;
+    QSet<QString> ids;
     QHash<QString, QString> secrets;
     for (const ProviderAccount& account : m_accounts) {
         rows.append(toJson(account));
+        ids.insert(account.id);
         // Never replace a temporarily unreadable keyring entry with {} when
         // another account starts, changes settings, or is removed.
         if (m_unavailableConfigurations.contains(account.id))
@@ -1131,21 +1147,8 @@ void ProviderRegistry::persist(bool credentials)
             QString::fromUtf8(
                 QJsonDocument(QJsonObject::fromVariantMap(account.configuration)).toJson(QJsonDocument::Compact)));
     }
-    if (credentials) {
-        QStringList removed = std::exchange(m_removedAccounts, {});
-        for (const QString& id : removed)
-            m_database->clearSeriesTrackPreferences(id);
-        // One thread, so saves land in the order they were made.
-        Async::background(
-            [secrets, removed] {
-                for (auto it = secrets.cbegin(); it != secrets.cend(); ++it)
-                    CredentialStore::save(it.key(), it.value());
-                for (const QString& id : removed)
-                    CredentialStore::remove(id);
-            },
-            &m_credentialPool);
-    }
-    m_database->saveSetting(kAccountsKey,
+    const QStringList removed = credentials ? std::exchange(m_removedAccounts, {}) : QStringList {};
+    QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
                               { QStringLiteral("activationOptions"), QJsonObject::fromVariantMap(m_activationOptions) },
@@ -1154,6 +1157,79 @@ void ProviderRegistry::persist(bool credentials)
                               { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(m_networkEndpoints) },
                               { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } })
                 .toJson(QJsonDocument::Compact)));
+    // Queued behind the list, so they go only with a removal that was saved.
+    for (const QString& id : removed)
+        m_database->clearSeriesTrackPreferences(id);
+    // The credential store follows the account list, never leads it: only
+    // once the list is committed is a credential saved for an account it
+    // adds or removed for one it drops. A list that was not saved (the disk
+    // filled, the session saves nothing) leaves the credentials of the
+    // accounts durable state holds, and lets those take a new secret.
+    // Runs where saved finishes, on the database thread, in commit order;
+    // the destructor flushes the database before this pool goes.
+    const QPointer<ProviderRegistry> guard(this);
+    saved.then(QtFuture::Launch::Sync,
+        [this, guard, credentials, ids, secrets, removed, stored = m_savedAccountIds](QFuture<bool> result) {
+            const bool committed = result.resultCount() > 0 && result.result();
+            if (committed)
+                QMetaObject::invokeMethod(this, [this, ids] { m_savedAccountIds = ids; }, Qt::QueuedConnection);
+            if (!credentials)
+                return;
+            QHash<QString, QString> saving = secrets;
+            const QStringList removing = committed ? removed : QStringList {};
+            if (!committed)
+                saving.removeIf(
+                    [&stored](QHash<QString, QString>::iterator entry) { return !stored.contains(entry.key()); });
+            if (saving.isEmpty() && removing.isEmpty())
+                return;
+            // One thread, so saves land in the order they were made.
+            Async::background(
+                [this, guard, saving, removing] {
+                    QStringList succeeded;
+                    QStringList failed;
+                    for (auto it = saving.cbegin(); it != saving.cend(); ++it) {
+                        if (CredentialStore::save(it.key(), it.value()))
+                            succeeded.append(it.key());
+                        else
+                            failed.append(it.key());
+                    }
+                    for (const QString& id : removing)
+                        CredentialStore::remove(id);
+                    if (succeeded.isEmpty() && failed.isEmpty())
+                        return;
+                    QMetaObject::invokeMethod(
+                        this,
+                        [guard, succeeded = std::move(succeeded), failed = std::move(failed)] {
+                            if (guard)
+                                guard->handleCredentialSaveResults(succeeded, failed);
+                        },
+                        Qt::QueuedConnection);
+                },
+                &m_credentialPool);
+        });
+}
+
+void ProviderRegistry::handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed)
+{
+    bool changed = false;
+    for (const QString& id : succeeded) {
+        if (m_accountErrors.value(id) == kCredentialSaveError) {
+            m_accountErrors.remove(id);
+            changed = true;
+        }
+    }
+    for (const QString& id : failed) {
+        const ProviderAccount *entry = account(id);
+        if (!entry)
+            continue;
+        qWarning("providers: failed to save %s account configuration", qPrintable(entry->module));
+        if (m_accountErrors.value(id) != kCredentialSaveError) {
+            m_accountErrors.insert(id, kCredentialSaveError);
+            changed = true;
+        }
+    }
+    if (changed)
+        emit accountsChanged();
 }
 
 QVariantMap ProviderRegistry::playbackNetworkProfile(const QString& accountId, const QUrl& origin) const
@@ -1715,6 +1791,16 @@ bool ProviderRegistry::sourceRunning(const QString& sourceId) const
     return running != m_running.cend() && (running->draft || running->provider);
 }
 
+int ProviderRegistry::inFlightOperations() const
+{
+    int total = 0;
+    for (const auto& module : m_modules) {
+        if (module.runtime)
+            total += module.runtime->inFlightOperations();
+    }
+    return total;
+}
+
 bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl& url) const
 {
     const auto running = m_running.constFind(accountId);
@@ -2193,6 +2279,11 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     }
     const auto existing = std::find_if(m_accounts.begin(), m_accounts.end(),
         [&](const auto& account) { return account.module == moduleId && account.key == key; });
+    // Signing in again keeps working: the account and its credential stay in step.
+    if (const QString unsaved = m_database->unsavedReason(); existing == m_accounts.end() && !unsaved.isEmpty()) {
+        reportProblem(QStringLiteral("Account not added. ") + unsaved);
+        return {};
+    }
     ProviderAccount candidate = existing == m_accounts.end() ? ProviderAccount {} : *existing;
     if (candidate.id.isEmpty())
         candidate.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -2372,6 +2463,11 @@ void ProviderRegistry::removeAccount(const QString& accountId)
 {
     if (!account(accountId) || m_removingAccounts.contains(accountId))
         return;
+    // Removed here alone, the account would come back next launch without its credential.
+    if (const QString unsaved = m_database->unsavedReason(); !unsaved.isEmpty()) {
+        reportProblem(QStringLiteral("Account not removed. ") + unsaved);
+        return;
+    }
     m_removingAccounts.insert(accountId);
     emit accountsChanged();
     const auto forget = [this, accountId] {
