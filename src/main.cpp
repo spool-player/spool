@@ -20,12 +20,14 @@
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
 #include "common/OpenSslProviderPin.h"
+#include "common/StorageSpace.h"
 #include "common/TlsTrust.h"
 #include "diagnostics/Diagnostics.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "diagnostics/RenderBenchmark.h"
 #include "diagnostics/SystemPerformanceMonitor.h"
 #include "media/MediaTypes.h"
+#include "platform/CoreDumps.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformApplicationServices.h"
 #include "platform/PlatformCapabilities.h"
@@ -840,6 +842,19 @@ int main(int argc, char **argv)
         static_cast<long long>(processStartupTiming.execToMainMs), processStartupTiming.staticInitializationMs);
     if (!g_logPath.isEmpty())
         logLine("log file: %s", g_logPath.constData());
+    // webOS writes core dumps into the working directory, on a partition the
+    // OS and every developer app share; four of them once filled it.
+    const QByteArray corePattern = Spool::CoreDumps::corePattern();
+    const bool coreDumpsInWorkingDirectory = Spool::CoreDumps::landInWorkingDirectory(corePattern);
+    if (coreDumpsInWorkingDirectory) {
+        Spool::CoreDumps::limit();
+        const QString executable = QFileInfo(QStringLiteral("/proc/self/exe")).symLinkTarget();
+        if (Spool::CoreDumps::sweepable(corePattern)) {
+            for (const QString& removed :
+                Spool::CoreDumps::removeStale({ QDir::currentPath(), QDir::homePath() }, executable))
+                logLine("startup: removed stale core dump %s", qPrintable(removed));
+        }
+    }
     if (Spool::diagnosticUrlsUnredacted())
         logLine("WARNING: --unredacted-urls exposes full URLs and URL credentials in local logs. "
                 "Keep these logs private; do not share them without redacting secrets.");
@@ -1008,6 +1023,9 @@ int main(int argc, char **argv)
         }
         automationPort = int(port);
     }
+    // A launch parameter may ask for one capped dump (SPOOL_CORE_DUMPS=1).
+    if (coreDumpsInWorkingDirectory)
+        Spool::CoreDumps::limit();
     if (arguments.contains(QStringLiteral("--diagnose-and-exit"))
         || arguments.contains(QStringLiteral("--dump-diagnostics"))) {
         Spool::Diagnostics::dumpDiagnostics(QStringLiteral("command-line"));
@@ -1032,8 +1050,23 @@ int main(int argc, char **argv)
         static_cast<long long>(memoryBudget.demuxerCache.forwardBytes),
         static_cast<long long>(memoryBudget.demuxerCache.backBytes));
 
+    // A full volume must cost caches, never accounts and settings: free the
+    // app's own regenerable files before SQLite runs out of room.
+    if (Spool::StorageSpace::isLow(Spool::persistentDataRoot()) || Spool::StorageSpace::isLow(cachePath)) {
+        QStringList logs;
+        for (const QString& directory : Spool::appLogDirectories(appRootPath))
+            logs << QDir(directory).filePath(QStringLiteral("spool-mpv.log"))
+                 << QDir(directory).filePath(Spool::appLogFileName());
+        const qint64 freed
+            = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
+                                                         QDir(cachePath).filePath(QStringLiteral("network-cache")) },
+                logs);
+        logLine("storage: under %lld MB free; removed %lld bytes of caches and old logs",
+            static_cast<long long>(Spool::StorageSpace::LowThresholdBytes / (1024 * 1024)),
+            static_cast<long long>(freed));
+    }
     auto *networkAccessManager = new QNetworkAccessManager(&app);
-    auto *diskCache = new QNetworkDiskCache(networkAccessManager);
+    auto *diskCache = new Spool::StorageSpace::GuardedDiskCache(networkAccessManager);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
     diskCache->setCacheDirectory(cachePath + QStringLiteral("/network-cache"));

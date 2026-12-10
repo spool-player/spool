@@ -201,6 +201,8 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/common/PlatformLocalMediaSession.cpp
     src/platform/common/ScreenSaverInhibitor.cpp
     src/platform/common/PlatformRemoteMediaSession.cpp
+    src/platform/CoreDumps.h
+    src/platform/common/CoreDumps.cpp
 )
 
 # libmpv facade and playback state.
@@ -324,6 +326,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/StorageSpace.cpp
+    src/common/StorageSpace.h
     src/common/UserErrorFormatter.cpp
     src/common/UserErrorFormatter.h
     src/common/OpenSslProviderPin.cpp
@@ -964,9 +968,19 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TESTS_cache
         database-manager tests/cache/DatabaseManagerTest.cpp
     )
+    # Fake a full volume and a failing disk with seccomp filters, each in its own process.
+    # The filters name the CPU's audit architecture, which SyscallFault.h knows
+    # for these two; other CPUs skip the selectors.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
+        list(APPEND SPOOL_TESTS_cache
+            database-storage-full tests/cache/DatabaseStorageFullTest.cpp
+            database-io-error tests/cache/DatabaseIoErrorTest.cpp
+        )
+    endif()
     set(SPOOL_TESTS_common
         request-generation tests/common/RequestGenerationTest.cpp
         diagnostic-redaction tests/common/DiagnosticRedactionTest.cpp
+        storage-space tests/common/StorageSpaceTest.cpp
         user-error-formatter tests/common/UserErrorFormatterTest.cpp
         tls-trust tests/common/TlsTrustTest.cpp
         openssl-provider-pin tests/common/OpenSslProviderPinTest.cpp
@@ -989,6 +1003,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         screensaver-inhibitor tests/platform/ScreenSaverInhibitorTest.cpp
         native-window-input tests/platform/NativeAppWindowInputTest.cpp
         platform-paths tests/platform/PlatformPathsTest.cpp
+        core-dumps tests/platform/CoreDumpsTest.cpp
     )
     if(APPLE)
         list(APPEND SPOOL_TESTS_platform
