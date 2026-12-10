@@ -235,6 +235,10 @@ export function createSource(config, sourceHost) {
         never: function() { return new Promise(function() {}); },
         spin: function() { while (true) {} },
         asyncSpin: function() { return Promise.resolve().then(function() { while (true) {} }); },
+        socketSpin: function(args) {
+            sourceHost.socket(args.url).onmessage = function() { while (true) {} };
+            return {opened: true};
+        },
         state: function() { return {calls: calls}; }
     };
 }

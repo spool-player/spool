@@ -70,7 +70,7 @@ no Node or browser globals, and Qt's engine lacks some newer built-ins such as `
 
 | Limit | |
 | --- | --- |
-| Uninterrupted script | 500 ms (worker CPU time on Windows, excluding loader I/O and descheduling); exceeding it turns the module off until restarted |
+| Uninterrupted script | 500 ms of worker CPU time, socket callbacks included; I/O, descheduling and Spool's one-time TLS setup do not count. Exceeding it turns the module off until restarted |
 | Operation | settles within 15 s; eight in flight per account |
 | HTTP | four at once per operation, 1 MiB bodies, 8 MiB responses, redirects returned not followed, no cookies |
 | Sockets | `host.socket` on the source host, four per account |
@@ -108,6 +108,9 @@ separate, default-off `spool.provider.trace` category, with a `trace:` label.
 For example, `QT_LOGGING_RULES='spool.provider.debug=true;spool.provider.trace.debug=true'`
 enables both diagnostic levels; `spool.provider.info=false` disables info.
 Filters are checked for every call, so no per-provider cached enablement flags.
+`spool.provider.budget` warns when the script limit turns a module off, naming
+the operation and the CPU it spent; its debug level lists every stretch of
+script work that spent 1 ms or more, to find what is close to the limit.
 
 Spool adds the trusted provider ID and a short opaque account fingerprint, not
 account labels, usernames, server addresses or configuration. URLs, recognizable
