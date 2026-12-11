@@ -27,8 +27,10 @@ Item {
     }
 
     visible: live && (controlsVisible || hideTimer.running || number.length > 0)
-    implicitWidth: Math.min(Metrics.scaled(520), panel.implicitWidth)
-    implicitHeight: panel.implicitHeight
+    // The layout sizes itself from its rows; the margins live here, so its
+    // implicit size never depends on its own geometry.
+    implicitWidth: Math.min(Metrics.scaled(520), panel.implicitWidth + Metrics.scaled(28))
+    implicitHeight: panel.implicitHeight + Metrics.scaled(24)
     width: implicitWidth
     height: implicitHeight
     objectName: "playerLiveBanner"
@@ -72,13 +74,10 @@ Item {
 
     ColumnLayout {
         id: panel
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.margins: Metrics.scaled(14)
+        x: Metrics.scaled(14)
         y: Metrics.scaled(12)
+        width: root.width - Metrics.scaled(28)
         spacing: Metrics.scaled(4)
-        implicitWidth: Math.max(heading.implicitWidth, airing.implicitWidth) + Metrics.scaled(28)
-        implicitHeight: childrenRect.height + Metrics.scaled(24)
 
         RowLayout {
             id: heading
