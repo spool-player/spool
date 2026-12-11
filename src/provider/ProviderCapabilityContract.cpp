@@ -31,6 +31,7 @@ namespace {
         "originGrants",
         "lanProbe",
         "accountActivation",
+        "liveTv",
     };
 
     bool known(const QString& name)
@@ -39,6 +40,11 @@ namespace {
             [&name](const char *candidate) { return name == QLatin1String(candidate); });
     }
 } // namespace
+
+qsizetype capabilityCount()
+{
+    return static_cast<qsizetype>(std::size(kCapabilities));
+}
 
 QVariantMap declarations(const QStringList& names)
 {
@@ -119,6 +125,10 @@ QString operationCapability(const QString& operation)
         { "remoteCommand", "remoteTargets" },
         { "discoverMore", "lanProbe" },
         { "activate", "accountActivation" },
+        { "channels", "liveTv" },
+        { "guide", "liveTv" },
+        { "onNow", "liveTv" },
+        { "guideRange", "liveTv" },
     };
     for (const Mapping& mapping : mappings) {
         if (operation == QLatin1String(mapping.operation))

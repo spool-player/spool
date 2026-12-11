@@ -47,7 +47,7 @@ assets/            icon and anything else the screens show
   remain opaque transport names; existing `.tar.zst` releases stay valid.
 - `format: 3` is the only package schema gate. The manifest has no `api` or
   `extensions` fields; packages containing either are rejected.
-- `capabilities` is required: an array of at most 24 known names, with no
+- `capabilities` is required: an array of at most 25 known names, with no
   duplicate or non-string entries. Use `[]` when there are no optional features.
   Account availability is reported separately; see [Capabilities](#capabilities).
 
@@ -358,7 +358,7 @@ missing rows.
 
 ## Capabilities
 
-Manifest `capabilities` declares package features using these 24 names:
+Manifest `capabilities` declares package features using these 25 names:
 
 | Area | Names |
 | --- | --- |
@@ -366,6 +366,7 @@ Manifest `capabilities` declares package features using these 24 names:
 | Catalogue and queue | `artworkOwners`, `suggestions`, `itemActions`, `collectionEditing`, `playbackQueueReporting` |
 | Preferences and storage | `playbackPreferences`, `settingsStorage` |
 | Network and account | `remoteTargets`, `httpMetadata`, `originGrants`, `lanProbe`, `accountActivation` |
+| Live TV | `liveTv` |
 
 Source and operation hosts always expose the same frozen `host.capabilities`
 boolean map: declared names map to `true`, and undeclared names are absent.
@@ -392,7 +393,7 @@ describe() {
 
 Effective account support is **declared AND offered === true**. Missing or false
 flags disable that feature; omitting the map means no offers, not baseline
-defaults. Offer maps have at most 24 known keys and only boolean values.
+defaults. Offer maps have at most 25 known keys and only boolean values.
 Malformed offers are rejected fail-closed. To refresh availability, emit
 `host.emit('capabilitiesChanged', {capabilities: currentOffers})`. This replaces
 the whole account offer map, rather than merging it. Malformed events withdraw
@@ -470,6 +471,22 @@ The host keeps headers out of QML, validates the approved HTTP(S) origin and
 numeric `{index}` substitution, and decodes previews through the dedicated
 native loader. Authenticated previews bypass URL-only disk caching and cookies,
 reject foreign-origin redirects, and keep cached data isolated by session.
+
+### Live TV
+
+`liveTv` adds `channels`, `guide`, `onNow` and `guideRange`. Offer it only while the
+signed-in user can watch live TV on the server. Channels are `TvChannel` items with
+`channelNumber` and, when known, the `airing` programme. Programmes are `TvProgram`
+items (or compact `Programme` cells from `guide`) carrying `channelId`, `startMs` and
+`endMs` in UTC milliseconds. Spool pages the guide itself: at most 100 channels and 24
+hours per `guide` call, never the whole lineup or horizon.
+
+Spool plays a channel with `resolve({itemId: <channel>})`, and an airing programme by
+resolving its channel. Return `live: true` for the unending stream. Spool then shows
+no duration, sends no `progress` or `played` and marks nothing watched, but still
+sends `report` start, progress and stop. Close any server-side stream or tuner on
+stop, because Spool zaps by stopping one channel before resolving the next. A
+manifest declaring `liveTv` is refused by hosts that predate it.
 
 ### Native preferences and application data
 

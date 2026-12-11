@@ -234,6 +234,7 @@ namespace {
             { QStringLiteral("speedTest"), Provider::SpeedTest },
             { QStringLiteral("downloads"), Provider::Downloads },
             { QStringLiteral("downloadTranscode"), Provider::DownloadTranscode },
+            { QStringLiteral("liveTv"), Provider::LiveTv },
         };
         return names;
     }
@@ -1685,6 +1686,19 @@ QCoro::Task<MovieItem> ProviderRegistry::callSourceItem(
             return runtime->callItem(runtimeId, operation, arguments, scope);
         },
         capability, scope);
+}
+
+QCoro::Task<std::vector<LiveProgramme>> ProviderRegistry::callSourceGuide(
+    QString sourceId, QVariantMap arguments, QString scope)
+{
+    if (scope.isEmpty())
+        scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    co_return co_await guarded<std::vector<LiveProgramme>>(
+        sourceId,
+        [=](ScriptRuntime *runtime, const QString& runtimeId) {
+            return runtime->callGuide(runtimeId, QStringLiteral("guide"), arguments, scope);
+        },
+        QStringLiteral("liveTv"), scope);
 }
 
 bool ProviderRegistry::hasCapability(const QString& accountId, const QString& capability) const

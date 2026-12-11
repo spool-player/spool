@@ -4,6 +4,7 @@
 #include "PortableProvider.h"
 #include "ProviderRegistry.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QRegularExpression>
 #include <QUrlQuery>
@@ -341,8 +342,20 @@ public:
         if (!current())
             throw std::runtime_error("source_changed");
         PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode);
-        if (!current() || hub->m_playbackAccount != account)
+        if (!current() || hub->m_playbackAccount != account) {
+            // A newer play, perhaps on another account, superseded this one.
+            // A live stream it opened on the server holds a tuner until its
+            // stop report closes it.
+            if (session.live && owner) {
+                qInfo() << "live tv: closing a live stream a newer play superseded";
+                try {
+                    co_await owner->reportPlaybackStopped(session, 0, false, 1.0);
+                } catch (const std::exception& error) {
+                    qInfo() << "live tv: closing a superseded live stream failed:" << error.what();
+                }
+            }
             throw std::runtime_error("source_changed");
+        }
         session.seriesTrackScope = scope;
         session.itemId = scoped(account, session.itemId);
         auto& entry = hub->m_entries[prefixOf(account)];
@@ -1503,10 +1516,16 @@ MovieItem SourceHub::scopedItem(MovieItem item, const QString& accountId) const
     item.backdropItemId = scoped(accountId, item.backdropItemId);
     item.thumbItemId = scoped(accountId, item.thumbItemId);
     item.mediaFileId = scoped(accountId, item.mediaFileId);
+    item.channelId = scoped(accountId, item.channelId);
+    item.airingId = scoped(accountId, item.airingId);
     for (QString& coveredId : item.coveredItemIds)
         coveredId = scoped(accountId, coveredId);
     for (PersonItem& person : item.people)
         person.id = scoped(accountId, person.id);
+    if (item.itemType == QStringLiteral("TvChannel") || item.itemType == QStringLiteral("TvProgram")) {
+        Provider *owner = source(accountId);
+        item.tunable = owner && owner->liveTv();
+    }
     applyLocalPlaybackState(item);
     return item;
 }
@@ -1669,6 +1688,93 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchNextUpEpisodes(int limit)
 {
     auto items = co_await gather([limit](Provider *p) { return p->catalog()->fetchNextUpEpisodes(limit); }, limit);
     co_return collapseMultiEpisodeItems(std::move(items));
+}
+
+QVariantList SourceHub::liveTvAccounts() const
+{
+    QVariantList accounts;
+    for (Provider *provider : sources()) {
+        if (!provider->liveTv())
+            continue;
+        const QVariantMap origin = originOf(scoped(provider->id(), QStringLiteral("x")));
+        accounts.append(
+            QVariantMap { { QStringLiteral("id"), provider->id() }, { QStringLiteral("name"), provider->displayName() },
+                { QStringLiteral("server"), origin.value(QStringLiteral("serverName")) } });
+    }
+    return accounts;
+}
+
+QCoro::Task<PagedMovieItems> SourceHub::fetchChannels(
+    QString accountId, int offset, int limit, LiveTvChannelQuery query, QString scope)
+{
+    Provider *provider = source(accountId);
+    LiveTvSource *live = provider ? provider->liveTv() : nullptr;
+    if (!live)
+        co_return PagedMovieItems { {}, 0, offset, limit };
+    const QPointer<SourceHub> guard(this);
+    PagedMovieItems page = co_await live->fetchChannels(accountId, offset, limit, std::move(query), std::move(scope));
+    if (!guard)
+        co_return PagedMovieItems { {}, 0, offset, limit };
+    page.items = scopedItems(std::move(page.items), accountId);
+    co_return page;
+}
+
+QCoro::Task<std::vector<LiveProgramme>> SourceHub::fetchGuide(
+    QStringList channelIds, qint64 startMs, qint64 endMs, QString scope)
+{
+    if (channelIds.isEmpty())
+        co_return {};
+    const QString account = accountOf(channelIds.constFirst());
+    QStringList raw;
+    raw.reserve(channelIds.size());
+    for (const QString& channelId : std::as_const(channelIds)) {
+        // One lineup per request: a guide never mixes accounts.
+        if (accountOf(channelId) != account)
+            throw std::runtime_error("invalid_channels");
+        raw.append(rawId(channelId));
+    }
+    Provider *provider = source(account);
+    LiveTvSource *live = provider ? provider->liveTv() : nullptr;
+    if (!live)
+        co_return {};
+    const QPointer<SourceHub> guard(this);
+    std::vector<LiveProgramme> cells = co_await live->fetchGuide(raw, startMs, endMs, std::move(scope));
+    if (!guard)
+        co_return {};
+    for (LiveProgramme& cell : cells) {
+        cell.id = scoped(account, cell.id);
+        cell.channelId = scoped(account, cell.channelId);
+    }
+    co_return cells;
+}
+
+QCoro::Task<std::vector<MovieItem>> SourceHub::fetchOnNow(int limit)
+{
+    co_return co_await gather(
+        [limit](Provider *p) {
+            LiveTvSource *live = p->liveTv();
+            return live ? live->fetchOnNow(limit) : []() -> QCoro::Task<std::vector<MovieItem>> { co_return {}; }();
+        },
+        limit);
+}
+
+QCoro::Task<LiveGuideRange> SourceHub::fetchGuideRange(QString accountId)
+{
+    Provider *provider = source(accountId);
+    LiveTvSource *live = provider ? provider->liveTv() : nullptr;
+    if (!live) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        co_return LiveGuideRange { now - 3600000, now + 7 * 24 * 3600000LL };
+    }
+    co_return co_await live->fetchGuideRange(accountId);
+}
+
+void SourceHub::cancelLiveTvRequests(const QString& scope)
+{
+    for (Provider *provider : sources()) {
+        if (LiveTvSource *live = provider->liveTv())
+            live->cancelLiveTvRequests(scope);
+    }
 }
 
 QCoro::Task<std::vector<MovieItem>> SourceHub::fetchLatestItems(QString parentId, int limit)

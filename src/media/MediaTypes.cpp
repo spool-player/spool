@@ -3,6 +3,7 @@
 #include "../platform/PlatformSettingsPolicy.h"
 
 #include <QDate>
+#include <QDateTime>
 #include <QHash>
 #include <QJsonValue>
 #include <QLocale>
@@ -570,10 +571,34 @@ QString MovieItem::episodeCode() const
     return itemEpisodeCode(*this);
 }
 
+bool isAiringProgramme(const MovieItem& item, qint64 nowMs)
+{
+    return item.itemType == QStringLiteral("TvProgram") && !item.channelId.isEmpty() && item.startMs <= nowMs
+        && nowMs < item.endMs;
+}
+
+MovieItem liveChannelItem(const MovieItem& programme)
+{
+    MovieItem channel;
+    channel.id = programme.channelId;
+    channel.itemType = QStringLiteral("TvChannel");
+    channel.title = programme.channelName.isEmpty() ? programme.title : programme.channelName;
+    channel.airingId = programme.id;
+    channel.airingTitle = programme.title;
+    channel.airingStartMs = programme.startMs;
+    channel.airingEndMs = programme.endMs;
+    channel.tunable = programme.tunable;
+    return channel;
+}
+
 bool isPlayableItem(const MovieItem& item)
 {
     if (item.isVirtualItem || item.locationType.compare(QStringLiteral("Virtual"), Qt::CaseInsensitive) == 0)
         return false;
+    if (item.itemType == QStringLiteral("TvProgram"))
+        return item.tunable && isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch());
+    if (item.itemType == QStringLiteral("TvChannel"))
+        return item.tunable;
     return item.itemType == QStringLiteral("Movie") || item.itemType == QStringLiteral("Episode")
         || item.itemType == QStringLiteral("MusicVideo") || item.itemType == QStringLiteral("Video")
         || item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook")
@@ -865,6 +890,11 @@ QString itemSubtitle(const MovieItem& item)
         return item.episodeNumber > 0 ? QStringLiteral("Episode %1").arg(item.episodeNumber)
                                       : QStringLiteral("Episode");
     }
+    // A channel says what is on it; a programme says where.
+    if (item.itemType == QStringLiteral("TvChannel"))
+        return item.airingTitle.isEmpty() ? item.channelNumber : item.airingTitle;
+    if (item.itemType == QStringLiteral("TvProgram"))
+        return item.channelName;
     return item.year > 0 ? QString::number(item.year) : QString();
 }
 

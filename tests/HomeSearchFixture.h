@@ -3,6 +3,7 @@
 #include "app/HomeModelController.h"
 #include "app/SearchController.h"
 #include "models/LibraryListModel.h"
+#include "models/MovieGridModel.h"
 
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -11,6 +12,34 @@
 
 #include <stdexcept>
 #include <utility>
+
+// Home's Live TV hooks with no account offering Live TV.
+class HomeLiveTvFixture final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(Spool::MovieGridModel *onNow READ onNow CONSTANT)
+    Q_PROPERTY(bool liveTv READ liveTv NOTIFY changed)
+
+public:
+    Spool::MovieGridModel *onNow()
+    {
+        return &m_onNow;
+    }
+    bool liveTv() const
+    {
+        return false;
+    }
+    Q_INVOKABLE void refreshOnNow(int = 24) { }
+    Q_INVOKABLE bool offers(const QString&) const
+    {
+        return false;
+    }
+
+signals:
+    void changed();
+
+private:
+    Spool::MovieGridModel m_onNow;
+};
 
 class HomeSearchFixture final : public QObject, public Spool::SearchSource {
     Q_OBJECT
@@ -40,6 +69,8 @@ public:
         context->setContextProperty("Libraries", &m_libraries);
         context->setContextProperty("Providers", this);
         context->setContextProperty("Sources", this);
+        context->setContextProperty("LiveTv", &m_liveTv);
+        context->setContextProperty("ProviderCapabilities", &m_liveTv);
     }
 
     Q_INVOKABLE void prepare(bool populated)
@@ -127,4 +158,5 @@ private:
     Spool::LibraryListModel m_libraries;
     Spool::HomeModelController m_home { nullptr, nullptr, nullptr, m_libraries };
     Spool::SearchController m_search { this, nullptr };
+    HomeLiveTvFixture m_liveTv;
 };

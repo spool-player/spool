@@ -581,6 +581,9 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     connect(&m_reporter, &PlaybackReporter::watchedPersistenceRequested, this,
         &PlayerController::watchedPersistenceRequested, Qt::QueuedConnection);
+    // Queued, so a stop that settles at once still reaches a waiter.
+    connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
+        Qt::QueuedConnection);
     if (m_api) {
         connect(m_api, &PlaybackSource::playbackNetworkProfileChanged, this,
             [this]() { discardPreparedMpvForOptionChange("network profile change"); });
@@ -1690,6 +1693,7 @@ void PlayerController::playSession(
     const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive)
 {
     const quint64 generation = ++m_playGeneration;
+    m_liveStreamReleased = false;
     m_pendingTransportLoads.clear();
     m_mpvPreparationContinuation = {};
     const bool needsVideoSurface = MpvOptionProfile::needsVideoSurface(session);
@@ -2792,6 +2796,26 @@ bool PlayerController::sampleSettledPlaybackPosition()
     return sampledPosition && sampledDuration;
 }
 
+quint64 PlayerController::releaseLiveStream()
+{
+    if (!m_sessionActive || !m_session.live || m_localPlaylist || m_liveStreamReleased)
+        return 0;
+    qInfo() << "player: releasing the live stream before the next channel";
+    m_liveStreamReleased = true;
+    m_progressTimer.stop();
+    m_playerStatsTimer.stop();
+    m_uiPositionTimer.stop();
+    m_seekWatchdogTimer.stop();
+    m_networkTimer.stop();
+    const quint64 reportId
+        = m_reporter.stop(playbackPositionTicks(m_positionTracker.position()), false, effectivePlaybackSpeed());
+    // The old core's events retire with it, so its end of file is not read
+    // as the channel dropping.
+    if (m_mpvLifecycle.handle())
+        teardownMpv(true);
+    return reportId;
+}
+
 void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
 {
     const quint64 stopGeneration = ++m_playGeneration;
@@ -3358,7 +3382,8 @@ void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched
 {
     // Never persist a failed load, a resume seed or an outstanding seek as
     // playback the viewer actually reached.
-    if (m_localPlaylist || m_session.itemId.isEmpty() || !m_fileLoaded
+    // A live stream has no position to come back to and is never watched.
+    if (m_localPlaylist || m_session.itemId.isEmpty() || !m_fileLoaded || m_session.live
         || (!watched && (!m_positionTracker.hasPlaybackPosition() || m_pendingSeek || m_seeking)))
         return;
     const qint64 durationTicks
@@ -3386,15 +3411,17 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
     m_streamingMemoryTimer.stop();
+    m_liveStreamReleased = false;
 
     const auto session = m_session;
     reachedEnd = reachedEnd && !failed && m_fileLoaded;
     const bool autoAdvanceAllowed
         = reachedEnd && !m_paused && !m_seeking && !m_scrubbing && !m_positionTracker.seekInFlight();
-    const bool watched = reachedEnd
-        || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
-            m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
-            m_positionTracker.duration(), m_watchedThresholdPercent);
+    const bool watched = !session.live
+        && (reachedEnd
+            || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
+                m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
+                m_positionTracker.duration(), m_watchedThresholdPercent));
     const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0
         ? session.runtimeTicks
         : playbackPositionTicks(m_positionTracker.position());
@@ -3532,6 +3559,12 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     const double seekFrom = m_segmentSeekFrom.value_or(m_positionTracker.position());
     m_segmentSeekFrom = clampedTarget < seekFrom ? std::optional(seekFrom) : std::nullopt;
     setSegmentPrompt({});
+    // A live stream seeks only inside what mpv has buffered; there is no
+    // other part of it to reload.
+    if (m_session.live && !m_seekable) {
+        m_segmentSeekFrom.reset();
+        return false;
+    }
     if (!m_timeline.containsPosition(clampedTarget)) {
         m_segmentTracker.noteSeek(seekFrom, clampedTarget);
         m_segmentSeekFrom.reset();
@@ -4202,8 +4235,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
-            const auto fileEnd
-                = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, positionSeconds, durationSeconds);
+            const bool live = m_session.live;
+            const auto fileEnd = live
+                ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
+                : PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, positionSeconds, durationSeconds);
             const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
             const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
             qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
@@ -4235,7 +4270,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             if (generation != m_mpvEventGeneration)
                 return;
             if (interrupted) {
-                emit playbackInterrupted(failedItemId, failedPositionTicks,
+                // A live stream rejoins at its live edge, never a position.
+                emit playbackInterrupted(failedItemId, live ? 0 : failedPositionTicks,
                     PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute);
             }
             if (failedBeforeLoad) {

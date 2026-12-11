@@ -25,6 +25,7 @@
 #include "SettingsSyncController.h"
 #include "UserItemStateController.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QPixmapCache>
 #include <QPointer>
@@ -46,6 +47,8 @@ namespace Spool {
 namespace {
 
     constexpr int kLibraryPageSize = 100;
+    // Quick reconnects a live stream gets when it drops straight away.
+    constexpr int kLiveReconnectAttempts = 3;
     const QString BrowseScope = QStringLiteral("library-browse");
     // Long enough to cover a slow negotiate, short enough that a stuck one does
     // not leave the shell holding a player surface over nothing.
@@ -184,6 +187,12 @@ AppController::AppController(
     m_prefetch = new LibraryPrefetchController(m_catalog, artwork, this);
     m_browse = new BrowseSessionController(m_prefetch, this);
     m_home = new HomeModelController(database, m_catalog, m_prefetch, m_libraries, this);
+    m_liveTv = new LiveTvController(provider,
+        { [provider] { return provider->liveTvAccounts(); },
+            [provider](const QString& id) { return provider->accountOf(id); },
+            [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
+        this);
+    m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
@@ -355,6 +364,7 @@ AppController::AppController(
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
+        m_liveTv->cancelPending();
         // The group-switch callback already retired the old App request and
         // owns the new handoff. Other Stops must retire every pending lookup.
         if (reason == QStringLiteral("syncplay-group-switch"))
@@ -394,6 +404,20 @@ AppController::AppController(
         [this](const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute) {
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id)
                 return;
+            // A dropped live stream is rejoined at once if it had been
+            // playing, and after a growing pause a few times if it keeps
+            // dropping straight away, so a dead tuner cannot spin forever.
+            int delayMs = 0;
+            if (m_activePlaybackLive && !inGroup()) {
+                m_liveReconnects = resumable ? 0 : m_liveReconnects + 1;
+                if (m_liveReconnects > kLiveReconnectAttempts) {
+                    m_liveReconnects = 0;
+                    showToast(tr("The channel stopped broadcasting. Try again in a moment."));
+                    return;
+                }
+                delayMs = m_liveReconnects * 2000;
+                resumable = true;
+            }
             if (!resumable || inGroup()) {
                 showToast(QStringLiteral("Playback was interrupted."));
                 return;
@@ -401,17 +425,31 @@ AppController::AppController(
             const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             setPlaybackTransition(true);
             setBusy(true, QStringLiteral("Reconnecting…"));
-            Async::runScoped(
-                this,
-                startPlayback(
-                    resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, false, retryMute),
-                []() {},
-                [this](const std::exception_ptr& error) {
-                    setPlaybackTransition(false);
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
-                "interrupted playback resume");
+            auto reconnect = [this, resumeItem, retryMute] {
+                Async::runScoped(
+                    this,
+                    startPlayback(resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
+                        false, retryMute),
+                    []() {},
+                    [this](const std::exception_ptr& error) {
+                        setPlaybackTransition(false);
+                        setBusy(false);
+                        showFailure(exceptionMessage(error));
+                    },
+                    "interrupted playback resume");
+            };
+            if (delayMs == 0) {
+                reconnect();
+                return;
+            }
+            // Stop, Back or another play while it waits retires the attempt.
+            const RequestGeneration::Token current = m_playbackLoadGeneration.current();
+            QTimer::singleShot(delayMs, this, [this, itemId, reconnect, current] {
+                if (!m_playbackLoadGeneration.isCurrent(current) || m_activePlaybackItem.id != itemId
+                    || m_player->sessionActive())
+                    return;
+                reconnect();
+            });
         });
     // The device has just shown it cannot sustain the picture it was asked
     // for. Move down one rung and say so plainly; the setting persists, so
@@ -1511,6 +1549,14 @@ void AppController::cancelEpisodicPlaybackSelection()
 void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
     std::optional<qint64> explicitPositionTicks, bool muted)
 {
+    // A programme on now plays its channel, at the live edge.
+    if (item.itemType == QStringLiteral("TvProgram")) {
+        if (isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch()))
+            playQueuedItem(liveChannelItem(item), true, destination);
+        else
+            showToast(tr("This programme isn't on now."));
+        return;
+    }
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
         playEpisodeWithContext(item, 0, fromStart, destination, explicitPositionTicks, muted);
         return;
@@ -1689,6 +1735,14 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
         "playback startup");
 }
 
+QCoro::Task<void> AppController::releaseLiveStream()
+{
+    if (!m_player)
+        co_return;
+    const quint64 reportId = m_player->releaseLiveStream();
+    co_await stopSettled(m_player, &PlayerController::playbackStopSettled, reportId);
+}
+
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
     int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute)
 {
@@ -1704,13 +1758,35 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (!forceTranscode)
         m_codecFallbackAttempted = false;
     PlaybackSession session;
+    const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
     try {
-        session = co_await m_playback->resolvePlayback(playItem, forceTranscode);
+        if (liveChannel) {
+            // A channel change lets the playing channel go first: one tuner
+            // cannot hold both. A quality change on the same channel shares
+            // its stream instead.
+            std::function<QCoro::Task<void>()> release;
+            if (!restartActive && m_activePlaybackLive)
+                release = [this] { return releaseLiveStream(); };
+            std::optional<PlaybackSession> opened
+                = co_await m_liveSessions->open(playItem, forceTranscode, std::move(release),
+                    [guard, this, generation] { return guard && m_playbackLoadGeneration.isCurrent(generation); });
+            if (!opened)
+                co_return;
+            session = std::move(*opened);
+        } else {
+            session = co_await m_playback->resolvePlayback(playItem, forceTranscode);
+        }
     } catch (const std::exception&) {
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
+        // The channel before this one is already gone; nothing is left to
+        // play behind the error.
+        if (liveChannel && m_player->liveStreamReleased())
+            m_player->stopWithReason(QStringLiteral("live channel failed"));
         throw;
     }
+    // Resolving opened the live stream; anything short of playing it closes it.
+    LiveSessionClaim liveClaim(m_liveSessions, session);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
     const QPointer<Provider> source
@@ -1777,6 +1853,9 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         co_return;
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
     session.initialMute = initialMute;
+    m_activePlaybackLive = session.live;
+    m_liveTv->notePlaying(playItem);
+    liveClaim.handOff();
     m_player->play(session, startPaused, restartActive);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;

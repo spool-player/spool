@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
 #include "../diagnostics/Diagnostics.h"
+#include "ProviderCapabilityContract.h"
 #include "ProviderPackage.h"
 #include "ProviderRegistry.h"
 
@@ -87,6 +88,33 @@ namespace {
         return !text(entry, "id").isEmpty() && !text(entry, "name").isEmpty() && !text(entry, "version").isEmpty()
             && Http::validUrl(url) && url.scheme() == QStringLiteral("https")
             && !url.authority().contains(QLatin1Char('@')) && sha.match(text(entry, "sha256")).hasMatch();
+    }
+
+    // An entry's own version is the one every host reads. A release only
+    // newer hosts can run sits in its `releases`, naming the capabilities
+    // it needs: hosts from before the field never look there, and a host
+    // that does takes the newest release whose needs it knows.
+    constexpr qsizetype kMaximumReleases = 16;
+
+    QVariantMap newestRelease(QVariantMap entry)
+    {
+        const QVariantList releases = entry.take(QStringLiteral("releases")).toList();
+        QVariantMap chosen = entry;
+        for (const QVariant& value : releases.mid(0, kMaximumReleases)) {
+            const QVariantMap release = value.toMap();
+            try {
+                ProviderCapabilityContract::declarations(release.value(QStringLiteral("requires")).toStringList());
+            } catch (const std::exception&) {
+                continue;
+            }
+            QVariantMap candidate = entry;
+            for (const char *field : { "version", "url", "sha256" })
+                candidate.insert(QLatin1String(field), release.value(QLatin1String(field)));
+            if (validEntry(candidate)
+                && ProviderPackage::compareVersions(text(candidate, "version"), text(chosen, "version")) > 0)
+                chosen = std::move(candidate);
+        }
+        return chosen;
     }
 
     QVariantMap catalogEntry(const QVariantList& entries, const QString& id)
@@ -293,6 +321,7 @@ QCoro::Task<QVariantList> ProviderStore::fetchCatalog(QString name)
         QVariantMap entry = value.toObject().toVariantMap();
         if (!validEntry(entry))
             continue;
+        entry = newestRelease(std::move(entry));
         if (!text(entry, "icon").isEmpty())
             entry.insert(QStringLiteral("iconUrl"), base.resolved(QUrl(text(entry, "icon"))));
         entries.append(entry);

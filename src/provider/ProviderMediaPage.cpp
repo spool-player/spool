@@ -178,6 +178,32 @@ namespace {
             return variant;
         }
 
+        LiveProgramme programme(const QJSValue& row)
+        {
+            requireObject(row);
+            LiveProgramme cell;
+            cell.id = field(row, "id", 1024);
+            cell.channelId = field(row, "channelId", 1024);
+            cell.title = field(row, "title");
+            cell.episodeTitle = field(row, "episodeTitle");
+            const QJSValue season = row.property(QStringLiteral("season"));
+            cell.season = absent(season) ? -1 : smallInteger(season);
+            const QJSValue episode = row.property(QStringLiteral("episode"));
+            cell.episode = absent(episode) ? -1 : smallInteger(episode);
+            cell.startMs = integer(row.property(QStringLiteral("startMs")));
+            cell.endMs = integer(row.property(QStringLiteral("endMs")));
+            cell.thumbTag = field(row, "thumbTag");
+            const QJSValue flags = row.property(QStringLiteral("flags"));
+            if (!absent(flags)) {
+                const quint32 length = arrayLength(flags, 16);
+                for (quint32 i = 0; i < length; ++i)
+                    cell.flags.append(text(flags.property(i), 32));
+            }
+            if (cell.id.isEmpty() || cell.channelId.isEmpty() || cell.endMs <= cell.startMs)
+                invalid();
+            return cell;
+        }
+
         MovieItem item(const QJSValue& row)
         {
             requireObject(row);
@@ -296,6 +322,20 @@ namespace {
                 for (quint32 i = 0; i < length; ++i)
                     media.mediaSources.append(variant(variants.property(i)));
             }
+            media.channelNumber = field(row, "channelNumber", 32);
+            media.radio = boolean(row.property(QStringLiteral("radio")));
+            media.channelId = field(row, "channelId", 1024);
+            media.channelName = field(row, "channelName");
+            media.startMs = integer(row.property(QStringLiteral("startMs")));
+            media.endMs = integer(row.property(QStringLiteral("endMs")));
+            const QJSValue airing = row.property(QStringLiteral("airing"));
+            if (!absent(airing)) {
+                const LiveProgramme now = programme(airing);
+                media.airingId = now.id;
+                media.airingTitle = now.title;
+                media.airingStartMs = now.startMs;
+                media.airingEndMs = now.endMs;
+            }
             return media;
         }
     };
@@ -336,6 +376,19 @@ ProviderMediaPage readProviderMediaPage(const QJSValue& value, int maximumItems)
 MovieItem readProviderItem(const QJSValue& value)
 {
     return Reader().item(value);
+}
+
+std::vector<LiveProgramme> readProviderGuide(const QJSValue& value, int maximumProgrammes)
+{
+    requireObject(value);
+    const QJSValue rows = value.property(QStringLiteral("programmes"));
+    const quint32 length = arrayLength(rows, static_cast<quint32>(std::max(maximumProgrammes, 0)));
+    Reader reader;
+    std::vector<LiveProgramme> result;
+    result.reserve(length);
+    for (quint32 i = 0; i < length; ++i)
+        result.push_back(reader.programme(rows.property(i)));
+    return result;
 }
 
 } // namespace Spool::Detail

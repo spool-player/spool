@@ -135,4 +135,111 @@
         <translation>Ends at %1</translation>
     </message>
 </context>
+<context>
+    <name>LiveTvPage</name>
+    <message>
+        <source>Live TV</source>
+        <translation>Live TV</translation>
+    </message>
+    <message>
+        <source>Guide</source>
+        <translation>Guide</translation>
+    </message>
+    <message>
+        <source>Channels</source>
+        <translation>Channels</translation>
+    </message>
+    <message>
+        <source>Favourites</source>
+        <translation>Favorites</translation>
+    </message>
+    <message>
+        <source>Live TV source: %1</source>
+        <translation>Live TV source: %1</translation>
+    </message>
+    <message>
+        <source>No favourite channels yet.</source>
+        <translation>No favorite channels yet.</translation>
+    </message>
+    <message>
+        <source>No channels to show.</source>
+        <translation>No channels to show.</translation>
+    </message>
+</context>
+<context>
+    <name>LiveTvGuide</name>
+    <message>
+        <source>Live</source>
+        <translation>Live</translation>
+    </message>
+    <message>
+        <source>Premiere</source>
+        <translation>Premiere</translation>
+    </message>
+    <message>
+        <source>New</source>
+        <translation>New</translation>
+    </message>
+    <message>
+        <source>Repeat</source>
+        <translation>Repeat</translation>
+    </message>
+    <message>
+        <source>HD</source>
+        <translation>HD</translation>
+    </message>
+    <message>
+        <source>No guide data</source>
+        <translation>No guide data</translation>
+    </message>
+    <message>
+        <source>%1 – %2</source>
+        <translation>%1 – %2</translation>
+    </message>
+    <message>
+        <source>On now · %1</source>
+        <translation>On now · %1</translation>
+    </message>
+    <message>
+        <source>Starts %1</source>
+        <translation>Starts %1</translation>
+    </message>
+    <message>
+        <source>Programme guide</source>
+        <translation>Program guide</translation>
+    </message>
+</context>
+<context>
+    <name>PlayerLiveBanner</name>
+    <message>
+        <source>No channel %1</source>
+        <translation>No channel %1</translation>
+    </message>
+    <message>
+        <source>LIVE</source>
+        <translation>LIVE</translation>
+    </message>
+    <message>
+        <source>%1 · until %2</source>
+        <translation>%1 · until %2</translation>
+    </message>
+</context>
+<context>
+    <name>HomePage</name>
+    <message>
+        <source>On Now</source>
+        <translation>On Now</translation>
+    </message>
+</context>
+<context>
+    <name>Spool::AppController</name>
+    <message>
+        <source>The channel stopped broadcasting. Try again in a moment.</source>
+        <translation>The channel stopped broadcasting. Try again in a moment.</translation>
+    </message>
+    <message>
+        <source>This programme isn't on now.</source>
+        <translation>This program isn't on now.</translation>
+    </message>
+</context>
 </TS>

@@ -10,6 +10,7 @@ namespace Spool {
 class ArtworkSource;
 class Catalog;
 class DownloadSource;
+class LiveTvSource;
 class PlaybackSource;
 class SearchSource;
 class StreamQualityControl;
@@ -45,6 +46,8 @@ public:
         SpeedTest = 1u << 8,
         Downloads = 1u << 9,
         DownloadTranscode = 1u << 10,
+        // Channels, a programme guide and live playback.
+        LiveTv = 1u << 11,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
     Q_FLAG(Capabilities)
@@ -71,6 +74,11 @@ public:
         return nullptr;
     }
     virtual DownloadSource *downloads()
+    {
+        return nullptr;
+    }
+    // Null without the LiveTv capability.
+    virtual LiveTvSource *liveTv()
     {
         return nullptr;
     }
