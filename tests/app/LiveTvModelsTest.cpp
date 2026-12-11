@@ -333,8 +333,10 @@ void guideAsksOnlyForTheScreen()
         return keys.size();
     };
 
-    // Rows 64 px apart, 60 tall; the top edge sits on the gap after row 10.
-    guide.showViewport(10 * 64 + 62, 600, 60, 4, start, end);
+    // Rows 64 px apart, 60 tall: the top edge sits on the gap after row 47,
+    // and rows up to 49 show. Counting rows without the gaps would put the
+    // screen in the next block.
+    guide.showViewport(47 * 64 + 62, 120, 60, 4, start, end);
     answerAll();
     require(source.guideCalls.size() == 2 && source.guideCalls[0].channelIds == channelIds(50)
             && source.guideCalls[1].channelIds == channelIds(50),
