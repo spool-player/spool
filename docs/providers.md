@@ -269,6 +269,19 @@ On first launch after upgrading, sign-ins saved by the old native Jellyfin clien
 Every download is installed only when its SHA-256 matches the entry. Installing a newer version
 restarts that module's accounts in place.
 
+A catalogue entry's own `version`, `url` and `sha256` are what every host reads. A release that
+needs a newer host goes in the entry's `releases` instead, each with its `version`, `url`,
+`sha256` and the capabilities it `requires`:
+
+```json
+{ "id": "spool.jellyfin", "version": "0.2.17", "url": "…", "sha256": "…",
+  "releases": [{ "version": "0.2.18", "url": "…", "sha256": "…", "requires": ["liveTv"] }] }
+```
+
+Hosts from before `releases` never look there, so they are not offered the release, download
+it or report that it did not match. A host that reads it takes the newest release whose
+`requires` are all capabilities it knows, falling back to the entry's own version.
+
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
 `fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.
 The preview's opaque token binds exact validated contents and the installed-provider revision.
