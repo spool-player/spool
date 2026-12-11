@@ -282,6 +282,8 @@ void remoteZapsOnlyLivePlayback(Fixture& f)
 void stopDropsGatheringPresses(Fixture& f)
 {
     LiveTvController *live = f.app->liveTv();
+    live->refresh();
+    waitUntil([&] { return !live->loading() && live->channels()->count() == 2; }, "the lineup loads");
     const MovieItem one = live->channels()->movieAt(0);
     live->notePlaying(one);
     const int before = f.resolves();
@@ -309,9 +311,9 @@ SPOOL_TEST_MAIN("live-tv-app")
     tuningFollowsTheItemsOwnAccount(fixture);
     movieMidOpenClosesTheChannel(fixture);
     slowOpensAreNotCutOff(fixture);
+    stopDropsGatheringPresses(fixture);
     reconnectHonoursStop(fixture);
     remoteZapsOnlyLivePlayback(fixture);
-    stopDropsGatheringPresses(fixture);
     std::cout << "live-tv-app: tuning by account, superseded opens, reconnect, remote zapping and Stop passed\n";
     return 0;
 }
