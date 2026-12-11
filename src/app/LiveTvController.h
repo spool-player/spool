@@ -29,6 +29,8 @@ class LiveTvController final : public QObject {
     Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
     Q_PROPERTY(Spool::MovieItem currentChannel READ currentChannel NOTIFY currentChannelChanged)
     Q_PROPERTY(QString pendingNumber READ pendingNumber NOTIFY pendingNumberChanged)
+    // Where the account's guide data ends; 0 until known.
+    Q_PROPERTY(qint64 guideEndMs READ guideEndMs NOTIFY guideRangeChanged)
 
 public:
     static constexpr int kPageSize = 100;
@@ -84,6 +86,10 @@ public:
     {
         return m_pendingNumber;
     }
+    qint64 guideEndMs() const
+    {
+        return m_guideEndMs;
+    }
 
     // Accounts and the lineup again, as after Live TV comes and goes.
     Q_INVOKABLE void refresh();
@@ -110,9 +116,11 @@ signals:
     void pendingNumberChanged();
     void lineupLoaded();
     void numberNotFound(const QString& number);
+    void guideRangeChanged();
 
 private:
     void loadLineup();
+    void loadGuideRange();
     bool zap(int step);
     void tune(const MovieItem& channel);
     void setLoading(bool loading);
@@ -126,6 +134,8 @@ private:
     LiveTvGuideModel m_guide;
     RequestGeneration m_lineupGeneration;
     RequestGeneration m_onNowGeneration;
+    RequestGeneration m_rangeGeneration;
+    qint64 m_guideEndMs = 0;
     bool m_loading = false;
     bool m_favoritesOnly = false;
     MovieItem m_current;

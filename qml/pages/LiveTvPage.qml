@@ -249,6 +249,14 @@ FocusScope {
                             font.weight: Font.DemiBold
                             horizontalAlignment: Text.AlignRight
                         }
+                        ImageCard {
+                            Layout.preferredWidth: Metrics.scaled(56)
+                            Layout.preferredHeight: Metrics.scaled(56)
+                            imageUrl: Art.url(channelRow.item, "square", Metrics.scaled(112))
+                            fallbackIcon: "tv"
+                            fillMode: Image.PreserveAspectFit
+                            bordered: false
+                        }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: Metrics.scaled(2)

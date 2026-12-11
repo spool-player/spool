@@ -34,6 +34,7 @@ public:
     QHash<QString, std::vector<MovieItem>> lineups;
     QList<int> channelOffsets;
     std::vector<GuideCall> guideCalls;
+    QHash<QString, LiveGuideRange> ranges;
 
     QCoro::Task<PagedMovieItems> fetchChannels(
         QString accountId, int offset, int limit, LiveTvChannelQuery, QString) override
@@ -65,9 +66,9 @@ public:
         co_return {};
     }
 
-    QCoro::Task<LiveGuideRange> fetchGuideRange(QString) override
+    QCoro::Task<LiveGuideRange> fetchGuideRange(QString accountId) override
     {
-        co_return LiveGuideRange {};
+        co_return ranges.value(accountId);
     }
 };
 
@@ -229,6 +230,8 @@ void lineupZappingAndNumbers()
     lineup[5] = channel(QStringLiteral("a:program"), {}, QStringLiteral("TvProgram"));
     source.lineups.insert(QStringLiteral("a"), lineup);
     source.lineups.insert(QStringLiteral("b"), { channel(QStringLiteral("b:one"), QStringLiteral("1")) });
+    source.ranges.insert(QStringLiteral("a"), { 1000, 5000 });
+    source.ranges.insert(QStringLiteral("b"), { 1000, 9000 });
     std::vector<QString> tuned;
     LiveTvController live(&source,
         { [] {
@@ -243,6 +246,7 @@ void lineupZappingAndNumbers()
         "the first Live TV account's lineup loads a page at a time");
     require(live.channels()->count() == 219 && live.guide()->rowCount() == 219,
         "the lineup and the guide hold only its channels");
+    require(live.guideEndMs() == 5000, "the guide reaches as far as the account's guide data");
 
     require(!live.channelUp(), "with nothing playing there is no channel to move from");
     live.notePlaying(live.channels()->movieAt(0));
@@ -272,6 +276,7 @@ void lineupZappingAndNumbers()
     settle([&] { return !live.loading(); });
     require(live.accountId() == QStringLiteral("b") && live.channels()->count() == 1,
         "a channel from another account brings its lineup");
+    require(live.guideEndMs() == 9000, "and that account's guide range");
 }
 
 } // namespace

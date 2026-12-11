@@ -18,7 +18,13 @@ FocusScope {
     readonly property real halfHourMs: 30 * 60 * 1000
     readonly property real spanMs: gridArea.width < Metrics.scaled(700) ? 3 * halfHourMs : 6 * halfHourMs
     readonly property real minimumStartMs: Math.floor(nowMs / halfHourMs) * halfHourMs
-    readonly property real maximumStartMs: minimumStartMs + 14 * 24 * 3600 * 1000
+    // As far as the server holds guide data, else two weeks.
+    readonly property real maximumStartMs: {
+        const fallback = minimumStartMs + 14 * 24 * 3600 * 1000
+        const end = LiveTv.guideEndMs > 0 ? Math.floor((LiveTv.guideEndMs - spanMs) / halfHourMs) * halfHourMs :
+                                            fallback
+        return Math.max(minimumStartMs, Math.min(fallback, end))
+    }
     property real nowMs: Date.now()
     property real windowStartMs: minimumStartMs
     readonly property real windowEndMs: windowStartMs + spanMs
@@ -36,6 +42,15 @@ FocusScope {
 
     function clockTime(ms) {
         return new Date(ms).toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+    }
+
+    // What the guide marks a programme with, most telling first.
+    function badges(programme) {
+        const flags = programme && programme.flags ? Array.from(programme.flags) : []
+        const labels = [["live", qsTr("Live")], ["premiere", qsTr("Premiere")], ["new", qsTr("New")], ["repeat", qsTr(
+                                                                                                           "Repeat")],
+                        ["hd", qsTr("HD")]]
+        return labels.filter(label => flags.indexOf(label[0]) >= 0).map(label => label[1]).join(" · ")
     }
 
     function airing(programme) {
@@ -181,7 +196,9 @@ FocusScope {
                                                                                                  programme.endMs))
                     const when = root.airing(programme) ? qsTr("On now · %1").arg(times) : programme.startMs
                                                           > root.nowMs ? qsTr("Starts %1").arg(times) : times
-                    return programme.episodeTitle ? when + " · " + programme.episodeTitle : when
+                    const marks = root.badges(programme)
+                    const line = marks.length > 0 ? when + " · " + marks : when
+                    return programme.episodeTitle ? line + " · " + programme.episodeTitle : line
                 }
             }
         }
@@ -267,6 +284,14 @@ FocusScope {
                                 font.pixelSize: Metrics.bodySizePx
                                 font.weight: Font.DemiBold
                             }
+                            ImageCard {
+                                Layout.preferredWidth: Metrics.scaled(36)
+                                Layout.preferredHeight: Metrics.scaled(36)
+                                imageUrl: Art.url(guideRow.channel, "square", Metrics.scaled(72))
+                                fallbackIcon: "tv"
+                                fillMode: Image.PreserveAspectFit
+                                bordered: false
+                            }
                             AppText {
                                 Layout.fillWidth: true
                                 text: String(guideRow.channel.title || "")
@@ -324,7 +349,11 @@ FocusScope {
                                     }
                                     SecondaryText {
                                         Layout.fillWidth: true
-                                        text: root.clockTime(cell.modelData.startMs)
+                                        text: {
+                                            const marks = root.badges(cell.modelData)
+                                            const time = root.clockTime(cell.modelData.startMs)
+                                            return marks.length > 0 ? time + " · " + marks : time
+                                        }
                                         font.pixelSize: Metrics.scaled(12)
                                         elide: Text.ElideRight
                                     }

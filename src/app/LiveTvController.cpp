@@ -50,6 +50,7 @@ void LiveTvController::setAccountId(const QString& accountId)
         return;
     m_accountId = accountId;
     emit accountChanged();
+    loadGuideRange();
     loadLineup();
 }
 
@@ -77,7 +78,29 @@ void LiveTvController::refresh()
         m_accountId = chosen;
         emit accountChanged();
     }
+    loadGuideRange();
     loadLineup();
+}
+
+void LiveTvController::loadGuideRange()
+{
+    const RequestGeneration::Token generation = m_rangeGeneration.next();
+    if (m_guideEndMs != 0) {
+        m_guideEndMs = 0;
+        emit guideRangeChanged();
+    }
+    if (m_accountId.isEmpty())
+        return;
+    Async::runLatest(
+        this, m_source->fetchGuideRange(m_accountId), m_rangeGeneration, generation,
+        [this](LiveGuideRange range) {
+            const qint64 end = range.endMs > range.startMs ? range.endMs : 0;
+            if (end != m_guideEndMs) {
+                m_guideEndMs = end;
+                emit guideRangeChanged();
+            }
+        },
+        [](const std::exception_ptr&) {}, "live tv guide range");
 }
 
 void LiveTvController::loadLineup()
