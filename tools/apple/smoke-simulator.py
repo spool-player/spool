@@ -334,6 +334,15 @@ def boot(platform, output):
         state.update(device=simulator.device, status="booting")
         write_record(record, state)
         retry_timeout("simulator boot readiness", simulator.wait_ready, simulator.recover)
+        if platform == "ios":
+            # kbd takes over a minute to start on a loaded runner; start it
+            # while the app compiles. The app-journey checks it again.
+            state["status"] = "keyboard"
+            write_record(record, state)
+            try:
+                state["keyboard"] = simulator.start_keyboard_daemon()
+            except (OSError, subprocess.SubprocessError) as error:
+                state["keyboard"] = f"failed: {failure_detail(error)}"
         state["status"] = "ready"
     except (OSError, ValueError, RuntimeError, StopIteration, subprocess.SubprocessError) as error:
         detail = timeout_detail(error) if isinstance(error, subprocess.TimeoutExpired) else failure_detail(error)
@@ -399,6 +408,7 @@ def wait(output, limit=900):
     lines = ["### Apple simulator boot", "",
              f"- early boot: {status}" + (f" ({state['error']})" if state.get("error") else ""),
              f"- boot to ready: {state['readySeconds']:g}s" if "readySeconds" in state else "- boot to ready: -",
+             *([f"- keyboard daemon: {state['keyboard']}"] if "keyboard" in state else []),
              f"- tests waited for it: {waited:g}s",
              f"- ready before the tests needed it: {max(0, time.time() - waited - finished):.0f}s"
              if finished else "- ready before the tests needed it: -"]
@@ -430,7 +440,8 @@ def adopt(platform, output):
     if state.get("platform") != platform:
         return None
     simulator = Simulator(device, platform, boot_log=output / "simulator-boot-status.log")
-    if state.get("status") == "ready":
+    # A device stopped while kbd was starting is booted; the journey starts kbd.
+    if state.get("status") in ("ready", "keyboard"):
         print("Apple simulator: using the simulator booted during the build", flush=True)
         return simulator
     print(f"Apple simulator: early boot {state.get('status')}; replacing it", flush=True)

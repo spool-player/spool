@@ -130,13 +130,15 @@ class TestSimulatorRecovery(unittest.TestCase):
         for marker in (self.sim.device, self.private_container, self.private_nonce, "/private/xcrun"):
             self.assertNotIn(marker, stdout.getvalue() + stderr.getvalue())
 
-    def keyboard_daemon(self, kickstart, samples):
+    def keyboard_daemon(self, kickstart, samples, printed=""):
         clock = ProbeClock()
         kbd = "/Library/Developer/CoreSimulator/Volumes/iOS 26.1.simruntime/RuntimeRoot/System/Library/TextInput/kbd"
 
         def run(argv, *, timeout, check=True):
             if argv[0] == "ps":
                 return subprocess.CompletedProcess(argv, 0, samples.pop(0).replace("KBD", kbd) + "\n")
+            if "print" in argv:
+                return subprocess.CompletedProcess(argv, 0 if printed else 113, printed)
             return kickstart
 
         # launchd_sim names the domain by the host uid; Windows has no getuid.
@@ -159,10 +161,20 @@ class TestSimulatorRecovery(unittest.TestCase):
     def test_keyboard_daemon_that_does_not_come_up_is_reported_not_raised(self):
         outcome, calls = self.keyboard_daemon(subprocess.CompletedProcess([], 113, "Could not find service\n"), [])
         self.assertEqual(outcome, "not started after 0 ms: launchctl kickstart exited 113")
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
         outcome, _ = self.keyboard_daemon(subprocess.CompletedProcess([], 0, "45073\n"),
                                           ["Ss 0:00.01 /Library/Developer/CoreSimulator/xpcproxy_sim"] * 120)
         self.assertEqual(outcome, "pid 45073 not exec'd after 120000 ms")
+
+    def test_keyboard_daemon_started_during_the_build_is_found_idle_at_once(self):
+        # The early boot started kbd; kickstart may not print a running PID.
+        for kickstart in (subprocess.CompletedProcess([], 0, ""), subprocess.CompletedProcess([], 37, "")):
+            with self.subTest(kickstart.returncode):
+                outcome, calls = self.keyboard_daemon(kickstart, ["S 0:00.61 KBD", "S 0:00.61 KBD"],
+                                                      printed="\tstate = running\n\tpid = 45073\n")
+                self.assertEqual(outcome, "ready after 1000 ms (pid 45073, exec at 0 ms)")
+                self.assertEqual(calls[1], call([*self.sim.prefix, "spawn", self.sim.device, "launchctl", "print",
+                                                 "user/501/com.apple.TextInput.kbd"], check=False, timeout=30))
 
     def test_boot_verifies_a_running_home_screen_and_application_registry(self):
         clock = ProbeClock()
@@ -772,7 +784,7 @@ operation = sys.argv[2]
 if operation == 'get_app_container':
     print(Path(__file__).parent)
     sys.exit(0)
-if sys.argv[4:6] == ['launchctl', 'kickstart']:
+if sys.argv[4:6] in (['launchctl', 'kickstart'], ['launchctl', 'print']):
     sys.exit(113)  # This simulator has no keyboard daemon to start.
 if operation == 'spawn':
     assert sys.argv[4:] == ['launchctl', 'list']
@@ -1340,15 +1352,37 @@ class TestEarlyBoot(unittest.TestCase):
     def created(self, device):
         return Mock(side_effect=lambda *_: self.order.append("create") or device)
 
-    def boot(self, ready):
-        created = simulator.Simulator(self.UDID.upper(), "tvos")
+    def boot(self, ready, platform="tvos", keyboard=None):
+        created = simulator.Simulator(self.UDID.upper(), platform)
         failure = None if ready else subprocess.TimeoutExpired(["xcrun", "simctl", "bootstatus", "DEVICE"], 480)
         with (patch.dict(self.smoke["boot"].__globals__, {"create_simulator": self.created(created),
                                                            "wait_for_probe": Mock()}),
               patch.object(created, "wait_ready", side_effect=failure),
+              patch.object(created, "start_keyboard_daemon", side_effect=keyboard) as kbd,
               patch.object(created, "recover"), patch.dict(os.environ, {}),
               redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
-            return self.smoke["boot"]("tvos", self.path)
+            result = self.smoke["boot"](platform, self.path)
+        self.keyboard_calls = kbd.call_count
+        return result
+
+    def test_an_ios_boot_starts_the_keyboard_daemon_while_the_app_compiles(self):
+        self.assertEqual(self.boot(ready=True), 0)
+        self.assertEqual(self.keyboard_calls, 0)  # tvOS types nothing.
+        for keyboard, outcome in ((lambda: "ready after 70000 ms", "ready after 70000 ms"),
+                                  (OSError("no xcrun"), "failed: OSError")):
+            with self.subTest(outcome):
+                # A kbd that does not come up leaves the device ready; the
+                # journey's own call kickstarts and waits again.
+                self.assertEqual(self.boot(ready=True, platform="ios", keyboard=keyboard), 0)
+                record = json.loads((self.path / "simulator-boot.json").read_text())
+                self.assertEqual((record["status"], record["keyboard"]), ("ready", outcome))
+                with redirect_stdout(io.StringIO()) as log:
+                    self.smoke["wait"](self.path, limit=0)
+                self.assertIn(f"- keyboard daemon: {outcome}", log.getvalue())
+        # A warm-up stopped part way still leaves a booted device to adopt.
+        (self.path / "simulator-boot.json").write_text(json.dumps(dict(record, status="keyboard", pid=0)))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.smoke["adopt"]("ios", self.path).device, self.UDID.upper())
 
     def smoke_device(self):
         """The device the smoke run tests on, and the devices it discarded."""

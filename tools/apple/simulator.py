@@ -200,9 +200,10 @@ class Simulator:
         kbd on demand when the first field takes the keyboard. On a loaded
         runner, xpcproxy took 16 s to exec it (2026-12-09) and the main thread
         resumed 1.5 s later, past spoolet's 10 s deadline. A device in use has
-        kbd running long before that. Returns a one-line outcome; a kbd that
-        does not come up is reported, not raised, so the journey shows what it
-        meets.
+        kbd running long before that. The early boot calls this while the app
+        compiles; the call before the journey then finds kbd idle and returns
+        after one idle sample. Returns a one-line outcome; a kbd that does not
+        come up is reported, not raised, so the journey shows what it meets.
         """
         started = time.monotonic()
         deadline = started + budget
@@ -217,6 +218,10 @@ class Simulator:
             return f"not started after {elapsed()} ms: {timeout_detail(error)}"
         pid = next((word for word in reversed(result.stdout.split()) if word.isdecimal()), None)
         if result.returncode or pid is None:
+            # The early boot may have started kbd already; launchd still
+            # names its PID even if kickstart -p did not print it.
+            pid = self.keyboard_daemon_pid()
+        if pid is None:
             return f"not started after {elapsed()} ms: launchctl kickstart exited {result.returncode}"
         executed = None
         previous = None
@@ -244,6 +249,15 @@ class Simulator:
         if executed is None:
             return f"pid {pid} not exec'd after {elapsed()} ms"
         return f"pid {pid} still busy after {elapsed()} ms (exec at {executed} ms)"
+
+    def keyboard_daemon_pid(self):
+        target = f"user/{os.getuid()}/{KEYBOARD_DAEMON}"
+        try:
+            result = self.call("spawn", "launchctl", "print", target, check=False, timeout=30)
+        except subprocess.TimeoutExpired:
+            return None
+        return next((line.split("=", 1)[1].strip() for line in result.stdout.splitlines()
+                     if line.strip().startswith("pid =") and line.split("=", 1)[1].strip().isdecimal()), None)
 
     def record_boot(self, output):
         if self.boot_log is not None and output:

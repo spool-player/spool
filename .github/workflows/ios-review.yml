@@ -63,7 +63,8 @@ jobs:
           nohup python3 tools/ci/memory-sampler.py record "$RUNNER_TEMP/memory.tsv" >/dev/null 2>&1 &
           if [[ "$APPLE_SDK" == iphonesimulator ]]; then
             # Only simulator legs start CoreSimulator: with no booted device
-            # and its runtime volumes unindexed, then the boot.
+            # and its runtime volumes unindexed, then the boot, which ends by
+            # starting the keyboard daemon the app-journey needs.
             nohup bash -c 'bash tools/apple/quiet-runner.sh --simulators
               exec python3 tools/apple/smoke-simulator.py boot ios build/ios/smoke' \
               >build/ios/smoke/simulator-boot.log 2>&1 &
