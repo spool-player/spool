@@ -47,8 +47,15 @@ QCoro::Task<std::optional<PlaybackSession>> LiveSessionOpener::open(
     MovieItem channel, bool forceTranscode, std::function<QCoro::Task<void>()> release, std::function<bool()> current)
 {
     const QPointer<LiveSessionOpener> guard(this);
-    m_pending.removeIf([](const QFuture<void>& future) { return future.isFinished(); });
+    const auto finished = [](const QFuture<void>& future) { return future.isFinished(); };
+    m_resolving.removeIf(finished);
+    m_pending.removeIf(finished);
+    const QList<QFuture<void>> resolving = m_resolving;
     const QList<QFuture<void>> earlier = m_pending;
+    auto resolved = std::make_shared<QPromise<void>>();
+    resolved->start();
+    m_resolving.append(resolved->future());
+    FinishOnExit resolvedOnExit { resolved };
     auto opened = std::make_shared<QPromise<void>>();
     opened->start();
     m_pending.append(opened->future());
@@ -60,6 +67,10 @@ QCoro::Task<std::optional<PlaybackSession>> LiveSessionOpener::open(
         Async::runScoped(
             this, settle(std::move(release), earlier), [released] { finish(released); },
             [released](const std::exception_ptr&) { finish(released); }, "live session release");
+        for (QFuture<void> future : resolving)
+            co_await qCoro(future).waitForFinished();
+        if (!guard)
+            co_return std::nullopt;
         QTimer::singleShot(kReleaseWaitMs, Qt::PreciseTimer, this, [released] { finish(released); });
         co_await qCoro(released->future()).waitForFinished();
         if (!guard)

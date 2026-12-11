@@ -5,6 +5,7 @@
 
 #include <QCoroFuture>
 #include <QDateTime>
+#include <QDebug>
 #include <QPointer>
 #include <QPromise>
 #include <QScopeGuard>
@@ -176,8 +177,11 @@ public:
         args.insert(QStringLiteral("positionTicks"), QString::number(item.resumeTicks));
         args.insert(QStringLiteral("forceTranscode"), forceTranscode);
         QVariantMap result = co_await m_owner->call(QStringLiteral("resolve"), args);
-        if (!guard || generation != m_resolveGeneration)
+        if (!guard || generation != m_resolveGeneration) {
+            if (guard)
+                co_await closeSuperseded(item, result);
             throw std::runtime_error("source_changed");
+        }
         // A provider that offers a choice (releases, files, mirrors) hands
         // the viewer its own picker and resolves again with the answer.
         if (result.contains(QStringLiteral("pick"))) {
@@ -187,8 +191,11 @@ public:
                 throw std::runtime_error("playback_cancelled");
             args.insert(choice);
             result = co_await m_owner->call(QStringLiteral("resolve"), args);
-            if (!guard || generation != m_resolveGeneration)
+            if (!guard || generation != m_resolveGeneration) {
+                if (guard)
+                    co_await closeSuperseded(item, result);
                 throw std::runtime_error("source_changed");
+            }
         }
 
         PlaybackSession session;
@@ -321,6 +328,28 @@ public:
     }
 
 private:
+    // A resolve that a newer one superseded may still have opened a live
+    // stream on the server, holding a tuner. Its stop report is what closes
+    // it, so the report goes out before the result is dropped.
+    QCoro::Task<void> closeSuperseded(MovieItem item, QVariantMap result)
+    {
+        if (!result.value(QStringLiteral("live")).toBool())
+            co_return;
+        PlaybackSession session;
+        session.itemId = item.id;
+        session.itemType = item.itemType;
+        session.live = true;
+        session.mediaSourceId = result.value(QStringLiteral("variantId")).toString();
+        session.playSessionId = result.value(QStringLiteral("playSessionId")).toString();
+        session.playMethod = result.value(QStringLiteral("playMethod"), QStringLiteral("DirectPlay")).toString();
+        qInfo() << "live tv: closing a live stream a newer resolve superseded";
+        try {
+            co_await reportPlaybackStopped(std::move(session), 0, false, 1.0);
+        } catch (const std::exception& error) {
+            qInfo() << "live tv: closing a superseded live stream failed:" << error.what();
+        }
+    }
+
     QCoro::Task<void> report(QString event, PlaybackSession session, qint64 positionTicks, QVariantMap args)
     {
         if (!m_owner->m_capabilities.testFlag(PlaybackReporting))

@@ -207,21 +207,40 @@ void LiveTvController::setTarget(const MovieItem& channel)
 
 void LiveTvController::notePlaying(const MovieItem& item)
 {
-    if (item.itemType != QStringLiteral("TvChannel") || item.id == m_current.id)
+    if (item.itemType != QStringLiteral("TvChannel"))
+        return;
+    // Presses still gathering name a newer channel than this one. Otherwise
+    // the channel playing is the one to step from, even when it is the same
+    // channel again after a zap that never got there.
+    if (!m_zapTimer.isActive())
+        setTarget(item);
+    if (item.id == m_current.id)
         return;
     if (!m_current.id.isEmpty())
         m_previous = m_current;
     m_current = item;
     emit currentChannelChanged();
-    // Presses still gathering name a newer channel than this one.
-    if (!m_zapTimer.isActive())
-        setTarget(item);
     // Zapping walks the playing channel's own lineup.
     const QString account = m_hooks.accountOf ? m_hooks.accountOf(item.id) : QString();
     if (!account.isEmpty() && account != m_accountId) {
         if (m_accounts.isEmpty())
             m_accounts = m_hooks.accounts ? m_hooks.accounts() : QVariantList {};
         setAccountId(account);
+    }
+}
+
+void LiveTvController::cancelPending()
+{
+    m_zapTimer.stop();
+    m_numberTimer.stop();
+    m_pendingZap = 0;
+    if (!m_pendingNumber.isEmpty()) {
+        m_pendingNumber.clear();
+        emit pendingNumberChanged();
+    }
+    if (!m_target.id.isEmpty()) {
+        m_target = {};
+        emit targetChannelChanged();
     }
 }
 

@@ -652,6 +652,60 @@ void releaseComesFirst()
     settle();
 }
 
+// A channel that takes longer to open than the release bound is waited for,
+// not cut off: resolving the next one sooner would leave the slow one holding
+// a tuner that nothing closes.
+void slowOpensAreWaitedFor()
+{
+    FakeLiveTv source;
+    Tuner tuner;
+    LiveTvController live(&source, tunerHooks(tuner));
+    tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
+    twentyChannels(source, live);
+    live.playChannel(0);
+    settle([&] { return tuner.played.size() == 1; });
+    tuner.playback.events.clear();
+
+    tuner.playback.holdResolves = true;
+    live.playChannel(1);
+    settle([&] { return tuner.playback.resolves.size() == 1; }, 2000);
+    live.playChannel(2);
+    settle([] { return false; }, LiveSessionOpener::kReleaseWaitMs + 500);
+    require(
+        tuner.playback.resolves.size() == 1, "a channel still opening after the release bound holds the next one back");
+    deliver(tuner.playback.resolves[0]);
+    settle([&] { return tuner.playback.resolves.size() == 2; }, 2000);
+    require(tuner.playback.events
+            == QStringList { QStringLiteral("close a:ch0"), QStringLiteral("open a:ch1"), QStringLiteral("close a:ch1"),
+                QStringLiteral("open a:ch2") },
+        "once it answers it is closed, and then the next channel opens");
+    deliver(tuner.playback.resolves[1]);
+    settle([&] { return tuner.played.size() == 2; });
+    require(tuner.played.back() == QStringLiteral("a:ch2"), "and the next channel plays");
+}
+
+// A zap that never got there leaves the playing channel to step from once
+// it is played again.
+void replayedChannelIsSteppedFrom()
+{
+    FakeLiveTv source;
+    std::vector<QString> tuned;
+    LiveTvController live(&source,
+        { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
+            [&](const MovieItem& item) { tuned.push_back(item.id); } });
+    const std::vector<MovieItem> lineup = twentyChannels(source, live);
+    live.notePlaying(lineup[5]);
+    require(live.channelUp(), "channel up");
+    settle([&] { return !tuned.empty(); }, 1000);
+    require(tuned.back() == QStringLiteral("a:ch6") && live.targetChannel().id == QStringLiteral("a:ch6"),
+        "the zap tunes the next channel");
+    live.notePlaying(lineup[5]);
+    require(live.targetChannel().id == QStringLiteral("a:ch5"),
+        "a zap that failed leaves the banner on the channel played again");
+    require(live.channelUp() && live.targetChannel().id == QStringLiteral("a:ch6"), "and the next press steps from it");
+}
+
 void abandonedSessionsClose()
 {
     FakePlayback playback;
@@ -690,6 +744,8 @@ SPOOL_TEST_MAIN("live-tv-models")
     lineupPagesUntilExhausted();
     zapPressesGather();
     releaseComesFirst();
+    slowOpensAreWaitedFor();
+    replayedChannelIsSteppedFrom();
     abandonedSessionsClose();
     return 0;
 }

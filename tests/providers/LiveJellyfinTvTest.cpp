@@ -20,6 +20,7 @@
 
 #include <QCoroNetworkReply>
 
+#include <algorithm>
 #include <iostream>
 
 using namespace Spool;
@@ -29,14 +30,18 @@ using SpoolTests::require;
 
 namespace {
 
-// Open upstream tuner connections per channel number, as the fixture's
-// stream server counts them.
-QJsonObject tunerConnections(QNetworkAccessManager& network, const QString& statusUrl)
+// The fixture's stream server: per channel number, the upstream tuner
+// connections open now ("open") and asked for so far ("requested"). A
+// `path` other than /status changes the fixture first, then reports.
+QJsonObject tunerStatus(QNetworkAccessManager& network, const QString& statusUrl, const QString& path = {})
 {
-    QNetworkReply *reply = network.get(QNetworkRequest { QUrl(statusUrl) });
+    QString url = statusUrl;
+    if (!path.isEmpty())
+        url.replace(QStringLiteral("/status"), path);
+    QNetworkReply *reply = network.get(QNetworkRequest { QUrl(url) });
     QCoro::waitFor(qCoro(reply).waitForFinished());
     reply->deleteLater();
-    return QJsonDocument::fromJson(reply->readAll()).object().value(QStringLiteral("open")).toObject();
+    return QJsonDocument::fromJson(reply->readAll()).object();
 }
 
 // Reads a live stream for a moment the way mpv's first reads would, and
@@ -156,7 +161,11 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
     step("on now");
 
     QNetworkAccessManager network;
-    const auto open = [&](const QString& number) { return tunerConnections(network, statusUrl).value(number).toInt(); };
+    const auto connections = [&](const char *kind, const QString& number) {
+        return tunerStatus(network, statusUrl).value(QLatin1String(kind)).toObject().value(number).toInt();
+    };
+    const auto open = [&](const QString& number) { return connections("open", number); };
+    const auto requested = [&](const QString& number) { return connections("requested", number); };
     require(open(QStringLiteral("1")) == 0, "no tuner is open yet");
     PlaybackSource *playback = hub.playback();
 
@@ -219,6 +228,56 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
         },
         "stopping the last channel releases every tuner");
     step("superseded and released");
+
+    // Channel 2's tuner now answers 8 s late, so opening it outlasts the
+    // release bound. Zapping on from it waits for it rather than cutting it
+    // off, closes it once it answers, and the next channel still gets the
+    // only tuner.
+    tunerStatus(network, statusUrl, QStringLiteral("/delay/2/8000"));
+    tune(0, "a channel plays before the slow one");
+    const auto openLater = [&](int row) {
+        const RequestGeneration::Token token = generation.next();
+        return opener.open(
+            lineup.items.at(size_t(row)), false, release(), [&, token] { return generation.isCurrent(token); });
+    };
+    const auto played = [](QCoro::Task<std::optional<PlaybackSession>>& task) {
+        try {
+            return QCoro::waitFor(std::move(task)).has_value();
+        } catch (const std::exception&) {
+            return false;
+        }
+    };
+    int tunerAsks = requested(QStringLiteral("2"));
+    QCoro::Task<std::optional<PlaybackSession>> slow = openLater(1);
+    waitUntil([&] { return requested(QStringLiteral("2")) > tunerAsks; }, "the slow channel's tuner is asked for");
+    tune(2, "zapping on from a channel slow to open still opens the next one");
+    require(!played(slow), "the slow channel is not played");
+    waitUntil([&] { return open(QStringLiteral("2")) == 0; }, "the slow channel's upstream is closed");
+    require(open(QStringLiteral("1")) == 0 && open(QStringLiteral("3")) == 1, "the next channel holds the tuner");
+    step("a slow channel is waited for, then closed");
+
+    // A movie resolved while a channel opens supersedes the channel where the
+    // provider resolves it, before the opener sees it. The stream the
+    // channel opened is closed all the same.
+    const std::vector<LibraryItem> libraries = QCoro::waitFor(hub.fetchLibraries());
+    const auto movies = std::find_if(libraries.begin(), libraries.end(),
+        [](const LibraryItem& library) { return library.collectionType == QStringLiteral("movies"); });
+    require(movies != libraries.end(), "the server has a movie library");
+    const PagedMovieItems films = QCoro::waitFor(
+        hub.fetchBrowsePage(BrowseDescriptor::library(movies->id, movies->collectionType), 0, 1, {}, std::nullopt));
+    require(!films.items.empty(), "the movie library has a movie");
+    const MovieItem film = QCoro::waitFor(hub.fetchItemDetails(films.items.front().id));
+    tunerAsks = requested(QStringLiteral("2"));
+    QCoro::Task<std::optional<PlaybackSession>> channel = openLater(1);
+    waitUntil([&] { return requested(QStringLiteral("2")) > tunerAsks; }, "the channel's tuner is asked for");
+    require(!QCoro::waitFor(playback->resolvePlayback(film, false)).live, "a movie resolves while the channel opens");
+    require(!played(channel), "the channel the movie superseded is not played");
+    waitUntil(
+        [&] {
+            return open(QStringLiteral("1")) == 0 && open(QStringLiteral("2")) == 0 && open(QStringLiteral("3")) == 0;
+        },
+        "the superseded channel's upstream is closed");
+    step("a movie picked while a channel opens closes it");
     std::cout << "live jellyfin tv ok\n";
     return 0;
 }

@@ -342,8 +342,20 @@ public:
         if (!current())
             throw std::runtime_error("source_changed");
         PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode);
-        if (!current() || hub->m_playbackAccount != account)
+        if (!current() || hub->m_playbackAccount != account) {
+            // A newer play, perhaps on another account, superseded this one.
+            // A live stream it opened on the server holds a tuner until its
+            // stop report closes it.
+            if (session.live && owner) {
+                qInfo() << "live tv: closing a live stream a newer play superseded";
+                try {
+                    co_await owner->reportPlaybackStopped(session, 0, false, 1.0);
+                } catch (const std::exception& error) {
+                    qInfo() << "live tv: closing a superseded live stream failed:" << error.what();
+                }
+            }
             throw std::runtime_error("source_changed");
+        }
         session.seriesTrackScope = scope;
         session.itemId = scoped(account, session.itemId);
         auto& entry = hub->m_entries[prefixOf(account)];

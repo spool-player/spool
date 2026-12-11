@@ -117,6 +117,9 @@ public:
 
     // What started playing; a channel becomes the one zapping moves from.
     void notePlaying(const MovieItem& item);
+    // Stop or Back: presses and digits still gathering tune nothing once the
+    // viewer has left.
+    void cancelPending();
 
 signals:
     void accountsChanged();

@@ -21,9 +21,11 @@ namespace Spool {
 
 // Opens live channels so that a tuner is never asked for two at once.
 // Resolving a channel opens its stream on the server. Before the next
-// channel resolves, the playing one is released, and earlier opens that never
-// played are closed; the wait for both is at most kReleaseWaitMs. A channel
-// that resolves after a newer play has superseded it is closed rather than
+// channel resolves, an earlier open still under way is waited for, however
+// long it takes: cut off, it would take a tuner that nothing then closes.
+// Then the playing channel is released and earlier opens that never played
+// are closed; only that wait is bounded, by kReleaseWaitMs. A channel that
+// resolves after a newer play has superseded it is closed rather than
 // returned: its stop report is what makes the provider close the stream.
 class LiveSessionOpener final : public QObject {
     Q_OBJECT
@@ -48,7 +50,9 @@ private:
     QCoro::Task<void> settle(std::function<QCoro::Task<void>()> release, QList<QFuture<void>> earlier);
 
     QPointer<PlaybackSource> m_source;
-    // Opens and closes still under way; the next open waits for them.
+    // Resolves still under way; the next open waits for them without a bound.
+    QList<QFuture<void>> m_resolving;
+    // Opens and closes still under way; the next open waits for them, bounded.
     QList<QFuture<void>> m_pending;
 };
 

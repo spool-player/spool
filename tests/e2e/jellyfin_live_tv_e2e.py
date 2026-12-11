@@ -52,7 +52,8 @@ def redact(line):
 
 class StreamServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     """Endless MPEG-TS per channel, looping a short sample, and a count of
-    the connections each channel has open right now."""
+    the connections each channel has open right now. GET /delay/<n>/<ms>
+    makes channel n answer that much later, as a slow tuner does."""
 
     daemon_threads = True
 
@@ -61,6 +62,8 @@ class StreamServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.lock = threading.Lock()
         self.open = {number: 0 for number, _ in CHANNELS}
         self.opened = {number: 0 for number, _ in CHANNELS}
+        self.requested = {number: 0 for number, _ in CHANNELS}
+        self.delay = {number: 0.0 for number, _ in CHANNELS}
         super().__init__(('127.0.0.1', free_port()), StreamHandler)
 
     @property
@@ -76,9 +79,15 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         server = self.server
+        delay = re.fullmatch(r'/delay/([0-9]+)/([0-9]+)', self.path)
+        if delay and delay.group(1) in server.delay:
+            with server.lock:
+                server.delay[delay.group(1)] = int(delay.group(2)) / 1000
+            self.path = '/status'
         if self.path == '/status':
             with server.lock:
-                body = json.dumps({'open': server.open, 'opened': server.opened}).encode()
+                body = json.dumps({'open': server.open, 'opened': server.opened,
+                                   'requested': server.requested}).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
@@ -90,6 +99,10 @@ class StreamHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         number = match.group(1)
+        with server.lock:
+            server.requested[number] += 1
+            delay = server.delay[number]
+        time.sleep(delay)
         self.send_response(200)
         self.send_header('Content-Type', 'video/mp2t')
         self.end_headers()
