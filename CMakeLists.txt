@@ -276,6 +276,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/RemoteTargetsController.h
     src/app/HomeModelController.cpp
     src/app/HomeModelController.h
+    src/app/LiveSessionOpener.cpp
+    src/app/LiveSessionOpener.h
     src/app/LiveTvController.cpp
     src/app/LiveTvController.h
     src/app/LiveTvGuideModel.cpp
@@ -977,6 +979,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
+        live-tv-app tests/app/LiveTvAppTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp

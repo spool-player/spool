@@ -28,6 +28,8 @@ class LiveTvController final : public QObject {
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
     Q_PROPERTY(Spool::MovieItem currentChannel READ currentChannel NOTIFY currentChannelChanged)
+    // The channel last asked for: the one being tuned, else the playing one.
+    Q_PROPERTY(Spool::MovieItem targetChannel READ targetChannel NOTIFY targetChannelChanged)
     Q_PROPERTY(QString pendingNumber READ pendingNumber NOTIFY pendingNumberChanged)
     // Where the account's guide data ends; 0 until known.
     Q_PROPERTY(qint64 guideEndMs READ guideEndMs NOTIFY guideRangeChanged)
@@ -36,6 +38,9 @@ public:
     static constexpr int kPageSize = 100;
     static constexpr int kMaximumChannels = 2000;
     static constexpr int kNumberEntryMs = 2000;
+    // Channel up/down presses gather for this long, so only the channel the
+    // viewer stops on is resolved.
+    static constexpr int kZapSettleMs = 500;
 
     struct Hooks {
         // The accounts offering Live TV, {id, name, server}, in order.
@@ -82,6 +87,10 @@ public:
     {
         return m_current;
     }
+    MovieItem targetChannel() const
+    {
+        return m_target.id.isEmpty() ? m_current : m_target;
+    }
     QString pendingNumber() const
     {
         return m_pendingNumber;
@@ -93,6 +102,8 @@ public:
 
     // Accounts and the lineup again, as after Live TV comes and goes.
     Q_INVOKABLE void refresh();
+    // Whether the account a scoped ID belongs to offers Live TV now.
+    Q_INVOKABLE bool offers(const QString& scopedId) const;
     Q_INVOKABLE void refreshOnNow(int limit = 24);
     Q_INVOKABLE void playChannel(int row);
     Q_INVOKABLE void playChannelId(const QString& channelId);
@@ -113,6 +124,7 @@ signals:
     void loadingChanged();
     void queryChanged();
     void currentChannelChanged();
+    void targetChannelChanged();
     void pendingNumberChanged();
     void lineupLoaded();
     void numberNotFound(const QString& number);
@@ -123,6 +135,7 @@ private:
     void loadGuideRange();
     bool zap(int step);
     void tune(const MovieItem& channel);
+    void setTarget(const MovieItem& channel);
     void setLoading(bool loading);
 
     LiveTvSource *m_source;
@@ -142,6 +155,8 @@ private:
     MovieItem m_previous;
     QString m_pendingNumber;
     QTimer m_numberTimer;
+    MovieItem m_target;
+    QTimer m_zapTimer;
     // A zap asked for before the playing channel's lineup has loaded.
     int m_pendingZap = 0;
 };

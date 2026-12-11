@@ -587,6 +587,7 @@ MovieItem liveChannelItem(const MovieItem& programme)
     channel.airingTitle = programme.title;
     channel.airingStartMs = programme.startMs;
     channel.airingEndMs = programme.endMs;
+    channel.tunable = programme.tunable;
     return channel;
 }
 
@@ -595,11 +596,13 @@ bool isPlayableItem(const MovieItem& item)
     if (item.isVirtualItem || item.locationType.compare(QStringLiteral("Virtual"), Qt::CaseInsensitive) == 0)
         return false;
     if (item.itemType == QStringLiteral("TvProgram"))
-        return isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch());
-    return item.itemType == QStringLiteral("TvChannel") || item.itemType == QStringLiteral("Movie")
-        || item.itemType == QStringLiteral("Episode") || item.itemType == QStringLiteral("MusicVideo")
-        || item.itemType == QStringLiteral("Video") || item.itemType == QStringLiteral("Audio")
-        || item.itemType == QStringLiteral("AudioBook") || item.itemType == QStringLiteral("Trailer");
+        return item.tunable && isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch());
+    if (item.itemType == QStringLiteral("TvChannel"))
+        return item.tunable;
+    return item.itemType == QStringLiteral("Movie") || item.itemType == QStringLiteral("Episode")
+        || item.itemType == QStringLiteral("MusicVideo") || item.itemType == QStringLiteral("Video")
+        || item.itemType == QStringLiteral("Audio") || item.itemType == QStringLiteral("AudioBook")
+        || item.itemType == QStringLiteral("Trailer");
 }
 
 int effectiveEpisodeEnd(const MovieItem& item)

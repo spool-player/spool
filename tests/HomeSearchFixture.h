@@ -29,6 +29,10 @@ public:
         return false;
     }
     Q_INVOKABLE void refreshOnNow(int = 24) { }
+    Q_INVOKABLE bool offers(const QString&) const
+    {
+        return false;
+    }
 
 signals:
     void changed();

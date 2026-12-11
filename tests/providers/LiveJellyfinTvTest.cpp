@@ -1,7 +1,10 @@
 #include "LiveJellyfinSession.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "app/LiveSessionOpener.h"
 #include "cache/DatabaseManager.h"
+#include "common/RequestGeneration.h"
+#include "player/PlaybackReporter.h"
 #include "provider/LiveTvSource.h"
 #include "provider/PlaybackSource.h"
 
@@ -50,7 +53,9 @@ qint64 readLiveStream(QNetworkAccessManager& network, PlaybackSource *playback, 
     QByteArray bytes;
     QElapsedTimer reading;
     reading.start();
-    while (reading.elapsed() < 3000 && bytes.size() < 256 * 1024 && !reply->isFinished()) {
+    // A transcode that restarts on a cached probe analyses a few seconds
+    // of the channel before its first bytes.
+    while (reading.elapsed() < 10000 && bytes.size() < 256 * 1024 && !reply->isFinished()) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         bytes += reply->readAll();
     }
@@ -151,29 +156,69 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
     step("on now");
 
     QNetworkAccessManager network;
-    require(tunerConnections(network, statusUrl).value(QStringLiteral("1")).toInt() == 0, "no tuner is open yet");
+    const auto open = [&](const QString& number) { return tunerConnections(network, statusUrl).value(number).toInt(); };
+    require(open(QStringLiteral("1")) == 0, "no tuner is open yet");
     PlaybackSource *playback = hub.playback();
-    const PlaybackSession first = QCoro::waitFor(playback->resolvePlayback(lineup.items.at(0), false));
-    require(first.live && first.runtimeTicks == 0 && first.startTimeTicks == 0 && !first.url.isEmpty(),
-        "tuning a channel resolves a live stream with no duration");
-    require(readLiveStream(network, playback, first.url) >= 100, "the live stream carries MPEG-TS");
-    QCoro::waitFor(playback->reportPlaybackStart(first, 1.0, 100, false));
-    QCoro::waitFor(playback->reportPlaybackProgress(first, 20'000'000, false, 1.0, 100, false));
-    require(tunerConnections(network, statusUrl).value(QStringLiteral("1")).toInt() == 1,
-        "one tuner connection serves the channel");
+
+    // Channels change the way the app changes them: the playing channel is
+    // let go through its reporter, whose stop closes the stream, and then
+    // the next one opens. The server has a single tuner.
+    PlaybackReporter reporter(playback);
+    LiveSessionOpener opener(playback);
+    RequestGeneration generation;
+    bool playing = false;
+    const auto release = [&]() -> std::function<QCoro::Task<void>()> {
+        if (!playing)
+            return {};
+        return [&] {
+            playing = false;
+            return stopSettled(&reporter, &PlaybackReporter::stopSettled, reporter.stop(20'000'000, false));
+        };
+    };
+    const auto tune = [&](int row, const char *what) {
+        const RequestGeneration::Token token = generation.next();
+        std::optional<PlaybackSession> session;
+        try {
+            session = QCoro::waitFor(opener.open(
+                lineup.items.at(size_t(row)), false, release(), [&, token] { return generation.isCurrent(token); }));
+        } catch (const std::exception& error) {
+            std::cout << "live-tv tune failed: " << error.what() << '\n';
+        }
+        require(session.has_value() && session->live && readLiveStream(network, playback, session->url) >= 100, what);
+        reporter.start(*session, 1.0, 100, false);
+        playing = true;
+        return *session;
+    };
+
+    const PlaybackSession first = tune(0, "tuning a channel plays its live stream");
+    require(first.runtimeTicks == 0 && first.startTimeTicks == 0, "a live stream has no duration or start point");
+    require(open(QStringLiteral("1")) == 1, "one tuner connection serves the channel");
     step("tuned");
 
-    // Zap: stop the first channel, then tune the second.
-    QCoro::waitFor(playback->reportPlaybackStopped(first, 40'000'000, false, 1.0));
-    const PlaybackSession second = QCoro::waitFor(playback->resolvePlayback(lineup.items.at(1), false));
-    require(second.live && readLiveStream(network, playback, second.url) >= 100, "the next channel plays");
-    waitUntil([&] { return tunerConnections(network, statusUrl).value(QStringLiteral("1")).toInt() == 0; },
-        "stopping a channel releases its tuner");
-    QCoro::waitFor(playback->reportPlaybackStart(second, 1.0, 100, false));
-    QCoro::waitFor(playback->reportPlaybackStopped(second, 20'000'000, false, 1.0));
-    waitUntil([&] { return tunerConnections(network, statusUrl).value(QStringLiteral("2")).toInt() == 0; },
+    tune(1, "with one tuner, the next channel opens once the playing one has closed");
+    waitUntil([&] { return open(QStringLiteral("1")) == 0; }, "zapping away closes the channel's upstream");
+    require(open(QStringLiteral("2")) == 1, "the new channel holds the tuner");
+    tune(0, "and zapping back opens the first channel again");
+    waitUntil([&] { return open(QStringLiteral("2")) == 0; }, "zapping back closes the second channel's upstream");
+    require(open(QStringLiteral("1")) == 1, "the first channel holds the tuner again");
+    step("zapped 1-2-1 on one tuner");
+
+    // A channel that a newer play supersedes while it opens is closed, so it
+    // does not keep the only tuner until the server times it out.
+    int asked = 0;
+    const std::optional<PlaybackSession> superseded
+        = QCoro::waitFor(opener.open(lineup.items.at(1), false, release(), [&] { return asked++ == 0; }));
+    require(!superseded, "a superseded channel is not played");
+    waitUntil([&] { return open(QStringLiteral("1")) == 0 && open(QStringLiteral("2")) == 0; },
+        "the superseded channel's upstream is closed");
+    tune(2, "the tuner it took is free for the next channel");
+    QCoro::waitFor(stopSettled(&reporter, &PlaybackReporter::stopSettled, reporter.stop(20'000'000, false)));
+    waitUntil(
+        [&] {
+            return open(QStringLiteral("1")) == 0 && open(QStringLiteral("2")) == 0 && open(QStringLiteral("3")) == 0;
+        },
         "stopping the last channel releases every tuner");
-    step("zapped and released");
+    step("superseded and released");
     std::cout << "live jellyfin tv ok\n";
     return 0;
 }

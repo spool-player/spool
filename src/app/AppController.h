@@ -14,6 +14,7 @@
 #include "ContentModelController.h"
 #include "HomeModelController.h"
 #include "LibraryQuery.h"
+#include "LiveSessionOpener.h"
 #include "LiveTvController.h"
 #include "PlaybackStopPolicy.h"
 #include "RemoteTargetsController.h"
@@ -52,6 +53,7 @@ class TlsTrustController;
 // which stands for every enabled account at once.
 class AppController final : public QObject {
     Q_OBJECT
+    friend struct LiveTvAppTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // True only while the queue is stepping from one item to the next, so the
@@ -286,6 +288,8 @@ private:
     QCoro::Task<BrowsePageResult> fetchCurrentBrowsePage(BrowseDescriptor descriptor, LibraryQueryPlan plan,
         int startIndex, int sourceOffset, std::optional<QString> cursor, RequestGeneration::Token generation);
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
+    // Lets the playing live channel go and waits for its stream to close.
+    QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
         std::optional<bool> initialMute = {});
@@ -359,6 +363,7 @@ private:
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
     LiveTvController *m_liveTv = nullptr;
+    LiveSessionOpener *m_liveSessions = nullptr;
     SettingsController *m_settings = nullptr;
     SettingsSyncController *m_settingsSync = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;

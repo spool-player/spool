@@ -294,6 +294,15 @@ public:
     Q_INVOKABLE void previousChapter();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void stopWithReason(const QString& reason, bool explicitStop = false);
+    // Changing channel: reports the live session stopped, so its provider
+    // closes the stream, and drops it, keeping the player up for the next
+    // channel. Returns the stop report's ID (see playbackStopSettled), 0 when
+    // nothing live is playing.
+    quint64 releaseLiveStream();
+    bool liveStreamReleased() const
+    {
+        return m_liveStreamReleased;
+    }
     void setWatchedThresholdPercent(int percent);
     // Keeps progress reports truthful about the queue, repeat and shuffle
     // while the session plays.
@@ -377,6 +386,7 @@ signals:
     void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId,
         bool autoAdvanceAllowed);
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
+    void playbackStopSettled(quint64 reportId);
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
     void playbackInterrupted(
@@ -415,6 +425,7 @@ public:
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
+    friend struct LiveTvAppTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     void playSession(
         const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive);
@@ -425,6 +436,7 @@ private:
     void beginLocalEntry(qint64 entryId);
     bool loadLocalFiles(const QList<QUrl>& urls);
     bool m_localPlaylist = false;
+    bool m_liveStreamReleased = false;
     bool m_localEntryStarted = false;
     qint64 m_localEntryId = -1;
     QVariantList m_localPlaylistEntries;

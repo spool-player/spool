@@ -581,6 +581,9 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     connect(&m_reporter, &PlaybackReporter::watchedPersistenceRequested, this,
         &PlayerController::watchedPersistenceRequested, Qt::QueuedConnection);
+    // Queued, so a stop that settles at once still reaches a waiter.
+    connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
+        Qt::QueuedConnection);
     if (m_api) {
         connect(m_api, &PlaybackSource::playbackNetworkProfileChanged, this,
             [this]() { discardPreparedMpvForOptionChange("network profile change"); });
@@ -1690,6 +1693,7 @@ void PlayerController::playSession(
     const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive)
 {
     const quint64 generation = ++m_playGeneration;
+    m_liveStreamReleased = false;
     m_pendingTransportLoads.clear();
     m_mpvPreparationContinuation = {};
     const bool needsVideoSurface = MpvOptionProfile::needsVideoSurface(session);
@@ -2792,6 +2796,26 @@ bool PlayerController::sampleSettledPlaybackPosition()
     return sampledPosition && sampledDuration;
 }
 
+quint64 PlayerController::releaseLiveStream()
+{
+    if (!m_sessionActive || !m_session.live || m_localPlaylist || m_liveStreamReleased)
+        return 0;
+    qInfo() << "player: releasing the live stream before the next channel";
+    m_liveStreamReleased = true;
+    m_progressTimer.stop();
+    m_playerStatsTimer.stop();
+    m_uiPositionTimer.stop();
+    m_seekWatchdogTimer.stop();
+    m_networkTimer.stop();
+    const quint64 reportId
+        = m_reporter.stop(playbackPositionTicks(m_positionTracker.position()), false, effectivePlaybackSpeed());
+    // The old core's events retire with it, so its end of file is not read
+    // as the channel dropping.
+    if (m_mpvLifecycle.handle())
+        teardownMpv(true);
+    return reportId;
+}
+
 void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
 {
     const quint64 stopGeneration = ++m_playGeneration;
@@ -3387,6 +3411,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
     m_streamingMemoryTimer.stop();
+    m_liveStreamReleased = false;
 
     const auto session = m_session;
     reachedEnd = reachedEnd && !failed && m_fileLoaded;

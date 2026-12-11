@@ -17,12 +17,11 @@ FocusScope {
 
     readonly property real halfHourMs: 30 * 60 * 1000
     readonly property real spanMs: gridArea.width < Metrics.scaled(700) ? 3 * halfHourMs : 6 * halfHourMs
-    readonly property real minimumStartMs: Math.floor(nowMs / halfHourMs) * halfHourMs
+    readonly property real minimumStartMs: alignToHalfHour(nowMs)
     // As far as the server holds guide data, else two weeks.
     readonly property real maximumStartMs: {
         const fallback = minimumStartMs + 14 * 24 * 3600 * 1000
-        const end = LiveTv.guideEndMs > 0 ? Math.floor((LiveTv.guideEndMs - spanMs) / halfHourMs) * halfHourMs :
-                                            fallback
+        const end = LiveTv.guideEndMs > 0 ? alignToHalfHour(LiveTv.guideEndMs - spanMs) : fallback
         return Math.max(minimumStartMs, Math.min(fallback, end))
     }
     property real nowMs: Date.now()
@@ -62,9 +61,7 @@ FocusScope {
     }
 
     function moveWindowTo(startMs) {
-        windowStartMs = Math.max(minimumStartMs, Math.min(maximumStartMs, Math.floor(startMs / halfHourMs)
-                                                          * halfHourMs))
-
+        windowStartMs = Math.max(minimumStartMs, Math.min(maximumStartMs, alignToHalfHour(startMs)))
     }
 
     function showFocusedTime() {
@@ -134,9 +131,15 @@ FocusScope {
     function requestVisible() {
         if (!guideModel || rows.count === 0)
             return
-        const first = Math.max(0, rows.indexAt(0, rows.contentY))
-        const lastAt = rows.indexAt(0, rows.contentY + rows.height - 1)
-        guideModel.show(first, lastAt < 0 ? rows.count - 1 : lastAt, windowStartMs, windowEndMs)
+        guideModel.showViewport(rows.contentY - rows.originY, rows.height, rowHeight, rows.spacing, windowStartMs,
+                                windowEndMs)
+    }
+
+    // The half hour at or before `timeMs` on the local clock, which in
+    // zones such as UTC+5:45 is not a UTC half hour.
+    function alignToHalfHour(timeMs) {
+        const offsetMs = -new Date(timeMs).getTimezoneOffset() * 60 * 1000
+        return Math.floor((timeMs + offsetMs) / halfHourMs) * halfHourMs - offsetMs
     }
 
     onWindowStartMsChanged: Qt.callLater(requestVisible)

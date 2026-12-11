@@ -3,9 +3,11 @@
 
 The server gets a hermetic tuner and guide: an M3U playlist of three local
 MPEG-TS channels served by this script, and an XMLTV guide of half-hour
-programmes around now. The live-jellyfin-tv selector then reads the lineup,
-guide and On Now, tunes a channel, zaps, and checks that stopping releases
-each tuner connection, which this script's stream server counts.
+programmes around now. The tuner has one stream, as a single-tuner host does.
+The live-jellyfin-tv selector then reads the lineup, guide and On Now, tunes a
+channel, zaps 1 -> 2 -> 1 the way the app does, and checks that each channel
+it leaves, or that a newer play supersedes, closes its upstream connection,
+which this script's stream server counts.
 
 On failure it prints the failing stage, the selector's step and require
 lines, and a redacted tail of the server log, so a setup failure reads
@@ -34,7 +36,7 @@ from jellyfin_latency_e2e import JellyfinTestServer, free_port, generate_high_bi
 SAMPLE_SECONDS = 4
 CHANNELS = (('1', 'Spool One'), ('2', 'Spool Two'), ('3', 'Spool Three'))
 HALF_HOUR = datetime.timedelta(minutes=30)
-SELECTOR_LINE = re.compile(r'^(live-tv step: .*|spool-test-require: .*|SKIP: .*|live jellyfin tv ok)$')
+SELECTOR_LINE = re.compile(r'^(live-tv step: .*|live-tv tune failed: .*|spool-test-require: .*|SKIP: .*|live jellyfin tv ok)$')
 SECRET = re.compile(r'(?i)((?:api_?key|token|accesstoken|password|pw)["\']?\s*[=:]\s*["\']?)[^"\'&\s,]+')
 URL = re.compile(r'https?://[^\s"\']+')
 
@@ -156,7 +158,7 @@ def make_sample(ffmpeg, path):
 def configure_live_tv(server, root):
     _, tuner = server._request('POST', '/LiveTv/TunerHosts', {
         'Type': 'm3u', 'Url': str(root / 'channels.m3u'), 'Name': 'Spool M3U', 'AllowHWTranscoding': False,
-        'AllowStreamSharing': True, 'IgnoreDts': True, 'EnableStreamLooping': False, 'TunerCount': 0,
+        'AllowStreamSharing': True, 'IgnoreDts': True, 'EnableStreamLooping': False, 'TunerCount': 1,
         'ImportFavoritesOnly': False}, use_token=True)
     if not isinstance(tuner, dict) or not tuner.get('Id'):
         raise Stage('the tuner was not created')
@@ -200,6 +202,7 @@ def main():
     deadline = time.monotonic() + args.time_limit
     report = {'feature': 'live-tv', 'passed': False, 'stage': 'prerequisites'}
     selector_lines = []
+    tail = []
     server = None
     stream = None
     started = time.monotonic()
@@ -208,62 +211,63 @@ def main():
         if not ffmpeg or not args.jellyfin_bin.is_file() or not args.spool_tests.is_file():
             raise Stage('a required executable is missing')
         with tempfile.TemporaryDirectory(prefix='spool-jellyfin-live-tv-') as data:
-            root = Path(data)
-            report['stage'] = 'sample-stream'
-            stream = StreamServer(make_sample(ffmpeg, root / 'sample.ts'))
-            threading.Thread(target=stream.serve_forever, daemon=True).start()
-            write_fixture(root, stream.base_url)
-            media = root / 'movies'
-            generate_high_bitrate_movie(ffmpeg, media / 'Live TV Fixture (2026).mkv', duration_s=4, video_mbps=1)
+            try:
+                root = Path(data)
+                report['stage'] = 'sample-stream'
+                stream = StreamServer(make_sample(ffmpeg, root / 'sample.ts'))
+                threading.Thread(target=stream.serve_forever, daemon=True).start()
+                write_fixture(root, stream.base_url)
+                media = root / 'movies'
+                generate_high_bitrate_movie(ffmpeg, media / 'Live TV Fixture (2026).mkv', duration_s=4, video_mbps=1)
 
-            report['stage'] = 'server-startup'
-            server = JellyfinTestServer(root, str(args.jellyfin_bin.resolve()), media,
-                                        username='spool-fixture', password='spool-fixture-password')
-            server.start()
-            report['serverVersion'] = server.server_version
-            report['stage'] = 'live-tv-setup'
-            configure_live_tv(server, root)
-            report['stage'] = 'guide-import'
-            wait_for_guide(server, min(deadline, time.monotonic() + 120))
-            report['setupSeconds'] = round(time.monotonic() - started, 1)
+                report['stage'] = 'server-startup'
+                server = JellyfinTestServer(root, str(args.jellyfin_bin.resolve()), media,
+                                            username='spool-fixture', password='spool-fixture-password')
+                server.start()
+                report['serverVersion'] = server.server_version
+                report['stage'] = 'live-tv-setup'
+                configure_live_tv(server, root)
+                report['stage'] = 'guide-import'
+                wait_for_guide(server, min(deadline, time.monotonic() + 120))
+                report['setupSeconds'] = round(time.monotonic() - started, 1)
 
-            report['stage'] = 'app-live-tv-contract'
-            env = os.environ | {
-                'SPOOL_LIVE_JELLYFIN': server.base_url,
-                'SPOOL_LIVE_USER': server.username,
-                'SPOOL_LIVE_PASSWORD': server.password,
-                'SPOOL_LIVE_TV_STATUS': stream.base_url + '/status',
-                'QT_QPA_PLATFORM': 'offscreen',
-                'NO_PROXY': '127.0.0.1,localhost',
-                'no_proxy': '127.0.0.1,localhost',
-            }
-            remaining = max(10.0, deadline - time.monotonic())
-            result = subprocess.run([str(args.spool_tests.resolve()), 'live-jellyfin-tv'], env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=min(150.0, remaining),
-                                    text=True, errors='replace')
-            # Only the selector's own step and require lines; never its logs.
-            selector_lines = [line for line in result.stdout.splitlines() if SELECTOR_LINE.match(line)]
-            report['selectorExitCode'] = result.returncode
-            report['steps'] = [line[len('live-tv step: '):] for line in selector_lines
-                               if line.startswith('live-tv step: ')]
-            if result.returncode != 0:
-                raise Stage('the selector failed')
-            report['passed'] = True
-            report['stage'] = 'done'
+                report['stage'] = 'app-live-tv-contract'
+                env = os.environ | {
+                    'SPOOL_LIVE_JELLYFIN': server.base_url,
+                    'SPOOL_LIVE_USER': server.username,
+                    'SPOOL_LIVE_PASSWORD': server.password,
+                    'SPOOL_LIVE_TV_STATUS': stream.base_url + '/status',
+                    'QT_QPA_PLATFORM': 'offscreen',
+                    'NO_PROXY': '127.0.0.1,localhost',
+                    'no_proxy': '127.0.0.1,localhost',
+                }
+                remaining = max(10.0, deadline - time.monotonic())
+                result = subprocess.run([str(args.spool_tests.resolve()), 'live-jellyfin-tv'], env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=min(150.0, remaining),
+                                        text=True, errors='replace')
+                # Only the selector's own step and require lines; never its logs.
+                selector_lines = [line for line in result.stdout.splitlines() if SELECTOR_LINE.match(line)]
+                report['selectorExitCode'] = result.returncode
+                report['steps'] = [line[len('live-tv step: '):] for line in selector_lines
+                                   if line.startswith('live-tv step: ')]
+                if result.returncode != 0:
+                    raise Stage('the selector failed')
+                report['passed'] = True
+                report['stage'] = 'done'
+            finally:
+                # The log and the server go before their directory does.
+                if server is not None:
+                    if not report['passed']:
+                        tail = log_tail(server.log_path)
+                    try:
+                        server.stop()
+                    except Exception:
+                        pass
+                if stream is not None:
+                    stream.shutdown()
+                    stream.server_close()
     except (OSError, RuntimeError, ValueError, Stage, subprocess.SubprocessError) as error:
         report['error'] = redact(str(error)) if isinstance(error, Stage) else type(error).__name__
-    finally:
-        if server is not None:
-            tail = [] if report['passed'] else log_tail(server.log_path)
-            try:
-                server.stop()
-            except Exception:
-                pass
-        else:
-            tail = []
-        if stream is not None:
-            stream.shutdown()
-            stream.server_close()
     report['seconds'] = round(time.monotonic() - started, 1)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

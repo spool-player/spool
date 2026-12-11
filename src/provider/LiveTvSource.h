@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
 #include <vector>
 
 namespace Spool {
@@ -16,6 +17,9 @@ struct LiveTvChannelQuery {
     bool favoritesFirst = false;
     // "name" asks for alphabetical order; otherwise the source's own order.
     QString sort;
+    // The page after the one whose nextCursor this is, for a source that
+    // pages by cursor; offset still counts the channels already listed.
+    std::optional<QString> cursor;
 };
 
 // Channels, the programme guide and what is on now, for accounts offering

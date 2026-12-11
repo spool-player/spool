@@ -263,6 +263,7 @@ struct MovieItem {
     Q_PROPERTY(QString airingTitle MEMBER airingTitle)
     Q_PROPERTY(qint64 airingStartMs MEMBER airingStartMs)
     Q_PROPERTY(qint64 airingEndMs MEMBER airingEndMs)
+    Q_PROPERTY(bool tunable MEMBER tunable)
 
 public:
     QString id;
@@ -335,6 +336,9 @@ public:
     QString airingTitle;
     qint64 airingStartMs = 0;
     qint64 airingEndMs = 0;
+    // A channel or programme whose own account offers Live TV, so it tunes.
+    // Set as the item leaves the hub; anywhere else it plays as it always did.
+    bool tunable = false;
 
     bool isPlayable() const;
     QString playActionLabel() const;

@@ -1510,6 +1510,10 @@ MovieItem SourceHub::scopedItem(MovieItem item, const QString& accountId) const
         coveredId = scoped(accountId, coveredId);
     for (PersonItem& person : item.people)
         person.id = scoped(accountId, person.id);
+    if (item.itemType == QStringLiteral("TvChannel") || item.itemType == QStringLiteral("TvProgram")) {
+        Provider *owner = source(accountId);
+        item.tunable = owner && owner->liveTv();
+    }
     applyLocalPlaybackState(item);
     return item;
 }

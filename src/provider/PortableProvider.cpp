@@ -565,7 +565,7 @@ QCoro::Task<PagedMovieItems> PortableProvider::fetchChannels(
     if (offset > 0)
         args.insert(QStringLiteral("offset"), offset);
     ProviderMediaPage page
-        = co_await listPage(QStringLiteral("channels"), std::move(args), limit, {}, std::move(scope));
+        = co_await listPage(QStringLiteral("channels"), std::move(args), limit, query.cursor, std::move(scope));
     PagedMovieItems result;
     result.items = std::move(page.items);
     result.totalRecordCount = page.total ? static_cast<int>(std::min<qint64>(*page.total, INT_MAX))
@@ -612,8 +612,9 @@ QCoro::Task<LiveGuideRange> PortableProvider::fetchGuideRange(QString accountId)
 
 void PortableProvider::cancelLiveTvRequests(const QString& scope)
 {
-    if (!scope.isEmpty())
-        m_registry->cancelSourceScope(m_accountId, scope);
+    // Lineup and guide reads, cancelled as the guide scrolls: like catalogue
+    // reads, they must not disturb an origin approval in progress.
+    m_registry->cancelSourceReadScope(m_accountId, scope);
 }
 
 QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,

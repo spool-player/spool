@@ -43,6 +43,24 @@ TestCase {
         compare(decision.returnRoute, "search")
     }
 
+    // The hub marks a channel or airing programme playable only when its own
+    // account offers Live TV. Anything else keeps its details page: a
+    // programme later on, or a channel from an account without Live TV.
+    function test_liveItemsTuneOnlyWhenTheirAccountOffersLiveTv() {
+        for (const type of ["TvChannel", "TvProgram"]) {
+            const tuned = ItemActivation.plan({
+                                                  "itemType": type,
+                                                  "playable": true
+                                              }, browseContext())
+            compare(tuned.action, "playModel", type)
+            compare(tuned.browseRoute, "", type)
+            compare(ItemActivation.plan({
+                                            "itemType": type,
+                                            "playable": false
+                                        }, browseContext()).action, "details", type)
+        }
+    }
+
     // An album is a details page, but a distinct kind of one, and every
     // caller that knew that spelled it the same way.
     function test_albumsCarryTheirOwnSource() {

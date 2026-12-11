@@ -186,10 +186,10 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
             command.value(QStringLiteral("bitrate")).toLongLong(), command.value(QStringLiteral("height")).toInt());
     } else if (name == QStringLiteral("stats")) {
         m_player->toggleDebugOsd();
-    } else if (name == QStringLiteral("channelUp")) {
-        m_liveTv->channelUp();
-    } else if (name == QStringLiteral("channelDown")) {
-        m_liveTv->channelDown();
+    } else if (name == QStringLiteral("channelUp") || name == QStringLiteral("channelDown")) {
+        // Only a channel playing can be changed; anything else keeps playing.
+        if (m_player->live())
+            name == QStringLiteral("channelUp") ? m_liveTv->channelUp() : m_liveTv->channelDown();
     } else if (name == QStringLiteral("navigate")) {
         // home, search, settings, guide, osd, menu or fullscreen: the shell's to do.
         emit remoteUiActionRequested(command.value(QStringLiteral("to")).toString());

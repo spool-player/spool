@@ -126,7 +126,10 @@ FocusScope {
             App.playFromModel(section.model, index)
             return
         }
-        if (key === "libraries" && String(item.collectionType || "") === "livetv" && ProviderCapabilities.liveTv) {
+        // A Live TV library opens its own account's lineup, when that
+        // account offers Live TV; otherwise it is a library like any other.
+        if (key === "libraries" && String(item.collectionType || "") === "livetv" && LiveTv.offers(String(item.libraryId
+                                                                                                          || ""))) {
             if (shell)
                 shell.pushRoute("liveTv", {
                                     "accountId": Sources.accountOf(String(item.libraryId || ""))

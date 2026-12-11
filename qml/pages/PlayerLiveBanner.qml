@@ -10,7 +10,8 @@ Item {
 
     property bool live: false
     property bool controlsVisible: false
-    readonly property var channel: LiveTv.currentChannel
+    // Follows every channel press, before the channel has tuned.
+    readonly property var channel: LiveTv.targetChannel
     readonly property string number: LiveTv.pendingNumber
     readonly property real airingProgress: {
         const start = Number(channel.airingStartMs || 0)
@@ -37,7 +38,7 @@ Item {
 
     Connections {
         target: LiveTv
-        function onCurrentChannelChanged() {
+        function onTargetChannelChanged() {
             root.show()
         }
         function onNumberNotFound(number) {

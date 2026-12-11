@@ -6,11 +6,16 @@
 #include <QSet>
 
 #include <algorithm>
+#include <cmath>
 
 namespace Spool {
 namespace {
 
-    constexpr auto kGuideScope = "live-tv-guide";
+    // Each block loads in a scope of its own, so one can be cancelled.
+    QString blockScope(int block, qint64 slot)
+    {
+        return QStringLiteral("live-tv-guide:%1:%2").arg(block).arg(slot);
+    }
 
     qint64 floorSlot(qint64 timeMs)
     {
@@ -33,6 +38,8 @@ LiveTvGuideModel::LiveTvGuideModel(LiveTvSource *source, QObject *parent)
     : QAbstractListModel(parent)
     , m_source(source)
 {
+    m_retryTimer.setSingleShot(true);
+    connect(&m_retryTimer, &QTimer::timeout, this, [this] { request(); });
 }
 
 int LiveTvGuideModel::rowCount(const QModelIndex& parent) const
@@ -78,13 +85,17 @@ void LiveTvGuideModel::setChannels(QStringList channelIds)
         return;
     beginResetModel();
     ++m_generation;
-    if (m_inFlight > 0)
-        m_source->cancelLiveTvRequests(QString::fromLatin1(kGuideScope));
+    for (auto it = m_blocks.cbegin(); it != m_blocks.cend(); ++it) {
+        if (it->loading)
+            m_source->cancelLiveTvRequests(blockScope(it.key().block, it.key().slot));
+    }
     m_inFlight = 0;
     m_channels = std::move(channelIds);
     m_blocks.clear();
     m_recent.clear();
+    m_visible.clear();
     m_wanted.clear();
+    m_retryTimer.stop();
     endResetModel();
     emit countChanged();
     emit loadingChanged();
@@ -108,6 +119,24 @@ void LiveTvGuideModel::show(int firstRow, int lastRow, qint64 startMs, qint64 en
     request();
 }
 
+void LiveTvGuideModel::showViewport(
+    qreal top, qreal height, qreal rowHeight, qreal spacing, qint64 startMs, qint64 endMs)
+{
+    // By arithmetic rather than by asking the list which row is at a point:
+    // that answers nothing on the spacing between rows or before delegates
+    // exist, and "nothing" used to read as "every row".
+    const qreal pitch = rowHeight + std::max<qreal>(0, spacing);
+    const int count = static_cast<int>(m_channels.size());
+    if (pitch <= 0 || height <= 0 || count == 0) {
+        show(0, -1, startMs, endMs);
+        return;
+    }
+    const qreal from = std::max<qreal>(0, top);
+    const int first = std::clamp(static_cast<int>(std::floor(from / pitch)), 0, count - 1);
+    const int last = std::clamp(static_cast<int>(std::floor((from + height - 1) / pitch)), first, count - 1);
+    show(first, last, startMs, endMs);
+}
+
 void LiveTvGuideModel::reload()
 {
     for (auto it = m_blocks.begin(); it != m_blocks.end();) {
@@ -118,6 +147,7 @@ void LiveTvGuideModel::reload()
         m_recent.remove(it.key());
         it = m_blocks.erase(it);
     }
+    m_retryTimer.stop();
     request();
 }
 
@@ -172,28 +202,67 @@ QVariantMap LiveTvGuideModel::adjacentProgramme(int row, qint64 timeMs, int dire
 
 void LiveTvGuideModel::request()
 {
+    m_visible.clear();
     m_wanted.clear();
-    if (m_channels.isEmpty() || m_lastRow < m_firstRow || m_windowEndMs <= m_windowStartMs)
-        return;
-    const int firstBlock = m_firstRow / kBlockChannels;
-    const int lastBlock = m_lastRow / kBlockChannels;
-    for (int block = firstBlock; block <= lastBlock; ++block) {
-        for (qint64 slot = floorSlot(m_windowStartMs); slot * kBlockMs < m_windowEndMs; ++slot) {
-            const BlockKey key { block, slot };
-            const auto found = m_blocks.constFind(key);
-            if (found != m_blocks.cend()) {
-                touch(key);
-                if (found->loading || found->age.elapsed() < kBlockLifetimeMs)
-                    continue;
+    qint64 nextRetryMs = -1;
+    if (!m_channels.isEmpty() && m_lastRow >= m_firstRow && m_windowEndMs > m_windowStartMs) {
+        const int firstBlock = m_firstRow / kBlockChannels;
+        const int lastBlock = m_lastRow / kBlockChannels;
+        for (int block = firstBlock; block <= lastBlock && m_visible.size() < kMaximumBlocks; ++block) {
+            for (qint64 slot = floorSlot(m_windowStartMs);
+                slot * kBlockMs < m_windowEndMs && m_visible.size() < kMaximumBlocks; ++slot) {
+                const BlockKey key { block, slot };
+                m_visible.insert(key);
+                const auto found = m_blocks.constFind(key);
+                if (found != m_blocks.cend()) {
+                    touch(key);
+                    if (found->loading || (found->loaded && found->age.elapsed() < kBlockLifetimeMs))
+                        continue;
+                    if (found->retryMs > 0 && found->failedAt.elapsed() < found->retryMs) {
+                        const qint64 wait = found->retryMs - found->failedAt.elapsed();
+                        nextRetryMs = nextRetryMs < 0 ? wait : std::min(nextRetryMs, wait);
+                        continue;
+                    }
+                }
+                m_wanted.push_back(key);
             }
-            m_wanted.push_back(key);
         }
     }
+    // Blocks scrolled away give their place to the ones on screen.
+    QList<BlockKey> away;
+    for (auto it = m_blocks.cbegin(); it != m_blocks.cend(); ++it) {
+        if (it->loading && !m_visible.contains(it.key()))
+            away.append(it.key());
+    }
+    for (const BlockKey& key : std::as_const(away))
+        cancel(key);
     while (m_inFlight < kMaximumInFlight && !m_wanted.empty()) {
         const BlockKey key = m_wanted.front();
         m_wanted.erase(m_wanted.begin());
         fetch(key);
     }
+    if (nextRetryMs >= 0)
+        m_retryTimer.start(static_cast<int>(std::max<qint64>(1, nextRetryMs)));
+    else
+        m_retryTimer.stop();
+}
+
+void LiveTvGuideModel::cancel(const BlockKey& key)
+{
+    const auto found = m_blocks.find(key);
+    if (found == m_blocks.end() || !found->loading)
+        return;
+    m_source->cancelLiveTvRequests(blockScope(key.block, key.slot));
+    --m_inFlight;
+    if (found->loaded) {
+        found->loading = false;
+        found->ticket = 0;
+    } else {
+        m_recent.remove(key);
+        m_blocks.erase(found);
+    }
+    if (m_inFlight == 0)
+        emit loadingChanged();
 }
 
 void LiveTvGuideModel::fetch(BlockKey key)
@@ -204,38 +273,41 @@ void LiveTvGuideModel::fetch(BlockKey key)
         return;
     Block& block = m_blocks[key];
     block.loading = true;
+    block.ticket = ++m_ticket;
     touch(key);
     evict();
     ++m_inFlight;
     if (m_inFlight == 1)
         emit loadingChanged();
     const quint64 generation = m_generation;
-    auto finished = [this, key, generation](std::vector<LiveProgramme> programmes, bool ok) {
-        if (generation != m_generation)
+    const quint64 ticket = block.ticket;
+    auto finished = [this, key, generation, ticket](std::vector<LiveProgramme> programmes, bool ok) {
+        // A new lineup, or the block being cancelled, retired this answer.
+        auto found = m_blocks.find(key);
+        if (generation != m_generation || found == m_blocks.end() || found->ticket != ticket)
             return;
         --m_inFlight;
-        auto found = m_blocks.find(key);
-        if (found != m_blocks.end()) {
-            found->loading = false;
-            if (ok) {
-                found->programmes = std::move(programmes);
-                found->loaded = true;
-                found->age.start();
-            } else if (!found->loaded) {
-                m_recent.remove(key);
-                m_blocks.erase(found);
-            }
+        found->loading = false;
+        found->ticket = 0;
+        if (ok) {
+            found->programmes = std::move(programmes);
+            found->loaded = true;
+            found->age.start();
+            found->retryMs = 0;
+        } else {
+            // Kept, empty or stale, so the pause before asking again holds.
+            found->retryMs = found->retryMs == 0 ? kFirstRetryMs : std::min(found->retryMs * 2, kLastRetryMs);
+            found->failedAt.start();
         }
         notifyBlock(key);
         if (m_inFlight == 0)
             emit loadingChanged();
-        if (ok)
-            request();
+        request();
     };
     Async::runScoped(
         this,
         m_source->fetchGuide(m_channels.mid(first, last - first), key.slot * kBlockMs, (key.slot + 1) * kBlockMs,
-            QString::fromLatin1(kGuideScope)),
+            blockScope(key.block, key.slot)),
         [finished](std::vector<LiveProgramme> programmes) mutable { finished(std::move(programmes), true); },
         [finished](const std::exception_ptr&) mutable { finished({}, false); }, "live tv guide block");
 }
@@ -248,11 +320,12 @@ void LiveTvGuideModel::touch(const BlockKey& key)
 
 void LiveTvGuideModel::evict()
 {
-    // Drop the least recently shown blocks, never one still loading.
+    // Drop the least recently shown blocks, never one still loading or one
+    // the rows on screen need.
     for (auto it = m_recent.end(); m_blocks.size() > kMaximumBlocks && it != m_recent.begin();) {
         --it;
         const auto found = m_blocks.find(*it);
-        if (found != m_blocks.end() && found->loading)
+        if ((found != m_blocks.end() && found->loading) || m_visible.contains(*it))
             continue;
         if (found != m_blocks.end())
             m_blocks.erase(found);

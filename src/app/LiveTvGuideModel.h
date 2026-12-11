@@ -5,7 +5,9 @@
 #include <QAbstractListModel>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QSet>
 #include <QStringList>
+#include <QTimer>
 
 #include <list>
 #include <vector>
@@ -17,8 +19,9 @@ class LiveTvSource;
 // The programme guide: one row per channel of a lineup, each with the
 // programmes overlapping the window the grid shows. Programmes arrive in
 // blocks of 50 channels by 6 hours, the most a grid screen needs at once,
-// kept for half an hour and at most 64 of them. Two blocks load at a time;
-// the rows on screen are asked for first.
+// kept for half an hour and at most 64 of them. Two blocks load at a time,
+// only for the rows on screen; a block scrolled away is cancelled, and one
+// that fails is asked for again after a growing pause.
 class LiveTvGuideModel final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(qint64 windowStartMs READ windowStartMs NOTIFY windowChanged)
@@ -38,6 +41,8 @@ public:
     static constexpr int kMaximumBlocks = 64;
     static constexpr int kMaximumInFlight = 2;
     static constexpr qint64 kBlockLifetimeMs = 30 * 60 * 1000LL;
+    static constexpr int kFirstRetryMs = 2000;
+    static constexpr int kLastRetryMs = 60000;
 
     explicit LiveTvGuideModel(LiveTvSource *source, QObject *parent = nullptr);
 
@@ -51,8 +56,12 @@ public:
     {
         return m_channels;
     }
-    // The rows and time span on screen. Blocks they need load first.
+    // The rows and time span on screen. Only the blocks they need load.
     Q_INVOKABLE void show(int firstRow, int lastRow, qint64 startMs, qint64 endMs);
+    // The same, from a list's scroll position: rows `rowHeight` tall with
+    // `spacing` between them, `height` of them showing from `top`.
+    Q_INVOKABLE void showViewport(
+        qreal top, qreal height, qreal rowHeight, qreal spacing, qint64 startMs, qint64 endMs);
     // The programme on `row` at `timeMs`, or an empty map in a gap.
     Q_INVOKABLE QVariantMap programmeAt(int row, qint64 timeMs) const;
     // The programme after (`direction` 1) or before (-1) the one at `timeMs`.
@@ -90,6 +99,10 @@ private:
     struct Block {
         std::vector<LiveProgramme> programmes;
         QElapsedTimer age;
+        // Since the last failure, and how long to wait after it.
+        QElapsedTimer failedAt;
+        int retryMs = 0;
+        quint64 ticket = 0;
         bool loading = false;
         bool loaded = false;
     };
@@ -97,6 +110,7 @@ private:
     std::vector<const LiveProgramme *> rowProgrammes(int row, qint64 startMs, qint64 endMs) const;
     void request();
     void fetch(BlockKey key);
+    void cancel(const BlockKey& key);
     void touch(const BlockKey& key);
     void evict();
     void notifyBlock(const BlockKey& key);
@@ -105,9 +119,14 @@ private:
     QStringList m_channels;
     QHash<BlockKey, Block> m_blocks;
     std::list<BlockKey> m_recent;
+    // The blocks the rows on screen need, at most kMaximumBlocks; never
+    // evicted, and the only ones fetched.
+    QSet<BlockKey> m_visible;
     std::vector<BlockKey> m_wanted;
+    QTimer m_retryTimer;
     int m_inFlight = 0;
     quint64 m_generation = 0;
+    quint64 m_ticket = 0;
     int m_firstRow = 0;
     int m_lastRow = -1;
     qint64 m_windowStartMs = 0;
