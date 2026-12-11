@@ -474,7 +474,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     filterOptions?: Operation<{ parentId: string; collectionType?: string },
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 
-    resolve?: Operation<PlaybackContext & { itemId: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest>;
+    /** itemType is the item's own type, such as TvChannel. */
+    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.

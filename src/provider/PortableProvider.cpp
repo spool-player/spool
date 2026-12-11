@@ -169,6 +169,8 @@ public:
         const quint64 generation = ++m_resolveGeneration;
         QVariantMap args = m_owner->m_playbackContext;
         args.insert(QStringLiteral("itemId"), item.id);
+        if (!item.itemType.isEmpty())
+            args.insert(QStringLiteral("itemType"), item.itemType);
         if (!item.mediaSources.isEmpty())
             args.insert(QStringLiteral("variantId"), item.mediaSources.constFirst().id);
         args.insert(QStringLiteral("positionTicks"), QString::number(item.resumeTicks));
