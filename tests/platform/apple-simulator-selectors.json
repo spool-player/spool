@@ -34,6 +34,7 @@
   ],
   "host": {
     "tests/app/GroupPlaybackControllerTest.cpp": "only skips a host-only case on mobile",
+    "tests/app/LiveTvAppTest.cpp": "Live TV playback logic has no Apple mobile branch; it reaches NativeAppWindow only to build a PlayerController",
     "tests/app/SettingsSyncControllerTest.cpp": "sync logic has no Apple mobile branch; settings-schema runs SettingsSchema's",
     "tests/cache/DatabaseIoErrorTest.cpp": "Linux-only selectors (seccomp fault injection; CMake registers them only on Linux x86_64/arm64); database-manager covers DatabaseManager with the Keychain CredentialStore on the simulator",
     "tests/cache/DatabaseStorageFullTest.cpp": "Linux-only selectors (seccomp fault injection; CMake registers them only on Linux x86_64/arm64); database-manager covers DatabaseManager with the Keychain CredentialStore on the simulator",
