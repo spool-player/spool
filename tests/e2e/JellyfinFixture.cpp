@@ -506,6 +506,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         json(QJsonObject { { "Items", QJsonArray {} }, { "TotalRecordCount", 0 } });
     } else if (method == "GET" && path == "/Items/Filters") {
         json(QJsonObject { { "Genres", QJsonArray {} }, { "Years", QJsonArray {} } });
+    } else if (method == "GET" && path == "/LiveTv/Channels") {
+        // A server without a tuner, as Jellyfin answers it: the provider
+        // offers Live TV only when the user can see a channel.
+        json(QJsonObject { { "Items", QJsonArray() }, { "TotalRecordCount", 0 }, { "StartIndex", 0 } });
     } else if (method == "GET" && path == "/System/Endpoint") {
         json(QJsonObject { { "IsLocal", true }, { "IsInNetwork", true } });
     } else if (method == "GET" && path == "/Users/" + userId) {

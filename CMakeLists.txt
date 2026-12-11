@@ -276,6 +276,10 @@ set(SPOOL_SHELL_SOURCES
     src/app/RemoteTargetsController.h
     src/app/HomeModelController.cpp
     src/app/HomeModelController.h
+    src/app/LiveTvController.cpp
+    src/app/LiveTvController.h
+    src/app/LiveTvGuideModel.cpp
+    src/app/LiveTvGuideModel.h
     src/app/LocalThumbnail.cpp
     src/app/LocalThumbnail.h
     src/app/LibraryPrefetchController.cpp
@@ -342,6 +346,7 @@ set(SPOOL_SHELL_SOURCES
     src/common/VariantUtils.h
     src/media/MediaTypes.cpp
     src/media/MediaTypes.h
+    src/media/LiveTv.h
     src/media/SeriesTrackPreferences.h
     src/models/LibraryListModel.cpp
     src/models/LibraryListModel.h
@@ -382,6 +387,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/SpeedTest.h
     src/provider/SearchSource.h
     src/provider/DownloadSource.h
+    src/provider/LiveTvSource.h
     src/provider/SourceHub.cpp
     src/provider/SourceHubRemote.cpp
     src/provider/SourceHub.h
@@ -632,6 +638,8 @@ qt_add_qml_module(spool
         qml/pages/LibraryFilters.js
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
+        qml/pages/LiveTvGuide.qml
+        qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
         qml/primitives/ModelAccess.js
         qml/pages/OpenSourceNoticesPage.qml
@@ -645,6 +653,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerOverlayPage.qml
         qml/pages/PlayerQueuePanel.qml
         qml/pages/PlayerChaptersPanel.qml
+        qml/pages/PlayerLiveBanner.qml
         qml/pages/ChapterNavigation.js
         qml/pages/PlayerQueueRow.qml
         qml/pages/PlayerSeekBar.qml
@@ -967,6 +976,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         watch-history-model tests/app/WatchHistoryModelTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
+        live-tv-models tests/app/LiveTvModelsTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
@@ -1052,6 +1062,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         stream-quality-control tests/providers/StreamQualityControlTest.cpp
         multi-episode-providers tests/providers/MultiEpisodeTest.cpp
         live-jellyfin tests/providers/LiveJellyfinTest.cpp
+        live-jellyfin-tv tests/providers/LiveJellyfinTvTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_providers

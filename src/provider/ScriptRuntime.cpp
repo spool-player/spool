@@ -774,6 +774,13 @@ QCoro::Task<MovieItem> ScriptRuntime::callItem(QString sourceId, QString method,
         [](const QJSValue& value) { return Detail::readProviderItem(value.property(QStringLiteral("item"))); });
 }
 
+QCoro::Task<std::vector<LiveProgramme>> ScriptRuntime::callGuide(
+    QString sourceId, QString method, QVariantMap arguments, QString scope)
+{
+    return d->submit<std::vector<LiveProgramme>>(std::move(sourceId), std::move(method), std::move(arguments),
+        std::move(scope), [](const QJSValue& value) { return Detail::readProviderGuide(value); });
+}
+
 void ScriptRuntime::cancelScope(const QString& sourceId, const QString& scope)
 {
     QMetaObject::invokeMethod(

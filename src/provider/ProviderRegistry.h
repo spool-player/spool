@@ -132,6 +132,8 @@ public:
         QString sourceId, QString operation, QVariantMap arguments = {}, int maximumItems = 100, QString scope = {});
     QCoro::Task<MovieItem> callSourceItem(
         QString sourceId, QString operation, QVariantMap arguments = {}, QString scope = {});
+    QCoro::Task<std::vector<LiveProgramme>> callSourceGuide(
+        QString sourceId, QVariantMap arguments, QString scope = {});
     bool hasCapability(const QString& accountId, const QString& capability) const;
     QVariantMap capabilities(const QString& sourceId) const;
     void cancelSourceScope(const QString& sourceId, const QString& scope);

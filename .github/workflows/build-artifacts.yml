@@ -426,6 +426,22 @@ jobs:
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/jellyfin-compatibility.json
 
+      # Live TV against the same pinned server, with a hermetic M3U tuner and
+      # XMLTV guide. The server must come from the binary cache: a source
+      # build would not fit the cap, so a cache miss fails at once.
+      - name: Check Live TV against pinned Jellyfin 12.4
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          server="$(nix build --no-link --print-out-paths --max-jobs 0 \
+            'github:NixOS/nixpkgs/0bb8272318b4ca41bf0edc6224df3e3e3046b70d#jellyfin')"
+          nix develop .#native -c env PYTHONDONTWRITEBYTECODE=1 \
+            python tests/e2e/jellyfin_live_tv_e2e.py --time-limit 300 \
+            --jellyfin-bin "$server/bin/jellyfin" \
+            --spool-tests build/linux-release/app/spool-tests \
+            --report build/linux-release/app/jellyfin-live-tv.json
+
       - name: Check the bundled provider against Stremio add-ons
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |

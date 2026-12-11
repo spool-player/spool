@@ -278,7 +278,33 @@ Item {
         return repeat && InputKeys.isDirection(key)
     }
 
+    // A live stream's channel keys: CH+/- (PageUp/PageDown on webOS), the
+    // number keys, and Guide. They act on press, once.
+    function routeLiveKey(key, phase, repeat, modifiers) {
+        const step = key === Qt.Key_PageUp || key === Qt.Key_ChannelUp ? 1 : key === Qt.Key_PageDown || key
+                                                                         === Qt.Key_ChannelDown ? -1 : 0
+        const digit = modifiers === Qt.NoModifier && key >= Qt.Key_0 && key <= Qt.Key_9 ? key - Qt.Key_0 : -1
+        if (step === 0 && digit < 0 && key !== Qt.Key_Guide && key !== Qt.Key_LastNumberRedial)
+            return false
+        if (phase === "press" && !repeat) {
+            if (step > 0)
+                LiveTv.channelUp()
+            else if (step < 0)
+                LiveTv.channelDown()
+            else if (digit >= 0)
+                LiveTv.enterDigit(digit)
+            else if (key === Qt.Key_LastNumberRedial)
+                LiveTv.lastChannel()
+            else
+                overlay.openGuide()
+            overlay.showLiveBanner()
+        }
+        return true
+    }
+
     function routeKey(key, phase, repeat, modifiers = Qt.NoModifier) {
+        if (overlay.liveStream && routeLiveKey(key, phase, repeat, modifiers))
+            return true
         // Release can arrive after a modifier is lifted. Let mpv pair it with
         // any modified press it received for the same key.
         const speedAction = Shortcuts.action(Shortcuts.PlaybackSpeed, key, modifiers)

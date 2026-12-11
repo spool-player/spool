@@ -186,8 +186,12 @@ void AppController::handleRemoteCommand(const QString& accountId, const QVariant
             command.value(QStringLiteral("bitrate")).toLongLong(), command.value(QStringLiteral("height")).toInt());
     } else if (name == QStringLiteral("stats")) {
         m_player->toggleDebugOsd();
+    } else if (name == QStringLiteral("channelUp")) {
+        m_liveTv->channelUp();
+    } else if (name == QStringLiteral("channelDown")) {
+        m_liveTv->channelDown();
     } else if (name == QStringLiteral("navigate")) {
-        // home, search, settings, osd, menu or fullscreen: the shell's to do.
+        // home, search, settings, guide, osd, menu or fullscreen: the shell's to do.
         emit remoteUiActionRequested(command.value(QStringLiteral("to")).toString());
     } else if (name == QStringLiteral("show")) {
         const QString itemId = command.value(QStringLiteral("itemId")).toString();

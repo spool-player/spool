@@ -82,6 +82,20 @@ Local video artwork is extracted on demand through `ArtworkService`'s serial thu
 worker using libmpv software rendering and Qt image encoding.
 Core never includes `src/providers/`; `tools/check-module-seam.sh` (ctest `module-seam`) enforces it.
 
+`LiveTvSource` (capability `liveTv`) reads one account's channel lineup, guide
+windows (at most 100 channels by 24 hours, decoded on the worker into
+`LiveProgramme` cells), On Now and the guide range. Lineups are per account and
+never merged; `SourceHub::fetchGuide` refuses channel IDs from two accounts.
+`LiveTvController` holds the lineup, On Now and zapping; `LiveTvGuideModel`
+loads the guide in 50-channel by 6-hour blocks, two at a time, keeping 64 for
+half an hour. A resolve result with `live: true` makes a live session: no
+duration, resume point, watched state or up-next, seeks only inside mpv's
+buffer, one HTTP connection, and EOF reconnects to the live edge with backoff.
+Session start, progress and stop reports still go to the provider, which
+closes the server's live stream on stop. A host that does not know `liveTv`
+refuses a package declaring it (store update or sideload) while validating,
+before anything is written, and keeps the installed or bundled version.
+
 `DownloadSource` negotiates original or finite server-transcoded media independently
 of playback `resolve` and reporting. Manifest `downloads` and `downloadTranscode`
 capabilities gate choices per owning account; the latter is not inferred from

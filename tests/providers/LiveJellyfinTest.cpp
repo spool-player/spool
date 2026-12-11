@@ -1,3 +1,4 @@
+#include "LiveJellyfinSession.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "cache/DatabaseManager.h"
@@ -26,18 +27,9 @@ using namespace Spool;
 
 namespace {
 
+using LiveJellyfin::signIn;
+using LiveJellyfin::waitUntil;
 using SpoolTests::require;
-
-void waitUntil(const std::function<bool()>& condition, const char *message, int milliseconds = 10000)
-{
-    QElapsedTimer timeout;
-    timeout.start();
-    while (!condition() && timeout.elapsed() < milliseconds) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(2);
-    }
-    require(condition(), message);
-}
 
 // Another Jellyfin client, for the things only a second client can do.
 QByteArray admin(QNetworkAccessManager& network, const QByteArray& method, const QString& url, const QString& token,
@@ -87,32 +79,7 @@ SPOOL_TEST_MAIN("live-jellyfin")
     QCoro::waitFor(registry.restore());
 
     // Sign in the way ui/Login.qml does.
-    auto *login = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("spool.jellyfin")));
-    require(login, "Jellyfin needs a login screen");
-    QCoro::waitFor(registry.allowSetupOrigin(login->sourceId(), QUrl(server)));
-    const QVariantMap probe = QCoro::waitFor(
-        registry.callSource(login->sourceId(), QStringLiteral("probe"), { { QStringLiteral("server"), server } }));
-    require(!probe.value(QStringLiteral("id")).toString().isEmpty(), "probe identifies the server");
-    std::cout << "server: " << probe.value(QStringLiteral("name")).toString().toStdString() << ' '
-              << probe.value(QStringLiteral("version")).toString().toStdString() << '\n';
-    bool rejected = false;
-    try {
-        QCoro::waitFor(registry.callSource(login->sourceId(), QStringLiteral("authenticate"),
-            { { "server", server }, { "username", user }, { "password", password + "-wrong" } }));
-    } catch (const std::exception& error) {
-        rejected = true;
-        std::cout << "wrong password: " << error.what() << '\n';
-    }
-    require(rejected, "a wrong password is refused");
-    const QVariantMap account = QCoro::waitFor(registry.callSource(login->sourceId(), QStringLiteral("authenticate"),
-        { { "server", server }, { "username", user }, { "password", password } }));
-    require(
-        account.value(QStringLiteral("account")).toString().contains(QLatin1Char('@')), "sign-in names the account");
-    QString accountId;
-    QObject::connect(&registry, &ProviderRegistry::accountAdded, [&accountId](const QString& id) { accountId = id; });
-    login->complete(account);
-    waitUntil([&] { return !accountId.isEmpty(); }, "the authenticated account is committed");
-    waitUntil([&] { return hub.source(accountId) != nullptr; }, "the account starts");
+    const QString accountId = signIn(registry, hub, server, user, password);
     const QString token = registry.accountList().front().configuration.value(QStringLiteral("token")).toString();
 
     // Catalogue.

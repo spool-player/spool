@@ -14,6 +14,7 @@
 #include "ContentModelController.h"
 #include "HomeModelController.h"
 #include "LibraryQuery.h"
+#include "LiveTvController.h"
 #include "PlaybackStopPolicy.h"
 #include "RemoteTargetsController.h"
 #include "SearchController.h"
@@ -107,6 +108,10 @@ public:
     HomeModelController *home()
     {
         return m_home;
+    }
+    LiveTvController *liveTv()
+    {
+        return m_liveTv;
     }
     ContentModelController *content()
     {
@@ -353,6 +358,7 @@ private:
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
+    LiveTvController *m_liveTv = nullptr;
     SettingsController *m_settings = nullptr;
     SettingsSyncController *m_settingsSync = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
@@ -373,6 +379,10 @@ private:
     MovieItem m_historyPlaybackItem;
     QString m_historyPlaybackAccount;
     MovieItem m_activePlaybackItem;
+    // The active stream is live, and how many times in a row it dropped
+    // before playing for long enough to count as recovered.
+    bool m_activePlaybackLive = false;
+    int m_liveReconnects = 0;
     QString m_activeMediaSourceId;
     qint64 m_activeSourceBitrate = 0;
     int m_activeSourceHeight = 0;

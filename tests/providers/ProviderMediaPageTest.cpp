@@ -172,6 +172,46 @@ SPOOL_TEST_MAIN("provider-media-page")
     const auto textBudget = read(
         QStringLiteral("({items:Array.from({length:32},()=>({id:'x',overview:'x'.repeat(65535)})),exhausted:true})"));
     require(textBudget.items.size() == 32, "page permits exactly the aggregate UTF-16 text budget");
+    // Live TV: a channel says what airs on it; a programme where and when.
+    const auto lineup = read(QStringLiteral(R"JS(({
+        exhausted: true, items: [
+            {id:'ch', type:'TvChannel', title:'One', channelNumber:'7.1', radio:true,
+             airing:{id:'p', channelId:'ch', title:'News', startMs:1000, endMs:2000}},
+            {id:'p2', type:'TvProgram', title:'Film', channelId:'ch', channelName:'One', startMs:3000, endMs:4000}]
+    }))JS"));
+    const auto& channel = lineup.items.front();
+    require(channel.channelNumber == "7.1" && channel.radio && channel.airingId == "p" && channel.airingTitle == "News"
+            && channel.airingStartMs == 1000 && channel.airingEndMs == 2000,
+        "a channel carries its number and what is airing on it");
+    const auto& programme = lineup.items.back();
+    require(programme.channelId == "ch" && programme.channelName == "One" && programme.startMs == 3000
+            && programme.endMs == 4000,
+        "a programme carries its channel and airing window");
+    invalid(QStringLiteral(
+        "({exhausted:true,items:[{id:'ch',airing:{id:'p',channelId:'ch',title:'x',startMs:5,endMs:5}}]})"));
+    const auto guide = [&](const QString& expression) {
+        const QJSValue value = engine.evaluate(expression);
+        require(!value.isError(), "guide fixture is valid JavaScript");
+        return Detail::readProviderGuide(value, 3);
+    };
+    const auto cells = guide(QStringLiteral(R"JS(({programmes: [
+        {id:'a', channelId:'ch', title:'A', startMs:0, endMs:1800000, season:2, episode:5, flags:['live','hd']},
+        {id:'b', channelId:'ch', title:'B', startMs:1800000, endMs:3600000}]}))JS"));
+    require(cells.size() == 2 && cells[0].season == 2 && cells[0].episode == 5
+            && cells[0].flags == QStringList { QStringLiteral("live"), QStringLiteral("hd") } && cells[1].season == -1,
+        "guide cells keep their numbering and flags, and say when they have none");
+    for (const char *bad : { "({programmes:[{id:'a',channelId:'ch',startMs:10,endMs:10}]})",
+             "({programmes:[{id:'',channelId:'ch',startMs:0,endMs:10}]})",
+             "({programmes:[{id:'a',startMs:0,endMs:10}]})",
+             "({programmes:[1,2,3,4].map(i=>({id:'p'+i,channelId:'c',startMs:i,endMs:i+1}))})" }) {
+        bool rejected = false;
+        try {
+            guide(QString::fromLatin1(bad));
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        require(rejected, "a guide cell without an identity, a channel or a window, or past the limit, is refused");
+    }
     const auto empty = read(QStringLiteral("({items: [], total: null, cursor: null, exhausted: true})"));
     require(empty.items.empty() && !empty.total && !empty.cursor && empty.exhausted,
         "unknown total is not a fabricated zero");

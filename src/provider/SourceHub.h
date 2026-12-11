@@ -3,6 +3,7 @@
 #include "ArtworkSource.h"
 #include "Catalog.h"
 #include "DownloadSource.h"
+#include "LiveTvSource.h"
 #include "PlaybackSource.h"
 #include "Provider.h"
 #include "SearchSource.h"
@@ -41,7 +42,8 @@ class SourceHub final : public Provider,
                         public UserItemStateSink,
                         public ArtworkSource,
                         public StreamQualityControl,
-                        public DownloadSource {
+                        public DownloadSource,
+                        public LiveTvSource {
     Q_OBJECT
     Q_PROPERTY(bool multipleSources READ multipleSources NOTIFY browseSourcesChanged)
 
@@ -83,6 +85,19 @@ public:
     {
         return this;
     }
+    LiveTvSource *liveTv() override
+    {
+        return this;
+    }
+    // Accounts offering Live TV, in browsing order: {id, name, server}.
+    Q_INVOKABLE QVariantList liveTvAccounts() const;
+    QCoro::Task<PagedMovieItems> fetchChannels(
+        QString accountId, int offset, int limit, LiveTvChannelQuery query, QString scope = {}) override;
+    QCoro::Task<std::vector<LiveProgramme>> fetchGuide(
+        QStringList channelIds, qint64 startMs, qint64 endMs, QString scope = {}) override;
+    QCoro::Task<std::vector<MovieItem>> fetchOnNow(int limit = 24) override;
+    QCoro::Task<LiveGuideRange> fetchGuideRange(QString accountId) override;
+    void cancelLiveTvRequests(const QString& scope) override;
     QCoro::Task<DownloadPlan> negotiateDownload(DownloadRequest request, QString scope) override;
     QCoro::Task<void> releaseDownload(QVariantMap cleanup) override;
     Q_INVOKABLE QVariantList downloadOptions(const QString& itemId) const;
@@ -100,7 +115,7 @@ public:
 
     // Scoping. `accountOf` answers for any scoped ID, empty when unscoped.
     static QString scoped(const QString& accountId, const QString& rawId);
-    QString accountOf(const QString& scopedId) const;
+    Q_INVOKABLE QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     QStringList signedInSourceIds() const;

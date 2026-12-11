@@ -1531,6 +1531,7 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "Art", artworkService.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Browse", controller->browse());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Home", controller->home());
+    qmlRegisterSingletonInstance("Spool", 1, 0, "LiveTv", controller->liveTv());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Content", controller->content());
     qmlRegisterSingletonInstance("Spool", 1, 0, "ItemState", controller->itemState());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Search", controller->search());

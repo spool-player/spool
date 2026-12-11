@@ -59,6 +59,12 @@ function plan(item, context) {
             "action": "playModel",
             "browseRoute": String(ctx.browseRoute || "")
         }
+    // A channel, or a programme on now, tunes in.
+    if (type === "TvChannel" || type === "TvProgram")
+        return {
+            "action": "playModel",
+            "browseRoute": ""
+        }
     return {
         "action": "details",
         "source": type === "MusicAlbum" ? "album" : String(ctx.source || "movies"),

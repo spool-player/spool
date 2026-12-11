@@ -4,6 +4,7 @@
 #include "ProviderRegistry.h"
 
 #include <QCoroFuture>
+#include <QDateTime>
 #include <QPointer>
 #include <QPromise>
 #include <QScopeGuard>
@@ -11,6 +12,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <iterator>
 #include <utility>
@@ -206,6 +208,13 @@ public:
         if (!validOrigin || session.timelineOriginTicks < 0 || session.timelineOriginTicks > session.startTimeTicks)
             throw std::runtime_error("invalid_playback_timeline");
         session.runtimeTicks = item.runtimeTicks;
+        // A live stream has no duration and always starts at its live edge.
+        session.live = result.value(QStringLiteral("live")).toBool();
+        if (session.live) {
+            session.startTimeTicks = 0;
+            session.timelineOriginTicks = 0;
+            session.runtimeTicks = 0;
+        }
         const QVariantMap source = result.value(QStringLiteral("source")).toMap();
         session.sourceBitrate = source.value(QStringLiteral("bitrate")).toLongLong();
         session.sourceWidth = source.value(QStringLiteral("width")).toInt();
@@ -536,6 +545,73 @@ namespace {
             args.insert(QStringLiteral("filters"), queryOptions);
         return args;
     }
+}
+
+QCoro::Task<PagedMovieItems> PortableProvider::fetchChannels(
+    QString accountId, int offset, int limit, LiveTvChannelQuery query, QString scope)
+{
+    Q_UNUSED(accountId);
+    offset = std::max(0, offset);
+    limit = std::clamp(limit, 1, 100);
+    QVariantMap args;
+    if (query.favoritesOnly)
+        args.insert(QStringLiteral("favoritesOnly"), true);
+    if (query.favoritesFirst)
+        args.insert(QStringLiteral("favoritesFirst"), true);
+    if (query.sort == QStringLiteral("name"))
+        args.insert(QStringLiteral("sort"), query.sort);
+    if (offset > 0)
+        args.insert(QStringLiteral("offset"), offset);
+    ProviderMediaPage page
+        = co_await listPage(QStringLiteral("channels"), std::move(args), limit, {}, std::move(scope));
+    PagedMovieItems result;
+    result.items = std::move(page.items);
+    result.totalRecordCount = page.total ? static_cast<int>(std::min<qint64>(*page.total, INT_MAX))
+                                         : offset + static_cast<int>(result.items.size());
+    result.startIndex = offset;
+    result.limit = limit;
+    result.nextCursor = page.cursor;
+    result.exhausted = page.exhausted;
+    result.seekable = page.seekable;
+    co_return result;
+}
+
+QCoro::Task<std::vector<LiveProgramme>> PortableProvider::fetchGuide(
+    QStringList channelIds, qint64 startMs, qint64 endMs, QString scope)
+{
+    co_return co_await m_registry->callSourceGuide(m_accountId,
+        { { QStringLiteral("channelIds"), channelIds }, { QStringLiteral("startMs"), startMs },
+            { QStringLiteral("endMs"), endMs } },
+        std::move(scope));
+}
+
+QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchOnNow(int limit)
+{
+    return list(QStringLiteral("onNow"), {}, std::clamp(limit, 1, 100));
+}
+
+QCoro::Task<LiveGuideRange> PortableProvider::fetchGuideRange(QString accountId)
+{
+    Q_UNUSED(accountId);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    LiveGuideRange fallback { now - 3600000, now + 7 * 24 * 3600000LL };
+    QVariantMap result;
+    try {
+        result = co_await call(QStringLiteral("guideRange"));
+    } catch (const std::exception& error) {
+        if (QByteArray(error.what()) != "unsupported_operation")
+            throw;
+        co_return fallback;
+    }
+    const qint64 start = result.value(QStringLiteral("startMs")).toLongLong();
+    const qint64 end = result.value(QStringLiteral("endMs")).toLongLong();
+    co_return end > start&& start > 0 ? LiveGuideRange { start, end } : fallback;
+}
+
+void PortableProvider::cancelLiveTvRequests(const QString& scope)
+{
+    if (!scope.isEmpty())
+        m_registry->cancelSourceScope(m_accountId, scope);
 }
 
 QCoro::Task<PagedMovieItems> PortableProvider::fetchBrowsePage(BrowseDescriptor descriptor, int startIndex, int limit,

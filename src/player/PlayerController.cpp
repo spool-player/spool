@@ -3358,7 +3358,8 @@ void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched
 {
     // Never persist a failed load, a resume seed or an outstanding seek as
     // playback the viewer actually reached.
-    if (m_localPlaylist || m_session.itemId.isEmpty() || !m_fileLoaded
+    // A live stream has no position to come back to and is never watched.
+    if (m_localPlaylist || m_session.itemId.isEmpty() || !m_fileLoaded || m_session.live
         || (!watched && (!m_positionTracker.hasPlaybackPosition() || m_pendingSeek || m_seeking)))
         return;
     const qint64 durationTicks
@@ -3391,10 +3392,11 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     reachedEnd = reachedEnd && !failed && m_fileLoaded;
     const bool autoAdvanceAllowed
         = reachedEnd && !m_paused && !m_seeking && !m_scrubbing && !m_positionTracker.seekInFlight();
-    const bool watched = reachedEnd
-        || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
-            m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
-            m_positionTracker.duration(), m_watchedThresholdPercent);
+    const bool watched = !session.live
+        && (reachedEnd
+            || PlaybackFailurePolicy::watchedOnStop(explicitStop, failed || !m_errorText.isEmpty(), m_fileLoaded,
+                m_positionTracker.hasPlaybackPosition() && !m_pendingSeek && !m_seeking, m_positionTracker.position(),
+                m_positionTracker.duration(), m_watchedThresholdPercent));
     const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0
         ? session.runtimeTicks
         : playbackPositionTicks(m_positionTracker.position());
@@ -3532,6 +3534,12 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
     const double seekFrom = m_segmentSeekFrom.value_or(m_positionTracker.position());
     m_segmentSeekFrom = clampedTarget < seekFrom ? std::optional(seekFrom) : std::nullopt;
     setSegmentPrompt({});
+    // A live stream seeks only inside what mpv has buffered; there is no
+    // other part of it to reload.
+    if (m_session.live && !m_seekable) {
+        m_segmentSeekFrom.reset();
+        return false;
+    }
     if (!m_timeline.containsPosition(clampedTarget)) {
         m_segmentTracker.noteSeek(seekFrom, clampedTarget);
         m_segmentSeekFrom.reset();
@@ -4202,8 +4210,10 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             m_mpvLifecycle.cancelFileLoad();
             const double positionSeconds = m_positionTracker.position();
             const double durationSeconds = m_positionTracker.duration();
-            const auto fileEnd
-                = PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, positionSeconds, durationSeconds);
+            const bool live = m_session.live;
+            const auto fileEnd = live
+                ? PlaybackFailurePolicy::classifyLiveFileEnd(failed, endFileReason)
+                : PlaybackFailurePolicy::classifyFileEnd(failed, endFileReason, positionSeconds, durationSeconds);
             const bool completed = fileEnd == PlaybackFailurePolicy::FileEnd::Completed;
             const bool interrupted = fileEnd == PlaybackFailurePolicy::FileEnd::Interrupted;
             qInfo() << "player: end file (main thread) failed=" << failed << "completed=" << completed
@@ -4235,7 +4245,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             if (generation != m_mpvEventGeneration)
                 return;
             if (interrupted) {
-                emit playbackInterrupted(failedItemId, failedPositionTicks,
+                // A live stream rejoins at its live edge, never a position.
+                emit playbackInterrupted(failedItemId, live ? 0 : failedPositionTicks,
                     PlaybackFailurePolicy::shouldResumeInterrupted(startSeconds, positionSeconds), retryMute);
             }
             if (failedBeforeLoad) {

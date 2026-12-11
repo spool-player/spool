@@ -72,6 +72,15 @@ FocusScope {
                                                                                             === "tvshows")
                                           })
 
+    // What is airing now across every account with Live TV.
+    readonly property var onNowSection: ({
+                                             "key": "onNow",
+                                             "title": qsTr("On Now"),
+                                             "model": LiveTv.onNow,
+                                             "kind": "landscape",
+                                             "enabled": ProviderCapabilities.liveTv
+                                         })
+
     focus: true
 
     // With one server every library is obviously its; with several, each
@@ -89,7 +98,7 @@ FocusScope {
 
     function buildSections() {
         const multiple = Sources.multipleSources
-        const sections = [librarySection, resumeSection, nextUpSection]
+        const sections = [librarySection, resumeSection, nextUpSection, onNowSection]
         for (const row of latestRows) {
             sections.push({
                               "key": "latestLibrary:" + String(row.libraryId),
@@ -113,8 +122,15 @@ FocusScope {
     // straight away, and a library is a place rather than a thing.
     function activateAt(section, index, item) {
         const key = String((section && section.key) || "")
-        if (key === "resumeItems") {
+        if (key === "resumeItems" || key === "onNow") {
             App.playFromModel(section.model, index)
+            return
+        }
+        if (key === "libraries" && String(item.collectionType || "") === "livetv" && ProviderCapabilities.liveTv) {
+            if (shell)
+                shell.pushRoute("liveTv", {
+                                    "accountId": Sources.accountOf(String(item.libraryId || ""))
+                                })
             return
         }
         if (key === "libraries") {
@@ -212,8 +228,24 @@ FocusScope {
     }
     Component.onCompleted: rows.reset()
 
+    function refreshOnNow() {
+        if (ProviderCapabilities.liveTv)
+            LiveTv.refreshOnNow()
+    }
+
+    Connections {
+        target: ProviderCapabilities
+        function onChanged() {
+            root.refreshOnNow()
+        }
+    }
+
     Connections {
         target: Home
+        function onLoadingChanged() {
+            if (!Home.loading)
+                root.refreshOnNow()
+        }
         function onLatestLibraryRowsChanged() {
             Qt.callLater(rows.repair)
         }

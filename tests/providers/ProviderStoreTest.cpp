@@ -71,6 +71,19 @@ QVariantMap entryFor(const QByteArray& archive, const QString& id, const QString
             QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex()) } };
 }
 
+// A release built for a newer host: it declares a capability this one does
+// not know, as Jellyfin 0.2.18's liveTv is to a host from before Live TV.
+QByteArray newerHostArchive(const QString& id, const QString& version)
+{
+    auto contents = ProviderFixture::package(id, version);
+    QJsonObject manifest = QJsonDocument::fromJson(contents.files.value(QStringLiteral("manifest.json"))).object();
+    QJsonArray capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
+    capabilities.append(QStringLiteral("capabilityFromANewerHost"));
+    manifest.insert(QStringLiteral("capabilities"), capabilities);
+    contents.files.insert(QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson());
+    return ProviderFixture::archive(contents);
+}
+
 QByteArray catalog(const QVariantList& entries)
 {
     return QJsonDocument(QJsonObject { { QStringLiteral("providers"), QJsonArray::fromVariantList(entries) } })
@@ -528,6 +541,18 @@ SPOOL_TEST_MAIN("provider-store")
         require(registry.module(id)->manifest.version == "1.1.0", "the approved local update is active");
         require(inspect(first).isEmpty() && registry.module(id)->manifest.version == "1.1.0",
             "a stale local version cannot delete the active newer installation");
+        {
+            writeFile(newerHostArchive(id, QStringLiteral("1.2.0")));
+            const QString request = store.inspectFile(fileUrl);
+            waitUntil([&] { return inspectionOutcomes.contains(request); }, "a newer host's package is inspected");
+            require(!inspectionOutcomes.value(request).value("error").toString().isEmpty()
+                    && inspectionOutcomes.value(request).value("preview").toMap().isEmpty()
+                    && store.inspectedPackage().isEmpty(),
+                "a sideloaded package needing a capability this host lacks is refused before consent");
+            require(registry.module(id) && registry.module(id)->manifest.version == "1.1.0"
+                    && QFileInfo::exists(QDir(registry.installDirectory()).filePath(id + "/1.1.0")),
+                "the refused sideload leaves the installed provider in place");
+        }
 
         store.refresh(true);
         waitUntil([&] { return !store.loading(); }, "takeover catalogue loads");
@@ -965,6 +990,33 @@ SPOOL_TEST_MAIN("provider-store")
         updateAndWait("the manual retry after refresh finishes installing");
         require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
             "manual retry succeeds after staging failure and catalogue refresh");
+
+        // An older host is offered a release that needs a capability it lacks.
+        // The catalogue cannot tell (it carries no minimum host), so the host
+        // downloads it, refuses it while validating, and keeps what it has.
+        const QString newerVersion = QStringLiteral("902.0.0");
+        const QByteArray newer = newerHostArchive(id, newerVersion);
+        routes.insert("/store.test/902.0.0.tar.zst", newer);
+        routes.insert("/store.test/official.json",
+            catalog({ entryFor(newer, id, newerVersion, QStringLiteral("https://store.test/902.0.0.tar.zst")) }));
+        checked(store);
+        require(listed(store.updates(), id), "nothing filters a release for a newer host out of the catalogue");
+        const qsizetype problemsBeforeNewer = problems.size();
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty() && problems.size() > problemsBeforeNewer; },
+            "the update for a newer host is refused");
+        const auto *kept = registry.module(id);
+        require(kept && kept->manifest.version == overrideVersion
+                && QFileInfo::exists(QDir(registry.installDirectory()).filePath(id + "/" + overrideVersion))
+                && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(id + "/" + newerVersion)),
+            "a refused update leaves the installed provider active and its files in place");
+        rollback();
+        checked(store);
+        require(listed(store.updates(), id), "the bundled copy is offered the same release");
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty() && problems.size() > problemsBeforeNewer + 1; },
+            "the same release is refused over the bundled copy");
+        require(haveBundled(), "a refused update over the bundled copy leaves the bundled provider active");
     }
     return 0;
 }

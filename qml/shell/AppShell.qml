@@ -775,6 +775,13 @@ KeyRouter {
         if (action === "home") {
             exitPlaybackForRemoteNavigation("remote-home")
             goHome()
+            return
+        }
+        if (action === "guide" && ProviderCapabilities.liveTv) {
+            exitPlaybackForRemoteNavigation("remote-guide")
+            pushRoute("liveTv", {
+                          "tab": "guide"
+                      })
         }
     }
 
@@ -1329,6 +1336,7 @@ KeyRouter {
         diagnosticsVisible: root.diagnosticsVisible
         onPlaybackBackRequested: item => root.preparePlaybackBackNavigation(item)
         onMinimizeRequested: root.minimizeAudioPlayback()
+        onGuideRequested: root.handleRemoteUiAction("guide")
         z: 19
     }
 
