@@ -151,10 +151,15 @@ QString stackSymbol(QString symbol)
 QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProcessEnvironment& environment)
 {
 #if defined(Q_OS_MACOS)
-    const QString path = directory + "/blocked-process.sample";
-    QFile file(path);
+    // Each "unavailable" names why: sample(1) cannot examine a process that
+    // has already exited, which is otherwise indistinguishable from a stall.
+    const auto exited = [pid] { return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH; };
     if (pid <= 0)
         return QStringLiteral("unavailable.no-process");
+    if (exited())
+        return QStringLiteral("unavailable.process-exited");
+    const QString path = directory + "/blocked-process.sample";
+    QFile file(path);
     if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
         return QStringLiteral("unavailable.no-report-file");
     file.close();
@@ -173,7 +178,8 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
     else if (!finish(sampler, 150000))
         failure = QStringLiteral("unavailable.sampler-deadline-150s");
     else if (sampler.exitStatus() != QProcess::NormalExit || sampler.exitCode() != 0)
-        failure = QStringLiteral("unavailable.sampler-exit-%1").arg(sampler.exitCode());
+        failure = exited() ? QStringLiteral("unavailable.process-exited")
+                           : QStringLiteral("unavailable.sampler-exit-%1").arg(sampler.exitCode());
     if (!failure.isEmpty()) {
         QFile::remove(path);
         return failure;
@@ -656,6 +662,10 @@ public:
     QString descriptorPath() const
     {
         return hostDescriptor;
+    }
+    bool running()
+    {
+        return processPid > 0 && productRunning();
     }
     QString blockedProcessSample() const
     {
@@ -1216,15 +1226,20 @@ public:
         ensureRunning();
         const auto response = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
         const QString transportCode = response["error"].toObject()["code"].toString();
-        if (device
-            && (transportCode == "unavailable" || transportCode == "timeout" || transportCode == "invalid_response"))
+        const bool transportFailure = transportCode == "unavailable" || transportCode == "timeout"
+            || transportCode == "closed" || transportCode == "invalid_response";
+        if (device && transportFailure)
             device->propagateObservedCrash();
+        // A device product can die without a crash report the journey can
+        // read (SIGKILL, jetsam). Its sockets then close without a reply, so
+        // record whether the process outlived the failed command.
+        const bool productExited = device && transportFailure && !device->running();
         if (envelope)
             *envelope = response;
-        if (observeAfterTimeout && transportCode == "timeout"
+        if (!productExited && observeAfterTimeout && transportCode == "timeout"
             && response["error"].toObject()["message"] == "Instance did not complete command in time")
             return {};
-        if (required
+        if ((required || productExited)
             && (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0 || !response["ok"].toBool())) {
             const QString code = response["error"].toObject()["code"].toString();
             const bool safeCode = code.size() <= 64 && std::all_of(code.cbegin(), code.cend(), [](QChar character) {
@@ -1242,9 +1257,10 @@ public:
                 else if (message == "Instance did not complete command in time")
                     timeoutOrigin = QStringLiteral("client_response");
             }
-            if (code == "timeout") {
-                // A missed deadline is a stalled product thread. Record where
-                // the app is blocked while the stall is still in progress.
+            if (code == "timeout" || code == "closed") {
+                // A missed deadline is a stalled product thread, and a live
+                // product that hung up has a main thread worth seeing. Record
+                // it while the state is still current.
                 std::cerr << "app-journey-stack: " << blockedProcessSample().toStdString() << '\n';
                 if (keyboard.inputs)
                     std::cerr << "app-journey: " << keyboardTimings() << " before this " << args.value(0).toStdString()
@@ -1258,13 +1274,14 @@ public:
                                .arg(window["width"].toInt())
                                .arg(window["height"].toInt());
             }
-            throw std::runtime_error(
-                QString("production spoolet rejected %1 (exit=%2, code=%3, elapsed_ms=%4, timeout_origin=%5)%6")
+            throw std::runtime_error(QString("production spoolet rejected %1 (exit=%2, code=%3, elapsed_ms=%4, "
+                                             "timeout_origin=%5, product=%6)%7")
                     .arg(args.value(0))
                     .arg(process.exitCode())
                     .arg(safeCode ? code : QStringLiteral("invalid_response"))
                     .arg(requestElapsedMs)
                     .arg(timeoutOrigin)
+                    .arg(productExited ? QStringLiteral("exited") : QStringLiteral("alive"))
                     .arg(geometry)
                     .toStdString());
         }

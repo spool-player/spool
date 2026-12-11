@@ -1948,7 +1948,7 @@ def export_attempt(private, destination, result):
         pattern = re.compile(
             r"^app-journey: production spoolet rejected ([a-z_-]{1,32}) "
             r"\(exit=(-?[0-9]+), code=([a-z_]{1,64}), elapsed_ms=([0-9]+), "
-            r"timeout_origin=(unknown|server|client_write|client_response)\)")
+            r"timeout_origin=(unknown|server|client_write|client_response), product=(alive|exited)\)")
         reason_pattern = re.compile(r'^app-journey: ([A-Za-z0-9 ,.:;()=_\x27"-]{1,400})$')
         with log.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
@@ -1966,9 +1966,9 @@ def export_attempt(private, destination, result):
                     continue
                 match = pattern.match(stripped)
                 if match:
-                    operation, code, error, elapsed, origin = match.groups()
+                    operation, code, error, elapsed, origin, product = match.groups()
                     controlled = (f"spoolet command={operation} exitCode={int(code)} code={error} "
-                                  f"elapsed_ms={int(elapsed)} timeoutOrigin={origin}")
+                                  f"elapsed_ms={int(elapsed)} timeoutOrigin={origin} product={product}")
                     lines.append(controlled)
                     print("app-journey: " + controlled, flush=True)
                     continue
