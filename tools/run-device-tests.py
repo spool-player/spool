@@ -96,7 +96,7 @@ def diagnostic(text):
     markers = ("video result:", "orientation:", "viewport:", "first video frame", "native presentation:", "native OSD:",
                "render context handoff did not complete", "render context was not ready",
                "failed to initialize mpv", "tvOS audio smoke:", "tvOS credentials smoke:",
-               "An error was encountered processing the command", "dyld[", "spool-test-require:")
+               "An error was encountered processing the command", "dyld[")
     for line in text.splitlines():
         if any(marker in line for marker in markers):
             print(re.sub(r"https?://\S+", "[redacted-url]", line))
@@ -715,6 +715,35 @@ def print_crash_causes(selector, text):
     for cause in causes[-4:]:
         print(f"{selector}: {cause}", flush=True)
     return len(lines)
+
+
+FAILURE_CAUSE = re.compile(r"^(?:spool-test-require: |FAIL!  : )")
+QTEST_LOCATION = re.compile(r"^\s*Loc: \[(?:.*[/\\])?([^/\\\]]{1,120}\([0-9]{1,7}\))\]\s*$")
+FAILURE_CAUSES = 8
+
+
+def failure_causes(text):
+    """Why a selector failed, as its private log may be quoted outside the
+    runner: lines of the shared require and QtTest's FAIL! with its source
+    file and line, scrubbed like app logs (apple/diagnostics.py) and none
+    left holding a URL."""
+    causes = []
+    failed_check = False
+    for line in text.splitlines():
+        location = QTEST_LOCATION.match(line)
+        if location:
+            if failed_check:
+                causes.append(f"   Loc: [{location[1]}]")
+            failed_check = False
+            continue
+        failed_check = False
+        if not FAILURE_CAUSE.match(line):
+            continue
+        cause = diagnostics.redact_line(line)[:400]
+        if "://" not in cause and "retained at" not in cause:
+            causes.append(cause)
+            failed_check = cause.startswith("FAIL!  : ")
+    return causes[:FAILURE_CAUSES]
 
 
 def parse_native_stages(text):
@@ -1902,9 +1931,18 @@ def export_attempt(private, destination, result):
                 target = destination / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-    # Generated controlled attempt log; never copy child stdout/stderr.
+    # Generated controlled attempt log; never copy child stdout/stderr, only
+    # a failed selector's runner stages, which say whether it returned or was
+    # exited under, and its redacted causes. The job log repeats both.
     safe = safe_result(result)
     lines = [f"status={safe.get('status', 'invalid')}", f"exitCode={safe.get('exitCode', 'unknown')}"]
+    if safe.get("status") not in ("passed", "skipped"):
+        text = native_log_tail(private / "native-output-private.log")
+        stages = " ".join(stage["stage"] + "".join(f"({key}={value})" for key, value in stage.items() if key != "stage")
+                          for stage in parse_native_stages(text))
+        for line in ([f"native stages: {stages}"] if stages else []) + failure_causes(text):
+            lines.append(line)
+            print(line, flush=True)
     log = private / "host-controller-private.log"
     if log.is_file() and not log.is_symlink():
         pattern = re.compile(

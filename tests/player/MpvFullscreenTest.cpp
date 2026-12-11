@@ -1,4 +1,5 @@
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "platform/NativeAppWindow.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayerController.h"
@@ -27,13 +28,7 @@
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::fprintf(stderr, "%s\n", message);
-        std::exit(EXIT_FAILURE);
-    }
-}
+using SpoolTests::require;
 
 template <typename Predicate> bool waitUntil(Predicate ready, int timeout = 5000)
 {

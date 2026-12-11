@@ -1,6 +1,7 @@
 #include "app/ArtworkConcurrency.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 
@@ -12,13 +13,7 @@ using Spool::ArtworkConcurrency;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 // A server `roundTripMs` away whose image scaler runs `workers` requests at
 // once for `serviceMs` each, first come first served, asked for `demand`

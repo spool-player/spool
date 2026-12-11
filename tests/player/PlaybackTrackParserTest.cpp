@@ -1,6 +1,7 @@
 #include "player/PlaybackTrackParser.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "player/PlaybackTrackState.h"
 
 extern "C" {
@@ -57,13 +58,7 @@ mpv_node listNode(mpv_format format, mpv_node_list *list)
     return node;
 }
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 } // namespace
 

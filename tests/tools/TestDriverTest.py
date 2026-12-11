@@ -1750,6 +1750,45 @@ class TestAndroidSelectorCrashReport(unittest.TestCase):
             self.assertEqual(device.execute(["--nonce", "fresh"], 1), (None, ""))
         self.assertIsNone(device.crash_launch)
 
+    def test_failed_selector_exports_only_redacted_causes(self):
+        directory = tempfile.TemporaryDirectory(prefix="spool-failure-export-")
+        self.addCleanup(directory.cleanup)
+        private, public = Path(directory.name) / "private", Path(directory.name) / "public"
+        private.mkdir()
+        (private / "native-output-private.log").write_text(
+            "native stage: selector-entry\n"
+            "provider payload {\"token\": \"cafebabe0123456789abcdef0123456789abcdef\"}\n"
+            "spool-test-require: page rejected https://media.private.example:8096/Items?api_key=secret "
+            "token=deadbeef0123456789abcdef0123456789abcdef\n"
+            "spool-test-require: fixture missing at /data/user/0/com.sachk.spool.tests/files/a.json\n"
+            "spool-test-require: retained at /data/private\n"
+            "spool-test-require: unscrubbed :// scheme\n"
+            "FAIL!  : tst_Login::submit() 'accepted' returned FALSE. (Bearer SecretBearerValue1234567890)\n"
+            "   Loc: [/home/runner/work/spool/spool/tests/qml/tst_login.qml(42)]\n"
+            "   Loc: [/home/runner/work/spool/spool/tests/qml/tst_other.qml(7)]\n"
+            "native stage: receipt-handler-entry\n"
+            "native stage: receipt-handler-return saved=1\n")
+        with redirect_stdout(io.StringIO()) as printed:
+            self.adapter["export_attempt"](private, public, {"status": "failed", "exitCode": 1})
+        lines = (public / "attempt.log").read_text().splitlines()
+        self.assertEqual(lines[:2], ["status=failed", "exitCode=1"])
+        # No selector-return: the selector exited from inside its own code.
+        self.assertEqual(lines[2], "native stages: selector-entry receipt-handler-entry receipt-handler-return(saved=1)")
+        causes = lines[3:]
+        self.assertEqual(len(causes), 4, causes)
+        self.assertTrue(causes[0].startswith("spool-test-require: page rejected <redacted:url>"))
+        self.assertTrue(causes[1].startswith("spool-test-require: fixture missing at <redacted:path>"))
+        self.assertTrue(causes[2].startswith("FAIL!  : tst_Login::submit() 'accepted' returned FALSE."))
+        # A QtTest location keeps the file's name and line, for its FAIL! alone.
+        self.assertEqual(causes[3], "   Loc: [tst_login.qml(42)]")
+        self.assertEqual(printed.getvalue().splitlines(), lines[2:], "the job log repeats the exported lines")
+        for secret in ("media.private.example", "api_key=secret", "deadbeef0123456789abcdef0123456789abcdef",
+                       "SecretBearerValue1234567890", "com.sachk.spool.tests/files", "/home/runner",
+                       "cafebabe0123456789abcdef0123456789abcdef", "provider payload"):
+            self.assertNotIn(secret, printed.getvalue())
+            for artifact in public.rglob("*"):
+                self.assertNotIn(secret, artifact.read_text(), f"{secret} leaked into {artifact.name}")
+
 
 class TestAppleStartupAbortDiagnostics(unittest.TestCase):
     def test_termination_extracts_voluntary_exit_status(self):

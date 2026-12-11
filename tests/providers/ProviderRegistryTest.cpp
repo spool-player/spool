@@ -1,6 +1,7 @@
 #include "provider/ProviderRegistry.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "TestStageWatchdog.h"
 #include "TestWait.h"
 #include "cache/DatabaseManager.h"
@@ -50,13 +51,7 @@ void stage(const char *name)
         stages->enter(name);
 }
 
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {

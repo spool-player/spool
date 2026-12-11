@@ -1,6 +1,7 @@
 #include "provider/ScriptRuntime.h"
 #include "TestAwait.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "provider/ScriptBridge.h"
 
 #include <QCoreApplication>
@@ -18,21 +19,20 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
-#include <iostream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+
 namespace {
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
+
 void rejects(QCoro::Task<QVariantMap> task, const char *message)
 {
     bool failed = false;
@@ -131,6 +131,20 @@ void checkResolveFailuresSettle()
     }
 }
 
+qint64 threadCpuNanoseconds()
+{
+#ifdef Q_OS_WIN
+    FILETIME created {}, exited {}, kernel {}, user {};
+    GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user);
+    const auto ticks = [](const FILETIME& value) { return (qint64(value.dwHighDateTime) << 32) | value.dwLowDateTime; };
+    return (ticks(kernel) + ticks(user)) * 100; // FILETIME counts 100 ns ticks.
+#else
+    timespec now {};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    return qint64(now.tv_sec) * 1'000'000'000 + now.tv_nsec;
+#endif
+}
+
 // A provider's first socket or HTTPS request would build Qt's process-wide TLS
 // state on the worker and bill it to that script: on a slow CPU enough to turn
 // the module off (master 635b9781, macOS x86). A module builds it before its
@@ -140,10 +154,18 @@ void checkTlsReadyBeforeScripts()
 {
     Spool::ScriptRuntime runtime(SpoolTests::fixturePath("tests/providers/fixtures/capabilities.mjs"), QVariantMap {});
     QCoro::waitFor(runtime.addSource("tls", {}, {}));
-    QElapsedTimer first;
-    first.start();
+    // Building the state costs this thread both time and CPU; a lookup costs
+    // microseconds of each. Either clock alone can read high for a lookup: the
+    // wall clock counts other threads that run meanwhile, as on a 2-core
+    // Android TV emulator, and Windows bills CPU in whole scheduler ticks. A
+    // host stalling that emulator's vCPU inflates both: its lookups reached
+    // 2.9 ms, while building the state takes 13 ms even on a fast Linux desktop.
+    QElapsedTimer wall;
+    const qint64 cpuStart = threadCpuNanoseconds();
+    wall.start();
     const QSslConfiguration configuration = QSslConfiguration::defaultConfiguration();
-    require(!configuration.isNull() && first.nsecsElapsed() < 5'000'000,
+    const qint64 spent = std::min(wall.nsecsElapsed(), threadCpuNanoseconds() - cpuStart);
+    require(!configuration.isNull() && spent < 10'000'000,
         "a provider module builds TLS state before its watchdog can bill a script for it");
 }
 

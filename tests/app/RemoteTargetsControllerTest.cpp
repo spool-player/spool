@@ -1,6 +1,7 @@
 #include "app/RemoteTargetsController.h"
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
@@ -34,13 +35,7 @@ struct RemoteTargetsControllerTestAccess {
 
 namespace {
 using Access = RemoteTargetsControllerTestAccess;
-void require(bool value, const char *message)
-{
-    if (!value) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message, int deadline = 5000)
 {
     QElapsedTimer timer;
