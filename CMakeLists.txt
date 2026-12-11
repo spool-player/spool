@@ -1327,6 +1327,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         )
         add_test(NAME webos-tooling
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/WebosToolingTest.py")
+        add_test(NAME bigalloc-table
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/BigallocTest.py")
     endif()
     add_test(NAME module-seam
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-module-seam.sh"
