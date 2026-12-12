@@ -20,12 +20,12 @@
 #include <QGuiApplication>
 #if QT_CONFIG(clipboard)
 #include <QClipboard>
-#include <QCryptographicHash>
-#include <QStandardPaths>
 #endif
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QUuid>
 #include <stdexcept>
 
