@@ -11,9 +11,9 @@
     {
       "id": "spool.emby",
       "appleAppStore": true,
-      "version": "0.1.12",
-      "archive": "bundled/spool.emby-0.1.12.szo",
-      "sha256": "955373d7081390c04ce5b12929390e0690d35c54b8e1d4e6b9d92be6d0f2ca39"
+      "version": "0.1.13",
+      "archive": "bundled/spool.emby-0.1.13.szo",
+      "sha256": "625a4a4e978182d5800f5eb71453956caeeabbf814f39c731678378e515ab2ab"
     },
     {
       "id": "spool.plex",
