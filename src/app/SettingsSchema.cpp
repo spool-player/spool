@@ -375,7 +375,8 @@ namespace {
             QStringLiteral("subtitles/bitmapShadowSpreadGrow"), QStringLiteral("subtitles/bitmapShadowSpreadX"),
             QStringLiteral("subtitles/bitmapShadowSpreadY"),
             QStringLiteral("subtitles/bitmapShadowSpreadOpacityPercent"),
-            QStringLiteral("subtitles/bitmapShadowDither") };
+            QStringLiteral("subtitles/bitmapShadowDither"), QStringLiteral("playback/watchedThresholdPercent"),
+            QStringLiteral("home/hiddenProviderIds") };
         return keys;
     }
 
@@ -401,29 +402,36 @@ namespace {
             QStringLiteral("providers/updates"), QStringLiteral("shell/diagnostics"),
             QStringLiteral("settings/toneMappingVisualization"), QStringLiteral("shell/latencyGuard"),
             QStringLiteral("shell/latencyOverlay"), QStringLiteral("theme/antialiasedText"),
-            QStringLiteral("theme/renderMode") };
+            QStringLiteral("theme/renderMode"), QStringLiteral("playback/streamingExplore"),
+            QStringLiteral("playback/streamingMemoryLoan"), QStringLiteral("playback/streamingHttpVersion"),
+            QStringLiteral("playback/streamingReceiveWindowMode"),
+            QStringLiteral("playback/maxExtraStreamingMemoryMiB"),
+            // Tied to this device's receiver and storage, but kept with it in sync.
+            QStringLiteral("playback/audioPassthrough"), QStringLiteral("downloads/enabled") };
         return keys;
     }
 
     bool deviceSyncKey(const QString& key)
     {
-        return deviceSyncKeys().contains(key) || key.startsWith(QLatin1String("playback/streaming"))
-            || key == QLatin1String("playback/maxExtraStreamingMemoryMiB");
+        return deviceSyncKeys().contains(key);
     }
 
-    // Persisted settings that stay on this device: interface scale, OS
-    // integration, local paths, diagnostics, and choices tied to this
-    // device's hardware or role.
+    // Persisted settings that never leave this device.
     const QStringList& localSyncKeys()
     {
-        static const QStringList keys { QStringLiteral("appearance/uiScalePercent"),
+        static const QStringList keys { // Interface scale depends on this screen and viewing distance.
+            QStringLiteral("appearance/uiScalePercent"),
+            // Apple media keys, the macOS menu and native file dialogs integrate with this OS.
             QStringLiteral("appearance/appleMediaControls"), QStringLiteral("appearance/macOSNavigateMenu"),
-            QStringLiteral("appearance/systemFileDialogs"), QStringLiteral("diagnostics/logPlayerStats"),
-            QStringLiteral("diagnostics/mpvLogLevel"), QStringLiteral("downloads/enabled"),
-            QStringLiteral("home/hiddenProviderIds"), QStringLiteral("playback/audioPassthrough"),
-            QStringLiteral("playback/logStreamingPerformance"), QStringLiteral("playback/mpvConfigDirectory"),
-            QStringLiteral("playback/mpvConfigMode"), QStringLiteral("playback/watchedThresholdPercent"),
-            QStringLiteral("remote/acceptCommands") };
+            QStringLiteral("appearance/systemFileDialogs"),
+            // Diagnostics and stats logging are for debugging this install.
+            QStringLiteral("diagnostics/logPlayerStats"), QStringLiteral("diagnostics/mpvLogLevel"),
+            QStringLiteral("playback/logStreamingPerformance"),
+            // mpv config paths name this filesystem.
+            QStringLiteral("playback/mpvConfigDirectory"), QStringLiteral("playback/mpvConfigMode"),
+            // Security: accepting remote commands must never be switched on remotely.
+            QStringLiteral("remote/acceptCommands")
+        };
         return keys;
     }
 }
