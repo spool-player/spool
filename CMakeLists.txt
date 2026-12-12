@@ -1087,6 +1087,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         multi-episode-providers tests/providers/MultiEpisodeTest.cpp
         live-jellyfin tests/providers/LiveJellyfinTest.cpp
         live-jellyfin-tv tests/providers/LiveJellyfinTvTest.cpp
+        live-jellyfin-settings-sync tests/providers/LiveJellyfinSettingsSyncTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_providers

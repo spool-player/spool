@@ -442,6 +442,23 @@ jobs:
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/jellyfin-live-tv.json
 
+      # Settings Sync between two installs through the bundled provider, on the
+      # same pinned server. The audio library part needs a provider that keeps
+      # more than one document; until it is bundled the run checks that the
+      # library stays local.
+      - name: Check Settings Sync against pinned Jellyfin 12.4
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          server="$(nix build --no-link --print-out-paths --max-jobs 0 \
+            'github:NixOS/nixpkgs/0bb8272318b4ca41bf0edc6224df3e3e3046b70d#jellyfin')"
+          nix develop .#native -c env PYTHONDONTWRITEBYTECODE=1 \
+            python tests/e2e/jellyfin_settings_sync_e2e.py --time-limit 240 \
+            --jellyfin-bin "$server/bin/jellyfin" \
+            --spool-tests build/linux-release/app/spool-tests \
+            --report build/linux-release/app/jellyfin-settings-sync.json
+
       - name: Check the bundled provider against Stremio add-ons
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
