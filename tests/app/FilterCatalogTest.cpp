@@ -79,7 +79,7 @@ private:
 
 QByteArray golden()
 {
-    QFile file(QStringLiteral(TEST_SOURCE_DIR "/tests/fixtures/audio-chain-catalog-index.json"));
+    QFile file(SpoolTests::fixturePath("tests/fixtures/audio-chain-catalog-index.json"));
     require(file.open(QIODevice::ReadOnly), "open the golden catalog index");
     return file.readAll();
 }
