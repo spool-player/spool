@@ -25,6 +25,7 @@
 #include "SettingsSyncController.h"
 #include "UserItemStateController.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QPixmapCache>
 #include <QPointer>
@@ -46,6 +47,8 @@ namespace Spool {
 namespace {
 
     constexpr int kLibraryPageSize = 100;
+    // Quick reconnects a live stream gets when it drops straight away.
+    constexpr int kLiveReconnectAttempts = 3;
     const QString BrowseScope = QStringLiteral("library-browse");
     // Long enough to cover a slow negotiate, short enough that a stuck one does
     // not leave the shell holding a player surface over nothing.
@@ -60,6 +63,15 @@ namespace {
         return item.itemType == QStringLiteral("Playlist") || item.itemType == QStringLiteral("BoxSet")
             || item.itemType == QStringLiteral("Folder") || item.itemType == QStringLiteral("PhotoAlbum")
             || item.itemType == QStringLiteral("MusicAlbum") || item.itemType == QStringLiteral("MusicArtist");
+    }
+
+    QCoro::Task<PlayQueueController::ResolvedItems> resolveQueueItems(QPointer<SourceHub> provider, QStringList ids)
+    {
+        if (!provider)
+            co_return PlayQueueController::ResolvedItems { {}, true, {} };
+        auto lookup = co_await provider->fetchItemLookup(std::move(ids));
+        co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+            std::move(lookup.transientFailedAccounts) };
     }
 
 }
@@ -81,9 +93,16 @@ AppController::AppController(
     connect(provider, &SourceHub::startupSourcesReady, this, [this] {
         Async::runScoped(
             this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
-                return m_catalog->fetchItemsByIds(std::move(ids));
+                return resolveQueueItems(m_provider, std::move(ids));
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
+    });
+    connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& accountId) {
+        if (!m_playQueue->hasDeferredRestore() || m_player->sessionActive())
+            return;
+        Async::runScoped(
+            this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
+            "retry local queue restore");
     });
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
@@ -168,10 +187,22 @@ AppController::AppController(
     m_prefetch = new LibraryPrefetchController(m_catalog, artwork, this);
     m_browse = new BrowseSessionController(m_prefetch, this);
     m_home = new HomeModelController(database, m_catalog, m_prefetch, m_libraries, this);
+    m_liveTv = new LiveTvController(provider,
+        { [provider] { return provider->liveTvAccounts(); },
+            [provider](const QString& id) { return provider->accountOf(id); },
+            [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
+        this);
+    m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
-    m_itemState = new UserItemStateController(provider->itemState(), m_browse, m_home, m_content, m_search, this);
+    m_itemState
+        = new UserItemStateController(provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this);
+    m_libraryRetry.setSingleShot(true);
+    connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
+        if (!m_shuttingDown)
+            loadLibraries(true);
+    });
     m_sleepTimerClock.start();
     m_sleepTimer.setInterval(1000);
     connect(&m_sleepTimer, &QTimer::timeout, this, [this]() {
@@ -206,17 +237,21 @@ AppController::AppController(
                     QStringLiteral("This provider could not synchronize the playback queue. Playback continues."));
         });
     connect(provider, &SourceHub::streamingQualityChanged, this, &AppController::streamingQualityChanged);
-    // Probes must not compete with playback or foreground catalogue requests.
+    // Probes and background library prefetches must not compete with playback or foreground catalogue requests.
     const auto updateProbeActivity = [this] {
-        m_provider->setPlaybackActive(m_busy || m_playbackTransition || m_player->sessionActive()
-            || m_browse->loadingMore() || m_search->busy() || m_search->suggestionsBusy() || m_home->loading()
-            || m_content->detailRowsBusy() || m_content->personItemsBusy());
+        const bool active = m_busy || m_playbackTransition || m_player->sessionActive() || m_browse->loadingMore()
+            || m_search->busy() || m_search->suggestionsBusy() || m_home->loading() || m_content->detailRowsBusy()
+            || m_content->personItemsBusy();
+        m_provider->setPlaybackActive(active);
+        m_prefetch->setPaused(active);
     };
     connect(this, &AppController::busyChanged, this, updateProbeActivity);
     connect(this, &AppController::playbackTransitionChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
-        if (!m_player->sessionActive())
+        if (m_player->sessionActive())
+            m_browse->cancelPendingRetries();
+        else
             m_playingAccountId.clear();
     });
     connect(m_browse, &BrowseSessionController::pagingChanged, this, updateProbeActivity);
@@ -329,6 +364,7 @@ AppController::AppController(
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
+        m_liveTv->cancelPending();
         // The group-switch callback already retired the old App request and
         // owns the new handoff. Other Stops must retire every pending lookup.
         if (reason == QStringLiteral("syncplay-group-switch"))
@@ -368,6 +404,20 @@ AppController::AppController(
         [this](const QString& itemId, qint64 positionTicks, bool resumable, std::optional<bool> retryMute) {
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id)
                 return;
+            // A dropped live stream is rejoined at once if it had been
+            // playing, and after a growing pause a few times if it keeps
+            // dropping straight away, so a dead tuner cannot spin forever.
+            int delayMs = 0;
+            if (m_activePlaybackLive && !inGroup()) {
+                m_liveReconnects = resumable ? 0 : m_liveReconnects + 1;
+                if (m_liveReconnects > kLiveReconnectAttempts) {
+                    m_liveReconnects = 0;
+                    showToast(tr("The channel stopped broadcasting. Try again in a moment."));
+                    return;
+                }
+                delayMs = m_liveReconnects * 2000;
+                resumable = true;
+            }
             if (!resumable || inGroup()) {
                 showToast(QStringLiteral("Playback was interrupted."));
                 return;
@@ -375,17 +425,31 @@ AppController::AppController(
             const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             setPlaybackTransition(true);
             setBusy(true, QStringLiteral("Reconnecting…"));
-            Async::runScoped(
-                this,
-                startPlayback(
-                    resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, false, retryMute),
-                []() {},
-                [this](const std::exception_ptr& error) {
-                    setPlaybackTransition(false);
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
-                "interrupted playback resume");
+            auto reconnect = [this, resumeItem, retryMute] {
+                Async::runScoped(
+                    this,
+                    startPlayback(resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
+                        false, retryMute),
+                    []() {},
+                    [this](const std::exception_ptr& error) {
+                        setPlaybackTransition(false);
+                        setBusy(false);
+                        showFailure(exceptionMessage(error));
+                    },
+                    "interrupted playback resume");
+            };
+            if (delayMs == 0) {
+                reconnect();
+                return;
+            }
+            // Stop, Back or another play while it waits retires the attempt.
+            const RequestGeneration::Token current = m_playbackLoadGeneration.current();
+            QTimer::singleShot(delayMs, this, [this, itemId, reconnect, current] {
+                if (!m_playbackLoadGeneration.isCurrent(current) || m_activePlaybackItem.id != itemId
+                    || m_player->sessionActive())
+                    return;
+                reconnect();
+            });
         });
     // The device has just shown it cannot sustain the picture it was asked
     // for. Move down one rung and say so plainly; the setting persists, so
@@ -581,6 +645,8 @@ void AppController::resetVisibleModels()
         m_artwork->cancelRequests();
     m_libraries.clear();
     m_librariesLoading = false;
+    m_libraryRetry.stop();
+    m_libraryRetries = 0;
     m_browse->clear();
     m_home->reset();
     m_content->reset();
@@ -627,6 +693,7 @@ void AppController::goHome()
     qInfo() << "app: go home viewKind=" << m_browse->viewKind();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
+    m_browse->cancelPendingRetries();
     m_catalog->cancelRequests(BrowseScope);
     setBusy(false);
     if (m_librariesLoading || hasMissingSourceLibraries())
@@ -1141,7 +1208,9 @@ void AppController::updateUpNext()
 {
     const bool eligible = upNextEligible();
     MovieItem next = eligible ? m_playQueue->itemAt(m_playQueue->nextIndex()) : MovieItem {};
-    if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id)
+    if (next.itemType != QStringLiteral("Episode") || next.id == m_activePlaybackItem.id
+        || itemCoversId(m_activePlaybackItem, next.id) || itemCoversId(next, m_activePlaybackItem.id)
+        || itemsShareMediaFile(m_activePlaybackItem, next))
         next = {};
 
     const auto countdown = m_upNextPolicy.update({
@@ -1480,6 +1549,14 @@ void AppController::cancelEpisodicPlaybackSelection()
 void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
     std::optional<qint64> explicitPositionTicks, bool muted)
 {
+    // A programme on now plays its channel, at the live edge.
+    if (item.itemType == QStringLiteral("TvProgram")) {
+        if (isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch()))
+            playQueuedItem(liveChannelItem(item), true, destination);
+        else
+            showToast(tr("This programme isn't on now."));
+        return;
+    }
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
         playEpisodeWithContext(item, 0, fromStart, destination, explicitPositionTicks, muted);
         return;
@@ -1521,8 +1598,14 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 return;
             for (MovieItem& item : episodes)
                 m_catalog->applyLocalPlaybackState(item);
-            const auto current = std::find_if(episodes.begin(), episodes.end(),
-                [&episode](const MovieItem& candidate) { return candidate.id == episode.id; });
+            auto current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                return itemCoversId(candidate, episode.id) || itemCoversId(episode, candidate.id);
+            });
+            if (current == episodes.end()) {
+                current = std::find_if(episodes.begin(), episodes.end(), [&episode](const MovieItem& candidate) {
+                    return candidate.seasonNumber == episode.seasonNumber && itemsShareMediaFile(candidate, episode);
+                });
+            }
             if (current == episodes.end()) {
                 setBusy(false);
                 if (direction == 0)
@@ -1534,8 +1617,10 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
             if (direction == 0) {
                 // The selected item's state is newer than a series listing;
                 // a stop during this request is newer still.
-                current->resumeTicks = episode.resumeTicks;
-                current->played = episode.played;
+                if (current->id == episode.id || episode.resumeTicks > current->resumeTicks)
+                    current->resumeTicks = episode.resumeTicks;
+                if (current->id == episode.id)
+                    current->played = episode.played;
                 m_catalog->applyLocalPlaybackState(*current);
             }
 
@@ -1650,6 +1735,14 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
         "playback startup");
 }
 
+QCoro::Task<void> AppController::releaseLiveStream()
+{
+    if (!m_player)
+        co_return;
+    const quint64 reportId = m_player->releaseLiveStream();
+    co_await stopSettled(m_player, &PlayerController::playbackStopSettled, reportId);
+}
+
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
     int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute)
 {
@@ -1665,13 +1758,35 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (!forceTranscode)
         m_codecFallbackAttempted = false;
     PlaybackSession session;
+    const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
     try {
-        session = co_await m_playback->resolvePlayback(playItem, forceTranscode);
+        if (liveChannel) {
+            // A channel change lets the playing channel go first: one tuner
+            // cannot hold both. A quality change on the same channel shares
+            // its stream instead.
+            std::function<QCoro::Task<void>()> release;
+            if (!restartActive && m_activePlaybackLive)
+                release = [this] { return releaseLiveStream(); };
+            std::optional<PlaybackSession> opened
+                = co_await m_liveSessions->open(playItem, forceTranscode, std::move(release),
+                    [guard, this, generation] { return guard && m_playbackLoadGeneration.isCurrent(generation); });
+            if (!opened)
+                co_return;
+            session = std::move(*opened);
+        } else {
+            session = co_await m_playback->resolvePlayback(playItem, forceTranscode);
+        }
     } catch (const std::exception&) {
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
+        // The channel before this one is already gone; nothing is left to
+        // play behind the error.
+        if (liveChannel && m_player->liveStreamReleased())
+            m_player->stopWithReason(QStringLiteral("live channel failed"));
         throw;
     }
+    // Resolving opened the live stream; anything short of playing it closes it.
+    LiveSessionClaim liveClaim(m_liveSessions, session);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
     const QPointer<Provider> source
@@ -1738,6 +1853,9 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         co_return;
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
     session.initialMute = initialMute;
+    m_activePlaybackLive = session.live;
+    m_liveTv->notePlaying(playItem);
+    liveClaim.handOff();
     m_player->play(session, startPaused, restartActive);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
@@ -1794,6 +1912,7 @@ void AppController::shutdown()
     cancelSleepTimer();
     m_player->prepareForShutdown();
     m_prefetch->stop();
+    m_libraryRetry.stop();
     m_provider->shutdown();
     m_player->teardownMpv();
 }
@@ -1883,22 +2002,41 @@ bool AppController::hasMissingSourceLibraries() const
     return false;
 }
 
-void AppController::loadLibraries()
+void AppController::loadLibraries(bool retry)
 {
-    m_prefetch->stop();
-    m_librariesLoading = true;
-    m_home->setLibrariesLoading(true);
+    m_libraryRetry.stop();
+    if (!retry) {
+        m_libraryRetries = 0;
+        m_prefetch->stop();
+        m_librariesLoading = true;
+        m_home->setLibrariesLoading(true);
+    }
     const RequestGeneration::Token generation = m_libraryListGeneration.next();
     Async::runLatest(
-        this, m_catalog->fetchLibraries(), m_libraryListGeneration, generation,
-        [this](const std::vector<LibraryItem>& libraries) {
-            m_libraries.setLibraries(libraries);
-            setBusy(false);
-            refreshHomeRows();
-            m_librariesLoading = false;
-            m_home->setLibrariesLoading(false);
+        this, m_provider->fetchLibraryListing(), m_libraryListGeneration, generation,
+        [this, retry](const SourceHub::LibraryListing& listing) {
+            const std::vector<LibraryItem> previous = m_libraries.libraries();
+            m_libraries.setLibraries(listing.libraries);
+            if (!retry) {
+                setBusy(false);
+                refreshHomeRows();
+                m_librariesLoading = false;
+                m_home->setLibrariesLoading(false);
+            } else if (m_libraries.libraries() != previous) {
+                refreshHomeRows();
+            }
+            if (listing.unavailableAccounts.isEmpty()) {
+                m_libraryRetries = 0;
+                return;
+            }
+            // A server that failed once, even on a slow start, answers later;
+            // waiting for the next visit to Home would leave its libraries out.
+            m_libraryRetry.start(std::min(2000 << std::min(m_libraryRetries, 5), 60000));
+            ++m_libraryRetries;
         },
-        [this](const std::exception_ptr& error) {
+        [this, retry](const std::exception_ptr& error) {
+            if (retry)
+                return;
             setBusy(false);
             m_librariesLoading = false;
             m_home->setLibrariesLoading(false);

@@ -2,7 +2,9 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QFileInfo>
 #include <QMetaObject>
+#include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QSaveFile>
 #include <QSettings>
@@ -55,29 +57,63 @@ namespace {
 
 QString writeTrustBundle()
 {
-    QList<QSslCertificate> certificates = QSslConfiguration::defaultConfiguration().caCertificates();
-    certificates += rememberedCertificates();
-    if (certificates.isEmpty())
+    QList<QByteArray> pems;
+    const QList<QSslCertificate> remembered = rememberedCertificates();
+    pems.reserve(remembered.size());
+    for (const QSslCertificate& certificate : remembered) {
+        const QByteArray pem = certificate.toPem();
+        if (!pem.isEmpty())
+            pems.push_back(pem);
+    }
+    return writeTrustBundle(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation), pems);
+}
+
+QString writeTrustBundle(const QString& directory, const QList<QByteArray>& rememberedCertificatePems)
+{
+    if (directory.isEmpty())
         return {};
 
-    const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (directory.isEmpty() || !QDir().mkpath(directory))
+    const QList<QSslCertificate> systemCertificates = QSslConfiguration::defaultConfiguration().caCertificates();
+    QByteArray bundleBytes;
+    for (const QSslCertificate& certificate : systemCertificates) {
+        const QByteArray pem = certificate.toPem();
+        if (!pem.isEmpty())
+            bundleBytes.append(pem);
+    }
+    for (const QByteArray& pem : rememberedCertificatePems) {
+        if (!pem.isEmpty())
+            bundleBytes.append(pem);
+    }
+    if (bundleBytes.isEmpty())
         return {};
 
     const QString path = QDir(directory).filePath(QStringLiteral("ca-bundle.pem"));
+    const QByteArray digest = QCryptographicHash::hash(bundleBytes, QCryptographicHash::Sha256);
+
+    static QMutex bundleMutex;
+    static QString cachedPath;
+    static QByteArray cachedDigest;
+    // Held across the write: preparation workers can overlap, and the cache
+    // must name the digest of the bundle that is actually on disk.
+    QMutexLocker locker(&bundleMutex);
+    if (cachedPath == path && cachedDigest == digest && QFileInfo::exists(path))
+        return path;
+
+    if (!QDir().mkpath(directory))
+        return {};
+
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return {};
-    for (const QSslCertificate& certificate : std::as_const(certificates)) {
-        const QByteArray pem = certificate.toPem();
-        if (!pem.isEmpty() && file.write(pem) != pem.size())
-            return {};
-    }
-    // Rewritten every launch so a certificate the viewer forgets, or a platform
-    // store that changes under the app, does not linger in playback's trust.
+    if (file.write(bundleBytes) != bundleBytes.size())
+        return {};
+    // Rewritten whenever the platform store or remembered certificates change
+    // so forgotten trust does not linger in playback's bundle.
     if (!file.commit())
         return {};
     QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    cachedPath = path;
+    cachedDigest = digest;
     return path;
 }
 
@@ -121,6 +157,12 @@ QVariantList TlsTrustController::rememberedCertificates() const
 {
     QMutexLocker locker(&m_mutex);
     return m_rememberedCertificates;
+}
+
+QList<QByteArray> TlsTrustController::rememberedCertificatePems() const
+{
+    QMutexLocker locker(&m_mutex);
+    return m_certificates.values();
 }
 
 void TlsTrustController::attachNetworkAccessManager(QNetworkAccessManager *manager, QString source)

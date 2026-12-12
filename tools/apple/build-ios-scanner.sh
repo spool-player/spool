@@ -25,4 +25,4 @@ fi
 "$QT_HOST_PATH/bin/qt-cmake" -S "$ROOT/tools/apple/qmlimportscanner" \
   -B "$ROOT/build/apple/qmlimportscanner" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DSPOOL_QTDECLARATIVE_SOURCE="$source_root"
-cmake --build "$ROOT/build/apple/qmlimportscanner" --parallel "${BUILD_JOBS:-4}"
+cmake --build "$ROOT/build/apple/qmlimportscanner" --parallel "${BUILD_JOBS:-$(sysctl -n hw.ncpu)}"

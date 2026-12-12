@@ -22,6 +22,11 @@ namespace Spool {
 
 class DatabaseWorker;
 
+// The durable setting that holds every provider account. A state database
+// that never stored it (nor a legacy profile) never had a sign-in, which is
+// how startup tells a wrongly reset database from one the user emptied.
+inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
+
 struct StartupState {
     QString deviceId;
     QVariantMap values;
@@ -37,6 +42,15 @@ public:
     bool initialize(const QString& databasePath);
     void shutdown();
 
+    // Why this session saves nothing to durable state (a full disk, an I/O
+    // error, a lock, a newer schema), for the user; empty when it saves. Such
+    // a session leaves the file as it found it, so a change that must stay in
+    // step with another store, such as an account and its credential, is
+    // refused rather than made in one place only. Empty until initialized;
+    // set at startup, or by the first durable write SQLite cannot make, and
+    // never cleared.
+    QString unsavedReason() const;
+
     // Sign-ins saved by the native Jellyfin client, for the one-time move to
     // provider accounts.
     QCoro::Task<QVariantList> loadLegacyAccountsAsync();
@@ -50,7 +64,13 @@ public:
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
+    // saveSetting, saying whether the value reached durable state. The future
+    // finishes on the database thread, after every write queued before it;
+    // false once the session saves nothing.
+    QFuture<bool> commitSetting(const QString& key, const QString& value);
     QCoro::Task<void> saveSettings(QVariantMap serializedValues);
+    // Returns once every write queued so far has run.
+    void flush();
 
     QCoro::Task<SeriesTrackPreferences> loadSeriesTrackPreferences(SeriesTrackScope scope);
     void saveSeriesTrackPreference(

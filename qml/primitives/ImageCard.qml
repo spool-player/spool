@@ -16,6 +16,8 @@ Item {
     // shows its blank frame rather than the previous item's picture.
     property bool artworkDeferred: false
     property bool bordered: true
+    // Logos fit; posters and stills fill.
+    property int fillMode: Image.PreserveAspectCrop
     readonly property string wantedSource: artworkEnabled && imageUrl.length > 0 ? artworkSource(imageUrl) : ""
     property string appliedSource: ""
 
@@ -77,7 +79,7 @@ Item {
             anchors.fill: parent
             anchors.margins: frame.border.width
             source: root.appliedSource
-            fillMode: Image.PreserveAspectCrop
+            fillMode: root.fillMode
             asynchronous: true
             // Never display the previous delegate's artwork after its source
             // changes. The fallback remains visible while the new image loads.

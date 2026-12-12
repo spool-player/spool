@@ -1,4 +1,5 @@
 import QtQuick
+import Spool
 import "../theme"
 
 GridView {
@@ -6,6 +7,10 @@ GridView {
 
     property var shell
     property int fallbackColumns: 1
+
+    // Shrinking the model must not leave the view a stale pending row.
+    PendingRowGuard {}
+
     signal edgeUp
     signal accepted(int index)
     signal holdStarted(int key)

@@ -73,12 +73,22 @@ OverlayDialog {
     function episodeCode() {
         if (!item || item.itemType !== "Episode")
             return ""
+        const explicitCode = String(item.episodeCode || "").trim()
+        if (explicitCode.length > 0)
+            return explicitCode
         const season = Number(item.seasonNumber || 0)
         const episode = Number(item.episodeNumber || 0)
-        if (season > 0 && episode > 0)
-            return "S" + String(season).padStart(2, "0") + "E" + String(episode).padStart(2, "0")
-        const match = String(item.displaySubtitle || item.subtitle || "").match(/S(\d+)\s*:?\s*E(\d+)/i)
-        return match ? "S" + match[1].padStart(2, "0") + "E" + match[2].padStart(2, "0") : ""
+        const episodeEnd = Number(item.episodeNumberEnd || 0)
+        if (season > 0 && episode > 0) {
+            const base = "S" + String(season).padStart(2, "0") + "E" + String(episode).padStart(2, "0")
+            return episodeEnd > episode ? base + "–E" + String(episodeEnd).padStart(2, "0") : base
+        }
+        const match = String(item.displaySubtitle || item.subtitle || "").match(
+                  /S(\d+)\s*:?\s*E(\d+)(?:\s*[-–]\s*E?(\d+))?/i)
+        if (!match)
+            return ""
+        const parsed = "S" + match[1].padStart(2, "0") + "E" + match[2].padStart(2, "0")
+        return match[3] ? parsed + "–E" + match[3].padStart(2, "0") : parsed
     }
     function titleMetadata() {
         if (item && item.itemType === "Episode")

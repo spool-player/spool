@@ -43,11 +43,18 @@ class ScriptWatchdog {
 public:
     explicit ScriptWatchdog(QJSEngine *engine);
     ~ScriptWatchdog();
-    void arm();
+    // Starts a fresh budget for top-level work; label names it in logs.
+    void arm(QString label);
+    // Starts one only if none is running: for native callbacks that call
+    // into script and may themselves run inside script, which must not be
+    // able to renew its own budget.
+    void enter(QString label);
     void disarm();
 
 private:
     void run();
+    void start(QString label);
+    void logSpan(quint64 cpuNow);
     QJSEngine *m_engine;
     // Nanoseconds of the constructing thread's CPU time, readable from any
     // thread; empty, or max() for one reading, when the OS cannot say.
@@ -59,6 +66,7 @@ private:
     std::chrono::steady_clock::time_point m_armedAt;
     std::chrono::steady_clock::time_point m_deadline;
     quint64 m_cpuStarted = 0;
+    QString m_label;
     std::thread m_thread;
 };
 
@@ -95,6 +103,7 @@ struct ScriptAccess {
     // Prepared activation sources cannot launch background authenticated work.
     std::shared_ptr<std::atomic_bool> activationApproval;
     QStringList logSecrets;
+    ScriptWatchdog *watchdog = nullptr;
     bool allows(const QUrl& url) const;
 };
 
@@ -186,6 +195,7 @@ public:
 private:
     ScriptAccess m_access;
     QString m_logContext;
+    QString m_socketLabel;
     EventSink m_events;
     ScriptRequests m_requests;
     QHash<int, QPointer<QWebSocket>> m_sockets;

@@ -130,7 +130,7 @@ class StreamingDependenciesTest(unittest.TestCase):
         # Conditional callers suppress bash errexit inside functions. The owner
         # must propagate the failing configure command itself, before siblings.
         result = subprocess.run(['bash', '-c',
-            'set -e; ROOT="$1"; source "$ROOT/tools/lib/streaming-build.sh"; '
+            'set -e; ROOT="$1"; JOBS=1; source "$ROOT/tools/lib/streaming-build.sh"; '
             'if build_streaming_http "$2" "$3" "$4" OFF; then exit 99; else exit "$?"; fi',
             'bash', str(ROOT), str(sources), str(builds), str(self.root / 'prefix')],
             capture_output=True, text=True)
@@ -188,7 +188,7 @@ add_library(sample sample.c)
                         '-DSTREAMING_DEPENDENCY=' + dependency, '-DSTREAMING_SHARED=' + shared,
                         '-C', str(ROOT / 'tools/cmake/StreamingDependencies.cmake')], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    subprocess.run(['cmake', '--build', str(build)], check=True, capture_output=True)
+                    subprocess.run(['cmake', '--build', str(build), '--parallel', '1'], check=True, capture_output=True)
                     extension = ('.dylib' if sys.platform == 'darwin' else '.so') if shared == 'ON' else '.a'
                     self.assertTrue((build / ('libsample' + extension)).is_file())
         result = subprocess.run(['cmake', '-DSTREAMING_DEPENDENCY=bad', '-DSTREAMING_SHARED=ON',

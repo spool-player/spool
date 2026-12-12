@@ -1,6 +1,7 @@
 #include "player/PlaybackPositionTracker.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 
@@ -11,13 +12,7 @@ using Spool::PlaybackPositionTracker;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 bool near(double actual, double expected)
 {

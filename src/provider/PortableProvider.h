@@ -3,6 +3,7 @@
 #include "ArtworkSource.h"
 #include "Catalog.h"
 #include "DownloadSource.h"
+#include "LiveTvSource.h"
 #include "PlaybackSource.h"
 #include "Provider.h"
 #include "SearchSource.h"
@@ -23,7 +24,8 @@ class PortableProvider final : public Provider,
                                public SearchSource,
                                public UserItemStateSink,
                                public ArtworkSource,
-                               public DownloadSource {
+                               public DownloadSource,
+                               public LiveTvSource {
     Q_OBJECT
 
 public:
@@ -66,6 +68,17 @@ public:
     {
         return m_capabilities.testFlag(Downloads) ? this : nullptr;
     }
+    LiveTvSource *liveTv() override
+    {
+        return m_capabilities.testFlag(LiveTv) ? this : nullptr;
+    }
+    QCoro::Task<PagedMovieItems> fetchChannels(
+        QString accountId, int offset, int limit, LiveTvChannelQuery query, QString scope = {}) override;
+    QCoro::Task<std::vector<LiveProgramme>> fetchGuide(
+        QStringList channelIds, qint64 startMs, qint64 endMs, QString scope = {}) override;
+    QCoro::Task<std::vector<MovieItem>> fetchOnNow(int limit = 24) override;
+    QCoro::Task<LiveGuideRange> fetchGuideRange(QString accountId) override;
+    void cancelLiveTvRequests(const QString& scope) override;
     QCoro::Task<DownloadPlan> negotiateDownload(DownloadRequest request, QString scope) override;
     QCoro::Task<void> releaseDownload(QVariantMap cleanup) override;
     bool ready() const override

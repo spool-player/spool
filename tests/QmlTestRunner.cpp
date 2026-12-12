@@ -1,5 +1,6 @@
 #include "TestMain.h"
 #include "app/ArtworkService.h"
+#include "app/PendingRowGuard.h"
 #include "app/SearchController.h"
 #include "app/ShortcutRegistry.h"
 #include "app/TrickplayPreviewItem.h"
@@ -165,6 +166,20 @@ public:
         m_model.record(QStringLiteral("profile:a"), item, 280'000'000, 600'000'000, false, now);
     }
 
+    // `count` rows, newest first; only the first `inProgress` are unfinished.
+    Q_INVOKABLE void seedMany(int count, int inProgress)
+    {
+        m_model.clearAll();
+        const auto now = QDateTime::currentDateTimeUtc();
+        for (int row = 0; row < count; ++row) {
+            Spool::MovieItem item;
+            item.id = QStringLiteral("f00dbeef:item:%1").arg(row);
+            item.title = QStringLiteral("Title %1").arg(row);
+            m_model.record(
+                QStringLiteral("profile:a"), item, 280'000'000, 600'000'000, row >= inProgress, now.addSecs(-row));
+        }
+    }
+
     Q_INVOKABLE void playFromHistory(const QString& accountId, const QString& itemId)
     {
         emit historyPlayRequested(accountId, itemId);
@@ -222,13 +237,13 @@ public:
     {
         m_engine->rootContext()->setContextProperty(name, object);
     }
-    Q_INVOKABLE void resetQueue(bool grouped = false)
+    Q_INVOKABLE void resetQueue(bool grouped = false, int count = 0)
     {
         m_queue.clear();
         m_queue.setShuffled(false);
         m_queue.setRepeatMode("RepeatNone");
         std::vector<Spool::MovieItem> items;
-        for (int i = 0; i < (grouped ? 9 : 4); ++i) {
+        for (int i = 0; i < (count > 0 ? count : grouped ? 9 : 4); ++i) {
             Spool::MovieItem item;
             item.id = QStringLiteral("fixture-%1").arg(i);
             item.title = QStringLiteral("Queue item %1").arg(i + 1);
@@ -370,6 +385,7 @@ public slots:
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
+        qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
         if (qEnvironmentVariableIsSet("SPOOL_ARTWORK_INTEGRATION"))
             m_artwork = std::make_unique<ArtworkIntegration>();
         else {

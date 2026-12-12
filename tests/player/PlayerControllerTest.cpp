@@ -2,6 +2,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "app/UserItemStateController.h"
+#include "common/TlsTrust.h"
 #include "platform/NativeAppWindow.h"
 #include "player/MpvVideoItem.h"
 #include "providers/local/LocalProvider.h"
@@ -12,6 +13,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -21,6 +23,7 @@
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 
 #include <atomic>
 #include <clocale>
@@ -83,6 +86,163 @@ struct PlayerControllerTestAccess {
         mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &endFile };
         player.handleMpvEvent(&eof, generation, handle);
         require(completedWithoutAdvance, "an unavailable time-pos reply preserves a clean EOF during a scrub");
+    }
+
+    // A live stream's EOF is a dropped connection: it rejoins the channel
+    // and is never a finished, watched item with a resume point. The same
+    // EOF without a duration on demand stays the item finishing.
+    static void runLiveEofContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        for (const bool live : { true, false }) {
+            PlayerController player(&window, nullptr, nullptr, {});
+            player.m_sessionActive = true;
+            player.m_fileLoaded = true;
+            player.m_seekDispatchReady = true;
+            player.m_session.itemId = QStringLiteral("channel-or-film");
+            player.m_session.live = live;
+            player.m_positionTracker.update(95.0);
+
+            int checkpoints = 0;
+            int interruptions = 0;
+            qint64 interruptedTicks = -1;
+            bool stopped = false;
+            bool stoppedWatched = true;
+            bool stoppedAtEnd = false;
+            QObject::connect(&player, &PlayerController::playbackCheckpoint, &player,
+                [&](const QString&, qint64, qint64, bool) { ++checkpoints; });
+            QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
+                [&](const QString&, qint64 ticks, bool, std::optional<bool>) {
+                    ++interruptions;
+                    interruptedTicks = ticks;
+                });
+            QObject::connect(&player, &PlayerController::playbackStopped, &player,
+                [&](const QString&, qint64, bool watched, bool reachedEnd, quint64, bool) {
+                    stopped = true;
+                    stoppedWatched = watched;
+                    stoppedAtEnd = reachedEnd;
+                });
+
+            auto *handle = mpv_create();
+            require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
+                "live EOF fixture initializes an idle core");
+            const quint64 generation = player.m_mpvEventGeneration;
+            require(player.m_mpvLifecycle.adopt(handle,
+                        [&player, generation, handle](
+                            mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
+                "live EOF fixture adopts the idle core");
+            mpv_event_end_file endFile {};
+            endFile.reason = MPV_END_FILE_REASON_EOF;
+            mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &endFile };
+            player.handleMpvEvent(&eof, generation, handle);
+            QCoreApplication::sendPostedEvents(&player);
+
+            require(stopped, "an EOF ends the session");
+            if (live) {
+                require(
+                    interruptions == 1 && interruptedTicks == 0, "a live EOF reconnects to the channel's live edge");
+                require(checkpoints == 0 && !stoppedWatched && !stoppedAtEnd,
+                    "a live stream leaves no resume point and is never watched");
+            } else {
+                require(interruptions == 0 && stoppedAtEnd && stoppedWatched && checkpoints == 1,
+                    "an on-demand EOF without a duration is still the item finishing");
+            }
+        }
+    }
+
+    // mpv announces a loaded file before it seeks to the requested start, and
+    // its clock reads 0 until that seek runs. A stop in between must keep the
+    // viewer's resume point and cannot count as watched.
+    static void runUnconfirmedStartContract(NativeAppWindow& window, const QString& path)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = true;
+        player.m_fileLoaded = true;
+        player.m_session.itemId = QStringLiteral("unconfirmed-start");
+        player.m_session.runtimeTicks = 200'000'000;
+        player.m_positionTracker.reset(18.25);
+        player.m_positionTracker.setDuration(20.0);
+
+        // A real core holding the file paused at 0 stands in for the core
+        // between its file-loaded event and the start seek. The controller has
+        // not seen the first playback restart yet, so that event stays back.
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+                && mpv_set_option_string(handle, "ao", "null") >= 0
+                && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
+            "unconfirmed start fixture initializes a paused core");
+        const quint64 generation = player.m_mpvEventGeneration;
+        require(player.m_mpvLifecycle.adopt(handle,
+                    [&player, generation, handle](mpv_event *event) {
+                        if (event->event_id != MPV_EVENT_FILE_LOADED && event->event_id != MPV_EVENT_PLAYBACK_RESTART)
+                            player.handleMpvEvent(event, generation, handle);
+                    }),
+            "unconfirmed start fixture adopts the core");
+        const QByteArray file = path.toUtf8();
+        const char *load[] = { "loadfile", file.constData(), nullptr };
+        require(mpv_command(handle, load) >= 0, "unconfirmed start fixture loads its file");
+        QElapsedTimer loading;
+        loading.start();
+        double nativePosition = -1.0;
+        while (!(mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &nativePosition) >= 0 && nativePosition == 0.0)
+            && loading.elapsed() < 10000)
+            QThread::msleep(5);
+        require(nativePosition == 0.0, "the loaded core's clock reads 0 before any start seek");
+
+        double zero = 0.0;
+        mpv_event_property timePos { "time-pos", MPV_FORMAT_DOUBLE, &zero };
+        mpv_event change { MPV_EVENT_PROPERTY_CHANGE, 0, 0, &timePos };
+        player.handleMpvEvent(&change, generation, handle);
+        QCoreApplication::sendPostedEvents(&player);
+        require(player.positionSeconds() == 18.25 && !player.sampledPositionSeconds(),
+            "mpv's clock before the start seek does not replace the requested start");
+
+        int stops = 0;
+        qint64 stoppedTicks = -1;
+        bool watched = true;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64 ticks, bool isWatched, bool, quint64, bool) {
+                ++stops;
+                stoppedTicks = ticks;
+                watched = isWatched;
+            });
+        player.stop();
+        require(stops == 1 && stoppedTicks == 182'500'000 && !watched,
+            "a stop before the start seek lands keeps the resume point and is not watched");
+    }
+
+    static QByteArray mpvProperty(const PlayerController& player, const char *name)
+    {
+        auto *handle = player.m_mpvLifecycle.handle();
+        char *value = handle ? mpv_get_property_string(handle, name) : nullptr;
+        const QByteArray result(value);
+        mpv_free(value);
+        return result;
+    }
+
+    static void runUserConfigPreparedTls(NativeAppWindow& window, const QString& configDirectory)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+        player.prepareMpvAsync(false, false);
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!player.m_idleMpvHandle && deadline.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        require(player.m_idleMpvHandle, "a user-config core prepares");
+        // Before any per-load write: a queued set that fails later must find
+        // verification already on, whatever the user's mpv.conf asked for.
+        char *verify = mpv_get_property_string(player.m_idleMpvHandle, "tls-verify");
+        const QByteArray value(verify);
+        mpv_free(verify);
+        require(value == "yes", "a prepared core verifies certificates even when mpv.conf turns it off");
+        player.destroyIdleMpv("test");
     }
 
     static int64_t forwardCacheBytes(const PlayerController& player)
@@ -446,9 +606,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         PlaybackSession session = QCoro::waitFor(provider.playback()->resolvePlayback(item, false));
         session.startTimeTicks = qRound64(seconds * 10'000'000.0);
         target.play(session, true);
-        waitUntil([&] { return target.fileLoaded() && target.paused() && !target.seeking(); },
-            "paused threshold fixture loads and settles");
-        require(std::abs(target.positionSeconds() - seconds) < 0.02,
+        // mpv reports the file loaded before it seeks to the start, so only a
+        // native sample after that seek says where a stop will land.
+        waitUntil([&] { return target.fileLoaded() && target.paused() && target.sampledPositionSeconds(); },
+            "paused threshold fixture loads and settles at a native position");
+        require(std::abs(*target.sampledPositionSeconds() - seconds) < 0.02,
             "paused fixture starts near its target; the stop receipt determines the actual threshold input");
     };
 
@@ -568,10 +730,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         require(delayed.startEntered && !delayed.progressEntered, "progress waits for the outstanding start report");
         delayed.startGate.finish();
         waitUntil([&] { return delayed.progressEntered; }, "the real progress report enters its delivery barrier");
+        watched = false;
         ordered.stop();
-        // The local watched signal can be delivered after stop() returns on a
-        // loaded device; the stop report and durable played must still wait.
-        waitUntil([&] { return watched; }, "stopping past the threshold marks the item watched locally");
+        // startAt waited for mpv to land on the start, so the local watched
+        // signal is decided here; the stop report and durable played must wait.
+        require(watched, "stopping past the threshold marks the item watched locally");
         require(!reachedEnd && delayed.stopsEntered == 0 && !details().played,
             "stop and durable played wait for outstanding progress");
         startAt(ordered, 0.0);
@@ -728,6 +891,168 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
 #endif
 } // namespace
 
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
+{
+    NativeAppWindow delayedWindow(QStringLiteral("delayed-offline-window"));
+    delayedWindow.resize(320, 180);
+    MpvVideoItem delayedVideo(delayedWindow.contentItem());
+    delayedVideo.setSize(QSizeF(delayedWindow.size()));
+    QObject::connect(
+        &delayedWindow, &QWindow::widthChanged, &delayedVideo, [&] { delayedVideo.setWidth(delayedWindow.width()); });
+    QObject::connect(&delayedWindow, &QWindow::heightChanged, &delayedVideo,
+        [&] { delayedVideo.setHeight(delayedWindow.height()); });
+
+    TlsTrustController trust;
+    PlayerController player(&delayedWindow, nullptr, &trust, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    PlaybackSession offlineMovie = audioSession(directory, QStringLiteral("offline-movie"), 4);
+    offlineMovie.itemType = QStringLiteral("Movie");
+
+    int heartbeatTicks = 0;
+    qint64 maxTickGapMs = 0;
+    QElapsedTimer tickGapTimer;
+    tickGapTimer.start();
+    QTimer heartbeat;
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    heartbeat.setInterval(10);
+    QObject::connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] {
+        maxTickGapMs = qMax(maxTickGapMs, tickGapTimer.restart());
+        ++heartbeatTicks;
+    });
+    heartbeat.start();
+
+    QElapsedTimer callTimer;
+    callTimer.start();
+    player.play(offlineMovie);
+    const qint64 callMs = callTimer.elapsed();
+    require(callMs < 250, "offline playback start returns to GUI event loop without blocking");
+
+    processFor(250);
+    require(heartbeatTicks >= 8 && maxTickGapMs < 200,
+        "GUI event loop continues ticking while offline playback preparation and surface handoff wait asynchronously");
+    require(player.sessionActive() && !player.fileLoaded(),
+        "offline playback waits asynchronously until the video surface renders its first frame");
+
+    delayedWindow.show();
+    delayedWindow.requestUpdate();
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; },
+        "offline playback loads once the video surface completes its asynchronous handoff");
+    require(maxTickGapMs < 2500, "offline playback startup completes without multi-second GUI thread stalls");
+    heartbeat.stop();
+    player.stop();
+    player.teardownMpv();
+}
+#endif
+
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+void writeFixture(const QString& path, const QByteArray& contents)
+{
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(contents) == contents.size(),
+        "player fixture file writes");
+}
+
+void userConfigCannotOverrideAppVolumeOrVerification(const QString& directory, NativeAppWindow& window)
+{
+    // mpv.conf is parsed during initialization, after anything set on the
+    // handle before it. The app's volume and mute, and certificate
+    // verification, must still be what the core ends up with.
+    const QString configDirectory = directory + QStringLiteral("/override-config");
+    require(QDir().mkpath(configDirectory), "override config directory opens");
+    writeFixture(configDirectory + QStringLiteral("/mpv.conf"), "ao=null\nvolume=70\nmute=yes\ntls-verify=no\n");
+    PlayerControllerTestAccess::runUserConfigPreparedTls(window, configDirectory);
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+    player.setVolume(40);
+    player.setMuted(false);
+    player.play(audioSession(directory, QStringLiteral("override-volume"), 4));
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; }, "user-config playback starts");
+    require(PlayerControllerTestAccess::mpvProperty(player, "volume").toDouble() == 40.0
+            && PlayerControllerTestAccess::mpvProperty(player, "mute") == "no",
+        "the app's volume and mute override the user's mpv.conf");
+    require(player.volume() == 40 && !player.muted(), "the mpv.conf volume never reaches the app's volume control");
+    require(PlayerControllerTestAccess::mpvProperty(player, "tls-verify") == "yes",
+        "a user's mpv.conf cannot lower certificate verification for playback");
+    player.stop();
+    player.teardownMpv();
+}
+
+void offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(const QString& directory, NativeAppWindow& window)
+{
+    // A user script holds each core's shutdown open for 1.5 s, standing in
+    // for a network core that is slow to terminate, and logs the lifecycle.
+    const QString configDirectory = directory + QStringLiteral("/slow-retire-config");
+    const QString logPath = configDirectory + QStringLiteral("/lifecycle.log");
+    require(QDir().mkpath(configDirectory + QStringLiteral("/scripts")), "slow-retire config directory opens");
+    writeFixture(configDirectory + QStringLiteral("/mpv.conf"), "ao=null\n");
+    writeFixture(configDirectory + QStringLiteral("/scripts/slow-retire.lua"), R"lua(
+local log = mp.command_native({ "expand-path", "~~/lifecycle.log" })
+local function note(line)
+    -- Binary: text mode would write CRLF on Windows.
+    local file = io.open(log, "ab")
+    file:write(line .. "\n")
+    file:close()
+end
+note("start")
+mp.register_event("shutdown", function()
+    local deadline = mp.get_time() + 1.5
+    while mp.get_time() < deadline do end
+    note("destroyed")
+end)
+)lua");
+    const auto lifecycle = [&] {
+        QFile file(logPath);
+        return file.open(QIODevice::ReadOnly | QIODevice::Text)
+            ? QString::fromUtf8(file.readAll()).split(u'\n', Qt::SkipEmptyParts)
+            : QStringList();
+    };
+    // Qt's own logging may not reach the selector log (Windows), so a failure
+    // here prints what the script actually wrote.
+    const auto requireLifecycle = [&](bool condition, const char *message) {
+        if (!condition) {
+            std::cerr << "player-controller lifecycle log " << (QFileInfo::exists(logPath) ? "contents:" : "is missing")
+                      << '\n';
+            for (const QString& line : lifecycle())
+                std::cerr << "  " << std::quoted(line.toStdString()) << '\n';
+        }
+        require(condition, message);
+    };
+    const auto settles = [](const std::function<bool()>& condition) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!condition() && timer.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        return condition();
+    };
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+    player.play(audioSession(directory, QStringLiteral("online-stand-in"), 8));
+    waitUntil([&] { return player.fileLoaded(); }, "the first user-config core loads its file");
+    // Every desktop libmpv is built with Lua (tools/manifests/mpv-native.json)
+    // and loads scripts from the custom config directory.
+    requireLifecycle(settles([&] { return lifecycle() == QStringList { QStringLiteral("start") }; }),
+        "the first core runs the config directory's Lua lifecycle script");
+
+    // Within the deferred-teardown second, so the stopped core is still alive.
+    player.stop();
+    player.play(audioSession(directory, QStringLiteral("offline-right-after-stop"), 4));
+    requireLifecycle(!lifecycle().contains(QStringLiteral("destroyed")),
+        "play returns while the stopped core is still shutting down, not after it");
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.2; },
+        "offline playback right after a stop loads and plays");
+    requireLifecycle(lifecycle().mid(0, 3)
+            == QStringList { QStringLiteral("start"), QStringLiteral("destroyed"), QStringLiteral("start") },
+        "the next core starts only after the retired one is destroyed");
+    player.stop();
+    player.teardownMpv();
+}
+#endif
+
 SPOOL_TEST_MAIN("player-controller")
 {
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
@@ -748,8 +1073,12 @@ SPOOL_TEST_MAIN("player-controller")
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     PlayerControllerTestAccess::runResumeEofContract(window);
+    PlayerControllerTestAccess::runLiveEofContract(window);
+    PlayerControllerTestAccess::runUnconfirmedStartContract(
+        window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);
     MpvVideoItem video(window.contentItem());
     video.setSize(QSizeF(window.size()));
@@ -820,6 +1149,8 @@ SPOOL_TEST_MAIN("player-controller")
 #endif
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     localPlaylistLifecycle(directory.path(), window);
+    userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
+    offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);
 #endif
     return EXIT_SUCCESS;
 }

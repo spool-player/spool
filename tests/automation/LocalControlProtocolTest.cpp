@@ -133,9 +133,10 @@ SPOOL_TEST_MAIN("spoolet-protocol")
         "oversized request rejected before transport access");
 
     // Exercise both actual transports: peers may fragment frames, lie about
-    // request identity, or remain silent. Neither transport may hang the CLI.
+    // request identity, remain silent, or hang up before a complete reply.
+    // Neither transport may hang the CLI, and a hang-up is not a timeout.
     for (const bool tcpTransport : { false, true }) {
-        for (int mode = 0; mode < 3; ++mode) {
+        for (int mode = 0; mode < 5; ++mode) {
             std::promise<quint16> listening;
             auto ready = listening.get_future();
             std::promise<void> requestFinished;
@@ -158,6 +159,10 @@ SPOOL_TEST_MAIN("spoolet-protocol")
                     bytes += socket->readAll();
                 }
                 const QJsonObject request = QJsonDocument::fromJson(bytes.trimmed()).object();
+                if (mode == 3) {
+                    socket->close();
+                    return;
+                }
                 if (mode == 2) {
                     // Keep the peer silent until the client actually returns,
                     // rather than guessing how long its timeout takes.
@@ -173,6 +178,10 @@ SPOOL_TEST_MAIN("spoolet-protocol")
                 const QByteArray frame = QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n';
                 socket->write(frame.left(frame.size() / 2));
                 socket->waitForBytesWritten(1000);
+                if (mode == 4) {
+                    socket->close();
+                    return;
+                }
                 // Deliberate fragmentation stimulus, not a readiness wait: the
                 // client must have a chance to read only the first half-frame.
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -201,8 +210,14 @@ SPOOL_TEST_MAIN("spoolet-protocol")
                     "fragmented newline frame is reassembled over each transport");
             else if (mode == 1)
                 require(code(reply) == QStringLiteral("invalid_response"), "mismatched request ID is rejected");
-            else
+            else if (mode == 2)
                 require(code(reply) == QStringLiteral("timeout") && duration < 1000, "silent peer cannot hang the CLI");
+            else if (mode == 3)
+                require(code(reply) == QStringLiteral("closed") && duration < 1000,
+                    "a peer that hangs up without replying is reported as closed, not as a timeout");
+            else
+                require(code(reply) == QStringLiteral("closed") && duration < 1000,
+                    "a peer that hangs up mid-reply is reported as closed, not as a timeout or a bad reply");
         }
     }
 #ifdef Q_OS_UNIX

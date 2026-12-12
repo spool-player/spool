@@ -145,8 +145,13 @@ append_colon_path() {
 
 setup_native_ccache() {
   local root="$1"
-  export CCACHE_DIR="${CCACHE_DIR:-$root/.ccache}"
-  export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$root}"
+  local default_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ccache"
+  if [[ "${CI:-}" == "true" || "${CI:-}" == "1" ]]; then
+    default_cache_dir="$root/.ccache"
+  fi
+  export CCACHE_DIR="${CCACHE_DIR:-$default_cache_dir}"
+  append_colon_path CCACHE_BASEDIR "$root"
+  export CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
   export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
   export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-time_macros,file_macro}"
   mkdir -p "$CCACHE_DIR"
@@ -665,4 +670,18 @@ resolve_qmlimportscanner() {
 # softfp from the toolchain default: it must match the system libraries.
 webos_tune_cflags() {
   echo "${WEBOS_TUNE_CFLAGS:--mthumb -mcpu=cortex-a53 -mfpu=neon-fp-armv8}"
+}
+
+# What every webOS ELF Spool builds, and the static Qt and QCoro linked into
+# it (build-qt6.sh, build-qcoro.sh), carries so a TV core can be read: ARM
+# unwind tables (.ARM.exidx) to walk a stack, and line tables plus function
+# names (-g1) to name each frame. -g never changes generated code. build-ipk.sh
+# splits the debug sections into files keyed by build-id; they never ship.
+webos_debug_cflags() {
+  echo "-g1 -funwind-tables"
+}
+
+# The build-id a core's mapped-file notes are matched against.
+webos_debug_ldflags() {
+  echo "-Wl,--build-id=sha1"
 }

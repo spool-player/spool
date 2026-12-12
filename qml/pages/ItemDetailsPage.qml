@@ -1052,7 +1052,11 @@ FocusScope {
     function togglePlayed() {
         if (!item.movieId)
             return
-        ItemState.setPlayed(item.movieId, !playedState)
+        const covered = item.coveredItemIds || []
+        if (covered.length > 0)
+            ItemState.setPlayed(item.movieId, !playedState, covered)
+        else
+            ItemState.setPlayed(item.movieId, !playedState)
     }
 
     function overflowOptions() {
@@ -1341,6 +1345,17 @@ FocusScope {
         return n > 0 && n < 10 ? "0" + n : (n > 0 ? String(n) : "")
     }
 
+    function episodeRangeLabel() {
+        const start = Number(item && item.episodeNumber || 0)
+        const startText = twoDigit(start)
+        if (startText.length === 0)
+            return ""
+        const end = Number(item && item.episodeNumberEnd || 0)
+        if (end > start)
+            return "E" + startText + "–E" + twoDigit(end)
+        return "E" + startText
+    }
+
     function seasonTitle() {
         if (typeText === "Season" && item.title)
             return item.title
@@ -1600,11 +1615,9 @@ FocusScope {
                     AppText {
                         Layout.fillWidth: true
                         visible: root.typeText !== "Season"
-                        text: root.typeText === "Episode" && root.twoDigit(root.item.episodeNumber).length > 0 ? "E"
-                                                                                                                 + root.twoDigit(
-                                                                                                                     root.item.episodeNumber)
-                                                                                                                 + " " + root.titleText :
-                                                                                                                 root.titleText
+                        text: root.typeText === "Episode" && root.episodeRangeLabel().length > 0 ? root.episodeRangeLabel(
+                                                                                                       ) + " " + root.titleText :
+                                                                                                   root.titleText
                         font.pixelSize: root.detailTitlePx
                         font.weight: Font.DemiBold
                         wrapMode: Text.Wrap

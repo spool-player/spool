@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -145,6 +146,15 @@ signals:
     void trickplayChanged();
 
 private:
+    friend struct RemoteTargetsControllerTestAccess;
+    static constexpr qint64 QueueRefreshIntervalMs = 5000;
+    // Allow for OS timer quantization and clock skew (e.g. Windows 15.6 ms
+    // system ticks vs QElapsedTimer's QPC, or up to 5% coarse-timer jitter) so
+    // a due periodic tick never misses the deadline and slips a full interval.
+    static constexpr qint64 QueueRefreshTimerSlackMs = 250;
+
+    qint64 nowMs() const;
+    void handleQueueRefreshTick();
     void updateTimers();
     void launchListRequests();
     void finishList(QString account, quint64 generation, QVariantList targets, bool failed);
@@ -203,7 +213,8 @@ private:
     QSet<QString> m_seenCursors;
     QString m_loadedRevision;
     QElapsedTimer m_clock;
-    qint64 m_lastQueueRead = -5000;
+    std::function<qint64()> m_clockNow;
+    std::optional<qint64> m_queueRefreshDeadline;
     QVariantMap m_optimistic;
     qint64 m_optimisticUntil = 0;
     qint64 m_optimisticAt = 0;

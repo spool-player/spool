@@ -47,14 +47,11 @@ RemoteTargetsController::RemoteTargetsController(
     connect(&m_pollTimer, &QTimer::timeout, this, &RemoteTargetsController::requestState);
     m_listTimer.setInterval(30000);
     connect(&m_listTimer, &QTimer::timeout, this, &RemoteTargetsController::refreshTargets);
-    m_queueTimer.setInterval(5000);
-    // Coarse timers may fire early: the minimum-age guard would then skip an
-    // entire interval and turn a five-second refresh into a ten-second wait.
+    m_queueTimer.setInterval(int(QueueRefreshIntervalMs));
+    // Keep precise scheduling so periodic queue refreshes track the five-second
+    // cadence closely; handleQueueRefreshTick still tolerates early OS ticks.
     m_queueTimer.setTimerType(Qt::PreciseTimer);
-    connect(&m_queueTimer, &QTimer::timeout, this, [this] {
-        if (m_state.value("queueRevision").toString().isEmpty() && m_clock.elapsed() - m_lastQueueRead >= 5000)
-            requestQueuePage(true);
-    });
+    connect(&m_queueTimer, &QTimer::timeout, this, &RemoteTargetsController::handleQueueRefreshTick);
     if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
         m_foreground = app->applicationState() == Qt::ApplicationActive;
         connect(app, &QGuiApplication::applicationStateChanged, this,
@@ -151,6 +148,23 @@ RemoteTargetsController::~RemoteTargetsController()
     m_mediaSession->clear();
 }
 
+qint64 RemoteTargetsController::nowMs() const
+{
+    return m_clockNow ? m_clockNow() : m_clock.elapsed();
+}
+
+void RemoteTargetsController::handleQueueRefreshTick()
+{
+    if (!m_state.value("queueRevision").toString().isEmpty())
+        return;
+    // Prevent a periodic tick from double-refreshing right after a manual,
+    // pagination, or command-driven queue read, while treating ticks within
+    // timer granularity of the deadline as due.
+    if (m_queueRefreshDeadline && nowMs() < *m_queueRefreshDeadline - QueueRefreshTimerSlackMs)
+        return;
+    requestQueuePage(true);
+}
+
 QVariantMap RemoteTargetsController::state() const
 {
     auto result = m_state;
@@ -166,7 +180,7 @@ qint64 RemoteTargetsController::predictedPositionTicks() const
     const qint64 base = m_position.toLongLong();
     if (m_state.value("state").toString() != QStringLiteral("playing"))
         return base;
-    const qint64 elapsedMs = std::max<qint64>(0, m_clock.elapsed() - m_positionAt);
+    const qint64 elapsedMs = std::max<qint64>(0, nowMs() - m_positionAt);
     const double advance = elapsedMs * 10000.0 * m_state.value("rate", 1.0).toDouble();
     const qint64 maximum = std::numeric_limits<qint64>::max();
     if (advance >= 0x1p63)
@@ -464,6 +478,7 @@ void RemoteTargetsController::disconnectTarget()
     m_connecting = m_commandBusy = m_readBusy = m_readAgain = false;
     m_pendingTarget.clear();
     m_leavingGroup = false;
+    m_queueRefreshDeadline.reset();
     clearQueue();
     m_mediaSession->clear();
     updateTimers();
@@ -571,7 +586,7 @@ void RemoteTargetsController::requestState()
 }
 void RemoteTargetsController::applyState(QVariantMap response)
 {
-    const auto now = m_clock.elapsed();
+    const auto now = nowMs();
     const bool acknowledged = m_ackSequence && response.contains("commandSequence")
         && response.value("commandSequence").toULongLong() >= *m_ackSequence;
     // Until the target acknowledges our pause/unpause/stop, its polls describe
@@ -664,11 +679,12 @@ void RemoteTargetsController::beginOptimistic(const QVariantMap& command)
         m_optimistic.insert("shuffled", command.value("value"));
     else if (name == "repeat")
         m_optimistic.insert("repeatMode", command.value("mode"));
+    const auto now = nowMs();
     if (name == "seek" || name == "pause" || name == "unpause" || name == "stop") {
-        m_optimisticAt = m_clock.elapsed();
+        m_optimisticAt = now;
         m_positionAt = m_optimisticAt;
     }
-    m_optimisticUntil = m_clock.elapsed() + 8000;
+    m_optimisticUntil = now + 8000;
     auto snapshot = state();
     for (auto it = m_optimistic.cbegin(); it != m_optimistic.cend(); ++it)
         snapshot.insert(it.key(), it.value());
@@ -813,7 +829,9 @@ void RemoteTargetsController::requestQueuePage(bool reset)
         return;
     m_queueBusy = true;
     m_queueResetPending = false;
-    m_lastQueueRead = m_clock.elapsed();
+    m_queueRefreshDeadline = nowMs() + QueueRefreshIntervalMs;
+    if (m_queueTimer.isActive())
+        m_queueTimer.start();
     const auto selected = m_selection;
     const auto generation = ++m_queueGeneration;
     emit queueChanged();

@@ -249,6 +249,18 @@ SPOOL_TEST_MAIN("mpv-option-profile")
                     "tls-ca-file")
                     .isEmpty(),
             "an unresolved certificate bundle must leave curl's own default alone");
+        // A failed or empty trust bundle changes which roots are trusted,
+        // never whether certificates are verified at all.
+        for (const auto platform : { MpvOptionProfile::Platform::Desktop, MpvOptionProfile::Platform::Android,
+                 MpvOptionProfile::Platform::WebOS }) {
+            for (const QByteArray& bundlePath : { QFile::encodeName(bundle), QByteArray() }) {
+                require(valueFor(MpvOptionProfile::applicationOptions(platform, true, QStringLiteral("auto"), {}, {},
+                                     QByteArrayLiteral("64M"), QByteArrayLiteral("32M"), false, {}, bundlePath),
+                            "tls-verify")
+                        == "yes",
+                    "every prepared core verifies certificates, with or without a trust bundle");
+            }
+        }
     }
 
     const auto desktopNetwork = MpvOptionProfile::networkProfile(MpvOptionProfile::Platform::Desktop);
@@ -400,6 +412,16 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     directHls.playMethod = QStringLiteral("DirectPlay");
     require(MpvOptionProfile::loadFileOptions(directHls).isEmpty(),
         "direct-play URLs should retain mpv's normal demuxer detection");
+    PlaybackSession liveStream = directHls;
+    liveStream.url = QStringLiteral("https://media.example/Videos/1/stream?static=true");
+    liveStream.live = true;
+    require(MpvOptionProfile::loadFileOptions(liveStream) == "curl-parallel-requests=1",
+        "a live stream must not open a second tuner connection with a parallel range request");
+    PlaybackSession liveHls = hlsTranscode;
+    liveHls.live = true;
+    require(MpvOptionProfile::loadFileOptions(liveHls)
+            == "demuxer=lavf,demuxer-lavf-format=hls,initial-audio-sync=no,curl-parallel-requests=1",
+        "a live HLS transcode keeps the manifest hints and the single connection");
 
     MediaStreamInfo englishSubtitle;
     englishSubtitle.index = 2;

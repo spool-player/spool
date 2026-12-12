@@ -14,6 +14,8 @@
 #include "ContentModelController.h"
 #include "HomeModelController.h"
 #include "LibraryQuery.h"
+#include "LiveSessionOpener.h"
+#include "LiveTvController.h"
 #include "PlaybackStopPolicy.h"
 #include "RemoteTargetsController.h"
 #include "SearchController.h"
@@ -51,6 +53,7 @@ class TlsTrustController;
 // which stands for every enabled account at once.
 class AppController final : public QObject {
     Q_OBJECT
+    friend struct LiveTvAppTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // True only while the queue is stepping from one item to the next, so the
@@ -95,6 +98,11 @@ public:
     {
         return &m_libraries;
     }
+    // Consecutive library listings that missed an account.
+    int libraryRetries() const
+    {
+        return m_libraryRetries;
+    }
     BrowseSessionController *browse()
     {
         return m_browse;
@@ -102,6 +110,10 @@ public:
     HomeModelController *home()
     {
         return m_home;
+    }
+    LiveTvController *liveTv()
+    {
+        return m_liveTv;
     }
     ContentModelController *content()
     {
@@ -256,7 +268,8 @@ private:
     QCoro::Task<void> initializeAsync();
     void resetApplicationState();
     void resetVisibleModels();
-    void loadLibraries();
+    // A retry reloads quietly and leaves Home alone unless the list changed.
+    void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
     void loadMoreCurrentItems();
     void loadBrowseBlock(int start);
@@ -275,6 +288,8 @@ private:
     QCoro::Task<BrowsePageResult> fetchCurrentBrowsePage(BrowseDescriptor descriptor, LibraryQueryPlan plan,
         int startIndex, int sourceOffset, std::optional<QString> cursor, RequestGeneration::Token generation);
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
+    // Lets the playing live channel go and waits for its stream to close.
+    QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
         std::optional<bool> initialMute = {});
@@ -347,6 +362,8 @@ private:
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
+    LiveTvController *m_liveTv = nullptr;
+    LiveSessionOpener *m_liveSessions = nullptr;
     SettingsController *m_settings = nullptr;
     SettingsSyncController *m_settingsSync = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
@@ -357,12 +374,20 @@ private:
     bool m_episodeQueuePending = false;
     LibraryListModel m_libraries;
     bool m_librariesLoading = false;
+    // A listing that missed an account is retried, backing off to a minute,
+    // until every browsed account has answered.
+    QTimer m_libraryRetry;
+    int m_libraryRetries = 0;
     WatchHistoryModel m_watchHistory;
     // A new lookup may replace m_activePlaybackItem before the old player
     // session emits its final checkpoint, including when the IDs are equal.
     MovieItem m_historyPlaybackItem;
     QString m_historyPlaybackAccount;
     MovieItem m_activePlaybackItem;
+    // The active stream is live, and how many times in a row it dropped
+    // before playing for long enough to count as recovered.
+    bool m_activePlaybackLive = false;
+    int m_liveReconnects = 0;
     QString m_activeMediaSourceId;
     qint64 m_activeSourceBitrate = 0;
     int m_activeSourceHeight = 0;

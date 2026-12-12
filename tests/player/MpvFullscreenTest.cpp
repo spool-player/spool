@@ -1,4 +1,5 @@
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "platform/NativeAppWindow.h"
 #include "player/MpvVideoItem.h"
 #include "player/PlayerController.h"
@@ -11,24 +12,23 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <algorithm>
 #include <atomic>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
 
 #ifdef Q_OS_MACOS
+#include "platform/PlatformStartup.h"
+
+#include <QOpenGLContext>
+
 #import <AppKit/AppKit.h>
 #endif
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::fprintf(stderr, "%s\n", message);
-        std::exit(EXIT_FAILURE);
-    }
-}
+using SpoolTests::require;
 
 template <typename Predicate> bool waitUntil(Predicate ready, int timeout = 5000)
 {
@@ -41,11 +41,21 @@ template <typename Predicate> bool waitUntil(Predicate ready, int timeout = 5000
     return ready();
 }
 
-void processFor(int milliseconds)
+double processFor(int milliseconds)
 {
     QElapsedTimer timer;
     timer.start();
-    waitUntil([&] { return timer.elapsed() >= milliseconds; }, milliseconds + 1000);
+    qint64 previous = 0;
+    qint64 longestTurn = 0;
+    waitUntil(
+        [&] {
+            const qint64 now = timer.nsecsElapsed();
+            longestTurn = std::max(longestTurn, now - previous);
+            previous = now;
+            return now >= milliseconds * 1'000'000LL;
+        },
+        milliseconds + 1000);
+    return longestTurn / 1e6;
 }
 
 #ifdef Q_OS_MACOS
@@ -105,11 +115,16 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
 {
     const bool vulkan = qgetenv("SPOOL_TEST_RENDER_API") == "vulkan";
     QQuickWindow::setGraphicsApi(vulkan ? QSGRendererInterface::Vulkan : QSGRendererInterface::OpenGL);
+#ifdef Q_OS_MACOS
+    // Match the app's core-profile request. Cocoa otherwise supplies legacy GL.
+    QSurfaceFormat::setDefaultFormat(Spool::platformSurfaceFormat());
+#else
     QSurfaceFormat format;
     format.setRenderableType(QSurfaceFormat::OpenGL);
     format.setVersion(3, 3);
     format.setAlphaBufferSize(0);
     QSurfaceFormat::setDefaultFormat(format);
+#endif
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");
 
@@ -124,6 +139,14 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
         "custom fullscreen bindings write");
     bindings.close();
 
+    QElapsedTimer syncTimer;
+    double syncMs = 0;
+    std::atomic<int> renderedWidth { 0 };
+    std::atomic<int> swappedWidth { 0 };
+    std::atomic<int> swaps { 0 };
+#ifdef Q_OS_MACOS
+    std::atomic<bool> coreProfile { false };
+#endif
     Spool::NativeAppWindow window(QStringLiteral("fullscreen-test"));
     const QSize normalSize = window.screen()->availableSize() / 2;
     window.resize(normalSize);
@@ -131,12 +154,25 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
     video.setSize(QSizeF(window.size()));
     QObject::connect(&window, &QWindow::widthChanged, &video, [&] { video.setWidth(window.width()); });
     QObject::connect(&window, &QWindow::heightChanged, &video, [&] { video.setHeight(window.height()); });
+    // Qt runs direct connections in registration order. Measure the player
+    // callback independently of the window manager's synchronous work.
+    QObject::connect(&window, &Spool::NativeAppWindow::fullScreenChanged, &video, [&] { syncTimer.start(); });
     Spool::PlayerController player(&window, nullptr, nullptr, {});
+    QObject::connect(
+        &window, &Spool::NativeAppWindow::fullScreenChanged, &video, [&] { syncMs = syncTimer.nsecsElapsed() / 1e6; });
     player.setMpvConfigPolicy({ Spool::MpvConfigPolicy::Mode::Custom, configuration.path() });
 
-    std::atomic<int> renderedWidth { 0 };
-    std::atomic<int> swappedWidth { 0 };
-    std::atomic<int> swaps { 0 };
+#ifdef Q_OS_MACOS
+    if (!vulkan) {
+        QObject::connect(
+            &window, &QQuickWindow::beforeRendering, &window,
+            [&] {
+                if (auto *context = QOpenGLContext::currentContext())
+                    coreProfile.store(context->format().profile() == QSurfaceFormat::CoreProfile);
+            },
+            Qt::DirectConnection);
+    }
+#endif
     QObject::connect(
         &window, &QQuickWindow::afterRendering, &window, [&] { renderedWidth.store(window.width()); },
         Qt::DirectConnection);
@@ -150,11 +186,12 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
     window.show();
     require(waitUntil([&] { return swaps.load() > 0; }), "native window presents its first frame");
 #ifdef Q_OS_MACOS
+    require(vulkan || coreProfile.load(), "fullscreen OpenGL uses a core profile");
     NativeFullscreenReceipt nativeReceipt(window);
-    bool firstNativeRequest = true;
 #endif
 
     bool responsive = true;
+    double previousGuiTurnMs = processFor(100);
     const auto transitions = [&](const char *state) {
         for (int index = 0; index < 6; ++index) {
             const bool entering = !window.fullScreen();
@@ -167,20 +204,9 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
             timer.start();
             window.toggleFullScreen();
             const double callMs = timer.nsecsElapsed() / 1e6;
+            const double playerSyncMs = syncMs;
 #ifdef Q_OS_MACOS
             nativeReceipt.log("requested", entering);
-#endif
-            // The VO's 200 ms timeout must never become the GUI's fullscreen
-            // latency. Swap timing is evidence, not a compositor speed promise.
-#ifdef Q_OS_MACOS
-            // The first AppKit request is made before playback and can take
-            // longer to set up the native fullscreen space. It still has to
-            // present the configured frame like every other transition.
-            if (!firstNativeRequest)
-                responsive &= callMs < 150.0;
-            firstNativeRequest = false;
-#else
-            responsive &= callMs < 150.0;
 #endif
             const bool presented = waitUntil([&] {
                 // Wayland client decorations can alter the restored content
@@ -197,9 +223,18 @@ SPOOL_TEST_MAIN("mpv-video-item-fullscreen")
                     entering, window.fullScreen(), window.width(), fullscreenWidth, swaps.load(), previousSwaps,
                     swappedWidth.load(), window.isExposed(), int(window.visibility()));
             require(presented, "fullscreen transition presents a frame at the configured size");
-            std::fprintf(stderr, "fullscreen: api=%s state=%s direction=%s call_ms=%.3f swap_ms=%.3f\n",
-                vulkan ? "Vulkan" : "OpenGL", state, entering ? "enter" : "exit", callMs, timer.nsecsElapsed() / 1e6);
-            processFor(100);
+            const double swapMs = timer.nsecsElapsed() / 1e6;
+            const double guiTurnMs = processFor(100);
+            // Account for scheduling stalls in the neighboring event-loop turns.
+            // Allow four refresh intervals beyond that noise for queuing mpv's update.
+            const double syncBudgetMs
+                = std::max(previousGuiTurnMs, guiTurnMs) + 4000.0 / window.screen()->refreshRate();
+            previousGuiTurnMs = guiTurnMs;
+            responsive &= playerSyncMs < syncBudgetMs;
+            std::fprintf(stderr,
+                "fullscreen: api=%s state=%s direction=%s call_ms=%.3f swap_ms=%.3f sync_ms=%.3f sync_budget_ms=%.3f\n",
+                vulkan ? "Vulkan" : "OpenGL", state, entering ? "enter" : "exit", callMs, swapMs, playerSyncMs,
+                syncBudgetMs);
         }
     };
     transitions("idle");

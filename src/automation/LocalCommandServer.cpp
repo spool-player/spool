@@ -1,5 +1,6 @@
 #include "LocalCommandServer.h"
 #include "LocalControlProtocol.h"
+#include "SceneQuery.h"
 #include "app/AppController.h"
 #include "app/DownloadManager.h"
 #include "app/RouterController.h"
@@ -8,6 +9,11 @@
 #include "common/AsyncTask.h"
 #include "platform/NativeAppWindow.h"
 #include "provider/SourceHub.h"
+#ifdef Q_OS_IOS
+#include "platform/ios/IOSKeyboardInput.h"
+#include <QGuiApplication>
+#include <QInputMethod>
+#endif
 #include <QRegularExpression>
 
 #include <QCoreApplication>
@@ -120,6 +126,48 @@ namespace {
                 tcp->disconnectFromHost();
         }
     }
+
+    // The object keyboard input would reach, if it is an editable field.
+    QObject *editableFocus(QWindow *window)
+    {
+        QObject *focus = window->focusObject();
+        if (!focus)
+            return nullptr;
+        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
+        QCoreApplication::sendEvent(focus, &query);
+        return query.value(Qt::ImEnabled).toBool() && !query.value(Qt::ImReadOnly).toBool() ? focus : nullptr;
+    }
+
+    // A commit sent straight to the field, as an input method would send it.
+    bool commitText(QObject *field, const QString& text)
+    {
+        QInputMethodEvent commit;
+        commit.setCommitString(text);
+        QCoreApplication::sendEvent(field, &commit);
+        return commit.isAccepted();
+    }
+
+#ifdef Q_OS_IOS
+    // Sees whether input typed through UIKit reached the field.
+    class InputWitness final : public QObject {
+    public:
+        explicit InputWitness(QEvent::Type type)
+            : m_type(type)
+        {
+        }
+        bool delivered = false;
+
+    protected:
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            delivered = delivered || event->type() == m_type;
+            return false;
+        }
+
+    private:
+        QEvent::Type m_type;
+    };
+#endif
 }
 
 LocalCommandServer::LocalCommandServer(AppController *app, RouterController *router, NativeAppWindow *window,
@@ -395,10 +443,15 @@ QJsonObject LocalCommandServer::state() const
     // Deliberate allowlist: no URLs, provider properties, credentials, logs or arbitrary QML values.
     return { { QStringLiteral("instance"), m_instance }, { QStringLiteral("pid"), QCoreApplication::applicationPid() },
         { QStringLiteral("initialized"), m_app->initialized() }, { QStringLiteral("route"), m_router->route() },
+        { QStringLiteral("routeItemId"), m_router->args().value(QStringLiteral("itemId")).toString() },
         { QStringLiteral("canBack"), m_router->canPop() }, { QStringLiteral("busy"), m_app->property("busy").toBool() },
         { QStringLiteral("appError"), !m_app->property("errorText").toString().isEmpty() },
         { QStringLiteral("browseLoading"), m_app->browse()->loadingMore() },
         { QStringLiteral("homeLoading"), m_app->home()->loading() },
+        { QStringLiteral("libraries"), int(m_app->libraries()->libraries().size()) },
+        { QStringLiteral("libraryRetries"), m_app->libraryRetries() },
+        { QStringLiteral("inFlightRequests"), m_sources->inFlightRequests() },
+        { QStringLiteral("accounts"), QJsonArray::fromVariantList(m_sources->accountStatus()) },
         { QStringLiteral("visual"), QJsonObject::fromVariantMap(m_window->automationVisualState()) },
         { QStringLiteral("focus"), focusState() },
         { QStringLiteral("source"), QJsonObject::fromVariantMap(m_app->streamingQualitySource()) },
@@ -596,6 +649,140 @@ QJsonObject LocalCommandServer::captureStatus() const
         { QStringLiteral("rendered"), m_capture.rendered }, { QStringLiteral("saved"), m_capture.saved },
         { QStringLiteral("stopReason"), m_capture.stopReason },
         { QStringLiteral("elapsedMs"), m_capture.clock.isValid() ? double(m_capture.clock.elapsed()) : 0.0 },
+        { QStringLiteral("route"), m_router->route() } };
+}
+
+// Pointer input goes through the window like a platform event. A click's
+// press and release are delivered back to back in this one call, so no timer
+// (long-press, press-and-hold) can fire between them however slow the host.
+void LocalCommandServer::deliverPointer(const QString& action, const QPointF& local)
+{
+    const QPointF global(m_window->mapToGlobal(local.toPoint()));
+    QMouseEvent move(QEvent::MouseMove, local, global, Qt::NoButton, m_pointerButtons, Qt::NoModifier);
+    move.setTimestamp(ulong(m_inputClock.elapsed()));
+    QCoreApplication::sendEvent(m_window, &move);
+    if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
+        || action == QStringLiteral("press")) {
+        const auto button = action == QStringLiteral("right-click") ? Qt::RightButton : Qt::LeftButton;
+        m_pointerButtons = button;
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, button, m_pointerButtons, Qt::NoModifier);
+        press.setTimestamp(ulong(m_inputClock.elapsed()));
+        QCoreApplication::sendEvent(m_window, &press);
+    }
+    if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
+        || action == QStringLiteral("release")) {
+        const auto button = m_pointerButtons.testFlag(Qt::RightButton) ? Qt::RightButton : Qt::LeftButton;
+        m_pointerButtons = Qt::NoButton;
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, button, m_pointerButtons, Qt::NoModifier);
+        release.setTimestamp(ulong(m_inputClock.elapsed()));
+        QCoreApplication::sendEvent(m_window, &release);
+    }
+}
+
+#ifdef Q_OS_IOS
+void LocalCommandServer::IOSTyping::addTo(QJsonObject& result) const
+{
+    result.insert(QStringLiteral("keyboard"), keyboard);
+    result.insert(QStringLiteral("keyboardAttachMs"), double(attachMs));
+    result.insert(QStringLiteral("keyboardMs"), double(typeMs));
+}
+
+// The keyboard types into Qt's text responder only while UIKit has attached
+// the keyboard to it, and UIKit attaches it only to the key window's first
+// responder. An app nothing has touched can have no key window: Qt asks for
+// one when it first shows the window, while the scene is still inactive, and
+// a simulator launched for a test never becomes key on its own. Ask again the
+// way Qt's window activation does, let Qt's responder take the keyboard, then
+// type through it. The wait runs on a timer, so the GUI thread stays free.
+void LocalCommandServer::typeOnIOS(
+    QIODevice *socket, const QString& id, const QString& text, std::function<void(IOSTyping)> typed)
+{
+    constexpr qint64 AttachMs = 3000;
+    constexpr qint64 RetryMs = 500;
+    struct Attach {
+        QElapsedTimer clock;
+        qint64 askedAt = -RetryMs;
+    };
+    const auto attach = std::make_shared<Attach>();
+    attach->clock.start();
+    // Returns true once the request has its answer.
+    const auto step = [this, socket, id, text, typed = std::move(typed), attach] {
+        QObject *focus = editableFocus(m_window);
+        if (!focus) {
+            reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
+            return true;
+        }
+        const IOSKeyboardTarget target = iosKeyboardTarget(m_window);
+        if (target == IOSKeyboardTarget::Ready) {
+            // Return reaches the field as a key press, text as a commit.
+            InputWitness witness(text == QStringLiteral("\n") ? QEvent::KeyPress : QEvent::InputMethod);
+            const QPointer<QObject> field(focus);
+            focus->installEventFilter(&witness);
+            const qint64 attachMs = attach->clock.elapsed();
+            const bool sent = typeThroughIOSKeyboard(m_window, text);
+            const qint64 typeMs = attach->clock.elapsed() - attachMs;
+            if (field)
+                field->removeEventFilter(&witness);
+            if (!sent || !witness.delivered) {
+                reject(socket, id, QStringLiteral("text_not_delivered"),
+                    QStringLiteral("UIKit's text responder did not deliver the input to the focused field"));
+                return true;
+            }
+            typed({ true, attachMs, typeMs });
+            return true;
+        }
+        const qint64 elapsed = attach->clock.elapsed();
+        if (elapsed >= AttachMs) {
+            if (target == IOSKeyboardTarget::WindowNotKey) {
+                // UIKit keeps no keyboard session for a window that is not
+                // key, so the plugin's outside-edit notice for a direct
+                // delivery has no input delegate to reach: nothing waits on
+                // the keyboard daemon.
+                typed({ false, elapsed, 0 });
+                return true;
+            }
+            reject(socket, id, QStringLiteral("no_text_responder"),
+                QStringLiteral("The window is key, but no text responder for the focused field took UIKit's "
+                               "keyboard within %1 ms")
+                    .arg(AttachMs));
+            return true;
+        }
+        if (elapsed - attach->askedAt >= RetryMs) {
+            attach->askedAt = elapsed;
+            // Qt's plugin attaches its text responder when a field gains
+            // focus in the active window, and re-asserts it on an input
+            // method update. Enablement alone reports no text change to UIKit.
+            if (target == IOSKeyboardTarget::WindowNotKey)
+                m_window->requestActivate();
+            else
+                QGuiApplication::inputMethod()->update(Qt::ImEnabled);
+        }
+        return false;
+    };
+    if (step())
+        return;
+    auto *poll = new QTimer(socket);
+    poll->setInterval(20);
+    connect(poll, &QTimer::timeout, poll, [poll, step] {
+        if (step()) {
+            poll->stop();
+            poll->deleteLater();
+        }
+    });
+    poll->start();
+}
+#endif
+
+QJsonObject LocalCommandServer::idleState() const
+{
+    QJsonArray pending = SceneQuery::pendingWork(m_window);
+    if (m_app->property("busy").toBool())
+        pending.append(QStringLiteral("app-busy"));
+    if (m_app->browse()->loadingMore())
+        pending.append(QStringLiteral("browse-loading"));
+    if (m_pointerButtons != Qt::NoButton)
+        pending.append(QStringLiteral("pointer-held"));
+    return { { QStringLiteral("idle"), pending.isEmpty() }, { QStringLiteral("pending"), pending },
         { QStringLiteral("route"), m_router->route() } };
 }
 
@@ -820,21 +1007,26 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Text must be a string of at most 4096 characters"));
             return;
         }
-        QObject *focus = m_window->focusObject();
+        QObject *focus = editableFocus(m_window);
         if (!focus) {
             reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
             return;
         }
-        QInputMethodQueryEvent query(Qt::ImEnabled | Qt::ImReadOnly);
-        QCoreApplication::sendEvent(focus, &query);
-        if (!query.value(Qt::ImEnabled).toBool() || query.value(Qt::ImReadOnly).toBool()) {
-            reject(socket, id, QStringLiteral("no_text_focus"), QStringLiteral("Focus an editable text field first"));
-            return;
-        }
-        QInputMethodEvent commit;
-        commit.setCommitString(value.toString());
-        QCoreApplication::sendEvent(focus, &commit);
-        done({ { QStringLiteral("accepted"), commit.isAccepted() } });
+#ifdef Q_OS_IOS
+        // A commit sent straight to the field is an outside edit to Qt's
+        // plugin, which tells UIKit, and UIKit then waits on the main thread
+        // for its keyboard queue: it held a loaded simulator past the client
+        // deadline. The keyboard's own text comes through Qt's text responder,
+        // which UIKit is not told about. Type there, as the keyboard does.
+        typeOnIOS(socket, id, value.toString(), [this, done, text = value.toString()](IOSTyping typing) {
+            QJsonObject result;
+            result.insert(QStringLiteral("accepted"), typing.keyboard || commitText(editableFocus(m_window), text));
+            typing.addTo(result);
+            done(result);
+        });
+#else
+        done({ { QStringLiteral("accepted"), commitText(focus, value.toString()) } });
+#endif
     } else if (command == QStringLiteral("preview")) {
         const double seconds = args.value(QStringLiteral("seconds")).toDouble(-1);
         const double duration = m_app->player()->durationSeconds();
@@ -872,31 +1064,12 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Pointer action must be move/click/press/release/right-click within the window"));
             return;
         }
-        const QPointF local(x, y);
-        const QPointF global(m_window->mapToGlobal(local.toPoint()));
-        QMouseEvent move(QEvent::MouseMove, local, global, Qt::NoButton, m_pointerButtons, Qt::NoModifier);
-        move.setTimestamp(ulong(m_inputClock.elapsed()));
-        QCoreApplication::sendEvent(m_window, &move);
-        if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
-            || action == QStringLiteral("press")) {
-            const auto button = action == QStringLiteral("right-click") ? Qt::RightButton : Qt::LeftButton;
-            if (m_pointerButtons != Qt::NoButton) {
-                invalid(QStringLiteral("Release the held pointer button before another press"));
-                return;
-            }
-            m_pointerButtons = button;
-            QMouseEvent press(QEvent::MouseButtonPress, local, global, button, m_pointerButtons, Qt::NoModifier);
-            press.setTimestamp(ulong(m_inputClock.elapsed()));
-            QCoreApplication::sendEvent(m_window, &press);
+        if (action != QStringLiteral("release") && action != QStringLiteral("move")
+            && m_pointerButtons != Qt::NoButton) {
+            invalid(QStringLiteral("Release the held pointer button before another press"));
+            return;
         }
-        if (action == QStringLiteral("click") || action == QStringLiteral("right-click")
-            || action == QStringLiteral("release")) {
-            const auto button = m_pointerButtons.testFlag(Qt::RightButton) ? Qt::RightButton : Qt::LeftButton;
-            m_pointerButtons = Qt::NoButton;
-            QMouseEvent release(QEvent::MouseButtonRelease, local, global, button, m_pointerButtons, Qt::NoModifier);
-            release.setTimestamp(ulong(m_inputClock.elapsed()));
-            QCoreApplication::sendEvent(m_window, &release);
-        }
+        deliverPointer(action, QPointF(x, y));
         done(state());
     } else if (command == QStringLiteral("settings-list")) {
         QJsonArray rows;
@@ -1021,6 +1194,48 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
     } else if (command == QStringLiteral("capture-stop")) {
         stopCapture(QStringLiteral("stopped"));
         done(captureStatus());
+    } else if (command == QStringLiteral("idle")) {
+        done(idleState());
+    } else if (command == QStringLiteral("find") || command == QStringLiteral("activate")) {
+        const auto selector = SceneQuery::Selector::fromJson(args);
+        const QString button = args.value(QStringLiteral("button")).toString(QStringLiteral("left"));
+        if (selector.empty() || (button != QStringLiteral("left") && button != QStringLiteral("right"))) {
+            invalid(QStringLiteral("Select by objectName, itemId or label (optionally within an objectName); "
+                                   "button is left or right"));
+            return;
+        }
+        const auto matches = SceneQuery::find(m_window, selector);
+        QJsonArray described;
+        QList<SceneQuery::Match> inView;
+        for (const auto& match : matches) {
+            described.append(SceneQuery::describe(match));
+            if (match.inView())
+                inView.append(match);
+        }
+        if (command == QStringLiteral("find")) {
+            done({ { QStringLiteral("count"), matches.size() }, { QStringLiteral("inView"), inView.size() },
+                { QStringLiteral("matches"), described }, { QStringLiteral("idle"), idleState() } });
+            return;
+        }
+        if (inView.size() != 1) {
+            reject(socket, id, inView.isEmpty() ? QStringLiteral("not_found") : QStringLiteral("ambiguous"),
+                QStringLiteral("Activation needs exactly one shown, unclipped match; %1 in view of %2")
+                    .arg(inView.size())
+                    .arg(matches.size()));
+            return;
+        }
+        if (!inView.first().item->isEnabled()) {
+            reject(socket, id, QStringLiteral("disabled"), QStringLiteral("The selected control is disabled"));
+            return;
+        }
+        if (m_pointerButtons != Qt::NoButton) {
+            invalid(QStringLiteral("Release the held pointer button before another press"));
+            return;
+        }
+        QJsonObject target = SceneQuery::describe(inView.first());
+        deliverPointer(button == QStringLiteral("right") ? QStringLiteral("right-click") : QStringLiteral("click"),
+            inView.first().visible.center());
+        done({ { QStringLiteral("activated"), target }, { QStringLiteral("state"), state() } });
     } else if (command == QStringLiteral("open")) {
         // Opens an item through the shell, with the same route, model and
         // snapshot a person's selection would use.
@@ -1152,10 +1367,29 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             { QStringLiteral("space"), Qt::Key_Space }, { QStringLiteral("home"), Qt::Key_Home },
             { QStringLiteral("end"), Qt::Key_End }, { QStringLiteral("pageup"), Qt::Key_PageUp },
             { QStringLiteral("pagedown"), Qt::Key_PageDown } };
-        QKeyEvent press(QEvent::KeyPress, keys.value(name), Qt::NoModifier);
-        QKeyEvent release(QEvent::KeyRelease, keys.value(name), Qt::NoModifier);
-        QCoreApplication::sendEvent(m_window, &press);
-        QCoreApplication::sendEvent(m_window, &release);
+        const auto sendKey = [this, key = keys.value(name)] {
+            QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+            QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+            QCoreApplication::sendEvent(m_window, &press);
+            QCoreApplication::sendEvent(m_window, &release);
+        };
+#ifdef Q_OS_IOS
+        // Return in a field being edited comes from UIKit's keyboard, which
+        // types it as a newline through Qt's text responder. A key event sent
+        // straight to the window makes the field's Return commit report an
+        // outside edit, with the same wait as text above.
+        if (name == QStringLiteral("select") && editableFocus(m_window)) {
+            typeOnIOS(socket, id, QStringLiteral("\n"), [this, done, sendKey](IOSTyping typing) {
+                if (!typing.keyboard)
+                    sendKey();
+                QJsonObject result = state();
+                typing.addTo(result);
+                done(result);
+            });
+            return;
+        }
+#endif
+        sendKey();
         done(state());
     } else if (command == QStringLiteral("play")) {
         QString itemId = args.value(QStringLiteral("id")).toString();

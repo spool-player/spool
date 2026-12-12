@@ -90,6 +90,8 @@ fi
 cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -GNinja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  -DCMAKE_C_FLAGS="$(webos_debug_cflags)" \
+  -DCMAKE_CXX_FLAGS="$(webos_debug_cflags)" \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
   -DCMAKE_STAGING_PREFIX="$QT_TARGET_PREFIX" \
   -DCMAKE_FIND_ROOT_PATH="$SDK_ROOT/arm-webos-linux-gnueabi/sysroot;$QT_TARGET_PREFIX" \

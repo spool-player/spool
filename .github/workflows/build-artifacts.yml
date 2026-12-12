@@ -289,7 +289,7 @@ jobs:
             ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
             UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             build/linux-sanitizers/app/spool-tests --run-all \
-            --filter bounded-zstd,provider-package-unpack --workers 1 \
+            --filter bounded-zstd,provider-package-unpack,openssl-provider-pin --workers 1 \
             --results "$PWD/build/linux-sanitizers/app/sanitizer-results.json"
       - name: Prove foreign-owner admission at the actual server boundary
         if: ${{ !cancelled() && steps.sanitizer-build.outcome == 'success' }}
@@ -426,6 +426,22 @@ jobs:
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/jellyfin-compatibility.json
 
+      # Live TV against the same pinned server, with a hermetic M3U tuner and
+      # XMLTV guide. The server must come from the binary cache: a source
+      # build would not fit the cap, so a cache miss fails at once.
+      - name: Check Live TV against pinned Jellyfin 12.4
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          server="$(nix build --no-link --print-out-paths --max-jobs 0 \
+            'github:NixOS/nixpkgs/0bb8272318b4ca41bf0edc6224df3e3e3046b70d#jellyfin')"
+          nix develop .#native -c env PYTHONDONTWRITEBYTECODE=1 \
+            python tests/e2e/jellyfin_live_tv_e2e.py --time-limit 300 \
+            --jellyfin-bin "$server/bin/jellyfin" \
+            --spool-tests build/linux-release/app/spool-tests \
+            --report build/linux-release/app/jellyfin-live-tv.json
+
       - name: Check the bundled provider against Stremio add-ons
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
@@ -514,6 +530,7 @@ jobs:
             build/linux-release/app/*-results.json*
             build/linux-release/app/test-phases.json
             build/linux-release/app/test-artifacts/app-journey-*/*.png
+            build/linux-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -667,16 +684,20 @@ jobs:
       # architecture should still let the other produce its DMG.
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
+        # Pull requests and merge-queue entries build Apple Silicon only. The
+        # Intel leg runs the same suites for about 50 runner-minutes, a third
+        # of a run's Apple time under the 5-job macOS cap. Master pushes, tags,
+        # dispatches and cache warming still build and test it.
+        include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '[{"arch":"arm64","runner":"macos-15"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Stop Spotlight indexing before the job writes anything
+        run: bash tools/apple/quiet-runner.sh
+      - name: Start runner health sampler
+        run: bash tools/apple/runner-health.sh start "$RUNNER_TEMP/runner-health"
 
       - uses: ./.github/actions/install-nix
         with:
@@ -688,6 +709,9 @@ jobs:
             # when a runner has no local copy.
             connect-timeout = 30
             download-attempts = 5
+
+      - name: Stop Spotlight indexing the new Nix store before it is restored
+        run: bash tools/apple/quiet-runner.sh
 
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.1
         with:
@@ -794,7 +818,10 @@ jobs:
         continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
           SPOOL_RENDER_API: opengl
-        run: nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers 4
+        run: |
+          cores="$(sysctl -n hw.ncpu)"
+          workers=$((cores > 1 ? cores - 1 : 1))
+          nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers "$workers"
 
       - name: Report macOS release runtime test failure
         if: ${{ !inputs.cache_only && !cancelled() && inputs.release && github.ref_type == 'tag' && steps.macos-tests.outcome == 'failure' }}
@@ -804,7 +831,7 @@ jobs:
 
       - name: Lint compiled QML
         if: ${{ !inputs.cache_only }}
-        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --target spool_qmllint_strict
+        run: nix develop .#native --no-write-lock-file -c cmake --build build/macos/app --parallel "$(sysctl -n hw.ncpu)" --target spool_qmllint_strict
 
       - name: Deploy and verify macOS bundle
         if: ${{ !inputs.cache_only && !cancelled() && steps.macos-build.outcome == 'success' }}
@@ -912,6 +939,10 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      - name: Summarise runner health
+        if: ${{ always() }}
+        run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+
       - name: Collect macOS crash reports for spool-tests
         if: ${{ !inputs.cache_only && always() }}
         shell: bash
@@ -942,7 +973,9 @@ jobs:
             build/macos/app/test-phases.json
             build/macos/app/Testing/Temporary/LastTest.log
             build/macos/app/test-artifacts/app-journey-*/frame.png
+            build/macos/app/test-artifacts/app-journey-*/offline-window-app.log
             build/macos/app/crash-reports/*
+            ${{ runner.temp }}/runner-health/samples.log
           if-no-files-found: warn
           retention-days: 7
 
@@ -1151,6 +1184,19 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.release && 1 || 7 }}
 
+      # The debug sections build-ipk.sh split off every staged ELF, keyed by
+      # build-id (docs/debug/webos-crash-dumps.md). Never in the IPK, and named
+      # outside spool-* so the release job does not publish it; release runs
+      # keep it longest because their IPKs are the ones TVs crash.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        if: ${{ !inputs.cache_only }}
+        with:
+          name: internal-webos-debug-symbols
+          path: build/webos-debug
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: ${{ inputs.release && 90 || 14 }}
+
   android-apks:
     name: Android ${{ matrix.abi }} APK
     runs-on: ubuntu-24.04
@@ -1296,6 +1342,9 @@ jobs:
           SPOOL_ANDROID_KEYSTORE_STORE_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD || '' }}
           SPOOL_ANDROID_KEYSTORE_KEY_PASS: ${{ env.SPOOL_TRUSTED_BUILD == 'true' && inputs.release && secrets.ANDROID_RELEASE_KEY_PASSWORD || '' }}
           ANDROID_ABI: ${{ matrix.abi }}
+          # The restored dependency prefix Qt linked OpenSSL from; the app's
+          # OpenSSL provider pin takes the same libcrypto.
+          ANDROID_DEPS_PREFIX: ${{ github.workspace }}/build/android/deps/${{ matrix.abi }}
           SPOOL_ANDROID_BUILD_TESTS: ${{ matrix.abi == 'x86_64' && 'ON' || 'OFF' }}
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/build-apks.sh
 
@@ -1743,6 +1792,7 @@ jobs:
             build/windows-release/app/*-results.json.*.log
             build/windows-release/app/test-phases.json
             build/windows-release/app/Testing/Temporary/LastTest.log
+            build/windows-release/app/test-artifacts/app-journey-*/offline-window-app.log
           if-no-files-found: warn
           retention-days: 7
 

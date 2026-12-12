@@ -232,6 +232,18 @@ class JellyfinTestServer:
             time.sleep(0.2)
         else:
             raise RuntimeError("Jellyfin failed to become ready within 60s")
+        # The public info answers a few seconds before the server accepts
+        # requests; until then it refuses or answers 503 "server is loading".
+        while time.monotonic() < deadline:
+            try:
+                status, _ = self._request("GET", "/Startup/Configuration")
+                if status == 200:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("Jellyfin did not accept requests within 60s")
 
         # Complete startup wizard
         self._request(

@@ -1,6 +1,7 @@
 #include "provider/ProviderPackage.h"
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -18,13 +19,7 @@
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 
 using ProviderFixture::Entries;
 using ProviderFixture::makeTar;

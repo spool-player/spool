@@ -3,6 +3,7 @@
 #include "ArtworkSource.h"
 #include "Catalog.h"
 #include "DownloadSource.h"
+#include "LiveTvSource.h"
 #include "PlaybackSource.h"
 #include "Provider.h"
 #include "SearchSource.h"
@@ -41,7 +42,8 @@ class SourceHub final : public Provider,
                         public UserItemStateSink,
                         public ArtworkSource,
                         public StreamQualityControl,
-                        public DownloadSource {
+                        public DownloadSource,
+                        public LiveTvSource {
     Q_OBJECT
     Q_PROPERTY(bool multipleSources READ multipleSources NOTIFY browseSourcesChanged)
 
@@ -83,6 +85,19 @@ public:
     {
         return this;
     }
+    LiveTvSource *liveTv() override
+    {
+        return this;
+    }
+    // Accounts offering Live TV, in browsing order: {id, name, server}.
+    Q_INVOKABLE QVariantList liveTvAccounts() const;
+    QCoro::Task<PagedMovieItems> fetchChannels(
+        QString accountId, int offset, int limit, LiveTvChannelQuery query, QString scope = {}) override;
+    QCoro::Task<std::vector<LiveProgramme>> fetchGuide(
+        QStringList channelIds, qint64 startMs, qint64 endMs, QString scope = {}) override;
+    QCoro::Task<std::vector<MovieItem>> fetchOnNow(int limit = 24) override;
+    QCoro::Task<LiveGuideRange> fetchGuideRange(QString accountId) override;
+    void cancelLiveTvRequests(const QString& scope) override;
     QCoro::Task<DownloadPlan> negotiateDownload(DownloadRequest request, QString scope) override;
     QCoro::Task<void> releaseDownload(QVariantMap cleanup) override;
     Q_INVOKABLE QVariantList downloadOptions(const QString& itemId) const;
@@ -91,6 +106,7 @@ public:
     bool ready() const override;
     void addSource(Provider *provider);
     void removeSource(const QString& accountId);
+    void replaceSource(const QString& accountId, const std::function<Provider *()>& rebuild);
 
     // Where a scoped item comes from, for telling libraries on different
     // servers apart: provider name and icon, server name and address.
@@ -99,7 +115,7 @@ public:
 
     // Scoping. `accountOf` answers for any scoped ID, empty when unscoped.
     static QString scoped(const QString& accountId, const QString& rawId);
-    QString accountOf(const QString& scopedId) const;
+    Q_INVOKABLE QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
     QStringList signedInSourceIds() const;
@@ -156,6 +172,37 @@ public:
     QString speedTestDescription() const;
     // Automation-safe numeric observations only; never account names or origins.
     QVariantMap speedTestStatus() const;
+    // Automation-safe: each account's module, state and whether it is browsed;
+    // never names, addresses or configuration.
+    QVariantList accountStatus() const;
+    int inFlightRequests() const;
+
+    // Every browsed account's libraries, and the accounts whose listing failed:
+    // their libraries are missing, not empty.
+    struct LibraryListing {
+        std::vector<LibraryItem> libraries;
+        QStringList unavailableAccounts;
+    };
+    QCoro::Task<LibraryListing> fetchLibraryListing();
+
+    enum class ItemLookupFailure {
+        Transient,
+        Authoritative,
+        AccountLevel,
+    };
+
+    // Resolved items across accounts, plus per-class failed account IDs so
+    // callers can defer transient outages while pruning authoritative misses
+    // and isolating account-level auth/lock failures.
+    struct ItemLookup {
+        std::vector<MovieItem> items;
+        QStringList transientFailedAccounts;
+        QStringList authoritativeFailedAccounts;
+        QStringList accountFailedAccounts;
+        bool hadTransientFailures = false;
+    };
+    static ItemLookupFailure classifyItemLookupFailure(const QString& detail);
+    QCoro::Task<ItemLookup> fetchItemLookup(QStringList itemIds);
 
     // Catalog
     bool signedIn() const override;
@@ -222,6 +269,7 @@ public:
 
 signals:
     void startupSourcesReady();
+    void sourceAvailable(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
@@ -274,6 +322,8 @@ private:
     QHash<QString, Entry> m_entries; // by prefix
     QHash<QString, QString> m_homeAccountModules;
     QSet<QString> m_homeUnavailableAccounts;
+    QHash<QString, QString> m_accountConnectionStates;
+    QSet<QString> m_transientlyUnavailableAccounts;
     Capabilities m_capabilities;
     Playback *m_playback = nullptr;
     QTimer m_settled;

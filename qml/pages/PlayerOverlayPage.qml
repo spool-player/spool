@@ -10,6 +10,8 @@ FocusScope {
     readonly property var player: Player
     readonly property var playQueue: PlayQueue
     readonly property bool hasPlayer: player.sessionActive
+    readonly property bool liveStream: hasPlayer && player.live
+    signal guideRequested
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
@@ -34,6 +36,8 @@ FocusScope {
     property string menuKind: ""
     property bool audioSyncVisible: false
     property bool subtitleSettingsVisible: false
+    property bool subtitleSettingsLoaded: false
+    readonly property var subtitleSettings: subtitleSettingsLoader.item
     property bool queuePanelVisible: false
     property bool chaptersPanelVisible: false
     readonly property real chaptersPanelWidth: chaptersPanel.panelWidth
@@ -386,6 +390,14 @@ FocusScope {
         autohide.restart()
     }
 
+    function openGuide() {
+        guideRequested()
+    }
+
+    function showLiveBanner() {
+        liveBanner.show()
+    }
+
     function showControls(preferredZone) {
         raiseControls("local", preferredZone)
     }
@@ -704,11 +716,14 @@ FocusScope {
         menuKind = ""
         chaptersPanelVisible = false
         audioSyncVisible = false
+        subtitleSettingsLoaded = true
         subtitleSettingsVisible = true
         hideControls()
         Qt.callLater(function () {
-            subtitleSettings.forceActiveFocus()
-            subtitleSettings.focusRow(0)
+            if (subtitleSettingsVisible && subtitleSettings) {
+                subtitleSettings.forceActiveFocus()
+                subtitleSettings.focusRow(0)
+            }
         })
     }
 
@@ -1064,8 +1079,12 @@ FocusScope {
             autohide.stop()
             return true
         }
-        if (subtitleSettingsVisible)
-            return subtitleSettings.back()
+        if (subtitleSettingsVisible) {
+            if (subtitleSettings)
+                return subtitleSettings.back()
+            closeSubtitleSettings()
+            return true
+        }
         if (chaptersPanelVisible)
             return chaptersPanel.back()
         // The panel answers first: while a row is picked up, Back puts it back
@@ -1114,7 +1133,7 @@ FocusScope {
         if (chaptersPanelVisible)
             return chaptersPanel.routeKey(key, phase, repeat)
         if (subtitleSettingsVisible)
-            return subtitleSettings.routeKey(key, phase, repeat)
+            return subtitleSettings ? subtitleSettings.routeKey(key, phase, repeat) : true
         if (browsePanelVisible)
             return browsePanel.routeKey(key, phase, repeat)
         if (queuePanelVisible)
@@ -1151,7 +1170,8 @@ FocusScope {
             return
         }
         if (subtitleSettingsVisible) {
-            subtitleSettings.activate()
+            if (subtitleSettings)
+                subtitleSettings.activate()
             return
         }
         if (browsePanelVisible) {
@@ -1311,14 +1331,28 @@ FocusScope {
         }
     }
 
-    SubtitleSettingsPanel {
-        id: subtitleSettings
+    // Built once subtitle settings are opened so playback startup never pays
+    // for system font enumeration or panel construction unless needed.
+    Loader {
+        id: subtitleSettingsLoader
+
+        readonly property var host: overlay
+
         anchors.fill: parent
+        active: overlay.subtitleSettingsVisible || overlay.subtitleSettingsLoaded
         visible: overlay.subtitleSettingsVisible
         enabled: visible
         z: 60
-        overVideo: true
-        onDismissed: overlay.closeSubtitleSettings()
+        sourceComponent: SubtitleSettingsPanel {
+            overVideo: true
+            onDismissed: subtitleSettingsLoader.host.closeSubtitleSettings()
+        }
+        onLoaded: {
+            if (overlay.subtitleSettingsVisible && item) {
+                item.forceActiveFocus()
+                item.focusRow(0)
+            }
+        }
     }
 
     PlayerChaptersPanel {
@@ -1371,5 +1405,15 @@ FocusScope {
         anchors.topMargin: overlay.touchscreenControls ? overlay.SafeArea.margins.top : 0
         anchors.bottomMargin: overlay.touchscreenControls ? overlay.SafeArea.margins.bottom : 0
         overlay: parent
+    }
+
+    PlayerLiveBanner {
+        id: liveBanner
+        z: 70
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.margins: Metrics.pageMarginPx
+        live: overlay.liveStream
+        controlsVisible: overlay.controlsVisible
     }
 }

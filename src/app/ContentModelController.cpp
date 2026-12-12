@@ -116,9 +116,29 @@ void ContentModelController::loadDetailRows(
                 }
                 if (itemType == QStringLiteral("Episode")) {
                     const auto current = std::find_if(episodes.cbegin(), episodes.cend(),
-                        [&itemId](const MovieItem& episode) { return episode.id == itemId; });
-                    if (current != episodes.cend())
+                        [&itemId](const MovieItem& episode) { return itemCoversId(episode, itemId); });
+                    if (current != episodes.cend()) {
                         initialIndex = static_cast<int>(std::distance(episodes.cbegin(), current));
+                        if ((isMultiEpisode(*current) || current->coveredItemIds.size() > 1)
+                            && itemCoversId(*current, m_detailItem.id)) {
+                            const bool changed = m_detailItem.episodeNumber != current->episodeNumber
+                                || m_detailItem.episodeNumberEnd != current->episodeNumberEnd
+                                || m_detailItem.coveredItemIds != current->coveredItemIds
+                                || (m_detailItem.episodeNumberEnd <= m_detailItem.episodeNumber
+                                    && m_detailItem.title != current->title);
+                            if (changed) {
+                                m_detailItem.episodeNumber = current->episodeNumber;
+                                m_detailItem.episodeNumberEnd = current->episodeNumberEnd;
+                                m_detailItem.coveredItemIds = current->coveredItemIds;
+                                m_detailItem.playedCoveredItemIds = current->playedCoveredItemIds;
+                                m_detailItem.played = current->played;
+                                if (!current->title.isEmpty())
+                                    m_detailItem.title = current->title;
+                                m_detailCache.insert(m_detailItem.id, m_detailItem);
+                                emit detailItemChanged();
+                            }
+                        }
+                    }
                 }
                 m_detailContextInitialIndex = initialIndex;
                 m_detailSeasons.setMovies(std::move(episodes));
@@ -242,6 +262,23 @@ void ContentModelController::loadItemDetail(const QString& itemId)
         this, m_api->fetchItemDetails(itemId, DetailItemScope), m_detailItemGeneration, generation,
         [this](MovieItem item) {
             m_api->applyLocalPlaybackState(item);
+            if (item.itemType == QStringLiteral("Episode")) {
+                const auto& seasonEpisodes = m_detailSeasons.movies();
+                const auto collapsed
+                    = std::find_if(seasonEpisodes.cbegin(), seasonEpisodes.cend(), [&item](const MovieItem& episode) {
+                          return (isMultiEpisode(episode) || episode.coveredItemIds.size() > 1)
+                              && (itemCoversId(episode, item.id) || itemsShareMediaFile(episode, item));
+                      });
+                if (collapsed != seasonEpisodes.cend()) {
+                    item.episodeNumber = collapsed->episodeNumber;
+                    item.episodeNumberEnd = collapsed->episodeNumberEnd;
+                    item.coveredItemIds = collapsed->coveredItemIds;
+                    item.playedCoveredItemIds = collapsed->playedCoveredItemIds;
+                    item.played = collapsed->played;
+                    if (!collapsed->title.isEmpty())
+                        item.title = collapsed->title;
+                }
+            }
             if (m_detailCache.size() >= 48)
                 m_detailCache.clear();
             m_detailCache.insert(item.id, item);
@@ -416,7 +453,7 @@ void ContentModelController::updateResumeTicks(const QString& itemId, qint64 pos
         return;
     if (m_api)
         m_api->recordLocalResumeTicks(itemId, positionTicks);
-    if (m_detailItem.id == itemId) {
+    if (itemCoversId(m_detailItem, itemId)) {
         const qint64 ticks = normalizedResumeTicks(positionTicks, m_detailItem.runtimeTicks);
         if (m_detailItem.resumeTicks != ticks) {
             m_detailItem.resumeTicks = ticks;
@@ -435,7 +472,7 @@ void ContentModelController::updateResumeTicks(const QString& itemId, qint64 pos
 
 void ContentModelController::updateFavorite(const QString& itemId, bool favorite)
 {
-    if (!itemId.isEmpty() && m_detailItem.id == itemId && m_detailItem.favorite != favorite) {
+    if (!itemId.isEmpty() && itemCoversId(m_detailItem, itemId) && m_detailItem.favorite != favorite) {
         m_detailItem.favorite = favorite;
         emit detailItemChanged();
     }
@@ -457,11 +494,8 @@ void ContentModelController::updatePlayed(const QString& itemId, bool played)
         return;
     if (m_api)
         m_api->recordLocalPlayed(itemId, played);
-    if (m_detailItem.id == itemId && (m_detailItem.played != played || m_detailItem.resumeTicks != 0)) {
-        m_detailItem.played = played;
-        m_detailItem.resumeTicks = 0;
+    if (setItemPlayedState(m_detailItem, itemId, played))
         emit detailItemChanged();
-    }
     m_linkedItems.updatePlayed(itemId, played);
     m_detailSeasons.updatePlayed(itemId, played);
     m_detailSeasonOptions.updatePlayed(itemId, played);

@@ -95,6 +95,27 @@ SPOOL_TEST_MAIN("play-queue-outline-model")
         require(labelAt(*outline, 3) == QStringLiteral("19 more episodes"), "tail label should count forward");
     }
 
+    // Multi-episode items inside a folded group span to the last item's ending episode number.
+    {
+        PlayQueueController queue;
+        PlayQueueOutlineModel *outline = queue.outline();
+        std::vector<MovieItem> items;
+        MovieItem first = episode(QStringLiteral("sev"), 1, 1);
+        first.episodeNumberEnd = 2;
+        items.push_back(first);
+        for (int n = 3; n <= 7; ++n)
+            items.push_back(episode(QStringLiteral("sev"), 1, n));
+        MovieItem last = episode(QStringLiteral("sev"), 1, 8);
+        last.episodeNumberEnd = 9;
+        items.push_back(last);
+        require(queue.playNow(items, 0), "queue should accept a season containing multi-episode items");
+        require(outline->count() == 3 && kindAt(*outline, 2) == QStringLiteral("group"),
+            "outline should fold the remaining multi-episode tail");
+        const QString detail = outline->data(outline->index(2, 0), PlayQueueOutlineModel::GroupDetailRole).toString();
+        require(detail == QStringLiteral("S01E04 \u2013 S01E09"),
+            "folded group detail should span through the final multi-episode item's end number");
+    }
+
     // Playing further in gives a group on each side.
     {
         PlayQueueController queue;

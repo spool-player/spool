@@ -31,6 +31,7 @@
 
 #include <atomic>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -65,6 +66,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(int bufferingPercent READ bufferingPercent NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY playbackStateChanged)
     Q_PROPERTY(bool seekable READ seekable NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool live READ live NOTIFY playbackStateChanged)
     Q_PROPERTY(bool debugOsdVisible READ debugOsdVisible NOTIFY playbackStateChanged)
     Q_PROPERTY(bool embeddedVideoOutput READ embeddedVideoOutput NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 decoderDroppedFrames READ decoderDroppedFrames NOTIFY performanceStatsChanged)
@@ -160,6 +162,10 @@ public:
     bool seekable() const
     {
         return m_sessionActive && m_seekable;
+    }
+    bool live() const
+    {
+        return m_sessionActive && m_session.live;
     }
     bool debugOsdVisible() const;
     bool embeddedVideoOutput() const;
@@ -288,6 +294,15 @@ public:
     Q_INVOKABLE void previousChapter();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void stopWithReason(const QString& reason, bool explicitStop = false);
+    // Changing channel: reports the live session stopped, so its provider
+    // closes the stream, and drops it, keeping the player up for the next
+    // channel. Returns the stop report's ID (see playbackStopSettled), 0 when
+    // nothing live is playing.
+    quint64 releaseLiveStream();
+    bool liveStreamReleased() const
+    {
+        return m_liveStreamReleased;
+    }
     void setWatchedThresholdPercent(int percent);
     // Keeps progress reports truthful about the queue, repeat and shuffle
     // while the session plays.
@@ -371,6 +386,7 @@ signals:
     void playbackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd, quint64 reportId,
         bool autoAdvanceAllowed);
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
+    void playbackStopSettled(quint64 reportId);
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
     void playbackInterrupted(
@@ -402,22 +418,25 @@ public:
     void prepareForShutdown();
 
     // Called from main on aboutToQuit so we tear down before the scene graph
-    // stops accepting render jobs. Safe to call repeatedly. Pass async only
-    // from the deferred post-stop path where blocking the GUI thread matters
-    // more than deterministic completion.
+    // stops accepting render jobs. Safe to call repeatedly. Pass async from
+    // playback paths: the core is then destroyed on a worker, and the next
+    // core's preparation waits for it there rather than on the GUI thread.
     void teardownMpv(bool async = false);
 
 private:
     friend struct GroupPlaybackControllerTestAccess;
+    friend struct LiveTvAppTestAccess;
     QHash<int, QByteArray> m_mpvKeys;
     void playSession(
         const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, bool restartActive);
     void finishPlaySession(
         const PlaybackSession& session, bool startPaused, const QList<QUrl>& localFiles, quint64 generation);
+    void completePlaySessionLoad(const PlaybackSession& session, const QList<QUrl>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
     void beginLocalEntry(qint64 entryId);
     bool loadLocalFiles(const QList<QUrl>& urls);
     bool m_localPlaylist = false;
+    bool m_liveStreamReleased = false;
     bool m_localEntryStarted = false;
     qint64 m_localEntryId = -1;
     QVariantList m_localPlaylistEntries;
@@ -449,8 +468,27 @@ private:
     void destroyIdleMpv(const char *reason);
     mpv_handle *takeIdleMpvHandle();
     struct MpvPreparation;
+    struct PreparedMpvMetadata {
+        StreamingCacheTarget demuxerTarget;
+        int volume = 100;
+        bool muted = false;
+        bool volumeApplied = false;
+        bool muteApplied = false;
+        bool nightModeEnabled = false;
+        QByteArray audioSpdifCodecs;
+        bool toneMappingVisualization = false;
+        int audioDelayMs = 0;
+        int subtitleDelayMs = 0;
+        double playbackSpeed = 1.0;
+        SubtitlePreferences subtitlePreferences;
+        bool subtitlesEnabled = false;
+        bool hdrPlayback = false;
+        bool userConfig = false;
+        QVariantMap transportCapabilities;
+    };
     void prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
     static bool configureAndInitializeMpv(mpv_handle *handle, const MpvPreparation& preparation);
+    static QVariantMap parseTransportCapabilities(mpv_handle *handle);
     void observeMpvProperties(mpv_handle *handle);
     void configureTransportForLoad(QByteArrayList loadCommand);
     void submitTransportLoad(quint64 serial);
@@ -540,7 +578,11 @@ private:
     bool m_firstFramePresented = false;
     bool m_idleMpvNeedsVideoSurface = true;
     bool m_idleMpvEmbeddedVideo = false;
+    std::optional<PreparedMpvMetadata> m_idleMpvMetadata;
+    std::optional<PreparedMpvMetadata> m_adoptedMpvMetadata;
     std::shared_ptr<MpvPreparation> m_mpvPreparation;
+    // The last core destroyed off the GUI thread; preparation waits for it.
+    std::shared_future<void> m_retiringMpv;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
     QTimer m_playerStatsTimer;
@@ -552,6 +594,7 @@ private:
     QVariantMap m_streamingPerformanceMetrics;
     QUrl m_networkOrigin;
     QByteArray m_sessionRequestHeaders;
+    QByteArray m_appliedRequestHeaders;
     QVariantMap m_sessionNetworkProfile;
     QSslCertificate m_sessionTrustCertificate;
     bool m_networkQueryPending = false;

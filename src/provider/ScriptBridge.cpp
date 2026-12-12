@@ -41,6 +41,7 @@ namespace Spool {
 
 Q_LOGGING_CATEGORY(providerMessages, "spool.provider", QtInfoMsg)
 Q_LOGGING_CATEGORY(providerTrace, "spool.provider.trace", QtWarningMsg)
+Q_LOGGING_CATEGORY(scriptBudget, "spool.provider.budget", QtWarningMsg)
 
 bool providerLogEnabled(ProviderLogLevel level)
 {
@@ -245,10 +246,39 @@ ScriptWatchdog::~ScriptWatchdog()
     m_thread.join();
 }
 
-void ScriptWatchdog::arm()
+// Spans of 1 ms or more, for finding which work spends a module's budget:
+// QT_LOGGING_RULES=spool.provider.budget.debug=true.
+void ScriptWatchdog::logSpan(quint64 cpuNow)
+{
+    if (!m_armed || !scriptBudget().isDebugEnabled())
+        return;
+    const quint64 spent = cpuNow != kCpuUnavailable && cpuNow > m_cpuStarted ? cpuNow - m_cpuStarted : 0;
+    if (spent >= 1'000'000)
+        qCDebug(scriptBudget).noquote() << "span" << m_label << "cpu_us=" << spent / 1000 << "wall_ms="
+                                        << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::steady_clock::now() - m_armedAt)
+                                               .count();
+}
+
+void ScriptWatchdog::arm(QString label)
 {
     std::lock_guard lock(m_mutex);
-    m_cpuStarted = m_workerCpuTime ? m_workerCpuTime() : kCpuUnavailable;
+    start(std::move(label));
+}
+
+void ScriptWatchdog::enter(QString label)
+{
+    std::lock_guard lock(m_mutex);
+    if (!m_armed)
+        start(std::move(label));
+}
+
+void ScriptWatchdog::start(QString label)
+{
+    const quint64 cpuNow = m_workerCpuTime ? m_workerCpuTime() : kCpuUnavailable;
+    logSpan(cpuNow);
+    m_label = std::move(label);
+    m_cpuStarted = cpuNow;
     m_armed = m_cpuStarted != kCpuUnavailable;
     if (!m_armed)
         m_engine->setInterrupted(true);
@@ -260,6 +290,8 @@ void ScriptWatchdog::arm()
 void ScriptWatchdog::disarm()
 {
     std::lock_guard lock(m_mutex);
+    if (m_armed && scriptBudget().isDebugEnabled())
+        logSpan(m_workerCpuTime());
     m_armed = false;
     m_changed.notify_one();
 }
@@ -287,6 +319,9 @@ void ScriptWatchdog::run()
                 ceiling, now + std::max<std::chrono::nanoseconds>(unspent, std::chrono::milliseconds(10)));
             continue;
         }
+        qCWarning(scriptBudget).noquote()
+            << "interrupted" << m_label << "cpu_us=" << (cpuNow == kCpuUnavailable ? -1 : qint64(spent / 1000))
+            << "wall_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(now - m_armedAt).count();
         m_engine->setInterrupted(true);
         m_armed = false;
     }
@@ -868,6 +903,7 @@ ScriptSourceHost::ScriptSourceHost(ScriptAccess access, EventSink events, QStrin
         providerId = QStringLiteral("unknown");
     const QByteArray account = QCryptographicHash::hash(sourceId.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
     m_logContext = QStringLiteral("provider=%1 account=%2").arg(providerId, QString::fromLatin1(account));
+    m_socketLabel = providerId + QStringLiteral(":socket");
     collectLogSecrets(configuration, m_access.logSecrets);
     // Replace longer credentials first when one token is another's prefix.
     std::sort(m_access.logSecrets.begin(), m_access.logSecrets.end(),
@@ -998,12 +1034,20 @@ int ScriptSourceHost::socket(
         m_access.socketHook(socket, url);
     const int id = m_nextSocket++;
     m_sockets.insert(id, socket);
-    const auto finish = [this, id, socket, onClose = std::move(onClose)](QWebSocketProtocol::CloseCode code) {
+    // The Unix event dispatcher runs socket notifiers and timers after it
+    // has announced it will block, so the watchdog is not running when these
+    // signals call into script: start it here.
+    const auto enter = [watchdog = m_access.watchdog, label = m_socketLabel] {
+        if (watchdog)
+            watchdog->enter(label);
+    };
+    const auto finish = [this, id, socket, enter, onClose = std::move(onClose)](QWebSocketProtocol::CloseCode code) {
         if (!m_sockets.remove(id))
             return;
         disconnect(socket, nullptr, this, nullptr);
         socket->abort();
         socket->deleteLater();
+        enter();
         onClose.call({ static_cast<int>(code) });
     };
     auto *watchdog = new QTimer(socket);
@@ -1021,13 +1065,16 @@ int ScriptSourceHost::socket(
         if (payload == "Spool")
             watchdog->stop();
     });
-    connect(socket, &QWebSocket::connected, this, [heartbeat, watchdog, onOpen = std::move(onOpen)] {
+    connect(socket, &QWebSocket::connected, this, [heartbeat, watchdog, enter, onOpen = std::move(onOpen)] {
         watchdog->stop();
         heartbeat->start();
+        enter();
         onOpen.call();
     });
-    connect(socket, &QWebSocket::textMessageReceived, this,
-        [this, onMessage](const QString& text) mutable { onMessage.call({ m_access.engine->toScriptValue(text) }); });
+    connect(socket, &QWebSocket::textMessageReceived, this, [this, enter, onMessage](const QString& text) mutable {
+        enter();
+        onMessage.call({ m_access.engine->toScriptValue(text) });
+    });
     connect(socket, &QWebSocket::disconnected, this, [socket, finish] { finish(socket->closeCode()); });
     connect(socket, &QWebSocket::errorOccurred, this, [this, socket, finish](QAbstractSocket::SocketError) {
         QTimer::singleShot(0, this, [socket = QPointer<QWebSocket>(socket), finish] {
