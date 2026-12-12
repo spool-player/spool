@@ -139,8 +139,16 @@ StorageInfo storageInfo(const QVariantMap& result)
     if (!number(maximum) || size < 1 || size > std::numeric_limits<int>::max() || std::floor(size) != size
         || result.value(QStringLiteral("conditionalWrites")).metaType().id() != QMetaType::Bool)
         throw std::runtime_error("invalid_extension_result");
-    return { std::min(static_cast<int>(size), MaximumBytes),
-        result.value(QStringLiteral("conditionalWrites")).toBool() };
+    int documents = 1;
+    if (result.contains(QStringLiteral("maxDocuments"))) {
+        const auto declared = result.value(QStringLiteral("maxDocuments"));
+        const double count = declared.toDouble();
+        if (!number(declared) || count < 1 || count > std::numeric_limits<int>::max() || std::floor(count) != count)
+            throw std::runtime_error("invalid_extension_result");
+        documents = static_cast<int>(std::min<double>(count, MaximumDocuments));
+    }
+    return { std::min(static_cast<int>(size), MaximumBytes), result.value(QStringLiteral("conditionalWrites")).toBool(),
+        documents };
 }
 
 void validateValue(const QVariant& value, int maxBytes, const char *error)
@@ -231,6 +239,7 @@ QVariantMap storageResult(const QString& operation, const QVariantMap& result, c
     if (operation == QStringLiteral("dataInfo")) {
         const auto decoded = storageInfo(result);
         return { { QStringLiteral("maxBytes"), decoded.maxBytes },
+            { QStringLiteral("maxDocuments"), decoded.maxDocuments },
             { QStringLiteral("conditionalWrites"), decoded.conditionalWrites } };
     }
     if (operation == QStringLiteral("dataDelete")) {
