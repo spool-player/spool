@@ -149,6 +149,8 @@ with its ETag; offline, it shows the cached copy. Every entry is validated
 again and must match its published SHA-256, or it is skipped. A catalog chain
 gets a library id derived from its slug, so adding it again replaces it, and
 the list marks chains already in the library or whose local copy differs.
+**Try it now** plays a catalog chain after the current output's stack until
+the preview closes, for a quick A/B. Nothing is saved or synced.
 
 **Share to the Spool catalog** asks what the chain is for and checks it
 locally: a description, a name that makes a slug, Spool's validator, and a

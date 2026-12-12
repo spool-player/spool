@@ -40,6 +40,8 @@ class SettingsController final : public QObject {
     Q_PROPERTY(QVariantList audioFilterCatalog READ audioFilterCatalog NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(bool audioFilterCatalogLoading READ audioFilterCatalogLoading NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(QString audioFilterCatalogError READ audioFilterCatalogError NOTIFY audioFilterCatalogChanged)
+    // The catalog chain being tried on the current output, never saved.
+    Q_PROPERTY(QString audioFilterTrial READ audioFilterTrial NOTIFY audioFiltersChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayChanged)
     Q_PROPERTY(int displayLatencyMs READ displayLatencyMs NOTIFY audioOutputDeviceChanged)
     Q_PROPERTY(QString audioDelayTargetLabel READ audioDelayTargetLabel NOTIFY audioOutputDeviceChanged)
@@ -174,6 +176,14 @@ public:
     // Each entry also says whether the library holds it: "", "installed" or "differs".
     QVariantList audioFilterCatalog() const;
     Q_INVOKABLE QString addAudioFilterFromCatalog(const QString& slug);
+    // Plays a catalog chain at the end of the current output's stack until
+    // the trial ends. Nothing is saved or synced.
+    Q_INVOKABLE QString tryAudioFilterFromCatalog(const QString& slug);
+    Q_INVOKABLE void endAudioFilterTrial();
+    QString audioFilterTrial() const
+    {
+        return m_audioFilterTrial ? m_audioFilterTrialSlug : QString();
+    }
     // Checks a library chain for the public catalog and returns the file,
     // the submission link and a QR code for it, or an error.
     Q_INVOKABLE QVariantMap prepareAudioFilterSubmission(
@@ -231,6 +241,8 @@ signals:
 private:
     AudioFilters::Stack& editableAudioFilterStack(AudioFilters::Profile& profile, const QString& output) const;
     void refreshAudioFilterChain();
+    AudioFilters::Profile effectiveAudioFilters() const;
+    std::optional<AudioFilters::Filter> catalogFilter(const QString& slug, QString& error) const;
     QString commitAudioFilters(const AudioFilters::Profile& filters);
     void persistServerOverrides();
     void submitValues(QVariantMap values, ChangeOrigin origin);
@@ -270,6 +282,8 @@ private:
     AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
     bool m_hasSavedAudioFilterProfile = false;
     FilterCatalog *m_filterCatalog = nullptr;
+    std::optional<AudioFilters::Filter> m_audioFilterTrial;
+    QString m_audioFilterTrialSlug;
     QVariantList m_audioFilterCatalog;
     bool m_audioFilterCatalogLoading = false;
     QString m_audioFilterCatalogError;

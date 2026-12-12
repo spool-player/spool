@@ -1,5 +1,6 @@
 #include "app/SettingsController.h"
 #include "app/AudioChainFile.h"
+#include "app/FilterCatalog.h"
 
 #include "app/ArtworkService.h"
 #include "app/LocalizationManager.h"
@@ -14,10 +15,16 @@
 
 #include <QCoreApplication>
 #include <QCoroTask>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include <cstdlib>
@@ -130,6 +137,61 @@ void migratesLegacyNightMode(DatabaseManager& database)
                 .toString()
                 .contains(QStringLiteral("description")),
         "a submission needs a description");
+
+    // The catalog, from a fresh cached index so no network is needed.
+    QStandardPaths::setTestModeEnabled(true);
+    QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"));
+    require(QDir().mkpath(cache.path()), "catalog cache directory");
+    auto shared = profile->filters.first();
+    shared.name = QStringLiteral("Shared night");
+    shared.description = QStringLiteral("A gentle night chain.");
+    const Spool::AudioChainFile::ChainFile published { QStringLiteral("shared-night"), QStringLiteral("night"),
+        shared };
+    auto chain = QJsonDocument::fromJson(Spool::AudioChainFile::canonical(published)).object();
+    chain.insert(QStringLiteral("sha256"),
+        QString::fromLatin1(
+            QCryptographicHash::hash(Spool::AudioChainFile::canonical(published), QCryptographicHash::Sha256).toHex()));
+    QFile index(cache.filePath(QStringLiteral("index.json")));
+    require(index.open(QIODevice::WriteOnly)
+            && index.write(QJsonDocument(
+                   QJsonObject { { QStringLiteral("format"), 1 }, { QStringLiteral("chains"), QJsonArray { chain } } })
+                       .toJson())
+                > 0,
+        "write the cached catalog index");
+    index.close();
+    settings.browseAudioFilterCatalog();
+    const auto stateOf = [&] {
+        return settings.audioFilterCatalog().first().toMap().value(QStringLiteral("libraryState")).toString();
+    };
+    require(settings.audioFilterCatalog().size() == 1 && stateOf().isEmpty(), "a fresh cached index is listed");
+
+    const auto library = settings.audioFilters();
+    const auto active = settings.activeAudioFilterNames();
+    require(settings.tryAudioFilterFromCatalog(QStringLiteral("shared-night")).isEmpty()
+            && settings.audioFilterTrial() == QStringLiteral("shared-night")
+            && settings.activeAudioFilterNames() == active + QStringList { QStringLiteral("Shared night") }
+            && settings.audioFilters() == library,
+        "trying a catalog chain plays it after the current stack without adding it");
+    settings.endAudioFilterTrial();
+    QCoro::waitFor(settings.loadLocalAsync());
+    require(settings.audioFilterTrial().isEmpty() && settings.activeAudioFilterNames() == active
+            && settings.audioFilters() == library,
+        "ending a trial restores the stack, and nothing of it was saved");
+
+    require(settings.addAudioFilterFromCatalog(QStringLiteral("shared-night")).isEmpty() && stateOf() == "installed",
+        "an added catalog chain is marked as in the library");
+    const auto added = Spool::FilterCatalog::libraryId(QStringLiteral("shared-night"));
+    auto local = settings.audioFilters().last().toMap();
+    require(local.value(QStringLiteral("id")) == added, "the added chain keeps its catalog library id");
+    local.insert(QStringLiteral("chain"), QStringLiteral("volume=0.7"));
+    require(settings.saveAudioFilter(added, local).isEmpty() && stateOf() == "differs",
+        "a local edit is marked as differing from the catalog");
+    require(settings.prepareAudioFilterSubmission(added, QStringLiteral("night"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .contains(QStringLiteral("catalog")),
+        "a chain from the catalog is not offered back to it");
+    cache.removeRecursively();
 }
 
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)

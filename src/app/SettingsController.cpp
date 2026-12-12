@@ -1058,15 +1058,35 @@ bool SettingsController::hasAudioFilterStack(const QString& output) const
 void SettingsController::refreshAudioFilterChain()
 {
     if (m_player)
-        m_player->setAudioFilterChain(AudioFilters::composeStack(m_audioFilters, currentAudioFilterOutput()));
+        m_player->setAudioFilterChain(AudioFilters::composeStack(effectiveAudioFilters(), currentAudioFilterOutput()));
+}
+
+AudioFilters::Profile SettingsController::effectiveAudioFilters() const
+{
+    if (!m_audioFilterTrial)
+        return m_audioFilters;
+    auto profile = m_audioFilters;
+    const auto& trial = *m_audioFilterTrial;
+    const auto it = std::find_if(
+        profile.filters.begin(), profile.filters.end(), [&trial](const auto& row) { return row.id == trial.id; });
+    if (it != profile.filters.end())
+        *it = trial;
+    else
+        profile.filters.append(trial);
+    const auto output = currentAudioFilterOutput();
+    auto& stack = profile.outputs.contains(output) ? profile.outputs[output] : profile.defaultStack;
+    stack.entries.removeIf([&trial](const auto& entry) { return entry.id == trial.id; });
+    stack.entries.append({ trial.id, true });
+    return profile;
 }
 
 QStringList SettingsController::activeAudioFilterNames() const
 {
+    const auto profile = effectiveAudioFilters();
     QStringList names;
-    for (const auto& entry : m_audioFilters.stack(currentAudioFilterOutput()).entries) {
+    for (const auto& entry : profile.stack(currentAudioFilterOutput()).entries) {
         if (entry.enabled) {
-            if (const auto *filter = m_audioFilters.find(entry.id))
+            if (const auto *filter = profile.find(entry.id))
                 names.append(filter->name);
         }
     }
@@ -1322,29 +1342,60 @@ QVariantList SettingsController::audioFilterCatalog() const
     return result;
 }
 
-QString SettingsController::addAudioFilterFromCatalog(const QString& slug)
+std::optional<AudioFilters::Filter> SettingsController::catalogFilter(const QString& slug, QString& error) const
 {
-    for (const auto& value : std::as_const(m_audioFilterCatalog)) {
+    for (const auto& value : m_audioFilterCatalog) {
         const auto entry = value.toMap();
         if (entry.value(QStringLiteral("slug")).toString() != slug)
             continue;
-        QString error;
         auto filter = AudioFilters::Filter::fromDefinition(QJsonObject::fromVariantMap(entry), error);
-        if (!filter)
-            return error;
-        filter->id = entry.value(QStringLiteral("libraryId")).toString();
-        auto profile = m_audioFilters;
-        const auto it = std::find_if(profile.filters.begin(), profile.filters.end(),
-            [&filter](const auto& row) { return row.id == filter->id; });
-        if (it != profile.filters.end()) {
-            // Replacing keeps the star; stacks refer to the chain by id and keep using it.
-            filter->starred = it->starred;
-            *it = std::move(*filter);
-        } else
-            profile.filters.append(std::move(*filter));
-        return commitAudioFilters(profile);
+        if (filter)
+            filter->id = entry.value(QStringLiteral("libraryId")).toString();
+        return filter;
     }
-    return tr("This chain is no longer in the catalog.");
+    error = tr("This chain is no longer in the catalog.");
+    return std::nullopt;
+}
+
+QString SettingsController::tryAudioFilterFromCatalog(const QString& slug)
+{
+    QString error;
+    auto filter = catalogFilter(slug, error);
+    if (!filter)
+        return error;
+    m_audioFilterTrial = std::move(filter);
+    m_audioFilterTrialSlug = slug;
+    refreshAudioFilterChain();
+    emit audioFiltersChanged();
+    return {};
+}
+
+void SettingsController::endAudioFilterTrial()
+{
+    if (!m_audioFilterTrial)
+        return;
+    m_audioFilterTrial.reset();
+    m_audioFilterTrialSlug.clear();
+    refreshAudioFilterChain();
+    emit audioFiltersChanged();
+}
+
+QString SettingsController::addAudioFilterFromCatalog(const QString& slug)
+{
+    QString error;
+    auto filter = catalogFilter(slug, error);
+    if (!filter)
+        return error;
+    auto profile = m_audioFilters;
+    const auto it = std::find_if(
+        profile.filters.begin(), profile.filters.end(), [&filter](const auto& row) { return row.id == filter->id; });
+    if (it != profile.filters.end()) {
+        // Replacing keeps the star; stacks refer to the chain by id and keep using it.
+        filter->starred = it->starred;
+        *it = std::move(*filter);
+    } else
+        profile.filters.append(std::move(*filter));
+    return commitAudioFilters(profile);
 }
 
 QVariantMap SettingsController::prepareAudioFilterSubmission(
