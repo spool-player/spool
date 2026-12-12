@@ -12,6 +12,7 @@ export function createSource(config, sourceHost) {
     let options = {};
     let storageReads = 0, preferenceReads = 0, snapshotReads = 0, snapshotDeletes = 0;
     let writes = [], preferenceWrites = [];
+    const keyReads = {};
     const pendingResponses = {};
     const capabilities = config.capabilities || {playbackPreferences: true, settingsStorage: true};
     const delay = (host, ms, result) => ms ? host.delay(ms).then(() => result) : result;
@@ -46,13 +47,17 @@ export function createSource(config, sourceHost) {
             for (const operation of Object.keys(pendingResponses))
                 blockedResponses[operation] = pendingResponses[operation].length;
             return {document: doc, native, writes, preferenceWrites, storageReads, preferenceReads, revision,
-                blockedResponses, snapshots, snapshotReads, snapshotDeletes};
+                blockedResponses, snapshots, snapshotReads, snapshotDeletes, keyReads};
         },
-        dataInfo() { return {maxBytes: config.maxBytes || 65536, conditionalWrites: !!config.cas}; },
+        dataInfo() {
+            return {maxBytes: config.maxBytes || 65536, conditionalWrites: !!config.cas,
+                maxDocuments: config.maxDocuments || 64};
+        },
         dataRead(args, host) {
             fail();
             if (args.key !== settingsKey) {
                 ++snapshotReads;
+                keyReads[args.key] = (keyReads[args.key] || 0) + 1;
                 const snapshot = snapshots[args.key];
                 return snapshot ? {found: true, value: clone(snapshot.value), revision: String(snapshot.revision)} : {found: false};
             }

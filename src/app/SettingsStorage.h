@@ -15,6 +15,8 @@ public:
     struct Limits {
         qsizetype maximumBytes;
         bool conditionalWrites;
+        // Documents the app may keep; providers that do not say allow one.
+        qsizetype maximumDocuments = 1;
     };
     struct Document {
         QVariant payload;

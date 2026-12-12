@@ -315,6 +315,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/SettingsSchema.h
     src/app/SettingsSyncController.cpp
     src/app/SettingsSyncController.h
+    src/app/AudioLibrarySync.cpp
+    src/app/AudioLibrarySync.h
     src/app/SettingsSyncDocument.cpp
     src/app/SettingsSyncDocument.h
     src/app/SettingsStorage.cpp
@@ -1085,6 +1087,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         multi-episode-providers tests/providers/MultiEpisodeTest.cpp
         live-jellyfin tests/providers/LiveJellyfinTest.cpp
         live-jellyfin-tv tests/providers/LiveJellyfinTvTest.cpp
+        live-jellyfin-settings-sync tests/providers/LiveJellyfinSettingsSyncTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_providers

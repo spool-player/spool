@@ -117,7 +117,7 @@ namespace {
     }
 }
 
-QString audioFilterSnapshotKey(QByteArrayView platformId, QByteArrayView accountSalt, QByteArrayView accountScope)
+QString audioDeviceDocumentKey(QByteArrayView platformId, QByteArrayView accountSalt, QByteArrayView accountScope)
 {
     if (platformId.isEmpty() || accountSalt.size() != 16 || accountScope.isEmpty())
         return {};
@@ -134,9 +134,9 @@ QString audioFilterSnapshotKey(QByteArrayView platformId, QByteArrayView account
     return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces);
 }
 
-QString readAudioFilterSnapshotKey(QByteArrayView accountSalt, QByteArrayView accountScope)
+QString readAudioDeviceDocumentKey(QByteArrayView accountSalt, QByteArrayView accountScope)
 {
-    return audioFilterSnapshotKey(platformIdentifier(), accountSalt, accountScope);
+    return audioDeviceDocumentKey(platformIdentifier(), accountSalt, accountScope);
 }
 
 } // namespace Spool::DeviceIdentity
