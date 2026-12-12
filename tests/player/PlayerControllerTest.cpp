@@ -1,7 +1,10 @@
 #include "player/PlayerController.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "app/AudioChainFile.h"
+#include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
+#include "cache/DatabaseManager.h"
 #include "common/TlsTrust.h"
 #include "platform/NativeAppWindow.h"
 #include "player/AudioFilters.h"
@@ -10,17 +13,20 @@
 
 #include <QCoroFuture>
 #include <QCoroTask>
+#include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
+#include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QThread>
@@ -46,6 +52,7 @@ struct PlayerControllerTestAccess {
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
+    static void runAudioFilterTrialContract(NativeAppWindow& window);
 
     static void runAudioDeviceContract(NativeAppWindow& window)
     {
@@ -1036,6 +1043,106 @@ void Spool::PlayerControllerTestAccess::runPreparedWebOSAudioContract(NativeAppW
         "the adopted core replaces the stale graph with the current stack before loading media");
 }
 
+// A catalog trial belongs to what is playing: it ends with the file, when an
+// output switch takes it past the budget, and when the player rejects it,
+// and each time the user's own stack is what plays next.
+void Spool::PlayerControllerTestAccess::runAudioFilterTrialContract(NativeAppWindow& window)
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "trial fixture directory");
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("settings.sqlite"))), "trial settings database");
+    QStandardPaths::setTestModeEnabled(true);
+    const QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"));
+    require(QDir().mkpath(cache.path()), "catalog cache directory");
+
+    const auto defaults = AudioFilters::defaults();
+    const auto builtIn = [&defaults](const char *id) {
+        return *std::find_if(defaults.filters.begin(), defaults.filters.end(),
+            [id](const auto& filter) { return filter.id == QLatin1String(id); });
+    };
+    const char *maximumId = "c532e7a9-3872-4179-8522-e392efcf5eb5";
+    auto loud = builtIn(maximumId);
+    loud.name = QStringLiteral("Loud night");
+    const AudioChainFile::ChainFile published { QStringLiteral("loud-night"), QStringLiteral("night"), loud };
+    auto entry = QJsonDocument::fromJson(AudioChainFile::canonical(published)).object();
+    entry.insert(QStringLiteral("sha256"),
+        QString::fromLatin1(
+            QCryptographicHash::hash(AudioChainFile::canonical(published), QCryptographicHash::Sha256).toHex()));
+    QFile index(cache.filePath(QStringLiteral("index.json")));
+    require(index.open(QIODevice::WriteOnly)
+            && index.write(QJsonDocument(
+                   QJsonObject { { QStringLiteral("format"), 1 }, { QStringLiteral("chains"), QJsonArray { entry } } })
+                       .toJson())
+                > 0,
+        "write the cached catalog index");
+    index.close();
+    QFile meta(cache.filePath(QStringLiteral("index.meta")));
+    require(meta.open(QIODevice::WriteOnly)
+            && meta.write(QJsonDocument(QJsonObject { { QStringLiteral("fetchedAt"),
+                                            static_cast<double>(QDateTime::currentMSecsSinceEpoch()) } })
+                       .toJson())
+                > 0,
+        "record when the cached index was fetched");
+    meta.close();
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    // Both routes are known to the player; route A plays.
+    player.setPlatformAudioRoute(QStringLiteral("route-b"), QStringLiteral("B"), false, {});
+    player.setPlatformAudioRoute(QStringLiteral("route-a"), QStringLiteral("A"), false, {});
+    SettingsController settings(&database, &player, nullptr);
+    QCoro::waitFor(settings.loadLocalAsync());
+    settings.browseAudioFilterCatalog();
+    require(settings.audioFilterCatalog().size() == 1, "the catalog lists the loud chain");
+    QStringList reasons;
+    QObject::connect(&settings, &SettingsController::audioFilterTrialEnded,
+        [&reasons](const QString& reason) { reasons.append(reason); });
+
+    const auto own = player.m_audioFilterChain;
+    const auto start = [&](const char *context) {
+        require(settings.tryAudioFilterFromCatalog(QStringLiteral("loud-night")).isEmpty()
+                && settings.audioFilterTrial() == QStringLiteral("loud-night") && !(player.m_audioFilterChain == own),
+            context);
+    };
+    const auto ended = [&](const char *context) {
+        require(settings.audioFilterTrial().isEmpty() && player.m_audioFilterChain == own && !reasons.isEmpty()
+                && !reasons.last().isEmpty(),
+            context);
+    };
+
+    start("a trial plays on route A");
+    emit player.playbackStopped(QStringLiteral("item"), 0, false, false, 0, false);
+    ended("stopping playback ends the trial and restores the user's stack");
+
+    start("a trial plays again");
+    emit player.localEntryEnded(QStringLiteral("1"), 0, false);
+    ended("a file change ends the trial and restores the user's stack");
+
+    start("a trial plays before the player rejects it");
+    player.setRejectedAudioFilter(QByteArrayLiteral("spool-audio-test"));
+    require(player.audioFilterBypassed(), "the player reports a rejected graph");
+    QCoreApplication::processEvents();
+    ended("a rejected graph ends the trial and restores the user's stack");
+    require(!player.audioFilterBypassed(), "the user's stack is applied again after the rejection");
+
+    // Route B already plays Night · Maximum: the loud copy fits on route A
+    // but not on B, so switching ends the trial with the budget's reason.
+    const QString routeB = AudioFilters::outputKey(QStringLiteral("route-b"));
+    require(settings.setAudioFilterStack(routeB, true).isEmpty()
+            && settings.setAudioFilterEnabled(QString::fromLatin1(maximumId), true, routeB).isEmpty(),
+        "route B gets a stack with Night · Maximum");
+    start("a trial plays on route A before the switch");
+    QString error;
+    const auto stored
+        = AudioFilters::decodeProfile(settings.value(QString::fromLatin1(AudioFilters::ProfileKey)).toString(), error);
+    require(stored.has_value(), "the stored profile decodes");
+    player.setPlatformAudioRoute(QStringLiteral("route-b"), QStringLiteral("B"), false, {});
+    require(settings.audioFilterTrial().isEmpty() && reasons.last().contains(QStringLiteral("30 dB"))
+            && player.m_audioFilterChain == AudioFilters::composeStack(*stored, routeB),
+        "switching to an output where the trial breaks the budget ends it and plays that output's own stack");
+    QStandardPaths::setTestModeEnabled(false);
+}
+
 void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     NativeAppWindow& window, const QString& mediaPath)
 {
@@ -1280,6 +1387,7 @@ SPOOL_TEST_MAIN("player-controller")
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
     PlayerControllerTestAccess::runAudioDeviceContract(window);
+    PlayerControllerTestAccess::runAudioFilterTrialContract(window);
     const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);
     PlayerControllerTestAccess::runAudioLayoutContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runMixerLayoutContract(window, QUrl(surround.url).toLocalFile());

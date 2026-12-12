@@ -588,6 +588,15 @@ FocusScope {
         InputKeys.focus(menu)
     }
 
+    Connections {
+        target: root.settingsController
+        ignoreUnknownSignals: true
+        function onAudioFilterTrialEnded(reason) {
+            if (reason.length)
+                root.issue = reason
+        }
+    }
+
     function toggleTrial() {
         if (settingsController.audioFilterTrial === filterPreview.slug)
             settingsController.endAudioFilterTrial()

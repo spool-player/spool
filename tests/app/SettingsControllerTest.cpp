@@ -28,6 +28,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -148,14 +149,24 @@ void migratesLegacyNightMode(DatabaseManager& database)
     shared.description = QStringLiteral("A gentle night chain.");
     const Spool::AudioChainFile::ChainFile published { QStringLiteral("shared-night"), QStringLiteral("night"),
         shared };
-    auto chain = QJsonDocument::fromJson(Spool::AudioChainFile::canonical(published)).object();
-    chain.insert(QStringLiteral("sha256"),
-        QString::fromLatin1(
-            QCryptographicHash::hash(Spool::AudioChainFile::canonical(published), QCryptographicHash::Sha256).toHex()));
+    const auto catalogEntry = [](const Spool::AudioChainFile::ChainFile& file) {
+        auto entry = QJsonDocument::fromJson(Spool::AudioChainFile::canonical(file)).object();
+        entry.insert(QStringLiteral("sha256"),
+            QString::fromLatin1(
+                QCryptographicHash::hash(Spool::AudioChainFile::canonical(file), QCryptographicHash::Sha256).toHex()));
+        return entry;
+    };
+    const QString maximumId = QStringLiteral("c532e7a9-3872-4179-8522-e392efcf5eb5");
+    auto loud = *std::find_if(
+        profile->filters.begin(), profile->filters.end(), [&](const auto& filter) { return filter.id == maximumId; });
+    loud.name = QStringLiteral("Loud night");
     QFile index(cache.filePath(QStringLiteral("index.json")));
     require(index.open(QIODevice::WriteOnly)
             && index.write(QJsonDocument(
-                   QJsonObject { { QStringLiteral("format"), 1 }, { QStringLiteral("chains"), QJsonArray { chain } } })
+                   QJsonObject { { QStringLiteral("format"), 1 },
+                       { QStringLiteral("chains"),
+                           QJsonArray { catalogEntry(published),
+                               catalogEntry({ QStringLiteral("loud-night"), QStringLiteral("night"), loud }) } } })
                        .toJson())
                 > 0,
         "write the cached catalog index");
@@ -172,7 +183,17 @@ void migratesLegacyNightMode(DatabaseManager& database)
     const auto stateOf = [&] {
         return settings.audioFilterCatalog().first().toMap().value(QStringLiteral("libraryState")).toString();
     };
-    require(settings.audioFilterCatalog().size() == 1 && stateOf().isEmpty(), "a fresh cached index is listed");
+    require(settings.audioFilterCatalog().size() == 2 && stateOf().isEmpty(), "a fresh cached index is listed");
+
+    // The reviewer's case: Night · Maximum already plays, and the catalog's
+    // copy of it would double the boost past the 30 dB budget.
+    require(settings.setAudioFilterEnabled(maximumId, true).isEmpty(), "enable Night · Maximum");
+    const auto loudActive = settings.activeAudioFilterNames();
+    const auto refused = settings.tryAudioFilterFromCatalog(QStringLiteral("loud-night"));
+    require(refused.contains(QStringLiteral("30 dB")) && settings.audioFilterTrial().isEmpty()
+            && settings.activeAudioFilterNames() == loudActive,
+        ("a trial past the stack budget does not start: " + refused).toStdString().c_str());
+    require(settings.setAudioFilterEnabled(maximumId, false).isEmpty(), "disable Night · Maximum");
 
     const auto library = settings.audioFilters();
     const auto active = settings.activeAudioFilterNames();

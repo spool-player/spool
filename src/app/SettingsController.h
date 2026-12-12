@@ -177,7 +177,10 @@ public:
     QVariantList audioFilterCatalog() const;
     Q_INVOKABLE QString addAudioFilterFromCatalog(const QString& slug);
     // Plays a catalog chain at the end of the current output's stack until
-    // the trial ends. Nothing is saved or synced.
+    // the trial ends. Nothing is saved or synced. A trial that would take the
+    // stack past its budget does not start; one that comes to (after an
+    // output switch or an edit) ends, and so does any trial when playback
+    // stops, the file changes or the player rejects the graph.
     Q_INVOKABLE QString tryAudioFilterFromCatalog(const QString& slug);
     Q_INVOKABLE void endAudioFilterTrial();
     QString audioFilterTrial() const
@@ -222,6 +225,8 @@ signals:
 
     void audioFiltersChanged();
     void audioFilterCatalogChanged();
+    // Why a trial ended without being asked to; empty when it was asked to.
+    void audioFilterTrialEnded(const QString& reason);
     void audioDelayChanged();
     void audioOutputDeviceChanged();
     void subtitleSettingsChanged();
@@ -242,6 +247,8 @@ private:
     AudioFilters::Stack& editableAudioFilterStack(AudioFilters::Profile& profile, const QString& output) const;
     void refreshAudioFilterChain();
     AudioFilters::Profile effectiveAudioFilters() const;
+    std::optional<AudioFilters::Profile> trialProfile() const;
+    void endAudioFilterTrial(const QString& reason);
     std::optional<AudioFilters::Filter> catalogFilter(const QString& slug, QString& error) const;
     QString commitAudioFilters(const AudioFilters::Profile& filters);
     void persistServerOverrides();
