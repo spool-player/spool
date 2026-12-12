@@ -3,6 +3,7 @@
 #include "app/RouterController.h"
 #include "app/SettingsController.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/PlatformSettingsPolicy.h"
 #include "platform/webos/WebOSAudioRoute.h"
 #include "platform/webos/WebOSMpvRuntime.h"
 #include "player/PlayerController.h"
@@ -172,7 +173,12 @@ void PlatformApplicationServices::start()
     m_platform->started = true;
 
     QObject::connect(&m_platform->audioRoute, &WebOSAudioRoute::routeChanged, m_platform->hooks->settings,
-        [settings = m_platform->hooks->settings](const QString& output, int displayLatencyMs, int outputLatencyMs) {
+        [settings = m_platform->hooks->settings, player = m_platform->hooks->player](
+            const QString& output, int displayLatencyMs, int outputLatencyMs) {
+            const auto route = normalizedPlatformAudioRoute(output);
+            player->setPlatformAudioRoute(
+                route == QLatin1String("unknown") ? QString() : QStringLiteral("webos/") + route,
+                platformAudioRouteDisplayName(route));
             settings->updateAudioOutputRoute(output, displayLatencyMs, outputLatencyMs);
         });
     QObject::connect(

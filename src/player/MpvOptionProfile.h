@@ -85,6 +85,10 @@ public:
     static QByteArray certificateBundle(const QStringList& candidates);
     static QByteArray systemCertificateBundle();
     static QByteArray inputKey(int key, int modifiers, const QString& text);
+    static constexpr bool fixedStereoOutput(Platform platform)
+    {
+        return platform == Platform::WebOS;
+    }
     static QByteArray audioFilter(const QByteArray& chain, bool passthroughEnabled);
     static constexpr const char *audioFilterLabel = "@spool-night-mode";
 

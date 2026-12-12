@@ -543,6 +543,8 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         options.push_back({ "vid", "no" });
         options.push_back({ "audio-display", "no" });
     }
+    if (fixedStereoOutput(platform))
+        options.push_back({ "audio-channels", "stereo" });
     // Verification never depends on a bundle: without one libcurl falls back
     // to its own trust store, which fails closed for an unknown server.
     options.push_back({ "tls-verify", "yes" });
@@ -581,7 +583,6 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         }
         if (!starfishAudio)
             options.push_back({ "video-sync", "display-resample" });
-        options.push_back({ "audio-channels", "stereo" });
         options.push_back({ "audio-format", starfishAudio ? "s16" : "s32" });
         options.push_back({ "audio-samplerate", starfishAudio ? "192000" : "48000" });
         if (!starfishAudio) {

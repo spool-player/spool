@@ -1,7 +1,13 @@
 package com.sachk.spool;
 
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import java.util.List;
 import org.qtproject.qt.android.bindings.QtActivity;
 
 /**
@@ -15,6 +21,45 @@ import org.qtproject.qt.android.bindings.QtActivity;
  * frame the moment it offers hands over on a single frame instead.
  */
 public class SpoolActivity extends QtActivity {
+    public static String[] mediaAudioRoute(Context context)
+    {
+        AudioManager manager = context.getSystemService(AudioManager.class);
+        if (manager == null || Build.VERSION.SDK_INT < 33)
+            return new String[0];
+        AudioAttributes media = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
+        List<AudioDeviceInfo> devices = manager.getAudioDevicesForAttributes(media);
+        if (devices.size() != 1)
+            return new String[0];
+        AudioDeviceInfo device = devices.get(0);
+        return new String[] { Integer.toString(device.getType()), device.getProductName().toString(),
+            mediaAudioLayout(device) };
+    }
+
+    private static String mediaAudioLayout(AudioDeviceInfo device)
+    {
+        int channels = 0;
+        for (int count : device.getChannelCounts())
+            channels = Math.max(channels, count);
+        if (channels == 1)
+            return "mono";
+        if (channels == 2)
+            return "stereo";
+
+        // A count alone cannot distinguish multichannel speaker positions.
+        final int surroundSide = AudioFormat.CHANNEL_OUT_5POINT1
+            ^ (AudioFormat.CHANNEL_OUT_BACK_LEFT | AudioFormat.CHANNEL_OUT_BACK_RIGHT
+                | AudioFormat.CHANNEL_OUT_SIDE_LEFT | AudioFormat.CHANNEL_OUT_SIDE_RIGHT);
+        for (int mask : device.getChannelMasks()) {
+            if (channels == 6 && mask == AudioFormat.CHANNEL_OUT_5POINT1)
+                return "5.1";
+            if (channels == 6 && mask == surroundSide)
+                return "5.1(side)";
+            if (channels == 8 && mask == AudioFormat.CHANNEL_OUT_7POINT1_SURROUND)
+                return "7.1";
+        }
+        return "";
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState)
     {

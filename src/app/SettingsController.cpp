@@ -44,6 +44,11 @@ namespace {
     constexpr int kPlayerControlTooltipSessionLimit = 3;
     constexpr auto kLegacyNightModeKey = "settings/nightMode";
 
+    bool isNightFilter(const AudioFilters::Filter& filter)
+    {
+        return filter.id == QLatin1String(AudioFilters::NightModeId) || filter.tags.contains(QStringLiteral("night"));
+    }
+
     QString keyString(const SettingSpec& spec)
     {
         return QString::fromLatin1(spec.key);
@@ -89,6 +94,10 @@ SettingsController::SettingsController(
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
     if (m_player) {
+        connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
+            refreshAudioFilterChain();
+            emit audioFiltersChanged();
+        });
         connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
             if (!m_player->sessionActive())
                 Async::runScoped(
@@ -554,7 +563,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         loadCurrentAudioDelay();
 
     if (m_player) {
-        m_player->setAudioFilterChain(AudioFilters::activeChain(m_audioFilters).toLatin1());
+        refreshAudioFilterChain();
         m_player->setToneMappingVisualizationEnabled(m_toneMappingVisualizationEnabled);
         applyAudioDelayToPlayer();
         m_player->setAudioOutputMode(m_audioOutputMode);
@@ -992,54 +1001,145 @@ void SettingsController::clearSubtitlePreview()
 
 bool SettingsController::nightModeEnabled() const
 {
-    const qsizetype index = audioFilterIndex(QLatin1String(AudioFilters::NightModeId));
-    return index >= 0 && m_audioFilters[index].enabled;
+    const auto& stack = m_audioFilters.stack(currentAudioFilterOutput());
+    return std::any_of(stack.entries.cbegin(), stack.entries.cend(), [this](const auto& entry) {
+        const auto *filter = m_audioFilters.find(entry.id);
+        return entry.enabled && filter && isNightFilter(*filter);
+    });
 }
 
 bool SettingsController::nightModeAvailable() const
 {
-    return audioFilterIndex(QLatin1String(AudioFilters::NightModeId)) >= 0;
+    return std::any_of(m_audioFilters.filters.cbegin(), m_audioFilters.filters.cend(), isNightFilter);
+}
+
+QString SettingsController::currentAudioFilterOutput() const
+{
+    return m_player ? m_player->audioFilterOutput() : QString();
+}
+
+QVariantMap SettingsController::audioFilterOutputs() const
+{
+    QVariantMap outputs;
+    for (auto it = m_audioFilters.outputs.cbegin(); it != m_audioFilters.outputs.cend(); ++it)
+        outputs.insert(it.key(), it->description);
+    if (m_player)
+        outputs.insert(m_player->audioFilterOutputs());
+    return outputs;
 }
 
 QVariantList SettingsController::audioFilters() const
 {
     QVariantList result;
-    result.reserve(m_audioFilters.size());
-    for (const auto& filter : m_audioFilters)
+    result.reserve(m_audioFilters.filters.size());
+    for (const auto& filter : m_audioFilters.filters)
         result.append(filter.toJson().toVariantMap());
     return result;
 }
 
+QVariantList SettingsController::audioFilterStack(const QString& output) const
+{
+    QVariantList result;
+    for (const auto& entry : m_audioFilters.stack(output).entries) {
+        if (const auto *filter = m_audioFilters.find(entry.id)) {
+            auto row = filter->toJson().toVariantMap();
+            row.insert(QStringLiteral("enabled"), entry.enabled);
+            result.append(std::move(row));
+        }
+    }
+    return result;
+}
+
+bool SettingsController::hasAudioFilterStack(const QString& output) const
+{
+    return output.isEmpty() || m_audioFilters.outputs.contains(output);
+}
+
+void SettingsController::refreshAudioFilterChain()
+{
+    if (m_player)
+        m_player->setAudioFilterChain(AudioFilters::composeStack(effectiveAudioFilters(), currentAudioFilterOutput()));
+}
+
+AudioFilters::Profile SettingsController::effectiveAudioFilters() const
+{
+    if (!m_audioFilterTrial)
+        return m_audioFilters;
+    auto profile = m_audioFilters;
+    const auto& trial = *m_audioFilterTrial;
+    const auto it = std::find_if(
+        profile.filters.begin(), profile.filters.end(), [&trial](const auto& row) { return row.id == trial.id; });
+    if (it != profile.filters.end())
+        *it = trial;
+    else
+        profile.filters.append(trial);
+    const auto output = currentAudioFilterOutput();
+    auto& stack = profile.outputs.contains(output) ? profile.outputs[output] : profile.defaultStack;
+    stack.entries.removeIf([&trial](const auto& entry) { return entry.id == trial.id; });
+    stack.entries.append({ trial.id, true });
+    return profile;
+}
+
 QStringList SettingsController::activeAudioFilterNames() const
 {
+    const auto profile = effectiveAudioFilters();
     QStringList names;
-    for (const auto& filter : m_audioFilters) {
-        if (filter.enabled)
-            names.append(filter.name);
+    for (const auto& entry : profile.stack(currentAudioFilterOutput()).entries) {
+        if (entry.enabled) {
+            if (const auto *filter = profile.find(entry.id))
+                names.append(filter->name);
+        }
     }
     return names;
 }
 
-qsizetype SettingsController::audioFilterIndex(const QString& id) const
+AudioFilters::Stack& SettingsController::editableAudioFilterStack(
+    AudioFilters::Profile& profile, const QString& output) const
 {
-    for (qsizetype index = 0; index < m_audioFilters.size(); ++index) {
-        if (m_audioFilters[index].id == id)
-            return index;
-    }
-    return -1;
+    if (output.isEmpty())
+        return profile.defaultStack;
+    if (!profile.outputs.contains(output))
+        profile.outputs.insert(
+            output, { audioFilterOutputs().value(output, output).toString().left(160), profile.defaultStack.entries });
+    return profile.outputs[output];
 }
 
-QString SettingsController::commitAudioFilters(const AudioFilters::Profile& filters)
+QString SettingsController::commitAudioFilters(const AudioFilters::Profile& profile)
 {
-    const QString error = AudioFilters::validateProfile(filters);
+    const QString error = AudioFilters::validateProfile(profile);
     if (error.isEmpty())
-        setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(filters));
+        setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(profile));
     return error;
 }
 
 void SettingsController::setNightModeEnabled(bool enabled)
 {
-    const QString error = setAudioFilterEnabled(QLatin1String(AudioFilters::NightModeId), enabled);
+    const QString output = currentAudioFilterOutput();
+    auto profile = m_audioFilters;
+    auto& stack = editableAudioFilterStack(profile, output);
+    auto first = stack.entries.end();
+    for (auto it = stack.entries.begin(); it != stack.entries.end(); ++it) {
+        const auto *filter = profile.find(it->id);
+        if (filter && isNightFilter(*filter)) {
+            if (first == stack.entries.end())
+                first = it;
+            if (!enabled)
+                it->enabled = false;
+        }
+    }
+    if (enabled && first != stack.entries.end())
+        first->enabled = true;
+    else if (enabled) {
+        auto preset = profile.find(QString::fromLatin1(AudioFilters::NightModeId));
+        if (!preset) {
+            const auto next = std::find_if(profile.filters.cbegin(), profile.filters.cend(), isNightFilter);
+            if (next != profile.filters.cend())
+                preset = &*next;
+        }
+        if (preset)
+            stack.entries.prepend({ preset->id, true });
+    }
+    const QString error = commitAudioFilters(profile);
     if (!error.isEmpty())
         emit errorOccurred(error);
 }
@@ -1050,61 +1150,97 @@ QString SettingsController::saveAudioFilter(const QString& id, const QVariantMap
     auto filter = AudioFilters::Filter::fromDefinition(QJsonObject::fromVariantMap(definition), error);
     if (!filter)
         return error;
-    auto filters = m_audioFilters;
+    auto profile = m_audioFilters;
     if (id.isEmpty()) {
         filter->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        filters.append(std::move(*filter));
+        profile.filters.append(std::move(*filter));
     } else {
-        const qsizetype index = audioFilterIndex(id);
-        if (index < 0)
-            return tr("This audio filter has been removed.");
+        const auto it = std::find_if(
+            profile.filters.begin(), profile.filters.end(), [&id](const auto& row) { return row.id == id; });
+        if (it == profile.filters.end())
+            return tr("This audio chain has been removed.");
         filter->id = id;
-        filter->enabled = filters[index].enabled;
-        filter->starred = filters[index].starred;
-        filters[index] = std::move(*filter);
+        filter->starred = it->starred;
+        *it = std::move(*filter);
     }
-    return commitAudioFilters(filters);
+    return commitAudioFilters(profile);
 }
 
-QString SettingsController::setAudioFilterEnabled(const QString& id, bool enabled)
+QString SettingsController::setAudioFilterStack(const QString& output, bool enabled)
 {
-    const qsizetype index = audioFilterIndex(id);
-    if (index < 0)
-        return tr("This audio filter has been removed.");
-    auto filters = m_audioFilters;
-    filters[index].enabled = enabled;
-    return commitAudioFilters(filters);
+    if (output.isEmpty() || (!hasAudioFilterStack(output) && !audioFilterOutputs().contains(output)))
+        return tr("This audio output is unavailable.");
+    auto profile = m_audioFilters;
+    if (enabled)
+        editableAudioFilterStack(profile, output);
+    else
+        profile.outputs.remove(output);
+    return commitAudioFilters(profile);
+}
+
+QString SettingsController::setAudioFilterEnabled(const QString& id, bool enabled, const QString& output)
+{
+    if (!m_audioFilters.find(id))
+        return tr("This audio chain has been removed.");
+    auto profile = m_audioFilters;
+    auto& stack = editableAudioFilterStack(profile, output);
+    const auto it
+        = std::find_if(stack.entries.begin(), stack.entries.end(), [&id](const auto& row) { return row.id == id; });
+    if (it == stack.entries.end())
+        stack.entries.append({ id, enabled });
+    else
+        it->enabled = enabled;
+    return commitAudioFilters(profile);
 }
 
 QString SettingsController::setAudioFilterStarred(const QString& id, bool starred)
 {
-    const qsizetype index = audioFilterIndex(id);
-    if (index < 0)
-        return tr("This audio filter has been removed.");
-    auto filters = m_audioFilters;
-    filters[index].starred = starred;
-    return commitAudioFilters(filters);
+    auto profile = m_audioFilters;
+    const auto it
+        = std::find_if(profile.filters.begin(), profile.filters.end(), [&id](const auto& row) { return row.id == id; });
+    if (it == profile.filters.end())
+        return tr("This audio chain has been removed.");
+    it->starred = starred;
+    return commitAudioFilters(profile);
 }
 
-QString SettingsController::moveAudioFilter(const QString& id, int direction)
+QString SettingsController::moveAudioFilter(const QString& id, int direction, const QString& output)
 {
-    const qsizetype index = audioFilterIndex(id);
+    auto profile = m_audioFilters;
+    auto& entries = editableAudioFilterStack(profile, output).entries;
+    const auto it = std::find_if(entries.cbegin(), entries.cend(), [&id](const auto& row) { return row.id == id; });
+    const qsizetype index = std::distance(entries.cbegin(), it);
     const qsizetype next = index + direction;
-    if (index < 0 || (direction != -1 && direction != 1) || next < 0 || next >= m_audioFilters.size())
-        return tr("This audio filter cannot move in that direction.");
-    auto filters = m_audioFilters;
-    filters.move(index, next);
-    return commitAudioFilters(filters);
+    if (it == entries.cend() || (direction != -1 && direction != 1) || next < 0 || next >= entries.size())
+        return tr("This audio chain cannot move in that direction.");
+    entries.move(index, next);
+    return commitAudioFilters(profile);
+}
+
+QString SettingsController::removeAudioFilterFromStack(const QString& id, const QString& output)
+{
+    auto profile = m_audioFilters;
+    editableAudioFilterStack(profile, output).entries.removeIf([&id](const auto& row) { return row.id == id; });
+    return commitAudioFilters(profile);
 }
 
 QString SettingsController::removeAudioFilter(const QString& id)
 {
-    const qsizetype index = audioFilterIndex(id);
-    if (index < 0)
-        return tr("This audio filter has been removed.");
-    auto filters = m_audioFilters;
-    filters.removeAt(index);
-    return commitAudioFilters(filters);
+    auto profile = m_audioFilters;
+    if (!profile.filters.removeIf([&id](const auto& filter) { return filter.id == id; }))
+        return tr("This audio chain has been removed.");
+    const auto remove = [&id](AudioFilters::Stack& stack) {
+        stack.entries.removeIf([&id](const auto& row) { return row.id == id; });
+    };
+    remove(profile.defaultStack);
+    for (auto& stack : profile.outputs)
+        remove(stack);
+    return commitAudioFilters(profile);
+}
+
+QStringList SettingsController::audioFilterSteps(const QString& chain) const
+{
+    return AudioFilters::chainSteps(chain);
 }
 
 QVariantMap SettingsController::previewAudioFilterCode(const QString& text) const
@@ -1117,21 +1253,25 @@ QVariantMap SettingsController::previewAudioFilterCode(const QString& text) cons
 QVariantMap SettingsController::previewAudioFilterFile(const QUrl& url) const
 {
     QString error;
-    const auto filter = AudioFilterSharing::readFile(url, error);
-    return filter ? filter->definition().toVariantMap() : QVariantMap { { QStringLiteral("error"), error } };
+    QStringList notes;
+    const auto filter = AudioFilterSharing::readFile(url, error, &notes);
+    if (!filter)
+        return { { QStringLiteral("error"), error } };
+    auto definition = filter->definition().toVariantMap();
+    definition.insert(QStringLiteral("importNotes"), notes);
+    return definition;
 }
 
 QString SettingsController::exportAudioFilterFile(const QString& id, const QUrl& url) const
 {
-    const qsizetype index = audioFilterIndex(id);
-    return index < 0 ? tr("This audio filter has been removed.")
-                     : AudioFilterSharing::writeFile(url, m_audioFilters[index]);
+    const auto *filter = m_audioFilters.find(id);
+    return filter ? AudioFilterSharing::writeFile(url, *filter) : tr("This audio chain has been removed.");
 }
 
 QString SettingsController::audioFilterShareCode(const QString& id) const
 {
-    const qsizetype index = audioFilterIndex(id);
-    return index < 0 ? QString() : AudioFilterSharing::shareCode(m_audioFilters[index]);
+    const auto *filter = m_audioFilters.find(id);
+    return filter ? AudioFilterSharing::shareCode(*filter) : QString();
 }
 
 bool SettingsController::audioFilterClipboardAvailable() const
@@ -1189,11 +1329,10 @@ QVariantList SettingsController::audioFilterCatalog() const
     for (const auto& value : m_audioFilterCatalog) {
         auto entry = value.toMap();
         QString state;
-        const qsizetype index = audioFilterIndex(entry.value(QStringLiteral("libraryId")).toString());
-        if (index >= 0) {
+        if (const auto *local = m_audioFilters.find(entry.value(QStringLiteral("libraryId")).toString())) {
             const auto slug = entry.value(QStringLiteral("slug")).toString();
             const auto use = entry.value(QStringLiteral("use")).toString();
-            state = catalogSha(m_audioFilters[index], slug, use) == entry.value(QStringLiteral("sha256")).toString()
+            state = catalogSha(*local, slug, use) == entry.value(QStringLiteral("sha256")).toString()
                 ? QStringLiteral("installed")
                 : QStringLiteral("differs");
         }
@@ -1203,39 +1342,70 @@ QVariantList SettingsController::audioFilterCatalog() const
     return result;
 }
 
-QString SettingsController::addAudioFilterFromCatalog(const QString& slug)
+std::optional<AudioFilters::Filter> SettingsController::catalogFilter(const QString& slug, QString& error) const
 {
-    for (const auto& value : std::as_const(m_audioFilterCatalog)) {
+    for (const auto& value : m_audioFilterCatalog) {
         const auto entry = value.toMap();
         if (entry.value(QStringLiteral("slug")).toString() != slug)
             continue;
-        QString error;
         auto filter = AudioFilters::Filter::fromDefinition(QJsonObject::fromVariantMap(entry), error);
-        if (!filter)
-            return error;
-        filter->id = entry.value(QStringLiteral("libraryId")).toString();
-        auto filters = m_audioFilters;
-        const qsizetype index = audioFilterIndex(filter->id);
-        if (index >= 0) {
-            // Replacing keeps where and whether the user uses it.
-            filter->enabled = filters[index].enabled;
-            filter->starred = filters[index].starred;
-            filters[index] = std::move(*filter);
-        } else
-            filters.append(std::move(*filter));
-        return commitAudioFilters(filters);
+        if (filter)
+            filter->id = entry.value(QStringLiteral("libraryId")).toString();
+        return filter;
     }
-    return tr("This chain is no longer in the catalog.");
+    error = tr("This chain is no longer in the catalog.");
+    return std::nullopt;
+}
+
+QString SettingsController::tryAudioFilterFromCatalog(const QString& slug)
+{
+    QString error;
+    auto filter = catalogFilter(slug, error);
+    if (!filter)
+        return error;
+    m_audioFilterTrial = std::move(filter);
+    m_audioFilterTrialSlug = slug;
+    refreshAudioFilterChain();
+    emit audioFiltersChanged();
+    return {};
+}
+
+void SettingsController::endAudioFilterTrial()
+{
+    if (!m_audioFilterTrial)
+        return;
+    m_audioFilterTrial.reset();
+    m_audioFilterTrialSlug.clear();
+    refreshAudioFilterChain();
+    emit audioFiltersChanged();
+}
+
+QString SettingsController::addAudioFilterFromCatalog(const QString& slug)
+{
+    QString error;
+    auto filter = catalogFilter(slug, error);
+    if (!filter)
+        return error;
+    auto profile = m_audioFilters;
+    const auto it = std::find_if(
+        profile.filters.begin(), profile.filters.end(), [&filter](const auto& row) { return row.id == filter->id; });
+    if (it != profile.filters.end()) {
+        // Replacing keeps the star; stacks refer to the chain by id and keep using it.
+        filter->starred = it->starred;
+        *it = std::move(*filter);
+    } else
+        profile.filters.append(std::move(*filter));
+    return commitAudioFilters(profile);
 }
 
 QVariantMap SettingsController::prepareAudioFilterSubmission(
     const QString& id, const QString& use, const QString& author) const
 {
     const auto failure = [](const QString& error) { return QVariantMap { { QStringLiteral("error"), error } }; };
-    const qsizetype index = audioFilterIndex(id);
-    if (index < 0)
-        return failure(tr("This audio filter has been removed."));
-    auto filter = m_audioFilters[index];
+    const auto *local = m_audioFilters.find(id);
+    if (!local)
+        return failure(tr("This audio chain has been removed."));
+    auto filter = *local;
     filter.author = author.trimmed();
     if (filter.description.trimmed().isEmpty())
         return failure(tr("Add a description first, so people know when to use this chain."));
@@ -1260,7 +1430,7 @@ QVariantMap SettingsController::prepareAudioFilterSubmission(
     if (!AudioChainFile::parse(bytes, error))
         return failure(error);
     const auto url = AudioChainFile::submitUrl(file);
-    return { { QStringLiteral("slug"), slug }, { QStringLiteral("file"), QString::fromUtf8(bytes) },
+    return QVariantMap { { QStringLiteral("slug"), slug }, { QStringLiteral("file"), QString::fromUtf8(bytes) },
         { QStringLiteral("url"), url.toString(QUrl::FullyEncoded) },
         { QStringLiteral("qr"), QrCode::svgDataUrl(url.toEncoded()) },
         { QStringLiteral("catalogChecked"), !m_audioFilterCatalog.isEmpty() } };
@@ -1328,8 +1498,8 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
             QString error;
             if (auto filters = AudioFilters::decodeProfile(value.toString(), error))
                 m_audioFilters = std::move(*filters);
-        } else if (m_player) {
-            m_player->setAudioFilterChain(AudioFilters::activeChain(m_audioFilters).toLatin1());
+        } else {
+            refreshAudioFilterChain();
         }
         break;
     }

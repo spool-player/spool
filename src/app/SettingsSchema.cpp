@@ -930,6 +930,11 @@ QVariant settingDefaultValue(const SettingSpec& spec)
 
 QVariant normalizedSettingValue(const SettingSpec& spec, const QVariant& value)
 {
+    if (spec.target == SettingTarget::AudioFilters) {
+        QString error;
+        if (const auto profile = AudioFilters::decodeProfile(value.toString(), error))
+            return AudioFilters::encodeProfile(*profile);
+    }
     if (spec.target == SettingTarget::AudioLanguage || spec.target == SettingTarget::SubtitleLanguage) {
         const QString code = value.toString().trimmed().toLower();
         if (code.isEmpty())

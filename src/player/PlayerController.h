@@ -4,6 +4,7 @@
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
 #include "../platform/PlatformSystemProbes.h"
+#include "AudioFilters.h"
 #include "MediaSegmentTracker.h"
 #include "MpvLifecycle.h"
 #include "MpvOptionProfile.h"
@@ -86,6 +87,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
     Q_PROPERTY(bool audioPassthroughEnabled READ audioPassthroughEnabled NOTIFY audioPassthroughEnabledChanged)
+    Q_PROPERTY(bool audioFilterBypassed READ audioFilterBypassed NOTIFY audioFilterBypassedChanged)
     Q_PROPERTY(bool toneMappingVisualizationEnabled READ toneMappingVisualizationEnabled WRITE
             setToneMappingVisualizationEnabled NOTIFY toneMappingVisualizationEnabledChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayMsChanged)
@@ -220,6 +222,10 @@ public:
     {
         return m_audioPassthroughEnabled;
     }
+    bool audioFilterBypassed() const
+    {
+        return !m_rejectedAudioFilter.isEmpty();
+    }
     bool toneMappingVisualizationEnabled() const;
     int audioDelayMs() const;
     int fileAudioDelayMs() const;
@@ -305,7 +311,11 @@ public:
     // Keeps progress reports truthful about the queue, repeat and shuffle
     // while the session plays.
     void setQueueState(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
-    void setAudioFilterChain(QByteArray chain);
+    void setAudioFilterChain(AudioFilters::ActiveChain chain);
+    void setPlatformAudioRoute(
+        QString id, QString description, bool defaultOnly = false, QMap<QString, QString> mixerLayouts = {});
+    QString audioFilterOutput() const;
+    QVariantMap audioFilterOutputs() const;
     Q_INVOKABLE void setToneMappingVisualizationEnabled(bool enabled);
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setFileAudioDelayMs(int delayMs);
@@ -397,6 +407,8 @@ signals:
         const SeriesTrackScope& scope, TrackKind kind, const std::optional<SeriesTrackPreference>& preference);
     void transportCapabilitiesChanged();
     void audioPassthroughEnabledChanged();
+    void audioFilterBypassedChanged();
+    void audioFilterOutputChanged();
     void toneMappingVisualizationEnabledChanged();
     void audioDelayMsChanged();
     void fileAudioDelayMsChanged();
@@ -472,6 +484,8 @@ private:
         bool volumeApplied = false;
         bool muteApplied = false;
         QByteArray audioFilter;
+        QString audioFilterOutput;
+        AudioFilters::ActiveChain audioFilterChain;
         QByteArray audioSpdifCodecs;
         bool toneMappingVisualization = false;
         int audioDelayMs = 0;
@@ -495,7 +509,12 @@ private:
     double networkMediaBitrate() const;
     void logStreamingPerformance(qint64 inputBytesPerSecond);
     void synchronizeWindowFullscreen(mpv_handle *handle);
+    QByteArray desiredAudioFilter(bool passthroughEnabled) const;
     void refreshAudioFilters();
+    void setRejectedAudioFilter(QByteArray filter);
+    void recoverFailedAudioFilter();
+    void restoreAudioTrackAfterFilterFailure();
+    void refreshAudioFilterOutputs();
     void scheduleMpvTeardown();
     void handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle);
     bool mpvPauseRequestPending() const;
@@ -700,9 +719,20 @@ private:
     int m_mpvEndReason = -1;
     int m_mpvEndError = 0;
     QString m_mediaKind = QStringLiteral("none");
-    QByteArray m_audioFilterChain;
+    AudioFilters::ActiveChain m_audioFilterChain;
+    MpvOptionProfile::Platform m_mpvOptionPlatform;
+    std::optional<QString> m_audioFilterOutputLayout;
+    QString m_mpvAudioDevice;
+    QString m_mpvAudioDriver;
+    QVariantMap m_mpvAudioDevices;
+    QString m_platformAudioRoute;
+    QVariantMap m_platformAudioRoutes;
+    QMap<QString, QString> m_platformMixerLayouts;
+    bool m_followPlatformDefaultAudioRoute = false;
     bool m_audioPassthroughEnabled = false;
     QByteArray m_appliedAudioFilter;
+    QByteArray m_rejectedAudioFilter;
+    bool m_restoreAudioTrackAfterFilterFailure = false;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
     std::atomic<int> m_audioDelayMs = 0;
     std::atomic<int> m_fileAudioDelayMs = 0;

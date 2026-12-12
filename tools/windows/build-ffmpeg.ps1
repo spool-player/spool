@@ -51,6 +51,8 @@ if ($Clean) {
 }
 New-Item -ItemType Directory -Force $build | Out-Null
 $flags = Join-Path $build 'configure-flags.txt'
+& python (Join-Path $root 'tools\ffmpeg-capabilities.py') audit-source --platform windows $source
+if ($LASTEXITCODE -ne 0) { throw 'Windows FFmpeg manifest contains non-selectable filters.' }
 & python (Join-Path $root 'tools\ffmpeg-capabilities.py') configure --platform windows |
     Set-Content $flags -Encoding utf8NoBOM
 if ($LASTEXITCODE -ne 0) { throw 'Generating FFmpeg capabilities failed.' }

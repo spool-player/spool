@@ -38,6 +38,17 @@ RUNTIME_DEMUXER_NAMES = {
 RUNTIME_DECODER_NAMES = {
     "movtext": "mov_text",
 }
+# FFmpeg always compiles these four graph endpoint filters into libavfilter
+# (declared with double-spaced `extern  const` in libavfilter/allfilters.c so
+# configure omits them from FILTER_LIST and config_components.h). Keep them in
+# the manifest so runtime compliance allows them in av_filter_iterate(), but do
+# not emit --enable-filter= flags or require CONFIG_*_FILTER macros for them.
+ALWAYS_ON_FILTERS = frozenset({"abuffer", "abuffersink", "buffer", "buffersink"})
+# Matches FFmpeg configure's find_filters_extern() against libavfilter/allfilters.c.
+ALLFILTERS_EXTERN_RE = re.compile(
+    r"^extern const FFFilter ff_[avfsinkrc]{2,5}_([A-Za-z0-9_]+);$",
+    re.MULTILINE,
+)
 # libcurl, not FFmpeg, performs every network transfer: mpv points lavf's
 # io_open callback at stream_curl. lavf's HLS demuxer still resolves each
 # playlist and segment URL with avio_find_protocol_name() before it calls that
@@ -121,6 +132,10 @@ def platform_values(data: dict, platform: str, key: str) -> list[str]:
     return sorted(set(data[key]) | set(data["platforms"][platform].get(key, [])))
 
 
+def selectable_filters(data: dict, platform: str) -> list[str]:
+    return [value for value in platform_values(data, platform, "filters") if value not in ALWAYS_ON_FILTERS]
+
+
 def configure_flags(data: dict, platform: str) -> list[str]:
     if platform not in data["platforms"]:
         raise ValueError(f"unknown FFmpeg platform: {platform}")
@@ -131,7 +146,7 @@ def configure_flags(data: dict, platform: str) -> list[str]:
         flags.append("--enable-gpl")
     flags.extend(f"--enable-{library}" for library in data["libraries"])
     for key, configure_name in CATEGORIES.items():
-        values = platform_values(data, platform, key)
+        values = selectable_filters(data, platform) if key == "filters" else platform_values(data, platform, key)
         flags.extend(f"--enable-{configure_name}={value}" for value in values)
     flags.extend(
         f"--enable-hwaccel={value}" for value in data["platforms"][platform]["hardwareAccelerators"]
@@ -215,8 +230,9 @@ def audit_components(data: dict, platform: str, enabled: list[tuple[str, str]], 
     if absent:
         raise ValueError(f"effective FFmpeg configuration is missing protocols: {', '.join(absent)}")
     if not protocols_only:
-        for category in ("bsf", "hwaccel"):
-            absent = sorted(allowed[category] - {v for k, v in enabled if k == category})
+        for category in ("bsf", "filter", "hwaccel"):
+            required = allowed[category] - ALWAYS_ON_FILTERS if category == "filter" else allowed[category]
+            absent = sorted(required - {v for k, v in enabled if k == category})
             if absent:
                 raise ValueError(f"effective FFmpeg configuration is missing {category}: {', '.join(absent)}")
 
@@ -263,6 +279,40 @@ def audit_closure(data: dict, paths: list[pathlib.Path]) -> None:
         raise ValueError("forbidden FFmpeg dependency closure entries:\n" + "\n".join(sorted(violations)))
 
 
+def extract_binary_configuration(path: pathlib.Path) -> str:
+    marker = b"--disable-everything"
+    data = path.read_bytes()
+    offset = data.find(marker)
+    if offset < 0:
+        raise ValueError(f"{path} does not contain an embedded FFmpeg configuration string")
+    end = data.find(b"\x00", offset)
+    raw = data[offset:] if end < 0 else data[offset:end]
+    return raw.decode("utf-8", errors="replace")
+
+
+def audit_binary(data: dict, platform: str, paths: list[pathlib.Path]) -> None:
+    for path in paths:
+        configuration = extract_binary_configuration(path)
+        audit_configuration(data, platform, configuration)
+
+
+def parse_allfilters_selectable(allfilters_text: str) -> set[str]:
+    return set(ALLFILTERS_EXTERN_RE.findall(allfilters_text))
+
+
+def audit_source(data: dict, platform: str, source_path: pathlib.Path) -> None:
+    allfilters = source_path / "libavfilter" / "allfilters.c" if source_path.is_dir() else source_path
+    selectable = parse_allfilters_selectable(allfilters.read_text(encoding="utf-8", errors="replace"))
+    if not selectable:
+        raise ValueError(f"{allfilters} contains no selectable FFmpeg filters")
+    required = selectable_filters(data, platform)
+    invalid = sorted(set(required) - selectable)
+    if invalid:
+        raise ValueError(
+            f"manifest filters are not selectable --enable-filter options in {allfilters}: {', '.join(invalid)}"
+        )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=pathlib.Path, default=DEFAULT_MANIFEST)
@@ -282,6 +332,14 @@ def parse_args() -> argparse.Namespace:
 
     closure = subparsers.add_parser("audit-closure")
     closure.add_argument("paths", nargs="+", type=pathlib.Path)
+
+    binary = subparsers.add_parser("audit-binary")
+    binary.add_argument("--platform", required=True, choices=SUPPORTED_PLATFORMS)
+    binary.add_argument("paths", nargs="+", type=pathlib.Path)
+
+    source = subparsers.add_parser("audit-source")
+    source.add_argument("--platform", required=True, choices=SUPPORTED_PLATFORMS)
+    source.add_argument("source", type=pathlib.Path)
 
     header = subparsers.add_parser("cpp-header")
     header.add_argument("--platform", required=True, choices=SUPPORTED_PLATFORMS)
@@ -312,6 +370,10 @@ def main() -> int:
             args.output.write_text(cpp_header(data, args.platform), encoding="utf-8")
         elif args.command == "audit-closure":
             audit_closure(data, args.paths)
+        elif args.command == "audit-binary":
+            audit_binary(data, args.platform, args.paths)
+        elif args.command == "audit-source":
+            audit_source(data, args.platform, args.source)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

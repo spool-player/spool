@@ -16,8 +16,20 @@ namespace {
     constexpr qsizetype MaximumSteps = 32;
     constexpr qsizetype MaximumFilters = 64;
     constexpr qsizetype MaximumSpeechSteps = 4;
-    // The full legacy Night mode uses just under 30 dB of static gain budget.
     constexpr double MaximumGainDb = 30;
+    constexpr qsizetype MaximumOutputs = 32;
+    constexpr auto HeadroomLimiter = "alimiter=limit=0.68:attack=3:release=70:level=0:latency=1";
+    constexpr auto SpeechReplacement = "acompressor=threshold=0.08:ratio=3:attack=12:release=400:makeup=1.4";
+    constexpr auto NightLight = "acompressor=threshold=0.10:ratio=1.4:attack=650:release=1600:makeup=1.1:detection=rms";
+    constexpr auto NightStandard
+        = "mcompand=args='0.018,0.55 5 -80/-80,-24/-24,0/-10 320|0.024,0.5 5 -80/-80,-28/-28,0/-12 0'";
+    constexpr auto NightStrong
+        = "highpass=f=32:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=2:c=FC,"
+          "mcompand=args='0.012,0.55 5 -80/-80,-32/-32,0/-19 320|0.020,0.48 5 -80/-80,-34/-34,0/-20 0'";
+    constexpr auto NightMaximum
+        = "highpass=f=40:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=4:c=FC,"
+          "mcompand=args='0.014,0.74 5 -80/-80,-39/-39,0/-27 150|0.009,0.58 5 -80/-80,-42/-42,0/-30 500|"
+          "0.035,0.58 5 -80/-80,-43/-43,0/-31 3200|0.025,0.44 5 -80/-80,-40/-40,0/-29 0'";
     constexpr auto SpeakerEqChain = "highpass=f=50:p=2:t=q:w=0.7071,"
                                     "equalizer=f=60:t=q:w=1.4:g=-4,"
                                     "equalizer=f=98:t=q:w=6.0:g=-9,"
@@ -63,6 +75,12 @@ namespace {
             pass.append({ QStringLiteral("p"), 0, 0, { QStringLiteral("1"), QStringLiteral("2") } });
             auto gain = frequency;
             gain.append({ QStringLiteral("g"), -30, 30 });
+            const Option channels { QStringLiteral("c"), 0, 0,
+                { QStringLiteral("FL"), QStringLiteral("FR"), QStringLiteral("FC") } };
+            pass.append(channels);
+            gain.append(channels);
+            auto band = frequency;
+            band.append(channels);
             return QHash<QString, QList<Option>> {
                 { QStringLiteral("dialoguenhance"),
                     { { QStringLiteral("original"), 0, 1 }, { QStringLiteral("enhance"), 0, 3 },
@@ -71,12 +89,24 @@ namespace {
                     { { QStringLiteral("level_in"), 0.015625, 64 }, { QStringLiteral("threshold"), 0.00097563, 1 },
                         { QStringLiteral("ratio"), 1, 20 }, { QStringLiteral("attack"), 0.01, 2000 },
                         { QStringLiteral("release"), 0.01, 9000 }, { QStringLiteral("makeup"), 1, 64 },
-                        { QStringLiteral("knee"), 1, 8 }, { QStringLiteral("mix"), 0, 1 } } },
+                        { QStringLiteral("knee"), 1, 8 }, { QStringLiteral("mix"), 0, 1 },
+                        { QStringLiteral("link"), 0, 0, { QStringLiteral("average"), QStringLiteral("maximum") } },
+                        { QStringLiteral("detection"), 0, 0, { QStringLiteral("peak"), QStringLiteral("rms") } } } },
                 { QStringLiteral("highpass"), pass },
                 { QStringLiteral("lowpass"), pass },
+                { QStringLiteral("bandpass"), band },
+                { QStringLiteral("bandreject"), band },
+                { QStringLiteral("allpass"), band },
                 { QStringLiteral("equalizer"), gain },
                 { QStringLiteral("bass"), gain },
                 { QStringLiteral("treble"), gain },
+                { QStringLiteral("lowshelf"), gain },
+                { QStringLiteral("highshelf"), gain },
+                { QStringLiteral("aexciter"),
+                    { { QStringLiteral("level_in"), 0, 4 }, { QStringLiteral("level_out"), 0, 4 },
+                        { QStringLiteral("amount"), 0, 2 }, { QStringLiteral("drive"), 0.1, 10 },
+                        { QStringLiteral("blend"), -10, 10 }, { QStringLiteral("freq"), 2000, 12000 },
+                        { QStringLiteral("ceil"), 9999, 20000 } } },
                 { QStringLiteral("speechnorm"),
                     { { QStringLiteral("p"), 0, 1 }, { QStringLiteral("e"), 1, 50 }, { QStringLiteral("c"), 1, 50 },
                         { QStringLiteral("t"), 0, 1 }, { QStringLiteral("r"), 0, 1 }, { QStringLiteral("f"), 0, 1 },
@@ -175,22 +205,65 @@ namespace {
         }
     };
 
+    bool validateMultiband(const QString& arguments, ChainBudget& budget)
+    {
+        // mcompand's own grammar uses commas, which requires a quoted option.
+        // Restrict it to bounded, attenuating transfer curves with ordered crossovers.
+        static const QRegularExpression band(QStringLiteral(
+            R"(\A(0\.[0-9]{1,4}),(0\.[0-9]{1,4}|[12](?:\.[0-9]{1,3})?) ([1-9]) (-[0-9]{1,2}/-[0-9]{1,2}(?:,-?[0-9]{1,2}/-?[0-9]{1,2}){1,5}) ([0-9]{1,4})\z)"));
+        if (!arguments.startsWith(QLatin1String("args='")) || !arguments.endsWith(u'\''))
+            return false;
+        const auto bands = arguments.sliced(6, arguments.size() - 7).split(u'|');
+        if (bands.size() < 2 || bands.size() > 4)
+            return false;
+        int lastCrossover = 0;
+        for (qsizetype index = 0; index < bands.size(); ++index) {
+            const auto parsed = band.match(bands[index]);
+            if (!parsed.hasMatch() || parsed.captured(1).toDouble() < 0.001 || parsed.captured(2).toDouble() < 0.05)
+                return false;
+            const int crossover = parsed.captured(5).toInt();
+            if (index == bands.size() - 1 ? crossover != 0 : crossover <= lastCrossover || crossover > 3800)
+                return false;
+            lastCrossover = crossover;
+            int lastInput = -100;
+            for (const auto& point : parsed.captured(4).split(u',')) {
+                const auto gains = point.split(u'/');
+                const int input = gains[0].toInt();
+                const int output = gains[1].toInt();
+                if (input <= lastInput || input > 0 || output > input)
+                    return false;
+                lastInput = input;
+            }
+            if (lastInput != 0)
+                return false;
+        }
+        // Charge each band against the processing budget.
+        budget.steps += bands.size() - 1;
+        return budget.steps <= MaximumSteps;
+    }
+
     QString validateChainPart(const QString& chain, ChainBudget& budget)
     {
         if (chain.isEmpty() || chain.size() > MaximumChainLength)
             return message("Enter an audio chain of at most 2048 characters.");
-        budget.steps += chain.count(u',') + 1;
+        const auto steps = chainSteps(chain);
+        budget.steps += steps.size();
         if (budget.steps > MaximumSteps)
             return message("An audio chain can contain at most 32 steps, including finalizers.");
         static const QRegularExpression characters(QStringLiteral(R"(\A[a-zA-Z0-9_.,:=|<*+\-]+\z)"));
-        if (!characters.match(chain).hasMatch())
-            return message("Use plain filter options without spaces, quotes, escapes, or graph labels and separators.");
-
         const auto& allowed = allowedOptions();
-        for (const QString& step : chain.split(u',')) {
+        for (const QString& step : steps) {
             const qsizetype separator = step.indexOf(u'=');
             const QString name = separator < 0 ? step : step.left(separator);
             const QString arguments = separator < 0 ? QString() : step.sliced(separator + 1);
+            if (name == QLatin1String("mcompand")) {
+                if (!validateMultiband(arguments, budget))
+                    return message("Invalid multiband compressor curve, timing, or crossover.");
+                continue;
+            }
+            if (!characters.match(step).hasMatch())
+                return message(
+                    "Use plain filter options without spaces, quotes, escapes, or graph labels and separators.");
             if (name == QLatin1String("pan")) {
                 const auto gain = panGain(arguments);
                 if (!gain)
@@ -226,8 +299,10 @@ namespace {
                 if (values.value(QStringLiteral("t")) == QLatin1String("s") && number("w", 1) > 1)
                     return message("A slope width (t=s) must be at most 1.");
                 if (name == QLatin1String("highpass") || name == QLatin1String("lowpass")
-                    || name == QLatin1String("bass") || name == QLatin1String("treble")) {
-                    const bool shelf = name == QLatin1String("bass") || name == QLatin1String("treble");
+                    || name == QLatin1String("bass") || name == QLatin1String("treble")
+                    || name.endsWith(QLatin1String("shelf"))) {
+                    const bool shelf = name == QLatin1String("bass") || name == QLatin1String("treble")
+                        || name.endsWith(QLatin1String("shelf"));
                     const double width = number("w", shelf ? 0.5 : 0.707);
                     const double frequency = number("f",
                         name == QLatin1String("bass")          ? 100
@@ -279,6 +354,24 @@ QString validateChain(const QString& chain)
     return validateChainPart(chain, budget);
 }
 
+QStringList chainSteps(const QString& chain)
+{
+    QStringList steps;
+    qsizetype start = 0;
+    bool quoted = false;
+    for (qsizetype i = 0; i < chain.size(); ++i) {
+        if (chain[i] == u'\'')
+            quoted = !quoted;
+        if (chain[i] == u',' && !quoted) {
+            steps.append(chain.sliced(start, i - start));
+            start = i + 1;
+        }
+    }
+    if (!chain.isEmpty())
+        steps.append(chain.sliced(start));
+    return steps;
+}
+
 QJsonObject Filter::definition() const
 {
     return { { QStringLiteral("name"), name }, { QStringLiteral("description"), description },
@@ -291,7 +384,6 @@ QJsonObject Filter::toJson() const
 {
     auto result = definition();
     result.insert(QStringLiteral("id"), id);
-    result.insert(QStringLiteral("enabled"), enabled);
     result.insert(QStringLiteral("starred"), starred);
     return result;
 }
@@ -327,73 +419,264 @@ std::optional<Filter> Filter::fromDefinition(const QJsonObject& object, QString&
     return result;
 }
 
-QString validateProfile(const Profile& filters)
+QString outputKey(const QString& device)
 {
-    if (filters.size() > MaximumFilters)
-        return message("A profile can contain at most 64 filters.");
-    ChainBudget active;
-    QSet<QString> ids;
-    for (const Filter& filter : filters) {
+    // PulseAudio and PipeWire expose the same sink/node name on pipewire-pulse.
+    // Keep the existing Pulse spelling as the persistent key, not as an AO choice.
+    constexpr auto PipeWire = QLatin1StringView("pipewire/");
+    return device.startsWith(PipeWire) ? QStringLiteral("pulse/") + device.sliced(PipeWire.size()) : device;
+}
+
+const Stack& Profile::stack(const QString& output) const
+{
+    const auto match = outputs.constFind(outputKey(output));
+    return match == outputs.cend() ? defaultStack : match.value();
+}
+
+const Filter *Profile::find(const QString& id) const
+{
+    const auto match
+        = std::find_if(filters.cbegin(), filters.cend(), [&id](const auto& filter) { return filter.id == id; });
+    return match == filters.cend() ? nullptr : &*match;
+}
+
+QString validateProfile(const Profile& profile)
+{
+    if (profile.filters.size() > MaximumFilters || profile.outputs.size() > MaximumOutputs)
+        return message("The audio filter store can contain at most 64 chains and 32 output stacks.");
+
+    QHash<QString, const Filter *> filters;
+    for (const Filter& filter : profile.filters) {
         const QUuid uuid(filter.id);
-        if (uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != filter.id || ids.contains(filter.id))
-            return message("The profile contains an invalid or duplicate filter identifier.");
-        ids.insert(filter.id);
+        if (uuid.isNull() || uuid.toString(QUuid::WithoutBraces) != filter.id || filters.contains(filter.id))
+            return message("The store contains an invalid or duplicate chain identifier.");
+        filters.insert(filter.id, &filter);
         QString error;
         if (!Filter::fromDefinition(filter.definition(), error))
             return error;
-        if (filter.enabled) {
-            error = validateFilterChain(filter, active);
-            if (!error.isEmpty())
-                return error;
-        }
     }
-    if (encodeProfile(filters).toUtf8().size() > MaximumProfileBytes)
-        return message("The audio filter profile exceeds its size limit.");
+
+    const auto validateStack = [&filters](const Stack& stack) -> QString {
+        QSet<QString> seen;
+        ChainBudget active;
+        for (const auto& entry : stack.entries) {
+            const auto *filter = filters.value(entry.id);
+            if (!filter || seen.contains(entry.id))
+                return message("A stack contains a missing or repeated chain.");
+            seen.insert(entry.id);
+            if (entry.enabled) {
+                const auto error = validateFilterChain(*filter, active);
+                if (!error.isEmpty())
+                    return error;
+            }
+        }
+        return {};
+    };
+    if (const auto error = validateStack(profile.defaultStack); !error.isEmpty())
+        return error;
+    for (auto it = profile.outputs.cbegin(); it != profile.outputs.cend(); ++it) {
+        if (it.key().isEmpty() || !boundedText(it.key(), 256) || !boundedText(it->description, 160))
+            return message("An audio output has an invalid identifier or description.");
+        if (const auto error = validateStack(it.value()); !error.isEmpty())
+            return error;
+    }
+    if (encodeProfile(profile).toUtf8().size() > MaximumProfileBytes)
+        return message("The audio filter store exceeds its size limit.");
     return {};
 }
 
 Profile defaults(bool legacyNightMode)
 {
-    return { { QString::fromLatin1(NightModeId), message("Night mode"),
-                 message("Make quiet dialogue easier to hear and reduce loud peaks."), QStringLiteral("Spool"),
-                 QStringLiteral("1"), { QStringLiteral("speech") },
-                 QStringLiteral("pan=stereo|FL<0.5*FL+1.0*FC+0.25*BL|FR<0.5*FR+1.0*FC+0.25*BR,"
-                                "dialoguenhance=original=0.25:enhance=2.0,"
-                                "pan=stereo|FL=FL+0.6*FC|FR=FR+0.6*FC,"
-                                "acompressor=threshold=0.1:ratio=2.5:attack=20:release=500:makeup=1.26,")
-                     + QLatin1String(SpeakerEqChain),
-                 QStringLiteral("speechnorm=e=12.5:r=0.0001:l=1,alimiter=limit=0.95:attack=3:release=50"),
-                 legacyNightMode, true },
+    Profile profile;
+    profile.filters = {
+        { QStringLiteral("f550763b-cc6d-493f-b5df-fac39ab83fe5"), message("Night mode · Light"),
+            message("Gentle slow RMS compression with low CPU cost."), QStringLiteral("Spool"), QStringLiteral("3"),
+            { QStringLiteral("night") }, QString::fromLatin1(NightLight) + QStringLiteral(",volume=1.16"), {} },
+        { QString::fromLatin1(NightModeId), message("Night mode · Standard"),
+            message("Separate bass and mid/treble compression for mixed viewing, with moderate CPU cost."),
+            QStringLiteral("Spool"), QStringLiteral("4"), { QStringLiteral("night") },
+            QString::fromLatin1(NightStandard) + QStringLiteral(",volume=1.65"), {}, true },
+        { QStringLiteral("90eaeace-84ee-47b7-827f-bfca3d70ca8f"), message("Night mode · Strong"),
+            message("Rumble cut, centre-channel presence, and two-band compression, with moderate CPU cost."),
+            QStringLiteral("Spool"), QStringLiteral("3"), { QStringLiteral("night") },
+            QString::fromLatin1(NightStrong) + QStringLiteral(",volume=2.65"), {} },
+        { QStringLiteral("c532e7a9-3872-4179-8522-e392efcf5eb5"), message("Night mode · Maximum"),
+            message("Rumble cut, centre-channel presence, four-band compression with slow bass release, at the highest "
+                    "CPU cost."),
+            QStringLiteral("Spool"), QStringLiteral("3"), { QStringLiteral("night") },
+            QString::fromLatin1(NightMaximum) + QStringLiteral(",volume=4"), {} },
         { QString::fromLatin1(SpeakerEqId), message("Living-room speaker EQ"),
-            message("Equalization for Sacha's living-room speakers."), QStringLiteral("Sacha"), QStringLiteral("1"),
-            { QStringLiteral("speakers"), QStringLiteral("eq") }, QString::fromLatin1(SpeakerEqChain), {}, false,
-            false } };
+            message("Rumble cut and equalization from the old Night mode, for the original living-room speakers."),
+            QStringLiteral("Sacha"), QStringLiteral("1"), { QStringLiteral("speakers"), QStringLiteral("eq") },
+            QString::fromLatin1(SpeakerEqChain), {} },
+        { QString::fromLatin1(G2Id), message("G2 speakers"),
+            message("G2 3 speaker EQ with approximate bass enhancement, excitation and limiting."),
+            QStringLiteral("Sacha"), QStringLiteral("1"), { QStringLiteral("speakers"), QStringLiteral("eq") },
+            QStringLiteral("highpass=f=38:t=q:w=0.707107,bass=f=70:t=q:w=0.707107:g=1.75,"
+                           "highpass=f=38:t=q:w=0.707107,equalizer=f=60:t=q:w=1.4:g=1.5,equalizer=f=98:t=q:w=8:g=-12.5,"
+                           "equalizer=f=131:t=q:w=2.5:g=-10,equalizer=f=850:t=q:w=3:g=-2,equalizer=f=2000:t=q:w=2:g=3,"
+                           "equalizer=f=4200:t=q:w=2:g=2.5,highshelf=f=7500:t=q:w=0.666667:g=2,"
+                           "aexciter=amount=0.501187:drive=8.5:blend=-10:freq=7500:ceil=16000"),
+            QStringLiteral("alimiter=limit=0.891251:attack=5:release=20:level=0:latency=1") },
+    };
+    profile.defaultStack.entries.append({ QString::fromLatin1(NightModeId), legacyNightMode });
+    if (legacyNightMode)
+        profile.defaultStack.entries.append({ QString::fromLatin1(SpeakerEqId), true });
+    return profile;
 }
 
-QString encodeProfile(const Profile& filters)
+namespace {
+    QJsonArray encodeStack(const Stack& stack)
+    {
+        QJsonArray entries;
+        for (const auto& entry : stack.entries)
+            entries.append(
+                QJsonObject { { QStringLiteral("id"), entry.id }, { QStringLiteral("enabled"), entry.enabled } });
+        return entries;
+    }
+
+    bool decodeStack(const QJsonValue& serialized, Stack& stack)
+    {
+        if (!serialized.isArray() || serialized.toArray().size() > MaximumFilters)
+            return false;
+        for (const auto& item : serialized.toArray()) {
+            const auto entry = item.toObject();
+            const auto id = entry.value(QStringLiteral("id"));
+            const auto enabled = entry.value(QStringLiteral("enabled"));
+            if (!id.isString() || !enabled.isBool())
+                return false;
+            stack.entries.append({ id.toString(), enabled.toBool() });
+        }
+        return true;
+    }
+
+    void refreshFactoryNightPresets(Profile& profile)
+    {
+        // The store contains full editable definitions. Replace only the previous
+        // factory processing text, never a custom chain or finalizer.
+        static constexpr struct {
+            const char *id;
+            const char *firstChain;
+            const char *lastChain;
+        } PreviousPresets[] {
+            { "f550763b-cc6d-493f-b5df-fac39ab83fe5",
+                "acompressor=threshold=0.14:ratio=1.7:attack=9:release=300:makeup=1.1:detection=peak:link=maximum",
+                NightLight },
+            { NightModeId,
+                "acompressor=threshold=0.08:ratio=2.7:attack=7:release=420:makeup=1.35:detection=peak:link=maximum",
+                NightStandard },
+            { "90eaeace-84ee-47b7-827f-bfca3d70ca8f",
+                "highpass=f=32:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=2:c=FC,"
+                "mcompand=args='0.012,0.55 5 -80/-80,-32/-32,0/-19 320|0.007,0.35 5 -80/-80,-34/-34,0/-20 0',"
+                "acompressor=threshold=0.05:ratio=3:attack=15:release=650:makeup=1.6:detection=peak:link=maximum",
+                NightStrong },
+            { "c532e7a9-3872-4179-8522-e392efcf5eb5",
+                "highpass=f=40:t=q:w=0.7071,equalizer=f=2000:t=q:w=0.8:g=4:c=FC,"
+                "mcompand=args='0.014,0.74 5 -80/-80,-39/-39,0/-27 150|0.009,0.58 5 -80/-80,-42/-42,0/-30 500|"
+                "0.006,0.44 5 -80/-80,-43/-43,0/-31 3200|0.005,0.36 5 -80/-80,-40/-40,0/-29 0',"
+                "acompressor=threshold=0.028:ratio=5:attack=10:release=800:makeup=2:detection=peak:link=maximum",
+                NightMaximum },
+        };
+        const auto builtins = defaults();
+        for (auto& filter : profile.filters) {
+            for (const auto& previous : PreviousPresets) {
+                if (filter.id == QLatin1String(previous.id)
+                    && (filter.chain == QLatin1String(previous.firstChain)
+                        || filter.chain == QLatin1String(previous.lastChain))
+                    && filter.finalizer.isEmpty()) {
+                    const auto *replacement = builtins.find(filter.id);
+                    filter.chain = replacement->chain;
+                    filter.description = replacement->description;
+                    filter.version = replacement->version;
+                    break;
+                }
+            }
+        }
+    }
+
+    void migrateBuiltins(Profile& profile)
+    {
+        const auto builtins = defaults();
+        const auto nightId = QString::fromLatin1(NightModeId);
+        const QString legacyChain
+            = QStringLiteral("pan=stereo|FL<0.5*FL+1.0*FC+0.25*BL|FR<0.5*FR+1.0*FC+0.25*BR,"
+                             "dialoguenhance=original=0.25:enhance=2.0,pan=stereo|FL=FL+0.6*FC|FR=FR+0.6*FC,"
+                             "acompressor=threshold=0.1:ratio=2.5:attack=20:release=500:makeup=1.26,")
+            + QLatin1String(SpeakerEqChain);
+        const auto legacy = std::find_if(
+            profile.filters.begin(), profile.filters.end(), [&nightId, &legacyChain](const auto& filter) {
+                return filter.id == nightId && filter.chain == legacyChain
+                    && filter.finalizer
+                    == QLatin1String("speechnorm=e=12.5:r=0.0001:l=1,alimiter=limit=0.95:attack=3:release=50");
+            });
+        if (legacy != profile.filters.end()) {
+            const auto *standard = builtins.find(nightId);
+            legacy->chain = standard->chain;
+            legacy->finalizer = standard->finalizer;
+            legacy->version = standard->version;
+
+            auto& entries = profile.defaultStack.entries;
+            auto night = std::find_if(
+                entries.cbegin(), entries.cend(), [&nightId](const auto& entry) { return entry.id == nightId; });
+            if (night != entries.cend() && night->enabled) {
+                auto eq = *builtins.find(QString::fromLatin1(SpeakerEqId));
+                const auto *existing = profile.find(eq.id);
+                if (existing && (existing->chain != eq.chain || !existing->finalizer.isEmpty()))
+                    eq.id = QStringLiteral("c839dba9-4c96-4b93-9980-a17a2baaa42a");
+                if (!profile.find(eq.id))
+                    profile.filters.append(eq);
+                const auto original = std::find_if(
+                    entries.cbegin(), entries.cend(), [&eq](const auto& entry) { return entry.id == eq.id; });
+                if (original == entries.cend() || !original->enabled) {
+                    entries.removeIf([&eq](const auto& entry) { return entry.id == eq.id; });
+                    night = std::find_if(entries.cbegin(), entries.cend(),
+                        [&nightId](const auto& entry) { return entry.id == nightId; });
+                    entries.insert(std::distance(entries.cbegin(), night) + 1, { eq.id, true });
+                }
+            }
+        }
+        for (const auto& builtin : builtins.filters) {
+            if (profile.filters.size() >= MaximumFilters)
+                break;
+            if (builtin.id != nightId && builtin.id != QLatin1String(SpeakerEqId) && !profile.find(builtin.id))
+                profile.filters.append(builtin);
+        }
+    }
+
+}
+
+QString encodeProfile(const Profile& profile)
 {
-    QJsonArray entries;
-    for (const Filter& filter : filters)
-        entries.append(filter.toJson());
-    return QString::fromUtf8(
-        QJsonDocument(QJsonObject { { QStringLiteral("format"), 1 }, { QStringLiteral("filters"), entries } })
+    QJsonArray filters;
+    for (const Filter& filter : profile.filters)
+        filters.append(filter.toJson());
+    QJsonObject outputs;
+    for (auto it = profile.outputs.cbegin(); it != profile.outputs.cend(); ++it) {
+        outputs.insert(it.key(),
+            QJsonObject { { QStringLiteral("description"), it->description },
+                { QStringLiteral("stack"), encodeStack(it.value()) } });
+    }
+    return QString::fromUtf8(QJsonDocument(
+        QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("filters"), filters },
+            { QStringLiteral("default"), encodeStack(profile.defaultStack) }, { QStringLiteral("outputs"), outputs } })
             .toJson(QJsonDocument::Compact));
 }
 
 std::optional<Profile> decodeProfile(const QString& json, QString& error)
 {
     if (json.size() > MaximumProfileBytes || json.toUtf8().size() > MaximumProfileBytes) {
-        error = message("The audio filter profile exceeds its size limit.");
+        error = message("The audio filter store exceeds its size limit.");
         return std::nullopt;
     }
     const auto root = QJsonDocument::fromJson(json.toUtf8()).object();
     const auto filters = root.value(QStringLiteral("filters"));
-    if (root.value(QStringLiteral("format")) != QJsonValue(1) || !filters.isArray()
-        || filters.toArray().size() > MaximumFilters) {
-        error = message("Invalid or unsupported audio filter profile.");
+    const auto format = root.value(QStringLiteral("format"));
+    const bool legacy = format == QJsonValue(1);
+    if ((!legacy && format != QJsonValue(2)) || !filters.isArray() || filters.toArray().size() > MaximumFilters) {
+        error = message("Invalid or unsupported audio filter store.");
         return std::nullopt;
     }
-    Profile result;
+    Profile profile;
     for (const auto& entry : filters.toArray()) {
         const auto object = entry.toObject();
         auto filter = Filter::fromDefinition(object, error);
@@ -401,34 +684,164 @@ std::optional<Profile> decodeProfile(const QString& json, QString& error)
             return std::nullopt;
         const auto enabled = object.value(QStringLiteral("enabled"));
         const auto starred = object.value(QStringLiteral("starred"));
-        if (!enabled.isBool() || !starred.isBool()) {
-            error = message("The profile contains invalid enabled or starred flags.");
+        if ((legacy && !enabled.isBool()) || !starred.isBool()) {
+            error = message("The store contains invalid enabled or starred flags.");
             return std::nullopt;
         }
         filter->id = object.value(QStringLiteral("id")).toString();
-        filter->enabled = enabled.toBool();
         filter->starred = starred.toBool();
-        result.append(std::move(*filter));
+        if (legacy)
+            profile.defaultStack.entries.append({ filter->id, enabled.toBool() });
+        profile.filters.append(std::move(*filter));
     }
-    error = validateProfile(result);
+    if (legacy) {
+        if ((error = validateProfile(profile)).isEmpty()) {
+            auto migrated = profile;
+            migrateBuiltins(migrated);
+            if (validateProfile(migrated).isEmpty())
+                profile = std::move(migrated);
+        }
+    } else {
+        const auto outputs = root.value(QStringLiteral("outputs"));
+        if (!outputs.isObject() || outputs.toObject().size() > MaximumOutputs
+            || !decodeStack(root.value(QStringLiteral("default")), profile.defaultStack)) {
+            error = message("Invalid audio output stacks.");
+            return std::nullopt;
+        }
+        const auto entries = outputs.toObject();
+        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+            const auto object = it.value().toObject();
+            const auto description = object.value(QStringLiteral("description"));
+            Stack stack { description.toString(), {} };
+            if (!description.isString() || !decodeStack(object.value(QStringLiteral("stack")), stack)) {
+                error = message("Invalid audio output stack.");
+                return std::nullopt;
+            }
+            profile.outputs.insert(it.key(), std::move(stack));
+        }
+        error = validateProfile(profile);
+        if (error.isEmpty()) {
+            for (const auto& device : profile.outputs.keys()) {
+                const auto key = outputKey(device);
+                if (key == device)
+                    continue;
+                auto stack = profile.outputs.take(device);
+                // If the aliases had separate overrides, keep the one already saved under the canonical key.
+                if (!profile.outputs.contains(key))
+                    profile.outputs.insert(key, std::move(stack));
+            }
+        }
+    }
     if (!error.isEmpty())
         return std::nullopt;
-    return result;
+    auto refreshed = profile;
+    refreshFactoryNightPresets(refreshed);
+    // Upgrading Standard adds one crossover to the processing budget. A store
+    // already at its limit is still valid with its existing processing text.
+    return validateProfile(refreshed).isEmpty() ? std::move(refreshed) : std::move(profile);
 }
 
-QString activeChain(const Profile& filters)
+ActiveChain composeStack(const Profile& profile, const QString& output)
 {
     QStringList main;
     QStringList finalizers;
-    for (const Filter& filter : filters) {
-        if (filter.enabled) {
-            main.append(filter.chain);
-            if (!filter.finalizer.isEmpty())
-                finalizers.append(filter.finalizer);
+    const auto append = [](QStringList& target, const QString& chain) {
+        for (const auto& step : chainSteps(chain)) {
+            // Speech normalization can buffer silent channels. Use continuous
+            // dynamics for old definitions as well as the new presets.
+            target.append(step == QLatin1String("speechnorm") || step.startsWith(QLatin1String("speechnorm="))
+                    ? QString::fromLatin1(SpeechReplacement)
+                    : step);
+        }
+    };
+    for (const auto& entry : profile.stack(output).entries) {
+        if (entry.enabled) {
+            if (const auto *filter = profile.find(entry.id)) {
+                append(main, filter->chain);
+                append(finalizers, filter->finalizer);
+            }
         }
     }
-    main.append(finalizers);
-    return main.join(u',');
+    return { main.join(u','), finalizers.join(u',') };
+}
+
+static QString lavfiChannelLayout(const QString& mpvLayout)
+{
+    if (mpvLayout.isEmpty())
+        return {};
+
+    // mpv's hr-channels property canonicalizes speaker order. Convert mpv's
+    // nonstandard names and explicit speaker lists to FFmpeg channel layout syntax.
+    static const QHash<QString, QString> aliases {
+        { QStringLiteral("3.1(back)"), QStringLiteral("FL+FR+LFE+BC") },
+        { QStringLiteral("6.1(top)"), QStringLiteral("FL+FR+FC+LFE+BL+BR+TC") },
+        { QStringLiteral("7.0(rear)"), QStringLiteral("FL+FR+FC+BL+BR+SDL+SDR") },
+        { QStringLiteral("7.1(rear)"), QStringLiteral("FL+FR+FC+LFE+BL+BR+SDL+SDR") },
+        { QStringLiteral("7.1(top)"), QStringLiteral("FL+FR+FC+LFE+BL+BR+TFL+TFR") },
+    };
+    if (auto alias = aliases.constFind(mpvLayout); alias != aliases.cend())
+        return *alias;
+    static const QSet<QString> named = {
+        QStringLiteral("mono"),
+        QStringLiteral("stereo"),
+        QStringLiteral("2.1"),
+        QStringLiteral("3.0"),
+        QStringLiteral("3.0(back)"),
+        QStringLiteral("3.1"),
+        QStringLiteral("4.0"),
+        QStringLiteral("4.1"),
+        QStringLiteral("quad"),
+        QStringLiteral("quad(side)"),
+        QStringLiteral("5.0"),
+        QStringLiteral("5.0(side)"),
+        QStringLiteral("5.1"),
+        QStringLiteral("5.1(side)"),
+        QStringLiteral("6.0"),
+        QStringLiteral("6.0(front)"),
+        QStringLiteral("hexagonal"),
+        QStringLiteral("6.1"),
+        QStringLiteral("6.1(back)"),
+        QStringLiteral("6.1(front)"),
+        QStringLiteral("7.0"),
+        QStringLiteral("7.0(front)"),
+        QStringLiteral("7.1"),
+        QStringLiteral("7.1(wide)"),
+        QStringLiteral("7.1(wide-side)"),
+        QStringLiteral("octagonal"),
+        QStringLiteral("cube"),
+        QStringLiteral("hexadecagonal"),
+        QStringLiteral("22.2"),
+    };
+    if (named.contains(mpvLayout))
+        return mpvLayout;
+    static const QRegularExpression speaker(QStringLiteral(
+        R"(\A(?:fl|fr|fc|lfe2?|bl|br|flc|frc|bc|sl|sr|tc|tf[clr]|tb[clr]|dl|dr|wl|wr|sd[lr]|ts[lr]|bf[clr])\z)"));
+    const auto speakers = mpvLayout.split(u'-');
+    if (std::any_of(
+            speakers.cbegin(), speakers.cend(), [](const QString& name) { return !speaker.match(name).hasMatch(); }))
+        return {};
+    return QString(mpvLayout.toUpper()).replace(u'-', u'+');
+}
+
+QString ActiveChain::graph(const QString& mpvOutputLayout, const std::optional<QString>& mixerOutputLayout) const
+{
+    if (processing.isEmpty())
+        return {};
+    QString chain = QStringLiteral("aformat=sample_fmts=dblp,") + processing;
+    if (!finalizers.isEmpty())
+        chain += u',' + finalizers;
+    auto outputLayout = lavfiChannelLayout(mixerOutputLayout ? *mixerOutputLayout : mpvOutputLayout);
+    if (mixerOutputLayout && outputLayout.isEmpty())
+        outputLayout = QStringLiteral("stereo");
+    if (!outputLayout.isEmpty())
+        chain += QStringLiteral(",aresample=ochl=") + outputLayout + QStringLiteral(":rematrix_maxval=1000");
+    chain += u',' + QLatin1String(HeadroomLimiter);
+    return chain;
+}
+
+QString activeChain(const Profile& profile, const QString& output)
+{
+    return composeStack(profile, output).graph();
 }
 
 } // namespace Spool::AudioFilters

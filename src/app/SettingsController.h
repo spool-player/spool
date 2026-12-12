@@ -33,11 +33,15 @@ class SettingsController final : public QObject {
     Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY audioFiltersChanged)
     Q_PROPERTY(bool nightModeAvailable READ nightModeAvailable NOTIFY audioFiltersChanged)
     Q_PROPERTY(QVariantList audioFilters READ audioFilters NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QVariantMap audioFilterOutputs READ audioFilterOutputs NOTIFY audioFiltersChanged)
+    Q_PROPERTY(QString currentAudioFilterOutput READ currentAudioFilterOutput NOTIFY audioFiltersChanged)
     Q_PROPERTY(QStringList activeAudioFilterNames READ activeAudioFilterNames NOTIFY audioFiltersChanged)
     Q_PROPERTY(bool audioFilterClipboardAvailable READ audioFilterClipboardAvailable CONSTANT)
     Q_PROPERTY(QVariantList audioFilterCatalog READ audioFilterCatalog NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(bool audioFilterCatalogLoading READ audioFilterCatalogLoading NOTIFY audioFilterCatalogChanged)
     Q_PROPERTY(QString audioFilterCatalogError READ audioFilterCatalogError NOTIFY audioFilterCatalogChanged)
+    // The catalog chain being tried on the current output, never saved.
+    Q_PROPERTY(QString audioFilterTrial READ audioFilterTrial NOTIFY audioFiltersChanged)
     Q_PROPERTY(int audioDelayMs READ audioDelayMs WRITE setAudioDelayMs NOTIFY audioDelayChanged)
     Q_PROPERTY(int displayLatencyMs READ displayLatencyMs NOTIFY audioOutputDeviceChanged)
     Q_PROPERTY(QString audioDelayTargetLabel READ audioDelayTargetLabel NOTIFY audioOutputDeviceChanged)
@@ -144,6 +148,8 @@ public:
     bool nightModeEnabled() const;
     bool nightModeAvailable() const;
     QVariantList audioFilters() const;
+    QVariantMap audioFilterOutputs() const;
+    QString currentAudioFilterOutput() const;
     QStringList activeAudioFilterNames() const;
     bool hasSavedAudioFilterProfile() const
     {
@@ -151,9 +157,14 @@ public:
     }
     Q_INVOKABLE void setNightModeEnabled(bool enabled);
     Q_INVOKABLE QString saveAudioFilter(const QString& id, const QVariantMap& definition);
-    Q_INVOKABLE QString setAudioFilterEnabled(const QString& id, bool enabled);
+    Q_INVOKABLE QVariantList audioFilterStack(const QString& output) const;
+    Q_INVOKABLE bool hasAudioFilterStack(const QString& output) const;
+    Q_INVOKABLE QString setAudioFilterStack(const QString& output, bool enabled);
+    Q_INVOKABLE QString setAudioFilterEnabled(const QString& id, bool enabled, const QString& output = {});
     Q_INVOKABLE QString setAudioFilterStarred(const QString& id, bool starred);
-    Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction);
+    Q_INVOKABLE QString moveAudioFilter(const QString& id, int direction, const QString& output = {});
+    Q_INVOKABLE QString removeAudioFilterFromStack(const QString& id, const QString& output);
+    Q_INVOKABLE QStringList audioFilterSteps(const QString& chain) const;
     Q_INVOKABLE QString removeAudioFilter(const QString& id);
     Q_INVOKABLE QVariantMap previewAudioFilterCode(const QString& text) const;
     Q_INVOKABLE QVariantMap previewAudioFilterFile(const QUrl& url) const;
@@ -165,6 +176,14 @@ public:
     // Each entry also says whether the library holds it: "", "installed" or "differs".
     QVariantList audioFilterCatalog() const;
     Q_INVOKABLE QString addAudioFilterFromCatalog(const QString& slug);
+    // Plays a catalog chain at the end of the current output's stack until
+    // the trial ends. Nothing is saved or synced.
+    Q_INVOKABLE QString tryAudioFilterFromCatalog(const QString& slug);
+    Q_INVOKABLE void endAudioFilterTrial();
+    QString audioFilterTrial() const
+    {
+        return m_audioFilterTrial ? m_audioFilterTrialSlug : QString();
+    }
     // Checks a library chain for the public catalog and returns the file,
     // the submission link and a QR code for it, or an error.
     Q_INVOKABLE QVariantMap prepareAudioFilterSubmission(
@@ -220,7 +239,10 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
-    qsizetype audioFilterIndex(const QString& id) const;
+    AudioFilters::Stack& editableAudioFilterStack(AudioFilters::Profile& profile, const QString& output) const;
+    void refreshAudioFilterChain();
+    AudioFilters::Profile effectiveAudioFilters() const;
+    std::optional<AudioFilters::Filter> catalogFilter(const QString& slug, QString& error) const;
     QString commitAudioFilters(const AudioFilters::Profile& filters);
     void persistServerOverrides();
     void submitValues(QVariantMap values, ChangeOrigin origin);
@@ -260,6 +282,8 @@ private:
     AudioFilters::Profile m_audioFilters = AudioFilters::defaults();
     bool m_hasSavedAudioFilterProfile = false;
     FilterCatalog *m_filterCatalog = nullptr;
+    std::optional<AudioFilters::Filter> m_audioFilterTrial;
+    QString m_audioFilterTrialSlug;
     QVariantList m_audioFilterCatalog;
     bool m_audioFilterCatalogLoading = false;
     QString m_audioFilterCatalogError;

@@ -11,12 +11,14 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <memory>
 #include <optional>
 
 namespace Spool {
 class SettingsController;
 class DatabaseManager;
 class ProviderRegistry;
+class SettingsStorage;
 struct SettingSpec;
 
 // One selected account owns both channels. The local ledger is committed in
@@ -142,6 +144,7 @@ private:
     SettingsController *m_settings;
     DatabaseManager *m_database;
     ProviderRegistry *m_registry;
+    std::unique_ptr<SettingsStorage> m_storage;
     RequestGeneration m_generation;
     QTimer m_debounce;
     QTimer m_refreshTimer;

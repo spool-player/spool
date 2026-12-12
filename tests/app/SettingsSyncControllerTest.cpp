@@ -590,6 +590,17 @@ void unavailableNativePreferencesUseSpoolStorage()
         "fallback writes only the Spool channel, never the unavailable service preference writer");
 }
 
+void automaticSelectionPrefersStorage()
+{
+    Server server;
+    server.add("preferences only",
+        { { "capabilities", QVariantMap { { "playbackPreferences", true }, { "settingsStorage", false } } } });
+    const auto storage = server.add("storage and preferences");
+    Replica replica(server, "prefer-storage");
+    replica.start();
+    require(replica.sync->accountId() == storage, "automatic sync selection prefers accounts with document storage");
+}
+
 void boundedFutureKeysSurviveRestart()
 {
     Server server;
@@ -636,10 +647,14 @@ void audioFilterProfilesSyncAndRecoverOnTheSameDevice()
     };
 
     auto filters = AudioFilters::defaults();
-    filters.swapItemsAt(0, 1);
-    filters.first().name = QStringLiteral("Portable EQ");
-    filters.first().enabled = true;
-    filters.first().starred = true;
+    auto& eq = filters.filters[4];
+    const auto eqId = eq.id;
+    eq.name = QStringLiteral("Portable EQ");
+    eq.starred = true;
+    filters.defaultStack.entries.prepend({ eqId, true });
+    const auto output = QStringLiteral("pulse/speakers");
+    filters.outputs.insert(
+        output, { QStringLiteral("Speakers"), { filters.defaultStack.entries.last(), { eqId, true } } });
     const auto profile = AudioFilters::encodeProfile(filters);
 
     Server server;
@@ -684,10 +699,12 @@ void audioFilterProfilesSyncAndRecoverOnTheSameDevice()
         Replica other(server, "other-device");
         other.start();
         require(other.settings->value(key) == profile, "account sync applies even when a device ID is unavailable");
-        const auto row = other.settings->audioFilters().first().toMap();
+        const auto row = other.settings->audioFilterStack({}).first().toMap();
         require(row.value("name") == "Portable EQ" && row.value("enabled").toBool() && row.value("starred").toBool(),
             "sync must preserve order, names and flags");
-        filters.first().chain = QStringLiteral("volume=1,amovie=secret");
+        require(other.settings->audioFilterStack(output).last().toMap() == row,
+            "the same chain and its per-output assignment survive account sync");
+        eq.chain = QStringLiteral("volume=1,amovie=secret");
         server.configure(account,
             { { "document",
                 document({ { saltKey, saltRecord }, { key, entry(AudioFilters::encodeProfile(filters)) } }) } });
@@ -733,7 +750,7 @@ void audioFilterProfilesSyncAndRecoverOnTheSameDevice()
     require(!stats.value("snapshots").toMap().contains(snapshotKey) && stats.value("snapshotDeletes").toInt() == 2,
         "disabling audio filter sync also deletes the snapshot");
 
-    filters.first().chain = QStringLiteral("volume=16,volume=16");
+    eq.chain = QStringLiteral("volume=16,volume=16");
     server.configure(account,
         { { "document", document({ { saltKey, saltRecord } }) },
             { "snapshots",
@@ -762,6 +779,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     unsupportedPlatformAndSmallStore();
     boundedFutureKeysSurviveRestart();
     unavailableNativePreferencesUseSpoolStorage();
+    automaticSelectionPrefersStorage();
     audioFilterProfilesSyncAndRecoverOnTheSameDevice();
     return EXIT_SUCCESS;
 }
