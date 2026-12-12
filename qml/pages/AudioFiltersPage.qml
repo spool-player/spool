@@ -588,6 +588,15 @@ FocusScope {
         InputKeys.focus(menu)
     }
 
+    Connections {
+        target: root.settingsController
+        ignoreUnknownSignals: true
+        function onAudioFilterTrialEnded(reason) {
+            if (reason.length)
+                root.issue = reason
+        }
+    }
+
     function toggleTrial() {
         if (settingsController.audioFilterTrial === filterPreview.slug)
             settingsController.endAudioFilterTrial()
@@ -630,7 +639,17 @@ FocusScope {
     }
 
     function submissionControls() {
-        return [consentButton, openSubmissionButton].filter(control => control.visible)
+        return [consentButton, openSubmissionButton, submissionQr].filter(control => control.visible)
+    }
+
+    // Scrolls a flickable just enough to show the whole of item.
+    function reveal(view, item) {
+        const top = item.mapToItem(view.contentItem, 0, 0).y
+        const bottom = top + item.height
+        if (top < view.contentY)
+            view.contentY = Math.max(0, top)
+        else if (bottom > view.contentY + view.height)
+            view.contentY = Math.min(bottom - view.height, Math.max(0, view.contentHeight - view.height))
     }
 
     function formControls() {
@@ -659,7 +678,9 @@ FocusScope {
         const controls = submission ? submissionControls() : shareMode.length ? shareControls() : formControls()
         const index = controls.findIndex(control => control.activeFocus)
         const target = controls[Math.max(0, Math.min(index + direction, controls.length - 1))]
-        if (!shareMode.length && !submission) {
+        if (submission) {
+            reveal(submissionView, target)
+        } else if (!shareMode.length) {
             const y = target.mapToItem(editor.contentItem, 0, 0).y
             editor.contentY = Math.max(0, Math.min(y, editor.contentHeight - editor.height))
         }
@@ -682,7 +703,7 @@ FocusScope {
         }
         if (submission) {
             const control = submissionControls().find(candidate => candidate.activeFocus)
-            if (control)
+            if (control && control !== submissionQr)
                 control.clicked()
             return
         }
@@ -739,7 +760,7 @@ FocusScope {
             }
             return true
         }
-        if ((!draft || stepField >= 0) && !shareMode.length)
+        if ((!draft || stepField >= 0) && !shareMode.length && !submission)
             return menu.routeKey(key, phase, repeat)
         if (key !== Qt.Key_Up && key !== Qt.Key_Down)
             return false
@@ -993,13 +1014,6 @@ FocusScope {
                     text: qsTr("The catalog could not be checked for a chain with the same name. Review will catch it.")
                     wrapMode: Text.Wrap
                 }
-                SecondaryText {
-                    objectName: "audioFilterSubmissionFile"
-                    Layout.fillWidth: true
-                    text: root.submission ? root.submission.file : ""
-                    font.family: "monospace"
-                    wrapMode: Text.WrapAnywhere
-                }
                 ActionButton {
                     id: consentButton
                     objectName: "audioFilterSubmissionConsent"
@@ -1018,21 +1032,54 @@ FocusScope {
                             root.shareStatus = qsTr("Finish on GitHub in your browser.")
                     }
                 }
-                SecondaryText {
+                // On a TV the QR sits beside the file so it is on screen
+                // without scrolling; elsewhere it follows the file.
+                GridLayout {
                     Layout.fillWidth: true
-                    visible: root.submissionConsent
-                    text: qsTr("Scan with your phone to open the pull request page:")
-                    wrapMode: Text.Wrap
-                }
-                Image {
-                    objectName: "audioFilterSubmissionQr"
-                    visible: root.submissionConsent && source.toString().length > 0
-                    Layout.preferredWidth: Math.min(submissionView.width, Metrics.scaled(360))
-                    Layout.preferredHeight: Layout.preferredWidth
-                    source: root.submission ? root.submission.qr : ""
-                    sourceSize: Qt.size(Layout.preferredWidth, Layout.preferredWidth)
-                    smooth: false
-                    fillMode: Image.PreserveAspectFit
+                    columns: Platform.isTV ? 2 : 1
+                    columnSpacing: Metrics.scaled(16)
+                    rowSpacing: Metrics.scaled(8)
+
+                    SecondaryText {
+                        objectName: "audioFilterSubmissionFile"
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignTop
+                        text: root.submission ? root.submission.file : ""
+                        font.family: "monospace"
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    ColumnLayout {
+                        Layout.alignment: Qt.AlignTop
+                        visible: root.submissionConsent
+                        spacing: Metrics.scaled(8)
+                        SecondaryText {
+                            Layout.preferredWidth: submissionQr.Layout.preferredWidth
+                            text: qsTr("Scan with your phone to open the pull request page:")
+                            wrapMode: Text.Wrap
+                        }
+                        Image {
+                            id: submissionQr
+                            objectName: "audioFilterSubmissionQr"
+                            // A focus stop, so the remote can bring it on screen.
+                            activeFocusOnTab: true
+                            visible: root.submissionConsent && source.toString().length > 0
+                            Layout.preferredWidth: Math.min(submissionView.width / (Platform.isTV ? 2 : 1), Metrics.scaled(
+                                                                360))
+                            Layout.preferredHeight: Layout.preferredWidth
+                            source: root.submission ? root.submission.qr : ""
+                            sourceSize: Qt.size(Layout.preferredWidth, Layout.preferredWidth)
+                            smooth: false
+                            fillMode: Image.PreserveAspectFit
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: -Theme.focusBorderWidth
+                                color: "transparent"
+                                visible: Metrics.keyboardFocusActive && submissionQr.activeFocus
+                                border.width: Theme.focusBorderWidth
+                                border.color: Theme.textPrimary
+                            }
+                        }
+                    }
                 }
             }
         }

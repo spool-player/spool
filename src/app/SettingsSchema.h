@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QStringList>
 #include <QVariant>
 #include <QVariantList>
 #include <QVector>
@@ -193,6 +194,14 @@ const SettingSpec *findSettingSpec(const QString& key);
 QVariant settingDefaultValue(const SettingSpec& spec);
 QVariant normalizedSettingValue(const SettingSpec& spec, const QVariant& value);
 SettingSyncPolicy settingSyncPolicy(const SettingSpec& spec, const QVariant& value);
+// Persisted settings missing a sync class, holding more than one, or classified
+// without existing. All three are empty in a correct schema.
+struct SettingSyncClassReport {
+    QStringList unclassified;
+    QStringList conflicting;
+    QStringList unknown;
+};
+SettingSyncClassReport settingSyncClassReport();
 bool settingSupportedOnPlatform(const SettingSpec& spec);
 // Reject unsupported types and values rather than silently normalizing them to
 // a clamped value or fallback. Transport admission is a separate policy.

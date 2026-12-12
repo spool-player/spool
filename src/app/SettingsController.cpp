@@ -98,7 +98,25 @@ SettingsController::SettingsController(
             refreshAudioFilterChain();
             emit audioFiltersChanged();
         });
+        // A trial belongs to what is playing now: it ends with the file, and
+        // with a graph the player rejected, which also drops the user's own
+        // stack until a new chain is set.
+        connect(m_player, &PlayerController::playbackStopped, this,
+            [this] { endAudioFilterTrial(tr("Stopped trying the chain when playback ended.")); });
+        connect(m_player, &PlayerController::localEntryEnded, this,
+            [this] { endAudioFilterTrial(tr("Stopped trying the chain when playback ended.")); });
+        // Queued: the player reports a rejection from inside its own filter
+        // update, which must finish before a new chain is set.
+        connect(
+            m_player, &PlayerController::audioFilterBypassedChanged, this,
+            [this] {
+                if (m_player->audioFilterBypassed())
+                    endAudioFilterTrial(tr("Playback could not use this chain. Your own filters are back."));
+            },
+            Qt::QueuedConnection);
         connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
+            if (!m_player->sessionActive())
+                endAudioFilterTrial(tr("Stopped trying the chain when playback ended."));
             if (!m_player->sessionActive())
                 Async::runScoped(
                     this, applyDeferredTrackDefaults(), [] {},
@@ -1057,14 +1075,29 @@ bool SettingsController::hasAudioFilterStack(const QString& output) const
 
 void SettingsController::refreshAudioFilterChain()
 {
+    if (const auto trial = trialProfile()) {
+        const auto reason = AudioFilters::validateProfile(*trial);
+        if (!reason.isEmpty()) {
+            // endAudioFilterTrial refreshes the chain again without the trial.
+            endAudioFilterTrial(tr("Stopped trying %1: %2").arg(m_audioFilterTrial->name, reason));
+            return;
+        }
+    }
     if (m_player)
         m_player->setAudioFilterChain(AudioFilters::composeStack(effectiveAudioFilters(), currentAudioFilterOutput()));
 }
 
 AudioFilters::Profile SettingsController::effectiveAudioFilters() const
 {
+    // Never play a trial past the stack budget, even for one call.
+    auto trial = trialProfile();
+    return trial && AudioFilters::validateProfile(*trial).isEmpty() ? std::move(*trial) : m_audioFilters;
+}
+
+std::optional<AudioFilters::Profile> SettingsController::trialProfile() const
+{
     if (!m_audioFilterTrial)
-        return m_audioFilters;
+        return std::nullopt;
     auto profile = m_audioFilters;
     const auto& trial = *m_audioFilterTrial;
     const auto it = std::find_if(
@@ -1299,7 +1332,8 @@ void SettingsController::browseAudioFilterCatalog()
 {
     if (!m_filterCatalog) {
         m_filterCatalog = new FilterCatalog(
-            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"), this);
+            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"),
+            FilterCatalog::indexUrl(), this);
         connect(
             m_filterCatalog, &FilterCatalog::finished, this, [this](const QVariantList& chains, const QString& error) {
                 m_audioFilterCatalog = chains;
@@ -1363,7 +1397,12 @@ QString SettingsController::tryAudioFilterFromCatalog(const QString& slug)
     auto filter = catalogFilter(slug, error);
     if (!filter)
         return error;
-    m_audioFilterTrial = std::move(filter);
+    auto previous = std::exchange(m_audioFilterTrial, std::move(filter));
+    const auto reason = AudioFilters::validateProfile(*trialProfile());
+    if (!reason.isEmpty()) {
+        m_audioFilterTrial = std::move(previous);
+        return reason;
+    }
     m_audioFilterTrialSlug = slug;
     refreshAudioFilterChain();
     emit audioFiltersChanged();
@@ -1372,12 +1411,18 @@ QString SettingsController::tryAudioFilterFromCatalog(const QString& slug)
 
 void SettingsController::endAudioFilterTrial()
 {
+    endAudioFilterTrial(QString());
+}
+
+void SettingsController::endAudioFilterTrial(const QString& reason)
+{
     if (!m_audioFilterTrial)
         return;
     m_audioFilterTrial.reset();
     m_audioFilterTrialSlug.clear();
     refreshAudioFilterChain();
     emit audioFiltersChanged();
+    emit audioFilterTrialEnded(reason);
 }
 
 QString SettingsController::addAudioFilterFromCatalog(const QString& slug)
