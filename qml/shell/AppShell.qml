@@ -375,8 +375,8 @@ KeyRouter {
                 root.itemMenuLoaded = false
             routeStack.trim()
         }
-        function onToastMessage(message) {
-            toast.show(message)
+        function onToastMessage(message, isError) {
+            toast.show(message, 0, isError)
         }
         function onRemoteUiActionRequested(action) {
             root.handleRemoteUiAction(action)

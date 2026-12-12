@@ -227,7 +227,8 @@ public:
     // showFailure instead: the formatter rejects or reclassifies anything that
     // is not a plain sentence. Background problems share a cooldown; explicit
     // actions bypass it for immediate retry.
-    void showToast(const QString& message);
+    void showToast(const QString& message, bool isError = false);
+    Q_INVOKABLE void showErrorToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
     void showFailure(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
 
@@ -252,7 +253,7 @@ signals:
     void errorTextChanged();
     void initializedChanged();
     void aggressiveMemoryPressure();
-    void toastMessage(const QString& message);
+    void toastMessage(const QString& message, bool isError);
     void remoteUiActionRequested(const QString& action);
     void remoteMessageRequested(const QString& message);
     void remoteContentRequested(const QString& itemId, const QString& itemType, const QString& title);

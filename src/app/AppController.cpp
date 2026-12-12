@@ -226,7 +226,7 @@ AppController::AppController(
         if (key == QLatin1String(kAutoAdvanceEpisodesKey))
             scheduleUpNextUpdate();
     });
-    connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showToast);
+    connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
     connect(provider, &SourceHub::accountEvent, this,
         [this](const QString& accountId, const QString& type, const QVariantMap& payload) {
             if (type == QStringLiteral("remote"))
@@ -290,7 +290,7 @@ AppController::AppController(
     connect(m_browse, &BrowseSessionController::blockAbandoned, this,
         [this](int start) { m_catalog->cancelBrowseJump(m_browse->descriptor(), start); });
     connect(m_browse, &BrowseSessionController::indexRequested, this, &AppController::loadBrowseIndex);
-    connect(m_database, &DatabaseManager::recoveryNotice, this, &AppController::showToast);
+    connect(m_database, &DatabaseManager::recoveryNotice, this, [this](const QString& message) { showToast(message); });
     {
         connect(m_group, &GroupPlayback::queuePlaybackRequested, this, [this](qint64 positionTicks) {
             QPointer<AppController> guard(this);
@@ -373,7 +373,7 @@ AppController::AppController(
         cancelPendingPlaybackRequests(true);
     });
     connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this,
-        [this] { showToast(tr("Could not save watch history on this device.")); });
+        [this] { showErrorToast(tr("Could not save watch history on this device.")); });
     connect(m_player, &PlayerController::playbackCheckpoint, this,
         [this](const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched) {
             if (m_historyPlaybackItem.id == itemId)
@@ -412,14 +412,14 @@ AppController::AppController(
                 m_liveReconnects = resumable ? 0 : m_liveReconnects + 1;
                 if (m_liveReconnects > kLiveReconnectAttempts) {
                     m_liveReconnects = 0;
-                    showToast(tr("The channel stopped broadcasting. Try again in a moment."));
+                    showErrorToast(tr("The channel stopped broadcasting. Try again in a moment."));
                     return;
                 }
                 delayMs = m_liveReconnects * 2000;
                 resumable = true;
             }
             if (!resumable || inGroup()) {
-                showToast(QStringLiteral("Playback was interrupted."));
+                showErrorToast(QStringLiteral("Playback was interrupted."));
                 return;
             }
             const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
@@ -520,7 +520,7 @@ AppController::AppController(
                 emit streamingQualityChanged();
                 const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
                 setBusy(true, QStringLiteral("Restoring the previous quality…"));
-                showToast(QStringLiteral("That quality could not be played; keeping the previous one."));
+                showErrorToast(QStringLiteral("That quality could not be played; keeping the previous one."));
                 Async::runScoped(
                     this,
                     startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, false, retryMute),
@@ -534,8 +534,9 @@ AppController::AppController(
             }
             if (retryableCodecFailure && syncPlayActive) {
                 m_group->leaveGroup();
-                showToast(QStringLiteral("This stream is not directly compatible. Leaving SyncPlay; start it again to "
-                                         "use server transcoding."));
+                showErrorToast(
+                    QStringLiteral("This stream is not directly compatible. Leaving SyncPlay; start it again to "
+                                   "use server transcoding."));
                 return;
             }
             if (!PlaybackFailurePolicy::shouldStartCodecFallback(
@@ -751,11 +752,11 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
 {
     if (!m_watchHistory.resumePosition(accountId, itemId) || m_provider->accountOf(itemId) != accountId
         || !m_provider->source(accountId)) {
-        showToast(tr("This item's account is not available."));
+        showErrorToast(tr("This item's account is not available."));
         return;
     }
     if (inGroup()) {
-        showToast(tr("Leave the playback group before playing from local history."));
+        showErrorToast(tr("Leave the playback group before playing from local history."));
         return;
     }
     // Local history never relays a position or play request to a remote device.
@@ -790,7 +791,7 @@ void AppController::fetchPlayItem(
                     if (!destinationIsCurrent(destination))
                         return;
                     if (item.id.isEmpty()) {
-                        showToast(QStringLiteral("Item not found."));
+                        showErrorToast(QStringLiteral("Item not found."));
                         return;
                     }
                     std::optional<qint64> position;
@@ -823,7 +824,7 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
 
     if (auto *queue = qobject_cast<PlayQueueController *>(model)) {
         if (queue != m_playQueue) {
-            showToast(QStringLiteral("This item is no longer in the play queue."));
+            showErrorToast(QStringLiteral("This item is no longer in the play queue."));
             return;
         }
         if (destination && !destination->targetId.isEmpty()) {
@@ -835,7 +836,7 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
             return;
         }
         if (!queue->playAt(index)) {
-            showToast(QStringLiteral("This item is no longer in the play queue."));
+            showErrorToast(QStringLiteral("This item is no longer in the play queue."));
             return;
         }
         startQueuedPlayback(fromStart);
@@ -844,7 +845,7 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
 
     auto *movieModel = qobject_cast<MovieGridModel *>(model);
     if (!movieModel) {
-        showToast(QStringLiteral("This item cannot be played from the current list."));
+        showErrorToast(QStringLiteral("This item cannot be played from the current list."));
         return;
     }
     const MovieItem item = movieModel->movieAt(index);
@@ -977,19 +978,19 @@ bool AppController::playExternalFiles(const QList<QUrl>& urls, bool append, qint
             continue;
 #endif
         if (!url.isValid() || (!local && !web)) {
-            showToast(tr("That address cannot be opened here."));
+            showErrorToast(tr("That address cannot be opened here."));
             return false;
         }
     }
     if (append) {
         const bool appended = m_player->appendLocalFiles(urls);
         if (!appended)
-            showToast(QStringLiteral("Add to queue is available during local file playback."));
+            showErrorToast(QStringLiteral("Add to queue is available during local file playback."));
         return appended;
     }
     // Explicit local play never routes through a selected remote target or inherits provider authorization.
     if (inGroup()) {
-        showToast(QStringLiteral("Leave the playback group before opening local files."));
+        showErrorToast(QStringLiteral("Leave the playback group before opening local files."));
         return false;
     }
     cancelPendingPlaybackRequests();
@@ -1423,7 +1424,7 @@ void AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
     if (dispatchRemotePlay(destination, items, startIndex, fromStart))
         return;
     if (!m_playQueue->playNow(items, startIndex)) {
-        showToast(QStringLiteral("This item cannot be queued."));
+        showErrorToast(QStringLiteral("This item cannot be queued."));
         return;
     }
     startQueuedPlayback(fromStart, explicitPositionTicks, muted);
@@ -1437,7 +1438,7 @@ void AppController::playModel(MovieGridModel *model, bool shuffled)
     const auto firstPlayable = std::find_if(
         items.begin(), items.end(), [](const MovieItem& item) { return !item.id.isEmpty() && isPlayableItem(item); });
     if (firstPlayable == items.end()) {
-        showToast(QStringLiteral("This list has no playable items."));
+        showErrorToast(QStringLiteral("This list has no playable items."));
         return;
     }
     const auto destination = userPlayDestination();
@@ -1554,7 +1555,7 @@ void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDe
         if (isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch()))
             playQueuedItem(liveChannelItem(item), true, destination);
         else
-            showToast(tr("This programme isn't on now."));
+            showErrorToast(tr("This programme isn't on now."));
         return;
     }
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {
@@ -1565,7 +1566,7 @@ void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDe
     if (dispatchRemotePlay(destination, std::span(&item, 1), 0, fromStart))
         return;
     if (!m_playQueue->playNow(item)) {
-        showToast(QStringLiteral("This item cannot be queued."));
+        showErrorToast(QStringLiteral("This item cannot be queued."));
         return;
     }
     startQueuedPlayback(fromStart, explicitPositionTicks, muted);
@@ -1611,7 +1612,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
                 if (direction == 0)
                     playQueuedItems({ episode }, 0, fromStart, destination, explicitPositionTicks, muted);
                 else
-                    showToast(QStringLiteral("This episode was not found in its series."));
+                    showErrorToast(QStringLiteral("This episode was not found in its series."));
                 return;
             }
             if (direction == 0) {
@@ -1644,7 +1645,7 @@ void AppController::playEpisodeWithContext(const MovieItem& episode, int directi
 
             if (!m_playQueue->playNow(episodes, targetIndex)) {
                 setBusy(false);
-                showToast(QStringLiteral("The adjacent episode could not be queued."));
+                showErrorToast(QStringLiteral("The adjacent episode could not be queued."));
                 return;
             }
             qInfo() << "play queue: loaded episode context" << episodes.size() << "items, target" << targetIndex;
@@ -1941,7 +1942,7 @@ QString AppController::saveDiagnosticsReport()
 {
     const QString path = Diagnostics::saveSupportReport();
     if (path.isEmpty()) {
-        showToast(QStringLiteral("Could not save diagnostics."));
+        showErrorToast(QStringLiteral("Could not save diagnostics."));
         return {};
     }
 #ifdef SPOOL_ANDROID
@@ -1970,15 +1971,20 @@ void AppController::setErrorText(const QString& errorText)
     emit errorTextChanged();
 }
 
-void AppController::showToast(const QString& message)
+void AppController::showToast(const QString& message, bool isError)
 {
     if (!message.trimmed().isEmpty())
-        emit toastMessage(message);
+        emit toastMessage(message, isError);
+}
+
+void AppController::showErrorToast(const QString& message)
+{
+    showToast(message, true);
 }
 
 void AppController::showFailure(const QString& detail, UserErrorFormatter::Context context)
 {
-    showToast(Diagnostics::userError(detail, context));
+    showErrorToast(Diagnostics::userError(detail, context));
 }
 
 void AppController::showProblem(const QString& message, bool background)
@@ -1987,7 +1993,7 @@ void AppController::showProblem(const QString& message, bool background)
     now.start();
     if (!message.trimmed().isEmpty()
         && (!background || m_problemCooldown.shouldShow(message, now.msecsSinceReference())))
-        emit toastMessage(message);
+        showErrorToast(message);
 }
 
 bool AppController::hasMissingSourceLibraries() const
