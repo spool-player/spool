@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -38,11 +39,34 @@ namespace {
         QSaveFile file(path);
         return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
     }
+
+    // index.meta records the ETag and when the index was fetched. The file
+    // time is not used: copies and restores change it.
+    struct Meta {
+        QByteArray etag;
+        qint64 fetchedAt = 0;
+    };
+
+    Meta readMeta(const QDir& cache)
+    {
+        const auto object = QJsonDocument::fromJson(readBounded(cache.filePath(QStringLiteral("index.meta")))).object();
+        return { object.value(QStringLiteral("etag")).toString().toLatin1(),
+            static_cast<qint64>(object.value(QStringLiteral("fetchedAt")).toDouble()) };
+    }
+
+    bool writeMeta(const QDir& cache, const Meta& meta)
+    {
+        return writeAtomically(cache.filePath(QStringLiteral("index.meta")),
+            QJsonDocument(QJsonObject { { QStringLiteral("etag"), QString::fromLatin1(meta.etag) },
+                              { QStringLiteral("fetchedAt"), static_cast<double>(meta.fetchedAt) } })
+                .toJson(QJsonDocument::Compact));
+    }
 }
 
-FilterCatalog::FilterCatalog(QString cacheDirectory, QObject *parent)
+FilterCatalog::FilterCatalog(QString cacheDirectory, QUrl index, QObject *parent)
     : QObject(parent)
     , m_cacheDirectory(std::move(cacheDirectory))
+    , m_index(std::move(index))
 {
 }
 
@@ -71,6 +95,11 @@ QVariantList FilterCatalog::decode(const QByteArray& json, QString& error)
         error = tr("Invalid or unsupported audio filter catalog.");
         return {};
     }
+    // A slug names one chain: an index that repeats one is ambiguous about
+    // which chain a preview and an add refer to, so every copy is dropped.
+    QHash<QString, int> slugs;
+    for (const auto& row : entries.toArray())
+        ++slugs[row.toObject().value(QStringLiteral("slug")).toString()];
     QVariantList chains;
     qsizetype skipped = 0;
     for (const auto& row : entries.toArray()) {
@@ -83,7 +112,7 @@ QVariantList FilterCatalog::decode(const QByteArray& json, QString& error)
         // does not allow, is skipped rather than shown.
         const auto file = AudioChainFile::parse(QJsonDocument(object).toJson(QJsonDocument::Compact), invalid);
         const auto canonical = file ? AudioChainFile::canonical(*file) : QByteArray();
-        if (!file
+        if (!file || slugs.value(file->slug) > 1
             || QString::fromLatin1(QCryptographicHash::hash(canonical, QCryptographicHash::Sha256).toHex())
                 != published) {
             ++skipped;
@@ -109,6 +138,13 @@ void FilterCatalog::finishFromCache(const QString& note)
     emit finished(chains, note.isEmpty() ? error : note);
 }
 
+void FilterCatalog::finishFromCache(const QString& note, qint64 fetchedAt)
+{
+    finishFromCache(fetchedAt > 0
+            ? note.arg(QLocale().toString(QDateTime::fromMSecsSinceEpoch(fetchedAt), QLocale::ShortFormat))
+            : note.arg(tr("an earlier visit")));
+}
+
 void FilterCatalog::browse()
 {
     if (m_reply) {
@@ -118,20 +154,23 @@ void FilterCatalog::browse()
     QDir().mkpath(m_cacheDirectory);
     const QDir cache(m_cacheDirectory);
     const QFileInfo cached(cache.filePath(QStringLiteral("index.json")));
-    if (cached.exists() && cached.lastModified().secsTo(QDateTime::currentDateTime()) < FreshSeconds) {
+    const auto meta = readMeta(cache);
+    // A clock that went backwards makes the copy look as if it came from the
+    // future: revalidate rather than trust it forever.
+    const qint64 age = QDateTime::currentMSecsSinceEpoch() - meta.fetchedAt;
+    if (cached.exists() && meta.fetchedAt > 0 && age >= 0 && age < FreshSeconds * 1000) {
         finishFromCache({});
         return;
     }
 
-    QNetworkRequest request(indexUrl());
+    QNetworkRequest request(m_index);
     Http::configure(request, 10000);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
     request.setRawHeader("Accept", "application/json");
-    const auto etag = readBounded(cache.filePath(QStringLiteral("index.etag"))).trimmed();
-    if (cached.exists() && !etag.isEmpty())
-        request.setRawHeader("If-None-Match", etag);
+    if (cached.exists() && !meta.etag.isEmpty())
+        request.setRawHeader("If-None-Match", meta.etag);
     auto *reply = m_network.get(request);
     m_reply = reply;
     reply->setReadBufferSize(MaximumCatalogBytes + 1);
@@ -140,21 +179,20 @@ void FilterCatalog::browse()
         if (reply->bytesAvailable() > MaximumCatalogBytes)
             reply->abort();
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, cache, cached] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cache, cached, meta] {
         reply->deleteLater();
         if (m_reply != reply)
             return;
         m_reply.clear();
         const int status = Http::status(reply);
         if (reply->error() == QNetworkReply::NoError && status == 304 && cached.exists()) {
-            QFile(cached.filePath()).setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+            writeMeta(cache, { meta.etag, QDateTime::currentMSecsSinceEpoch() });
             finishFromCache({});
             return;
         }
         if (reply->error() != QNetworkReply::NoError || status != 200) {
             if (cached.exists())
-                finishFromCache(tr("Could not refresh the catalog. Showing the copy from %1.")
-                        .arg(QLocale().toString(cached.lastModified(), QLocale::ShortFormat)));
+                finishFromCache(tr("Could not refresh the catalog. Showing the copy from %1."), meta.fetchedAt);
             else
                 emit finished({}, tr("Could not load the audio filter catalog."));
             return;
@@ -162,8 +200,16 @@ void FilterCatalog::browse()
         const auto body = reply->read(MaximumCatalogBytes + 1);
         QString error;
         const auto chains = decode(body, error);
-        if (!chains.isEmpty() && writeAtomically(cache.filePath(QStringLiteral("index.json")), body))
-            writeAtomically(cache.filePath(QStringLiteral("index.etag")), reply->rawHeader("ETag"));
+        // An index with nothing this build can use does not replace a copy
+        // that had something; an index that is simply empty does.
+        const bool unusable = chains.isEmpty() && !error.isEmpty();
+        if (unusable && cached.exists()) {
+            finishFromCache(
+                tr("The catalog update has no chains this version can use. Showing the copy from %1."), meta.fetchedAt);
+            return;
+        }
+        if (!unusable && writeAtomically(cache.filePath(QStringLiteral("index.json")), body))
+            writeMeta(cache, { reply->rawHeader("ETag"), QDateTime::currentMSecsSinceEpoch() });
         emit finished(chains, error);
     });
 }

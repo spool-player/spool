@@ -1159,7 +1159,8 @@ void SettingsController::browseAudioFilterCatalog()
 {
     if (!m_filterCatalog) {
         m_filterCatalog = new FilterCatalog(
-            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"), this);
+            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"),
+            FilterCatalog::indexUrl(), this);
         connect(
             m_filterCatalog, &FilterCatalog::finished, this, [this](const QVariantList& chains, const QString& error) {
                 m_audioFilterCatalog = chains;
