@@ -18,6 +18,7 @@
   "transparent": false,
   "disableBackHistoryAPI": true,
   "handlesRelaunch": true,
+  "requiredACG": ["deviceinfo.query"],
   "requiredMemory": 300,
   "nativeLifeCycleInterfaceVersion": 2
 }

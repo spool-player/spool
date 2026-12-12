@@ -47,6 +47,7 @@ Major bundled components
   libsecret                    LGPL-2.1-or-later
   DwarFS reader               MIT
   Zstandard                   BSD-3-Clause
+  QR Code generator           MIT
   uruntime                    MIT
   Atkinson Hyperlegible       SIL Open Font License 1.1
   IBM Plex Sans                SIL Open Font License 1.1
@@ -69,6 +70,7 @@ DwarFS reader: Copyright (c) Marcus Holland-Moritz
 nghttp2: Copyright (c) 2012, 2014, 2015, 2016 Tatsuhiro Tsujikawa
 nghttp2: Copyright (c) 2012, 2014, 2015, 2016 nghttp2 contributors
 nghttp3: Copyright (c) 2019 nghttp3 contributors
+QR Code generator: Copyright (c) 2022 Project Nayuki
 ngtcp2: Copyright (c) 2016 ngtcp2 contributors
 uruntime: Copyright (c) 2026 VHSgunzo
 

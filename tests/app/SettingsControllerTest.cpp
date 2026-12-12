@@ -1,4 +1,5 @@
 #include "app/SettingsController.h"
+#include "app/AudioChainFile.h"
 
 #include "app/ArtworkService.h"
 #include "app/LocalizationManager.h"
@@ -30,6 +31,104 @@ using Spool::SettingsController;
 namespace {
 
 using SpoolTests::require;
+
+void migratesLegacyNightMode(DatabaseManager& database)
+{
+    namespace Filters = Spool::AudioFilters;
+    const QString key = QString::fromLatin1(Filters::ProfileKey);
+    const QString legacy = QStringLiteral("settings/nightMode");
+    QCoro::waitFor(database.saveSettings({ { legacy, QStringLiteral(" YES ") } }));
+    SettingsController settings(&database, nullptr, nullptr);
+    QCoro::waitFor(settings.loadLocalAsync());
+    QString error;
+    auto profile = Filters::decodeProfile(settings.value(key).toString(), error);
+    require(profile && profile->size() == 2 && profile->at(0).enabled && !profile->at(1).enabled
+            && settings.nightModeEnabled(),
+        "legacy night mode must only enable the full Night mode filter");
+    require(
+        profile->at(0).chain.contains(profile->at(1).chain), "the migrated Night mode includes the legacy speaker EQ");
+    require(QCoro::waitFor(database.loadSettingAsync(key)) == settings.value(key).toString(),
+        "the migrated profile must persist");
+    settings.setNightModeEnabled(false);
+    QCoro::waitFor(settings.loadLocalAsync());
+    profile = Filters::decodeProfile(settings.value(key).toString(), error);
+    require(profile && Filters::activeChain(*profile).isEmpty() && !settings.nightModeEnabled(),
+        "switching Night mode off removes the entire legacy graph, including after a reload");
+    settings.setNightModeEnabled(true);
+    require(settings.activeAudioFilterNames() == QStringList { QStringLiteral("Night mode") },
+        "switching Night mode back on restores only the full Night mode filter");
+    settings.setNightModeEnabled(false);
+
+    auto definition = profile->first().definition().toVariantMap();
+    definition.insert(QStringLiteral("name"), QStringLiteral("Quieter"));
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=0.5"));
+    require(settings.saveAudioFilter({}, definition).isEmpty(), "create a user filter through the editor API");
+    const auto created = settings.audioFilters().last().toMap();
+    const QString id = created.value(QStringLiteral("id")).toString();
+    require(!id.isEmpty() && !created.value(QStringLiteral("enabled")).toBool(), "new filters start disabled");
+    require(settings.setAudioFilterEnabled(id, true).isEmpty() && settings.setAudioFilterStarred(id, true).isEmpty()
+            && settings.moveAudioFilter(id, -1).isEmpty(),
+        "the editor can enable, star and reorder a user filter");
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=1,amovie=secret"));
+    require(!settings.saveAudioFilter(id, definition).isEmpty(), "an invalid edit must retain its previous definition");
+    QCoro::waitFor(settings.loadLocalAsync());
+    const auto edited = settings.audioFilters().at(1).toMap();
+    require(edited.value(QStringLiteral("id")) == id && edited.value(QStringLiteral("starred")).toBool()
+            && edited.value(QStringLiteral("chain")) == QStringLiteral("volume=0.5")
+            && settings.activeAudioFilterNames().first() == QStringLiteral("Quieter"),
+        "the edited profile reloads with its active order, flags, and valid chain");
+    require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 2,
+        "the editor can remove a user filter");
+    const QString share = settings.audioFilterShareCode(QLatin1String(Filters::SpeakerEqId));
+    const auto preview = settings.previewAudioFilterCode(share);
+    require(!share.isEmpty() && !preview.contains(QStringLiteral("error")) && settings.audioFilters().size() == 2
+            && settings.saveAudioFilter({}, preview).isEmpty(),
+        "share code preview leaves the profile untouched until import");
+    const auto copy = settings.audioFilters().last().toMap();
+    require(copy.value(QStringLiteral("id")) != QLatin1String(Filters::SpeakerEqId)
+            && !copy.value(QStringLiteral("enabled")).toBool() && !copy.value(QStringLiteral("starred")).toBool(),
+        "an imported filter has a new ID and starts disabled and unstarred");
+
+    // Share to catalog: local checks, then a file that the catalog checker accepts.
+    const auto speaker = QString::fromLatin1(Filters::SpeakerEqId);
+    require(settings.prepareAudioFilterSubmission(speaker, QStringLiteral("party"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .contains(QStringLiteral("for")),
+        "a submission needs a known use");
+    require(!settings.prepareAudioFilterSubmission(QStringLiteral("missing"), QStringLiteral("night"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .isEmpty(),
+        "a removed chain cannot be submitted");
+    const auto submission
+        = settings.prepareAudioFilterSubmission(speaker, QStringLiteral("speaker-eq"), QStringLiteral("  Sam  "));
+    QString submissionError;
+    const auto submitted
+        = Spool::AudioChainFile::parse(submission.value(QStringLiteral("file")).toString().toUtf8(), submissionError);
+    require(!submission.contains(QStringLiteral("error")) && submitted
+            && submitted->slug == QStringLiteral("living-room-speaker-eq")
+            && submitted->filter.author == QStringLiteral("Sam")
+            && submission.value(QStringLiteral("url"))
+                .toString()
+                .startsWith(QLatin1String(Spool::AudioChainFile::SubmitPage))
+            && submission.value(QStringLiteral("qr"))
+                .toString()
+                .startsWith(QStringLiteral("data:image/svg+xml;base64,")),
+        "a valid chain becomes a catalog file, a submission link and a QR code");
+    require(!submission.value(QStringLiteral("file")).toString().contains(speaker),
+        "the submitted file carries no library id");
+    definition.insert(QStringLiteral("name"), QStringLiteral("No description"));
+    definition.insert(QStringLiteral("description"), QString());
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=0.5"));
+    require(settings.saveAudioFilter({}, definition).isEmpty(), "create a chain without a description");
+    const auto bare = settings.audioFilters().last().toMap().value(QStringLiteral("id")).toString();
+    require(settings.prepareAudioFilterSubmission(bare, QStringLiteral("other"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .contains(QStringLiteral("description")),
+        "a submission needs a description");
+}
 
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)
 {
@@ -104,6 +203,7 @@ SPOOL_TEST_MAIN("settings-controller")
     require(database.initialize(directory.filePath(QStringLiteral("settings.sqlite"))),
         "settings database did not initialize");
     subtitleAppearancePersistsAndPreviews(database);
+    migratesLegacyNightMode(database);
 
     Spool::Testing::RecordingArtworkSource artworkSource;
     ArtworkService artwork(QString(), 0, 1024, 1, nullptr);

@@ -192,6 +192,8 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/PlatformProcess.h
     src/platform/PlatformSettingsPolicy.h
     src/platform/PlatformStartup.h
+    src/platform/DeviceIdentity.cpp
+    src/platform/DeviceIdentity.h
     src/platform/PlatformSystemProbes.h
     src/platform/PlatformStreamingMemory.cpp
     src/platform/ScreenSaverInhibitor.h
@@ -307,12 +309,20 @@ set(SPOOL_SHELL_SOURCES
     src/app/RouterController.h
     src/app/SettingsController.cpp
     src/app/SettingsController.h
+    src/player/AudioFilters.cpp
+    src/player/AudioFilters.h
     src/app/SettingsSchema.cpp
     src/app/SettingsSchema.h
     src/app/SettingsSyncController.cpp
     src/app/SettingsSyncController.h
     src/app/SettingsSyncDocument.cpp
     src/app/SettingsSyncDocument.h
+    src/app/AudioChainFile.cpp
+    src/app/AudioChainFile.h
+    src/app/AudioFilterSharing.cpp
+    src/app/AudioFilterSharing.h
+    src/app/FilterCatalog.cpp
+    src/app/FilterCatalog.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
     src/app/LaunchParameters.cpp
@@ -332,6 +342,10 @@ set(SPOOL_SHELL_SOURCES
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
+    src/common/QrCode.cpp
+    src/common/QrCode.h
+    src/common/qrcodegen/qrcodegen.cpp
+    src/common/qrcodegen/qrcodegen.hpp
     src/common/HttpRequest.h
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
@@ -648,6 +662,7 @@ qt_add_qml_module(spool
         qml/pages/PersonDetailsPage.qml
         qml/pages/PlayerBrowsePanel.qml
         qml/pages/SettingsSyncPage.qml
+        qml/pages/AudioFiltersPage.qml
         qml/pages/PlayerAudioSyncPanel.qml
         qml/pages/PlayerMusicStage.qml
         qml/pages/PlayerOverlayChrome.qml
@@ -968,6 +983,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         localization-manager tests/app/LocalizationManagerTest.cpp
         settings-schema tests/app/SettingsSchemaTest.cpp
         settings-controller tests/app/SettingsControllerTest.cpp
+        audio-filters tests/player/AudioFiltersTest.cpp
+        audio-chain-file tests/app/AudioChainFileTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
         settings-sync-controller tests/app/SettingsSyncControllerTest.cpp
         settings-sync-document tests/app/SettingsSyncDocumentTest.cpp
@@ -1269,6 +1286,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/provider_package_test.py")
     add_test(NAME local-provider-overrides
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/LocalProviderOverridesTest.py")
+    add_subdirectory(tools/chain-check)
+    add_test(NAME chain-check-tool
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ChainCheckTest.py"
+            "$<TARGET_FILE:spool-chain-check>")
     if(SPOOL_WEBOS)
         set(SPOOL_FFMPEG_AUDIT_PLATFORM webos)
     elseif(APPLE)
@@ -1469,6 +1490,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             library-navigation tests/qml/tst_LibraryNavigation.qml
             library-filters tests/qml/tst_LibraryFilters.qml
             settings-navigation tests/qml/tst_SettingsNavigation.qml
+            audio-filters-page tests/qml/tst_AudioFiltersPage.qml
             watch-history-page tests/qml/tst_WatchHistoryPage.qml
             remote-control-page tests/qml/tst_RemoteControlPage.qml
             mini-player-bar tests/qml/tst_MiniPlayerBar.qml
@@ -1524,6 +1546,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_RowStackView.qml
                 tests/qml/tst_WatchHistoryPage.qml
                 tests/qml/tst_SubtitleSettingsPanel.qml
+                tests/qml/tst_AudioFiltersPage.qml
                 tests/qml/tst_RemoteControlPage.qml
                 tests/qml/tst_MiniPlayerBar.qml
                 tests/qml/tst_ProviderInstallDialog.qml
@@ -1553,7 +1576,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|audio-filters-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
