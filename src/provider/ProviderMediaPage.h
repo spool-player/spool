@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../media/LiveTv.h"
 #include "../media/MediaTypes.h"
 
 #include <QString>
@@ -27,6 +28,8 @@ namespace Detail {
     // backend's JSON) straight into native values and keeps no JS values.
     ProviderMediaPage readProviderMediaPage(const QJSValue& value, int maximumItems = 100);
     MovieItem readProviderItem(const QJSValue& value);
+    // A `guide` result: at most `maximumProgrammes` cells with valid windows.
+    std::vector<LiveProgramme> readProviderGuide(const QJSValue& value, int maximumProgrammes = 10000);
 }
 
 } // namespace Spool

@@ -6,8 +6,10 @@
 #include "app/DownloadManager.h"
 #include "app/GraphicsStartup.h"
 #include "app/GroupPlaybackController.h"
+#include "app/LaunchParameters.h"
 #include "app/LocalizationManager.h"
 #include "app/MemoryBudget.h"
+#include "app/PendingRowGuard.h"
 #include "app/RemoteTargetsController.h"
 #include "app/RouterController.h"
 #include "app/SettingsSyncController.h"
@@ -19,12 +21,15 @@
 #include "cache/DatabaseManager.h"
 #include "common/AsyncTask.h"
 #include "common/LogRotation.h"
+#include "common/OpenSslProviderPin.h"
+#include "common/StorageSpace.h"
 #include "common/TlsTrust.h"
 #include "diagnostics/Diagnostics.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "diagnostics/RenderBenchmark.h"
 #include "diagnostics/SystemPerformanceMonitor.h"
 #include "media/MediaTypes.h"
+#include "platform/CoreDumps.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformApplicationServices.h"
 #include "platform/PlatformCapabilities.h"
@@ -87,12 +92,10 @@
 #include <QQmlPropertyMap>
 #include <QQuickGraphicsConfiguration>
 #include <QQuickWindow>
+#include <QSaveFile>
 #include <QScreen>
 #include <QStandardPaths>
 #include <QSysInfo>
-#ifdef SPOOL_WEBOS
-#include <QSaveFile>
-#endif
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -105,10 +108,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <utility>
 #ifdef Q_OS_WIN
+#include "common/FontFallbackWarmup.h"
+
 #include <qt_windows.h>
 #endif
 #ifdef Q_OS_UNIX
@@ -116,6 +122,10 @@
 #endif
 #ifdef SPOOL_ANDROID
 #include <android/log.h>
+#endif
+#ifdef SPOOL_APPLE_MOBILE
+#include <TargetConditionals.h>
+#include <os/log.h>
 #endif
 
 namespace {
@@ -173,10 +183,61 @@ FILE *g_logFile = nullptr;
 QByteArray g_logPath;
 QElapsedTimer g_startupTimer;
 std::mutex g_logMutex;
+thread_local bool g_inLogLine = false;
+std::atomic_flag g_inTerminate {};
+std::terminate_handler g_previousTerminateHandler = nullptr;
 
-void writeStandardError(const QByteArray& line)
+#ifdef SPOOL_APPLE_MOBILE
+os_log_t appleAppLog()
+{
+    static const os_log_t log = os_log_create(kAppId, "app");
+    return log;
+}
+
+os_log_type_t appleOsLogType(QtMsgType level)
+{
+    switch (level) {
+    case QtFatalMsg:
+        return OS_LOG_TYPE_FAULT;
+    case QtCriticalMsg:
+        return OS_LOG_TYPE_ERROR;
+    case QtWarningMsg:
+    case QtInfoMsg:
+    case QtDebugMsg:
+        // OS_LOG_TYPE_DEFAULT persists in unified log stores captured by
+        // `log show`, unlike INFO/DEBUG which are dropped by default.
+        return OS_LOG_TYPE_DEFAULT;
+    }
+    return OS_LOG_TYPE_DEFAULT;
+}
+
+// Devices mirror only fatal and critical lines; the simulator mirrors all.
+bool appleOsLogMirrors(QtMsgType level)
+{
+#if TARGET_OS_SIMULATOR
+    Q_UNUSED(level);
+    return true;
+#else
+    return level == QtFatalMsg || level == QtCriticalMsg;
+#endif
+}
+
+void writeAppleOsLog(QtMsgType level, const QByteArray& redactedLine)
+{
+    if (!appleOsLogMirrors(level))
+        return;
+    QByteArray message = redactedLine;
+    while (message.endsWith('\n'))
+        message.chop(1);
+    os_log_with_type(appleAppLog(), appleOsLogType(level), "%{public}s", message.constData());
+}
+#endif
+
+void writeStandardError(const QByteArray& line, QtMsgType level = QtInfoMsg, const QByteArray& redactedLine = {})
 {
 #ifdef Q_OS_WIN
+    Q_UNUSED(level);
+    Q_UNUSED(redactedLine);
     // GUI-subsystem processes do not reliably have a CRT stderr descriptor.
     // Write through the Win32 handle so a missing console cannot trigger the
     // UCRT invalid-parameter fast-fail.
@@ -186,6 +247,8 @@ void writeStandardError(const QByteArray& line)
     DWORD written = 0;
     WriteFile(handle, line.constData(), static_cast<DWORD>(line.size()), &written, nullptr);
 #elif defined(SPOOL_ANDROID)
+    Q_UNUSED(level);
+    Q_UNUSED(redactedLine);
     // Android discards a process's stderr, so logcat is the only place these
     // lines can be read from a device or an emulator.
     QByteArray message = line;
@@ -194,7 +257,39 @@ void writeStandardError(const QByteArray& line)
     __android_log_write(ANDROID_LOG_INFO, "Spool", message.constData());
 #else
     fwrite(line.constData(), 1, static_cast<size_t>(line.size()), stderr);
+    fflush(stderr);
+#ifdef SPOOL_APPLE_MOBILE
+    // iOS/tvOS simulator launches without --console discard stderr; mirror
+    // strictly redacted lines to os_log so `log show --predicate 'process == "Spool"'`
+    // retains startup milestones and qFatal/abort messages without ever exposing
+    // --unredacted-urls to the system log.
+    writeAppleOsLog(level, redactedLine.isEmpty() ? line : redactedLine);
+#else
+    Q_UNUSED(level);
+    Q_UNUSED(redactedLine);
 #endif
+#endif
+}
+
+void writeLaunchTestMarker(const QString& cachePath, const QString& nonce, const char *status, bool rendered)
+{
+    if (cachePath.isEmpty())
+        return;
+    QDir().mkpath(cachePath);
+    QJsonObject payload {
+        { QStringLiteral("format"), 1 },
+        { QStringLiteral("pid"), QCoreApplication::applicationPid() },
+        { QStringLiteral("status"), QString::fromLatin1(status) },
+        { QStringLiteral("rendered"), rendered },
+    };
+    if (!nonce.isEmpty())
+        payload.insert(QStringLiteral("nonce"), nonce);
+    const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Compact) + '\n';
+    QSaveFile marker(QDir(cachePath).filePath(QStringLiteral("launch-test-result.json")));
+    if (marker.open(QIODevice::WriteOnly) && marker.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        && marker.write(bytes) == bytes.size()) {
+        marker.commit();
+    }
 }
 
 FILE *openRotatedLogFile(const QByteArray& path)
@@ -314,24 +409,94 @@ void configurePersistentRhiPipelineCache(QQuickWindow& window, const QString& ca
     window.setGraphicsConfiguration(graphicsConfig);
 }
 
-void logLine(const char *fmt, ...)
+void logLineWithLevel(QtMsgType level, const char *fmt, va_list ap)
 {
     const std::lock_guard lock(g_logMutex);
+    struct InLogGuard {
+        InLogGuard()
+        {
+            g_inLogLine = true;
+        }
+        ~InLogGuard()
+        {
+            g_inLogLine = false;
+        }
+    } const inLogGuard;
     const long long elapsedMs = g_startupTimer.isValid() ? static_cast<long long>(g_startupTimer.elapsed()) : 0;
 
-    va_list ap;
-    va_start(ap, fmt);
     const QString formatted = QString::vasprintf(fmt, ap);
-    va_end(ap);
-    const QByteArray message = Spool::sanitizedLogMessage(formatted).toUtf8();
-    const QByteArray line = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7)
-        + QByteArrayLiteral(" ms] ") + message + '\n';
+    const QByteArray prefix
+        = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7) + QByteArrayLiteral(" ms] ");
+    // Read once, so a line written without --unredacted-urls is the strict line.
+    const bool unredactedUrls = Spool::diagnosticUrlsUnredacted();
+    const QByteArray line = prefix + Spool::sanitizedLogMessage(formatted, unredactedUrls).toUtf8() + '\n';
+#ifdef SPOOL_APPLE_MOBILE
+    // os_log never carries unredacted URLs. Sanitize again only when `line`
+    // disclosed them and this level reaches os_log at all.
+    const QByteArray redactedLine = unredactedUrls && appleOsLogMirrors(level)
+        ? prefix + Spool::sanitizedLogMessage(formatted, false).toUtf8() + '\n'
+        : QByteArray();
+#else
+    const QByteArray redactedLine;
+#endif
 
     if (g_logFile) {
         fwrite(line.constData(), 1, static_cast<size_t>(line.size()), g_logFile);
         fflush(g_logFile);
     }
-    writeStandardError(line);
+    writeStandardError(line, level, redactedLine);
+}
+
+void logLine(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    logLineWithLevel(QtInfoMsg, fmt, ap);
+    va_end(ap);
+}
+
+void logFormattedLine(QtMsgType level, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    logLineWithLevel(level, fmt, ap);
+    va_end(ap);
+}
+
+[[noreturn]] void terminateHandler()
+{
+    if (!g_inTerminate.test_and_set()) {
+        QByteArray reason;
+        if (const std::exception_ptr current = std::current_exception()) {
+            try {
+                std::rethrow_exception(current);
+            } catch (const std::exception& error) {
+                reason = QByteArrayLiteral("[fatal] std::terminate: ")
+                    + Spool::sanitizedLogMessage(QString::fromUtf8(error.what()), false).toUtf8();
+            } catch (...) {
+                reason = QByteArrayLiteral("[fatal] std::terminate: non-std exception");
+            }
+        } else {
+            reason = QByteArrayLiteral("[fatal] std::terminate called without active exception");
+        }
+        const long long elapsedMs = g_startupTimer.isValid() ? static_cast<long long>(g_startupTimer.elapsed()) : 0;
+        const QByteArray line = QByteArrayLiteral("[") + QByteArray::number(elapsedMs).rightJustified(7)
+            + QByteArrayLiteral(" ms] ") + reason + '\n';
+        if (!g_inLogLine) {
+            const std::lock_guard lock(g_logMutex);
+            if (g_logFile) {
+                fwrite(line.constData(), 1, static_cast<size_t>(line.size()), g_logFile);
+                fflush(g_logFile);
+            }
+        }
+        writeStandardError(line, QtFatalMsg, line);
+    }
+    // Chain to the previously installed terminate handler (e.g. libobjc's
+    // _objc_terminate on Apple platforms or libc++abi's default handler) so
+    // uncaught NSException hooks and crash-report abort messages are preserved.
+    if (g_previousTerminateHandler)
+        g_previousTerminateHandler();
+    std::abort();
 }
 
 #ifdef SPOOL_WEBOS
@@ -457,9 +622,9 @@ void qtMessageHandler(QtMsgType type, const QMessageLogContext& context, const Q
     recordWebOSPlaybackDiagnostic(local);
 #endif
     if (context.category && context.category[0])
-        logLine("[qt:%s] %s: %s", level, context.category, local.constData());
+        logFormattedLine(type, "[qt:%s] %s: %s", level, context.category, local.constData());
     else
-        logLine("[qt:%s] %s", level, local.constData());
+        logFormattedLine(type, "[qt:%s] %s", level, local.constData());
 
     if (type == QtFatalMsg)
         abort();
@@ -584,13 +749,18 @@ double splashPixelsPerDp()
 
 int main(int argc, char **argv)
 {
+    // Before anything can hash; see OpenSslProviderPin.h.
+    if (!Spool::pinOpenSslDefaultProvider())
+        std::fprintf(stderr, "OpenSSL refused to load its default provider\n");
 #ifdef Q_OS_UNIX
     umask(S_IRWXG | S_IRWXO);
 #endif
     const Spool::ProcessStartupTiming processStartupTiming = Spool::captureProcessStartupTiming();
     g_startupTimer.start();
+    g_previousTerminateHandler = std::set_terminate(terminateHandler);
     QElapsedTimer& startupTimer = g_startupTimer;
     bool launchTest = false;
+    QString launchTestNonce;
     int automationPort = -1;
     QString dataDirectory;
     for (int i = 1; i < argc; ++i) {
@@ -603,6 +773,11 @@ int main(int argc, char **argv)
         if (strcmp(argv[i], "--unredacted-urls") == 0)
             Spool::setDiagnosticUrlsUnredacted(true);
         const QByteArray argument(argv[i]);
+        if (argument == "--launch-test-nonce" && i + 1 < argc) {
+            launchTestNonce = QString::fromUtf8(argv[++i]);
+        } else if (argument.startsWith("--launch-test-nonce=")) {
+            launchTestNonce = QString::fromUtf8(argument.mid(sizeof("--launch-test-nonce=") - 1));
+        }
         if (argument == "--automation-port" || argument.startsWith("--automation-port=")) {
             QByteArray value;
             if (argument == "--automation-port") {
@@ -660,6 +835,7 @@ int main(int argc, char **argv)
         return 1;
 
     g_logFile = openAppLogFile(appRootPath);
+    qInstallMessageHandler(qtMessageHandler);
     logLine("%s starting", kAppId);
 #ifdef SPOOL_WEBOS
     recordWebOSPlaybackDiagnostic("webOS playback diagnostics ready");
@@ -668,6 +844,19 @@ int main(int argc, char **argv)
         static_cast<long long>(processStartupTiming.execToMainMs), processStartupTiming.staticInitializationMs);
     if (!g_logPath.isEmpty())
         logLine("log file: %s", g_logPath.constData());
+    // webOS writes core dumps into the working directory, on a partition the
+    // OS and every developer app share; four of them once filled it.
+    const QByteArray corePattern = Spool::CoreDumps::corePattern();
+    const bool coreDumpsInWorkingDirectory = Spool::CoreDumps::landInWorkingDirectory(corePattern);
+    if (coreDumpsInWorkingDirectory) {
+        Spool::CoreDumps::limit();
+        const QString executable = QFileInfo(QStringLiteral("/proc/self/exe")).symLinkTarget();
+        if (Spool::CoreDumps::sweepable(corePattern)) {
+            for (const QString& removed :
+                Spool::CoreDumps::removeStale({ QDir::currentPath(), QDir::homePath() }, executable))
+                logLine("startup: removed stale core dump %s", qPrintable(removed));
+        }
+    }
     if (Spool::diagnosticUrlsUnredacted())
         logLine("WARNING: --unredacted-urls exposes full URLs and URL credentials in local logs. "
                 "Keep these logs private; do not share them without redacting secrets.");
@@ -694,6 +883,8 @@ int main(int argc, char **argv)
 
     const QString cachePath = Spool::startupCacheRoot(appRootPath);
     configurePersistentStartupCaches(cachePath);
+    if (launchTest)
+        writeLaunchTestMarker(cachePath, launchTestNonce, "starting", false);
 
     logLine("app root: %s", qPrintable(appRootPath));
     logLine("QT_QPA_PLATFORM=%s", qgetenv("QT_QPA_PLATFORM").constData());
@@ -702,7 +893,9 @@ int main(int argc, char **argv)
     if (!qgetenv("QT_IM_MODULE").isEmpty())
         logLine("QT_IM_MODULE=%s", qgetenv("QT_IM_MODULE").constData());
 
-    qInstallMessageHandler(qtMessageHandler);
+    // Keep setFilterRules after configurePlatformEnvironment: QLoggingRegistry
+    // reads QT_LOGGING_RULES once on first creation, so SPOOL_VERBOSE_QT and
+    // webOS's unsetenv("QT_LOGGING_RULES") must run first.
     QLoggingCategory::setFilterRules(QStringLiteral("qt.*.debug=false\nqt.*.info=false"));
 
     // Graphics startup reads the persisted backend before QGuiApplication.
@@ -804,22 +997,11 @@ int main(int argc, char **argv)
 
     const QStringList arguments = app.arguments();
     for (int i = 1; i < arguments.size(); ++i) {
-        const QString& arg = arguments.at(i);
-        if (arg.startsWith(QLatin1Char('{')) && arg.endsWith(QLatin1Char('}'))) {
-            const QJsonDocument doc = QJsonDocument::fromJson(arg.toUtf8());
-            if (doc.isObject()) {
-                const QJsonObject obj = doc.object();
-                const QJsonObject params = obj.contains(QStringLiteral("parameters"))
-                    ? obj.value(QStringLiteral("parameters")).toObject()
-                    : (obj.contains(QStringLiteral("params")) ? obj.value(QStringLiteral("params")).toObject() : obj);
-                for (auto it = params.begin(); it != params.end(); ++it) {
-                    const QString key = it.key();
-                    const QString val = it.value().toVariant().toString();
-                    if (!val.isEmpty())
-                        qputenv(key.toUtf8(), val.toUtf8());
-                }
-            }
-        }
+        const Spool::LaunchParameters launch = Spool::parseLaunchParameters(arguments.at(i));
+        for (auto it = launch.accepted.cbegin(); it != launch.accepted.cend(); ++it)
+            qputenv(it.key().toUtf8(), it.value().toUtf8());
+        for (const QString& key : launch.ignored)
+            logLine("launch parameter ignored: %s", qPrintable(key));
     }
     // Luna JSON launch parameters are applied above, after the early argv pass.
     // Parse the opt-in here as well so a normal packaged webOS launch can use it.
@@ -832,6 +1014,9 @@ int main(int argc, char **argv)
         }
         automationPort = int(port);
     }
+    // A launch parameter may ask for one capped dump (SPOOL_CORE_DUMPS=1).
+    if (coreDumpsInWorkingDirectory)
+        Spool::CoreDumps::limit();
     if (arguments.contains(QStringLiteral("--diagnose-and-exit"))
         || arguments.contains(QStringLiteral("--dump-diagnostics"))) {
         Spool::Diagnostics::dumpDiagnostics(QStringLiteral("command-line"));
@@ -856,8 +1041,23 @@ int main(int argc, char **argv)
         static_cast<long long>(memoryBudget.demuxerCache.forwardBytes),
         static_cast<long long>(memoryBudget.demuxerCache.backBytes));
 
+    // A full volume must cost caches, never accounts and settings: free the
+    // app's own regenerable files before SQLite runs out of room.
+    if (Spool::StorageSpace::isLow(Spool::persistentDataRoot()) || Spool::StorageSpace::isLow(cachePath)) {
+        QStringList logs;
+        for (const QString& directory : Spool::appLogDirectories(appRootPath))
+            logs << QDir(directory).filePath(QStringLiteral("spool-mpv.log"))
+                 << QDir(directory).filePath(Spool::appLogFileName());
+        const qint64 freed
+            = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
+                                                         QDir(cachePath).filePath(QStringLiteral("network-cache")) },
+                logs);
+        logLine("storage: under %lld MB free; removed %lld bytes of caches and old logs",
+            static_cast<long long>(Spool::StorageSpace::LowThresholdBytes / (1024 * 1024)),
+            static_cast<long long>(freed));
+    }
     auto *networkAccessManager = new QNetworkAccessManager(&app);
-    auto *diskCache = new QNetworkDiskCache(networkAccessManager);
+    auto *diskCache = new Spool::StorageSpace::GuardedDiskCache(networkAccessManager);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
     diskCache->setCacheDirectory(cachePath + QStringLiteral("/network-cache"));
@@ -896,7 +1096,24 @@ int main(int argc, char **argv)
         = Spool::providerSourcesFromName(QString::fromLatin1(SPOOL_PROVIDER_SOURCES))
               .value_or(Spool::ProviderSources::Bundled);
     logLine("providers: sources=%s", SPOOL_PROVIDER_SOURCES);
+    // The name providers register this device under. webOS reports the set's
+    // own name later, on a luna thread, and again whenever it is renamed.
+    QString deviceName = capabilities.deviceName;
     Spool::ProviderRegistry providers(&database);
+#if defined(SPOOL_WEBOS)
+    Spool::requestWebOSDeviceName(
+        [registry = QPointer<Spool::ProviderRegistry>(&providers), &deviceName](const QString& name) {
+            if (!registry)
+                return;
+            QMetaObject::invokeMethod(
+                registry.data(),
+                [registry, &deviceName, name] {
+                    deviceName = name;
+                    registry->setDeviceName(name);
+                },
+                Qt::QueuedConnection);
+        });
+#endif
     if (providerSources != Spool::ProviderSources::Bundled)
         providers.setInstallDirectory(QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("providers")));
     providers.loadModules();
@@ -928,11 +1145,12 @@ int main(int argc, char **argv)
     std::unique_ptr<Spool::LocalProvider> offlineLibrary;
     const QString offlineAccountId = QStringLiteral("spool-downloads");
     const auto refreshOfflineLibrary = [&] {
-        hub.removeSource(offlineAccountId);
-        offlineLibrary.reset(); // Flush its latest progress before the replacement reads state.
-        offlineLibrary = std::make_unique<Spool::LocalProvider>(offlineAccountId, QStringList {}, nullptr,
-            downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
-        hub.addSource(offlineLibrary.get());
+        hub.replaceSource(offlineAccountId, [&]() -> Spool::Provider * {
+            offlineLibrary.reset(); // Flush its latest progress before the replacement reads state.
+            offlineLibrary = std::make_unique<Spool::LocalProvider>(offlineAccountId, QStringList {}, nullptr,
+                downloads.libraryFiles(), QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("offline-state")));
+            return offlineLibrary.get();
+        });
     };
     QObject::connect(&downloads, &Spool::DownloadManager::libraryChanged, &app, refreshOfflineLibrary);
     refreshOfflineLibrary();
@@ -1128,6 +1346,25 @@ int main(int argc, char **argv)
         logLine("aboutToQuit: QML source cleared");
     });
 
+#ifdef Q_OS_WIN
+    // DirectWrite populates font families lazily, and the first text a bundled
+    // font cannot map (the player seek bar's "Ends at" time) makes Qt populate
+    // every installed family on the GUI thread. Do that once after the first
+    // frame, off the GUI thread. The families are Typography.sans and .subtitle.
+    Spool::FontFallbackWarmup fontFallbackWarmup;
+    QObject::connect(&fontFallbackWarmup, &Spool::FontFallbackWarmup::finished, &app,
+        [](int populated, qint64 elapsedMs, bool interrupted) {
+            logLine("fonts: fallback warm-up %s: %d families in %lld ms", interrupted ? "interrupted" : "finished",
+                populated, static_cast<long long>(elapsedMs));
+        });
+    QObject::connect(
+        &window, &QQuickWindow::frameSwapped, &fontFallbackWarmup,
+        [&fontFallbackWarmup] {
+            fontFallbackWarmup.start({ QStringLiteral("PT Root UI VF"), QStringLiteral("Atkinson Hyperlegible") });
+        },
+        Qt::SingleShotConnection);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &fontFallbackWarmup, &Spool::FontFallbackWarmup::stop);
+#endif
     // Parented to the engine so it outlives every incubator and dies with it.
     window.engine()->setIncubationController(new BoostedIncubationController(window.engine()));
     // Warm all QML in selected provider packages after the first frame. Low-priority,
@@ -1169,11 +1406,11 @@ int main(int argc, char **argv)
     // Start provider restoration as soon as the device identity is known,
     // without waiting for the full QML shell to finish loading.
     QObject::connect(controller.get(), &Spool::AppController::deviceIdentityReady, &providers,
-        [&providers, &store, &capabilities, &tlsTrust, loc = localization.get(), settings = controller->settings()](
+        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get(), settings = controller->settings()](
             const QString& deviceId) {
             logLine("startup: restoring saved provider accounts");
             providers.setRuntimeEnvironment(
-                { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), capabilities.deviceName },
+                { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), deviceName },
                     { QStringLiteral("app"), QStringLiteral("Spool") },
                     { QStringLiteral("version"), QString::fromLatin1(kAppVersion) },
                     { QStringLiteral("platform"), QSysInfo::productType() },
@@ -1243,7 +1480,7 @@ int main(int argc, char **argv)
     QObject::connect(controller.get(), &Spool::AppController::diagnosticsReportSaved, &applicationHooks,
         &Spool::ApplicationHooks::diagnosticsReportSaved);
     QObject::connect(&applicationHooks, &Spool::ApplicationHooks::toastRequested, controller.get(),
-        &Spool::AppController::showToast);
+        &Spool::AppController::showErrorToast);
     QObject::connect(
         &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::showToast);
     Spool::PlatformApplicationServices platformServices(app, window, applicationHooks, *router);
@@ -1294,6 +1531,7 @@ int main(int argc, char **argv)
     qmlRegisterSingletonInstance("Spool", 1, 0, "Art", artworkService.get());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Browse", controller->browse());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Home", controller->home());
+    qmlRegisterSingletonInstance("Spool", 1, 0, "LiveTv", controller->liveTv());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Content", controller->content());
     qmlRegisterSingletonInstance("Spool", 1, 0, "ItemState", controller->itemState());
     qmlRegisterSingletonInstance("Spool", 1, 0, "Search", controller->search());
@@ -1312,6 +1550,7 @@ int main(int argc, char **argv)
         "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
     qmlRegisterType<Spool::MpvVideoItem>("Spool", 1, 0, "MpvVideoItem");
     qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
+    qmlRegisterType<Spool::PendingRowGuard>("Spool", 1, 0, "PendingRowGuard");
     // Give completed identity/credential reads a chance to start provider HTTP
     // work before compiling the full shell. Never wait on network or user input.
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, QDeadlineTimer(5));
@@ -1319,6 +1558,14 @@ int main(int argc, char **argv)
     QObject::connect(
         &app, &QCoreApplication::aboutToQuit, router.get(), [router = router.get()] { router->markCleanShutdown(); });
 
+#if defined(SPOOL_ANDROID)
+    // Hand the launch screen over on the first frame Qt swaps. Register before
+    // QML loads and prepareForUiSurface() shows the window so the matching Qt
+    // splash takes over on that frame.
+    QObject::connect(
+        &window, &QQuickWindow::frameSwapped, &app, [] { QNativeInterface::QAndroidApplication::hideSplashScreen(); },
+        Qt::SingleShotConnection);
+#endif
     {
         Spool::Diagnostics::Phase phase(QStringLiteral("startup"), QStringLiteral("load_qml"));
         // Load through the module registry so AOT QML units are used and
@@ -1330,15 +1577,6 @@ int main(int argc, char **argv)
         return 1;
     }
 #if defined(SPOOL_ANDROID)
-    // Hand the launch screen over the moment Qt has actually drawn one. The
-    // shell's first frame is the same picture the system frame is showing --
-    // same mark, same size, same black -- so this swaps one for the other with
-    // nothing on screen changing, and the shell then holds it until a page has
-    // painted. Waiting any longer than the first frame only leaves a launch
-    // screen Qt could already have taken over.
-    QObject::connect(
-        &window, &QQuickWindow::frameSwapped, &app, [] { QNativeInterface::QAndroidApplication::hideSplashScreen(); },
-        Qt::SingleShotConnection);
     if (!window.prepareForUiSurface()) {
         logLine("failed to initialize the native UI surface");
         return 1;
@@ -1412,12 +1650,12 @@ int main(int argc, char **argv)
     if (launchTest) {
         QObject::connect(
             &window, &QQuickWindow::frameSwapped, &app,
-            [&app, &window] {
+            [&app, &window, cachePath, launchTestNonce] {
                 // frameSwapped may be emitted by the render thread. Return to
                 // the GUI thread before inspecting QML or beginning shutdown.
                 QMetaObject::invokeMethod(
                     &app,
-                    [&app, &window] {
+                    [&app, &window, cachePath, launchTestNonce] {
                         QObject *rootObject = window.rootObject();
                         QObject *contentLayer = rootObject
                             ? rootObject->findChild<QObject *>(QStringLiteral("shellContentLayer"))
@@ -1443,6 +1681,7 @@ int main(int argc, char **argv)
                             && routeY + routeHeight <= contentHeight + 1.0 && navY + navHeight <= contentHeight + 1.0
                             && (navAtTop || navAtBottom);
                         if (!shellGeometryValid) {
+                            writeLaunchTestMarker(cachePath, launchTestNonce, "invalid_shell", false);
                             logLine("launch test: invalid shell geometry content=%.1fx%.1f nav=%.1f@%.1f "
                                     "route=%.1fx%.1f@%.1f",
                                 contentWidth, contentHeight, navHeight, navY, routeWidth, routeHeight, routeY);
@@ -1450,6 +1689,7 @@ int main(int argc, char **argv)
                             app.exit(1);
                             return;
                         }
+                        writeLaunchTestMarker(cachePath, launchTestNonce, "rendered", true);
                         logLine("launch test: application UI rendered");
                         Spool::Diagnostics::setInstanceState(QStringLiteral("launch_test_rendered"));
                         app.exit(0);
@@ -1457,7 +1697,8 @@ int main(int argc, char **argv)
                     Qt::QueuedConnection);
             },
             directSingleShot);
-        QTimer::singleShot(30'000, &app, [&app] {
+        QTimer::singleShot(30'000, &app, [&app, cachePath, launchTestNonce] {
+            writeLaunchTestMarker(cachePath, launchTestNonce, "timeout", false);
             logLine("launch test: application UI did not render within 30 seconds");
             app.exit(1);
         });

@@ -8,6 +8,7 @@ namespace Spool::ProviderCapabilityContract {
 // The current package schema has a bounded, closed set of capability names.
 // Declarations are true flags; account offers must contain actual booleans.
 // Malformed declarations/offers throw invalid_capabilities.
+qsizetype capabilityCount();
 QVariantMap declarations(const QStringList& names);
 QVariantMap decodeOffers(const QVariant& value);
 QVariantMap intersect(const QVariantMap& declarations, const QVariantMap& offers);

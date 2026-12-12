@@ -1,6 +1,7 @@
 #include "common/MetaJson.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 #include <QJsonArray>
@@ -33,13 +34,7 @@ using Spool::PersonItem;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 QJsonObject jsonObject(std::initializer_list<std::pair<QString, QJsonValue>> entries)
 {

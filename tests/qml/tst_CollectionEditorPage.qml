@@ -141,6 +141,26 @@ TestCase {
         compare(router.pops, 1)
         compare(editor.containerId, "")
     }
+    function test_emptyingWhileRowsIncubate() {
+        // Rows entering the cache buffer are incubated asynchronously. Emptying
+        // the list (Back, or a failed reload) and leaving the page before that
+        // finishes must not make the view cancel a row that no longer exists.
+        // The page is destroyed with this test, before any incubation can run.
+        const list = Utils.list(page)
+        verify(waitForPolish(page.Window.window))
+        const row = list.itemAtIndex(0).height
+        const pending = Math.floor((list.height + list.cacheBuffer) / row) + 1
+        tryVerify(() => list.itemAtIndex(pending - 1) !== null, 5000, "the cache buffer is filled")
+        verify(list.itemAtIndex(pending) === null)
+        // Less than a row: nothing new comes into view, one row enters the buffer.
+        const step = pending * row - list.height - list.cacheBuffer + 1
+        verify(step > 0 && step < row)
+        list.contentY = list.originY + step
+        verify(list.itemAtIndex(pending) === null, "row " + pending + " is still incubating")
+        editor.close()
+        list.forceLayout()
+        compare(list.count, 0)
+    }
     function test_actionsAreReadableAtPhoneWidth() {
         for (const name of ["Move up", "Move down", "Remove", "Refresh"]) {
             const action = Utils.find(page, item => item.label === name)

@@ -86,6 +86,9 @@ public:
     ~ProviderRegistry() override;
 
     void setRuntimeEnvironment(QVariantMap device, ScriptRuntime::NetworkHooks hooks);
+    // The device name runtimes started from now on are given; running
+    // providers keep the name they started with.
+    void setDeviceName(const QString& name);
     // Left unset, nothing is installed or loaded from disk.
     void setInstallDirectory(const QString& path);
     QString installDirectory() const
@@ -129,11 +132,14 @@ public:
         QString sourceId, QString operation, QVariantMap arguments = {}, int maximumItems = 100, QString scope = {});
     QCoro::Task<MovieItem> callSourceItem(
         QString sourceId, QString operation, QVariantMap arguments = {}, QString scope = {});
+    QCoro::Task<std::vector<LiveProgramme>> callSourceGuide(
+        QString sourceId, QVariantMap arguments, QString scope = {});
     bool hasCapability(const QString& accountId, const QString& capability) const;
     QVariantMap capabilities(const QString& sourceId) const;
     void cancelSourceScope(const QString& sourceId, const QString& scope);
     void cancelSourceReadScope(const QString& sourceId, const QString& scope);
     bool sourceRunning(const QString& sourceId) const;
+    int inFlightOperations() const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
     {
@@ -276,6 +282,7 @@ private:
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
     void persist(bool credentials = false);
+    void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);
     void handleInterrupted(const QString& moduleId);
@@ -333,6 +340,11 @@ private:
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
     QStringList m_removedAccounts;
+    // Accounts durable state holds: as restored, then as each account save
+    // commits. A save that does not commit writes credentials for these
+    // alone and removes none, so the credential store never runs ahead of
+    // the account list it will be read with.
+    QSet<QString> m_savedAccountIds;
     QSet<QString> m_expired;
     QThreadPool m_credentialPool;
 };

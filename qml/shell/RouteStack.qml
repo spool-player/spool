@@ -40,6 +40,7 @@ FocusScope {
         case "collectionEditor":
         case "remoteControl":
         case "watchHistory":
+        case "liveTv":
         case "audioFilters":
             return nextRoute
         case "itemDetails":
@@ -87,6 +88,8 @@ FocusScope {
             return Qt.resolvedUrl("../pages/OpenSourceNoticesPage.qml")
         case "watchHistory":
             return Qt.resolvedUrl("../pages/WatchHistoryPage.qml")
+        case "liveTv":
+            return Qt.resolvedUrl("../pages/LiveTvPage.qml")
         case "settings":
             return Qt.resolvedUrl("../pages/SettingsPage.qml")
         case "settingsSync":

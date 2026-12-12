@@ -123,6 +123,130 @@ struct PlayerControllerTestAccess {
         require(completedWithoutAdvance, "an unavailable time-pos reply preserves a clean EOF during a scrub");
     }
 
+    // A live stream's EOF is a dropped connection: it rejoins the channel
+    // and is never a finished, watched item with a resume point. The same
+    // EOF without a duration on demand stays the item finishing.
+    static void runLiveEofContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        for (const bool live : { true, false }) {
+            PlayerController player(&window, nullptr, nullptr, {});
+            player.m_sessionActive = true;
+            player.m_fileLoaded = true;
+            player.m_seekDispatchReady = true;
+            player.m_session.itemId = QStringLiteral("channel-or-film");
+            player.m_session.live = live;
+            player.m_positionTracker.update(95.0);
+
+            int checkpoints = 0;
+            int interruptions = 0;
+            qint64 interruptedTicks = -1;
+            bool stopped = false;
+            bool stoppedWatched = true;
+            bool stoppedAtEnd = false;
+            QObject::connect(&player, &PlayerController::playbackCheckpoint, &player,
+                [&](const QString&, qint64, qint64, bool) { ++checkpoints; });
+            QObject::connect(&player, &PlayerController::playbackInterrupted, &player,
+                [&](const QString&, qint64 ticks, bool, std::optional<bool>) {
+                    ++interruptions;
+                    interruptedTicks = ticks;
+                });
+            QObject::connect(&player, &PlayerController::playbackStopped, &player,
+                [&](const QString&, qint64, bool watched, bool reachedEnd, quint64, bool) {
+                    stopped = true;
+                    stoppedWatched = watched;
+                    stoppedAtEnd = reachedEnd;
+                });
+
+            auto *handle = mpv_create();
+            require(handle && mpv_set_option_string(handle, "config", "no") >= 0 && mpv_initialize(handle) >= 0,
+                "live EOF fixture initializes an idle core");
+            const quint64 generation = player.m_mpvEventGeneration;
+            require(player.m_mpvLifecycle.adopt(handle,
+                        [&player, generation, handle](
+                            mpv_event *event) { player.handleMpvEvent(event, generation, handle); }),
+                "live EOF fixture adopts the idle core");
+            mpv_event_end_file endFile {};
+            endFile.reason = MPV_END_FILE_REASON_EOF;
+            mpv_event eof { MPV_EVENT_END_FILE, 0, 0, &endFile };
+            player.handleMpvEvent(&eof, generation, handle);
+            QCoreApplication::sendPostedEvents(&player);
+
+            require(stopped, "an EOF ends the session");
+            if (live) {
+                require(
+                    interruptions == 1 && interruptedTicks == 0, "a live EOF reconnects to the channel's live edge");
+                require(checkpoints == 0 && !stoppedWatched && !stoppedAtEnd,
+                    "a live stream leaves no resume point and is never watched");
+            } else {
+                require(interruptions == 0 && stoppedAtEnd && stoppedWatched && checkpoints == 1,
+                    "an on-demand EOF without a duration is still the item finishing");
+            }
+        }
+    }
+
+    // mpv announces a loaded file before it seeks to the requested start, and
+    // its clock reads 0 until that seek runs. A stop in between must keep the
+    // viewer's resume point and cannot count as watched.
+    static void runUnconfirmedStartContract(NativeAppWindow& window, const QString& path)
+    {
+        using SpoolTests::require;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_sessionActive = true;
+        player.m_fileLoaded = true;
+        player.m_session.itemId = QStringLiteral("unconfirmed-start");
+        player.m_session.runtimeTicks = 200'000'000;
+        player.m_positionTracker.reset(18.25);
+        player.m_positionTracker.setDuration(20.0);
+
+        // A real core holding the file paused at 0 stands in for the core
+        // between its file-loaded event and the start seek. The controller has
+        // not seen the first playback restart yet, so that event stays back.
+        auto *handle = mpv_create();
+        require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+                && mpv_set_option_string(handle, "ao", "null") >= 0
+                && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
+            "unconfirmed start fixture initializes a paused core");
+        const quint64 generation = player.m_mpvEventGeneration;
+        require(player.m_mpvLifecycle.adopt(handle,
+                    [&player, generation, handle](mpv_event *event) {
+                        if (event->event_id != MPV_EVENT_FILE_LOADED && event->event_id != MPV_EVENT_PLAYBACK_RESTART)
+                            player.handleMpvEvent(event, generation, handle);
+                    }),
+            "unconfirmed start fixture adopts the core");
+        const QByteArray file = path.toUtf8();
+        const char *load[] = { "loadfile", file.constData(), nullptr };
+        require(mpv_command(handle, load) >= 0, "unconfirmed start fixture loads its file");
+        QElapsedTimer loading;
+        loading.start();
+        double nativePosition = -1.0;
+        while (!(mpv_get_property(handle, "time-pos", MPV_FORMAT_DOUBLE, &nativePosition) >= 0 && nativePosition == 0.0)
+            && loading.elapsed() < 10000)
+            QThread::msleep(5);
+        require(nativePosition == 0.0, "the loaded core's clock reads 0 before any start seek");
+
+        double zero = 0.0;
+        mpv_event_property timePos { "time-pos", MPV_FORMAT_DOUBLE, &zero };
+        mpv_event change { MPV_EVENT_PROPERTY_CHANGE, 0, 0, &timePos };
+        player.handleMpvEvent(&change, generation, handle);
+        QCoreApplication::sendPostedEvents(&player);
+        require(player.positionSeconds() == 18.25 && !player.sampledPositionSeconds(),
+            "mpv's clock before the start seek does not replace the requested start");
+
+        int stops = 0;
+        qint64 stoppedTicks = -1;
+        bool watched = true;
+        QObject::connect(&player, &PlayerController::playbackStopped, &player,
+            [&](const QString&, qint64 ticks, bool isWatched, bool, quint64, bool) {
+                ++stops;
+                stoppedTicks = ticks;
+                watched = isWatched;
+            });
+        player.stop();
+        require(stops == 1 && stoppedTicks == 182'500'000 && !watched,
+            "a stop before the start seek lands keeps the resume point and is not watched");
+    }
+
     static QByteArray mpvProperty(const PlayerController& player, const char *name)
     {
         auto *handle = player.m_mpvLifecycle.handle();
@@ -518,9 +642,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         PlaybackSession session = QCoro::waitFor(provider.playback()->resolvePlayback(item, false));
         session.startTimeTicks = qRound64(seconds * 10'000'000.0);
         target.play(session, true);
-        waitUntil([&] { return target.fileLoaded() && target.paused() && !target.seeking(); },
-            "paused threshold fixture loads and settles");
-        require(std::abs(target.positionSeconds() - seconds) < 0.02,
+        // mpv reports the file loaded before it seeks to the start, so only a
+        // native sample after that seek says where a stop will land.
+        waitUntil([&] { return target.fileLoaded() && target.paused() && target.sampledPositionSeconds(); },
+            "paused threshold fixture loads and settles at a native position");
+        require(std::abs(*target.sampledPositionSeconds() - seconds) < 0.02,
             "paused fixture starts near its target; the stop receipt determines the actual threshold input");
     };
 
@@ -640,10 +766,11 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
         require(delayed.startEntered && !delayed.progressEntered, "progress waits for the outstanding start report");
         delayed.startGate.finish();
         waitUntil([&] { return delayed.progressEntered; }, "the real progress report enters its delivery barrier");
+        watched = false;
         ordered.stop();
-        // The local watched signal can be delivered after stop() returns on a
-        // loaded device; the stop report and durable played must still wait.
-        waitUntil([&] { return watched; }, "stopping past the threshold marks the item watched locally");
+        // startAt waited for mpv to land on the start, so the local watched
+        // signal is decided here; the stop report and durable played must wait.
+        require(watched, "stopping past the threshold marks the item watched locally");
         require(!reachedEnd && delayed.stopsEntered == 0 && !details().played,
             "stop and durable played wait for outstanding progress");
         startAt(ordered, 0.0);
@@ -1159,6 +1286,9 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runPreparedWebOSAudioContract(window);
     PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runResumeEofContract(window);
+    PlayerControllerTestAccess::runLiveEofContract(window);
+    PlayerControllerTestAccess::runUnconfirmedStartContract(
+        window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());

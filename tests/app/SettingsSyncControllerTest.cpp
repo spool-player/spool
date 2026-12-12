@@ -1,6 +1,7 @@
 #include "app/SettingsSyncController.h"
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSchema.h"
 #include "app/SettingsSyncDocument.h"
@@ -24,13 +25,7 @@
 using namespace Spool;
 namespace Doc = Spool::SettingsSyncDocument;
 namespace {
-void require(bool value, const char *message)
-{
-    if (!value) {
-        std::cerr << message << '\n';
-        std::exit(EXIT_FAILURE);
-    }
-}
+using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message, int timeoutMs = 10000)
 {
     QElapsedTimer timer;

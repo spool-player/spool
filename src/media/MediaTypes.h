@@ -217,7 +217,11 @@ struct MovieItem {
     Q_PROPERTY(int year MEMBER year)
     Q_PROPERTY(int seasonNumber MEMBER seasonNumber)
     Q_PROPERTY(int episodeNumber MEMBER episodeNumber)
+    Q_PROPERTY(int episodeNumberEnd MEMBER episodeNumberEnd)
     Q_PROPERTY(QString episodeLabel MEMBER episodeLabel)
+    Q_PROPERTY(QString mediaFileId MEMBER mediaFileId)
+    Q_PROPERTY(QStringList coveredItemIds MEMBER coveredItemIds)
+    Q_PROPERTY(QStringList playedCoveredItemIds MEMBER playedCoveredItemIds)
     Q_PROPERTY(qint64 resumeTicks MEMBER resumeTicks)
     Q_PROPERTY(qint64 runtimeTicks MEMBER runtimeTicks)
     Q_PROPERTY(QString dateCreated MEMBER dateCreated)
@@ -227,6 +231,7 @@ struct MovieItem {
     Q_PROPERTY(bool playable READ isPlayable)
     Q_PROPERTY(QString playActionLabel READ playActionLabel)
     Q_PROPERTY(QString subtitle READ subtitle)
+    Q_PROPERTY(QString episodeCode READ episodeCode)
     Q_PROPERTY(bool favorite MEMBER favorite)
     Q_PROPERTY(bool played MEMBER played)
     Q_PROPERTY(QString backdropTag MEMBER backdropTag)
@@ -248,6 +253,17 @@ struct MovieItem {
     Q_PROPERTY(QList<Spool::PersonItem> people MEMBER people)
     Q_PROPERTY(QList<Spool::MediaSourceInfo> mediaSources MEMBER mediaSources)
     Q_PROPERTY(QList<Spool::ExternalUrlInfo> externalUrls MEMBER externalUrls)
+    Q_PROPERTY(QString channelNumber MEMBER channelNumber)
+    Q_PROPERTY(bool radio MEMBER radio)
+    Q_PROPERTY(QString channelId MEMBER channelId)
+    Q_PROPERTY(QString channelName MEMBER channelName)
+    Q_PROPERTY(qint64 startMs MEMBER startMs)
+    Q_PROPERTY(qint64 endMs MEMBER endMs)
+    Q_PROPERTY(QString airingId MEMBER airingId)
+    Q_PROPERTY(QString airingTitle MEMBER airingTitle)
+    Q_PROPERTY(qint64 airingStartMs MEMBER airingStartMs)
+    Q_PROPERTY(qint64 airingEndMs MEMBER airingEndMs)
+    Q_PROPERTY(bool tunable MEMBER tunable)
 
 public:
     QString id;
@@ -275,7 +291,11 @@ public:
     int year = 0;
     int seasonNumber = 0;
     int episodeNumber = 0;
+    int episodeNumberEnd = 0;
     QString episodeLabel;
+    QString mediaFileId;
+    QStringList coveredItemIds;
+    QStringList playedCoveredItemIds;
     qint64 resumeTicks = 0;
     qint64 runtimeTicks = 0;
     QString dateCreated;
@@ -304,10 +324,26 @@ public:
     QList<PersonItem> people;
     QList<MediaSourceInfo> mediaSources;
     QList<ExternalUrlInfo> externalUrls;
+    // Live TV. A TvChannel carries its number and what is airing on it; a
+    // TvProgram carries its channel and half-open UTC airing window.
+    QString channelNumber;
+    bool radio = false;
+    QString channelId;
+    QString channelName;
+    qint64 startMs = 0;
+    qint64 endMs = 0;
+    QString airingId;
+    QString airingTitle;
+    qint64 airingStartMs = 0;
+    qint64 airingEndMs = 0;
+    // A channel or programme whose own account offers Live TV, so it tunes.
+    // Set as the item leaves the hub; anywhere else it plays as it always did.
+    bool tunable = false;
 
     bool isPlayable() const;
     QString playActionLabel() const;
     QString subtitle() const;
+    QString episodeCode() const;
 
     friend bool operator==(const MovieItem&, const MovieItem&) = default;
 };
@@ -318,6 +354,20 @@ struct PersonCredits {
 };
 
 bool isPlayableItem(const MovieItem& item);
+// A programme plays its channel while it is airing at `nowMs`.
+bool isAiringProgramme(const MovieItem& item, qint64 nowMs);
+// The channel a programme airs on, to tune it.
+MovieItem liveChannelItem(const MovieItem& programme);
+int effectiveEpisodeEnd(const MovieItem& item);
+bool isMultiEpisode(const MovieItem& item);
+QStringList itemCoveredIds(const MovieItem& item);
+bool itemCoversId(const MovieItem& item, const QString& itemId);
+bool setItemPlayedState(MovieItem& item, const QString& itemId, bool played);
+bool itemsShareMediaFile(const MovieItem& left, const MovieItem& right);
+// "The Doorway (1) / The Doorway (2)" -> "The Doorway"; any other title is returned as is.
+QString combinedEpisodeTitle(const QString& title);
+MovieItem mergeMultiEpisodeItems(const MovieItem& primary, const MovieItem& other);
+std::vector<MovieItem> collapseMultiEpisodeItems(std::vector<MovieItem> items);
 QString itemSubtitle(const MovieItem& item);
 QString itemDisplaySubtitle(const MovieItem& item);
 QString itemEpisodeCode(const MovieItem& item);
@@ -466,6 +516,8 @@ struct PlaybackSession {
     // Empty when the server owns group queue policy; do not report a local mode.
     QString repeatMode = QStringLiteral("RepeatNone");
     bool shuffled = false;
+    // An unending live stream: no duration, resume point or watched state.
+    bool live = false;
 };
 
 QString exceptionMessage(const std::exception_ptr& exception);

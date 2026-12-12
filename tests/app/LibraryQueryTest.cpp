@@ -1,6 +1,7 @@
 #include "app/LibraryQuery.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 
@@ -17,13 +18,7 @@ using Spool::supportsLatestLibraryRow;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 LibraryItem library(QString id, QString name, QString collectionType)
 {

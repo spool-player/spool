@@ -27,6 +27,7 @@ FocusScope {
 
     signal playbackBackRequested(var item)
     signal minimizeRequested
+    signal guideRequested
 
     visible: active
     enabled: active
@@ -151,6 +152,7 @@ FocusScope {
             canMinimize: root.canMinimize
             onPlaybackBackRequested: item => root.playbackBackRequested(item)
             onMinimizeRequested: root.minimizeRequested()
+            onGuideRequested: root.guideRequested()
             z: 2
         }
 

@@ -1,0 +1,167 @@
+#pragma once
+
+#include "../common/RequestGeneration.h"
+#include "../media/MediaTypes.h"
+#include "../models/MovieGridModel.h"
+#include "LiveTvGuideModel.h"
+
+#include <QObject>
+#include <QTimer>
+#include <QVariantList>
+
+#include <functional>
+
+namespace Spool {
+
+class LiveTvSource;
+
+// Live TV for the shell: the lineup of one account, what is on now across
+// all of them, the guide over that lineup, and channel zapping. Lineups are
+// never merged across accounts; zapping walks the playing channel's own.
+class LiveTvController final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
+    Q_PROPERTY(QString accountId READ accountId WRITE setAccountId NOTIFY accountChanged)
+    Q_PROPERTY(Spool::MovieGridModel *channels READ channels CONSTANT)
+    Q_PROPERTY(Spool::MovieGridModel *onNow READ onNow CONSTANT)
+    Q_PROPERTY(Spool::LiveTvGuideModel *guide READ guide CONSTANT)
+    Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
+    Q_PROPERTY(Spool::MovieItem currentChannel READ currentChannel NOTIFY currentChannelChanged)
+    // The channel last asked for: the one being tuned, else the playing one.
+    Q_PROPERTY(Spool::MovieItem targetChannel READ targetChannel NOTIFY targetChannelChanged)
+    Q_PROPERTY(QString pendingNumber READ pendingNumber NOTIFY pendingNumberChanged)
+    // Where the account's guide data ends; 0 until known.
+    Q_PROPERTY(qint64 guideEndMs READ guideEndMs NOTIFY guideRangeChanged)
+
+public:
+    static constexpr int kPageSize = 100;
+    static constexpr int kMaximumChannels = 2000;
+    static constexpr int kNumberEntryMs = 2000;
+    // Channel up/down presses gather for this long, so only the channel the
+    // viewer stops on is resolved.
+    static constexpr int kZapSettleMs = 500;
+
+    struct Hooks {
+        // The accounts offering Live TV, {id, name, server}, in order.
+        std::function<QVariantList()> accounts;
+        // The account a scoped item ID belongs to.
+        std::function<QString(const QString&)> accountOf;
+        // Tunes a channel item.
+        std::function<void(const MovieItem&)> play;
+    };
+
+    LiveTvController(LiveTvSource *source, Hooks hooks, QObject *parent = nullptr);
+
+    QVariantList accounts() const
+    {
+        return m_accounts;
+    }
+    QString accountId() const
+    {
+        return m_accountId;
+    }
+    void setAccountId(const QString& accountId);
+    MovieGridModel *channels()
+    {
+        return &m_channels;
+    }
+    MovieGridModel *onNow()
+    {
+        return &m_onNow;
+    }
+    LiveTvGuideModel *guide()
+    {
+        return &m_guide;
+    }
+    bool loading() const
+    {
+        return m_loading;
+    }
+    bool favoritesOnly() const
+    {
+        return m_favoritesOnly;
+    }
+    void setFavoritesOnly(bool favoritesOnly);
+    MovieItem currentChannel() const
+    {
+        return m_current;
+    }
+    MovieItem targetChannel() const
+    {
+        return m_target.id.isEmpty() ? m_current : m_target;
+    }
+    QString pendingNumber() const
+    {
+        return m_pendingNumber;
+    }
+    qint64 guideEndMs() const
+    {
+        return m_guideEndMs;
+    }
+
+    // Accounts and the lineup again, as after Live TV comes and goes.
+    Q_INVOKABLE void refresh();
+    // Whether the account a scoped ID belongs to offers Live TV now.
+    Q_INVOKABLE bool offers(const QString& scopedId) const;
+    Q_INVOKABLE void refreshOnNow(int limit = 24);
+    Q_INVOKABLE void playChannel(int row);
+    Q_INVOKABLE void playChannelId(const QString& channelId);
+    Q_INVOKABLE bool channelUp();
+    Q_INVOKABLE bool channelDown();
+    Q_INVOKABLE bool lastChannel();
+    // Channel number entry: digits gather until a pause or a unique match.
+    Q_INVOKABLE void enterDigit(int digit);
+    Q_INVOKABLE bool commitNumber();
+    Q_INVOKABLE int rowOfChannel(const QString& channelId) const;
+
+    // What started playing; a channel becomes the one zapping moves from.
+    void notePlaying(const MovieItem& item);
+    // Stop or Back: presses and digits still gathering tune nothing once the
+    // viewer has left.
+    void cancelPending();
+
+signals:
+    void accountsChanged();
+    void accountChanged();
+    void loadingChanged();
+    void queryChanged();
+    void currentChannelChanged();
+    void targetChannelChanged();
+    void pendingNumberChanged();
+    void lineupLoaded();
+    void numberNotFound(const QString& number);
+    void guideRangeChanged();
+
+private:
+    void loadLineup();
+    void loadGuideRange();
+    bool zap(int step);
+    void tune(const MovieItem& channel);
+    void setTarget(const MovieItem& channel);
+    void setLoading(bool loading);
+
+    LiveTvSource *m_source;
+    Hooks m_hooks;
+    QVariantList m_accounts;
+    QString m_accountId;
+    MovieGridModel m_channels;
+    MovieGridModel m_onNow;
+    LiveTvGuideModel m_guide;
+    RequestGeneration m_lineupGeneration;
+    RequestGeneration m_onNowGeneration;
+    RequestGeneration m_rangeGeneration;
+    qint64 m_guideEndMs = 0;
+    bool m_loading = false;
+    bool m_favoritesOnly = false;
+    MovieItem m_current;
+    MovieItem m_previous;
+    QString m_pendingNumber;
+    QTimer m_numberTimer;
+    MovieItem m_target;
+    QTimer m_zapTimer;
+    // A zap asked for before the playing channel's lineup has loaded.
+    int m_pendingZap = 0;
+};
+
+} // namespace Spool

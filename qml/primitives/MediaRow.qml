@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import "../theme"
 import "ModelAccess.js" as ModelAccess
 
@@ -662,6 +663,9 @@ FocusScope {
         reuseItems: true
         // Assigned by bindModel(), never bound: see boundModelKind.
         delegate: cardDelegate
+
+        // Removing cards must not leave the row a stale pending card.
+        PendingRowGuard {}
 
         highlightFollowsCurrentItem: true
         highlightMoveDuration: 16

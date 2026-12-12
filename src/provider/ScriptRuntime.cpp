@@ -8,6 +8,7 @@
 #include <QFuture>
 #include <QNetworkAccessManager>
 #include <QPromise>
+#include <QSslConfiguration>
 #include <QThread>
 
 #include <algorithm>
@@ -341,6 +342,7 @@ public:
             return fail(promise, error.what());
         }
         ScriptAccess access { m_engine.get(), m_network.get(), origins, m_hooks.socket };
+        access.watchdog = m_watchdog.get();
         access.capabilities = capabilities;
         access.loginDraft = loginDraft;
         access.activationApproval = std::move(activationApproval);
@@ -355,7 +357,7 @@ public:
             m_providerId, id, configuration, this);
         QJSEngine::setObjectOwnership(host, QJSEngine::CppOwnership);
         const QJSValue bridge = m_engine->newQObject(host);
-        m_watchdog->arm();
+        m_watchdog->arm(m_providerId + QStringLiteral(":createSource"));
         const QJSValue jsCapabilities = m_engine->toScriptValue(capabilities);
         m_engine->globalObject()
             .property(QStringLiteral("Object"))
@@ -447,7 +449,7 @@ public:
     }
 
     void call(const QString& id, const QString& method, const QVariantMap& args, const QString& scope,
-        const std::shared_ptr<ScriptResultSink>& sink)
+        const std::shared_ptr<ScriptResultSink>& sink, std::shared_ptr<void> inFlightGuard)
     {
         const auto source = m_sources.find(id);
         if (!m_engine || m_engine->isInterrupted() || source == m_sources.end())
@@ -471,13 +473,13 @@ public:
             = new ScriptOperation(source->host->access(), sink, scope, this, method == QStringLiteral("activate"));
         source->operations.insert(operation);
         ++m_activeOperations;
-        connect(operation, &QObject::destroyed, this, [this, id, operation] {
+        connect(operation, &QObject::destroyed, this, [this, id, operation, inFlightGuard = std::move(inFlightGuard)] {
             --m_activeOperations;
             if (const auto found = m_sources.find(id); found != m_sources.end())
                 found->operations.remove(operation);
         });
         QJSEngine::setObjectOwnership(operation, QJSEngine::CppOwnership);
-        m_watchdog->arm();
+        m_watchdog->arm(m_providerId + QLatin1Char(':') + method);
         m_glue.property(QStringLiteral("call"))
             .call({ source->object, QJSValue(method), jsArguments, m_engine->newQObject(operation), source->bridge,
                 m_jsDevice, source->capabilities });
@@ -537,26 +539,34 @@ private:
 
     void initialize()
     {
+        // A provider's first socket or HTTPS request builds Qt's process-wide
+        // TLS state on this thread: the backend and, on macOS, Windows and
+        // Android, every system root certificate. On a slow CPU that alone
+        // can outlast a script's budget and turn the module off, so build it
+        // before the watchdog exists to bill it.
+        QSslConfiguration::defaultConfiguration();
         m_engine = std::make_unique<QJSEngine>();
         m_watchdog = std::make_unique<ScriptWatchdog>(m_engine.get());
         m_network = std::make_unique<QNetworkAccessManager>();
         if (m_hooks.network)
             m_hooks.network(m_network.get());
-        // Every callback into JS runs from an event this thread wakes for, so
-        // arming on wake and disarming before sleep covers timers, replies,
-        // socket messages and Promise continuations alike.
+        // Queued calls, network replies and Promise continuations are posted
+        // events, which run between waking and announcing sleep. The Unix
+        // dispatcher runs timers and socket notifiers after that announcement:
+        // a timer only settles a Promise, and socket callbacks arm themselves.
         auto *dispatcher = QAbstractEventDispatcher::instance();
-        connect(dispatcher, &QAbstractEventDispatcher::awake, this, [this] {
-            if (m_watchdog)
-                m_watchdog->arm();
-        });
+        connect(dispatcher, &QAbstractEventDispatcher::awake, this,
+            [this, label = m_providerId + QStringLiteral(":event")] {
+                if (m_watchdog)
+                    m_watchdog->arm(label);
+            });
         connect(dispatcher, &QAbstractEventDispatcher::aboutToBlock, this, [this] {
             if (m_watchdog) {
                 m_watchdog->disarm();
                 checkInterrupted();
             }
         });
-        m_watchdog->arm();
+        m_watchdog->arm(m_providerId + QStringLiteral(":import"));
         const QUrl entry(m_entryPoint);
         // importModule takes a file name: qrc:/x is :/x and file URLs are paths.
         const QString file = entry.scheme() == QStringLiteral("qrc") ? QLatin1Char(':') + entry.path()
@@ -604,6 +614,7 @@ struct ScriptRuntime::Private {
     QThread thread;
     ScriptWorker *worker = nullptr;
     std::atomic<int> queued = 0;
+    std::shared_ptr<std::atomic<int>> inFlight = std::make_shared<std::atomic<int>>(0);
     QHash<QString, quint64> sourceGenerations;
     quint64 nextGeneration = 0;
 
@@ -618,13 +629,16 @@ struct ScriptRuntime::Private {
             fail(promise, "queue_limit");
             return awaitResult(std::move(future));
         }
+        inFlight->fetch_add(1, std::memory_order_relaxed);
+        std::shared_ptr<void> inFlightGuard(
+            inFlight.get(), [counter = inFlight](void *) { counter->fetch_sub(1, std::memory_order_relaxed); });
         auto sink = std::make_shared<TypedSink<T, Decoder>>(promise, std::move(decoder));
         QMetaObject::invokeMethod(
             worker,
             [this, sourceId = std::move(sourceId), method = std::move(method), arguments = std::move(arguments),
-                scope = std::move(scope), sink] {
+                scope = std::move(scope), sink, inFlightGuard = std::move(inFlightGuard)]() mutable {
                 --queued;
-                worker->call(sourceId, method, arguments, scope, sink);
+                worker->call(sourceId, method, arguments, scope, sink, std::move(inFlightGuard));
             },
             Qt::QueuedConnection);
         return awaitResult(std::move(future));
@@ -760,6 +774,13 @@ QCoro::Task<MovieItem> ScriptRuntime::callItem(QString sourceId, QString method,
         [](const QJSValue& value) { return Detail::readProviderItem(value.property(QStringLiteral("item"))); });
 }
 
+QCoro::Task<std::vector<LiveProgramme>> ScriptRuntime::callGuide(
+    QString sourceId, QString method, QVariantMap arguments, QString scope)
+{
+    return d->submit<std::vector<LiveProgramme>>(std::move(sourceId), std::move(method), std::move(arguments),
+        std::move(scope), [](const QJSValue& value) { return Detail::readProviderGuide(value); });
+}
+
 void ScriptRuntime::cancelScope(const QString& sourceId, const QString& scope)
 {
     QMetaObject::invokeMethod(
@@ -772,6 +793,11 @@ void ScriptRuntime::removeSource(const QString& sourceId)
     d->sourceGenerations.remove(sourceId);
     QMetaObject::invokeMethod(
         d->worker, [worker = d->worker, sourceId] { worker->remove(sourceId); }, Qt::QueuedConnection);
+}
+
+int ScriptRuntime::inFlightOperations() const
+{
+    return d->inFlight->load(std::memory_order_relaxed);
 }
 
 } // namespace Spool

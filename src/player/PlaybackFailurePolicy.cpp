@@ -27,6 +27,13 @@ PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyFileEnd(
     return FileEnd::Interrupted;
 }
 
+PlaybackFailurePolicy::FileEnd PlaybackFailurePolicy::classifyLiveFileEnd(bool failed, int mpvReason)
+{
+    if (failed)
+        return FileEnd::Failed;
+    return mpvReason == MPV_END_FILE_REASON_EOF ? FileEnd::Interrupted : FileEnd::Stopped;
+}
+
 bool PlaybackFailurePolicy::watchedOnStop(bool explicitStop, bool failed, bool loaded, bool hasPlaybackPosition,
     double positionSeconds, double durationSeconds, int thresholdPercent)
 {

@@ -10,6 +10,8 @@ FocusScope {
     readonly property var player: Player
     readonly property var playQueue: PlayQueue
     readonly property bool hasPlayer: player.sessionActive
+    readonly property bool liveStream: hasPlayer && player.live
+    signal guideRequested
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
@@ -387,6 +389,14 @@ FocusScope {
     function restartAutohide() {
         autohide.interval = controlAutohideMs
         autohide.restart()
+    }
+
+    function openGuide() {
+        guideRequested()
+    }
+
+    function showLiveBanner() {
+        liveBanner.show()
     }
 
     function showControls(preferredZone) {
@@ -1396,5 +1406,15 @@ FocusScope {
         anchors.topMargin: overlay.touchscreenControls ? overlay.SafeArea.margins.top : 0
         anchors.bottomMargin: overlay.touchscreenControls ? overlay.SafeArea.margins.bottom : 0
         overlay: parent
+    }
+
+    PlayerLiveBanner {
+        id: liveBanner
+        z: 70
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.margins: Metrics.pageMarginPx
+        live: overlay.liveStream
+        controlsVisible: overlay.controlsVisible
     }
 }
