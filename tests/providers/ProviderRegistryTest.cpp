@@ -970,7 +970,7 @@ export function createSource(config, sourceHost) {
             if (args.document !== undefined) document = args.document;
             return {infoCalls, writes, preferenceWrites};
         },
-        dataInfo() { ++infoCalls; return {maxBytes:maximum, conditionalWrites:conditional}; },
+        dataInfo() { ++infoCalls; return {maxBytes:maximum, maxDocuments:8, conditionalWrites:conditional}; },
         dataRead() { return document; },
         dataWrite(args) {
             ++writes;
@@ -1081,6 +1081,9 @@ export function createSource(config, sourceHost) {
     require(QCoro::waitFor(registry.callSource(extendedAlice, "dataInfo")).value("maxBytes").toInt() == 32
             && QCoro::waitFor(registry.callSource(extendedAlice, "dataFixture")).value("infoCalls").toInt() == 2,
         "capability loss invalidates the generation-owned storage metadata cache");
+    require(QCoro::waitFor(registry.callSource(extendedAlice, "dataInfo")).value("maxDocuments").toInt() == 8
+            && QCoro::waitFor(registry.callSource(extendedAlice, "dataFixture")).value("infoCalls").toInt() == 2,
+        "the cached storage metadata keeps the provider's document budget");
     QCoro::waitFor(registry.callSource(
         extendedAlice, "dataWrite", { { "key", documentKey }, { "value", 1 }, { "expectedRevision", jsonNull } }));
     require(failure(registry.callSource(extendedAlice, "dataWrite",
