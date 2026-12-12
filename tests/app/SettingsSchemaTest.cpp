@@ -392,6 +392,25 @@ void groupsAreDeclaredContiguously()
         currentGroup = group;
     }
 }
+void everyPersistedSettingHasOneSyncClass()
+{
+    const auto report = settingSyncClassReport();
+    require(report.unclassified.isEmpty(),
+        qPrintable(QStringLiteral("give these persisted settings a sync class (portable, device or local) in "
+                                  "SettingsSchema.cpp: ")
+            + report.unclassified.join(QStringLiteral(", "))));
+    require(report.conflicting.isEmpty(),
+        qPrintable(QStringLiteral("these settings have more than one sync class: ")
+            + report.conflicting.join(QStringLiteral(", "))));
+    require(report.unknown.isEmpty(),
+        qPrintable(QStringLiteral("these sync classes name no persisted setting: ")
+            + report.unknown.join(QStringLiteral(", "))));
+    for (const SettingSpec& spec : settingSpecs()) {
+        if (QLatin1String(spec.key) == QLatin1String("appearance/uiScalePercent") || !spec.persisted)
+            require(spec.syncPolicy == SettingSyncPolicy::Never, "interface scale and pages never sync");
+    }
+}
+
 void syncPolicyRejectsUnsafeAndUnsupportedValues()
 {
     const auto& font = requiredSpec(QStringLiteral("subtitles/font"));
@@ -649,6 +668,7 @@ SPOOL_TEST_MAIN("settings-schema")
     normalizersPreservePersistedValueSemantics();
     schemaModelExposesEverySpecOnce();
     groupsAreDeclaredContiguously();
+    everyPersistedSettingHasOneSyncClass();
     syncPolicyRejectsUnsafeAndUnsupportedValues();
     accountRowsAreProviderNeutral();
     subtitleChoicesExplainTheirBehavior();
