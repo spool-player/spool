@@ -17,6 +17,7 @@ class ProviderCapabilities final : public QObject {
     Q_PROPERTY(bool streamQuality READ streamQuality NOTIFY changed)
     Q_PROPERTY(bool trickplay READ trickplay NOTIFY changed)
     Q_PROPERTY(bool speedTest READ speedTest NOTIFY changed)
+    Q_PROPERTY(bool liveTv READ liveTv NOTIFY changed)
 
 public:
     using QObject::QObject;
@@ -68,6 +69,10 @@ public:
     bool speedTest() const
     {
         return m_flags.testFlag(Provider::SpeedTest);
+    }
+    bool liveTv() const
+    {
+        return m_flags.testFlag(Provider::LiveTv);
     }
 
 signals:

@@ -1,5 +1,6 @@
 #include "ProviderFixture.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "TestWait.h"
 #include "app/ArtworkService.h"
 #include "app/TrickplayService.h"
@@ -8,6 +9,7 @@
 #include "provider/SourceHub.h"
 
 #include <QBuffer>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
 #include <QQuickImageResponse>
@@ -22,13 +24,7 @@
 #include <memory>
 
 namespace {
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message)
 {
     require(SpoolTests::waitForEvent(condition), message);
@@ -196,12 +192,26 @@ export function createSource(config) {
     QList<bool> fetchingTransitions;
     QObject::connect(
         &artwork, &ArtworkService::fetchingChanged, &app, [&](bool active) { fetchingTransitions.append(active); });
+    int fetchNumber = 0;
     const auto fetch = [&](const QString& url, bool success) {
+        ++fetchNumber;
+        QElapsedTimer elapsed;
+        elapsed.start();
         std::unique_ptr<QQuickImageResponse> response(
             artwork.requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(url)), {}));
         bool finished = false;
         QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
-        waitUntil([&] { return finished; }, "preview completes");
+        // ArtworkService gives a fetch 15 s without progress and aborts it at
+        // 30 s (src/app/ArtworkService.cpp, src/app/ArtworkScheduling.cpp), so
+        // a slow loopback fetch on a loaded runner still finishes, and a real
+        // stall ends with the service's own error below rather than a silent
+        // test deadline.
+        if (!SpoolTests::waitForEvent([&] { return finished; }, 35000)) {
+            std::cerr << "preview " << fetchNumber << " (" << QUrl(url).scheme().toStdString()
+                      << ") did not complete after " << elapsed.elapsed() << " ms requests=" << requests
+                      << " unauthorized=" << unauthorized << '\n';
+            std::exit(1);
+        }
         if (response->errorString().isEmpty() != success)
             std::cerr << "preview request " << QUrl(url).scheme().toStdString() << " expected=" << success
                       << " error=" << response->errorString().toStdString() << " requests=" << requests
@@ -268,7 +278,15 @@ export function createSource(config) {
         std::unique_ptr<QQuickImageResponse> response(service.requestImageResponse(id));
         bool finished = false;
         QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
-        waitUntil([&] { return finished; }, "native authenticated preview completes");
+        QElapsedTimer elapsed;
+        elapsed.start();
+        // TrickplayService gives a frame fetch 15 s without progress and aborts
+        // it at 30 s (src/app/TrickplayService.cpp), so only a hang reaches this.
+        if (!SpoolTests::waitForEvent([&] { return finished; }, 35000)) {
+            std::cerr << "native preview did not complete after " << elapsed.elapsed() << " ms requests=" << requests
+                      << " unauthorized=" << unauthorized << '\n';
+            std::exit(1);
+        }
         require(response->errorString().isEmpty() == success, "native preview reports account authorization");
         if (!success)
             return QImage();

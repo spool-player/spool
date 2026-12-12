@@ -1,4 +1,5 @@
 import QtQuick
+import Spool
 import "../theme"
 
 ListView {
@@ -29,6 +30,9 @@ ListView {
     boundsBehavior: Flickable.StopAtBounds
     flickDeceleration: Metrics.flickDecelerationPx
     maximumFlickVelocity: Metrics.maximumFlickVelocityPx
+
+    // Shrinking the model must not leave the view a stale pending row.
+    PendingRowGuard {}
 
     function entryAt(index) {
         if (index < 0 || index >= count)

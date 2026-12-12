@@ -5,6 +5,7 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 // SPOOL_MPV_ITEM_RHI comes from a header CMake generates, which knows the
@@ -66,6 +67,7 @@ public:
     // player must make this item visible before calling this so Qt will render
     // it; media loading must not start until this returns true.
     bool waitForRenderContext(int timeoutMs = 5000);
+    void whenRenderContextReady(QObject *context, int timeoutMs, std::function<void(bool)> callback);
 
     // Release the render context on Qt's render thread and wait for that short
     // handoff before PlayerController destroys the underlying mpv core.
@@ -105,6 +107,7 @@ signals:
 
 private:
     void handleMpvUpdate();
+    void logRenderContextTimeout(int timeoutMs, bool handedOff) const;
 
     static MpvVideoItem *s_instance;
     bool m_hdrOutput = false;
@@ -115,6 +118,7 @@ private:
     QByteArray m_renderBackend;
     QByteArray m_pendingRenderBackend;
     bool m_handleDirty = false;
+    quint64 m_attachSerial = 0;
     std::shared_ptr<std::atomic_bool> m_releaseCompleted;
     std::shared_ptr<std::atomic_bool> m_attachCompleted;
 };

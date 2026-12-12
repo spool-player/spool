@@ -17,10 +17,17 @@ import time
 PHASES = ("traditional", "e2e")
 
 
+def default_workers():
+    cores = os.cpu_count() or 1
+    if sys.platform == "darwin":
+        return max(1, cores - 1)
+    return min(4, cores)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--workers", type=int, default=default_workers())
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--ctest", default="ctest")

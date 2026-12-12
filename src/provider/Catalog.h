@@ -87,6 +87,23 @@ public:
     }
     bool applyLocalPlaybackState(MovieItem& item) const
     {
+        if (item.coveredItemIds.size() > 1) {
+            bool applied = false;
+            qint64 maxResume = item.resumeTicks;
+            for (const QString& coveredId : itemCoveredIds(item)) {
+                const auto state = m_localPlaybackState.constFind(coveredId);
+                if (state == m_localPlaybackState.cend())
+                    continue;
+                applied = true;
+                if (state->played)
+                    setItemPlayedState(item, coveredId, *state->played);
+                else
+                    maxResume = std::max(maxResume, normalizedResumeTicks(state->resumeTicks, item.runtimeTicks));
+            }
+            if (applied && !item.played)
+                item.resumeTicks = normalizedResumeTicks(maxResume, item.runtimeTicks);
+            return applied;
+        }
         const auto state = m_localPlaybackState.constFind(item.id);
         if (state == m_localPlaybackState.cend())
             return false;

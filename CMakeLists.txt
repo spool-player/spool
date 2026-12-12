@@ -60,7 +60,7 @@ if(SPOOL_DEV_BUILD)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 endif()
 
-if(NOT MSVC AND (SPOOL_DEV_BUILD OR "$ENV{CI}" STREQUAL "true"))
+if(NOT MSVC)
     find_program(CCACHE_PROGRAM ccache)
     if(CCACHE_PROGRAM)
         foreach(language IN ITEMS C CXX)
@@ -201,6 +201,8 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/common/PlatformLocalMediaSession.cpp
     src/platform/common/ScreenSaverInhibitor.cpp
     src/platform/common/PlatformRemoteMediaSession.cpp
+    src/platform/CoreDumps.h
+    src/platform/common/CoreDumps.cpp
 )
 
 # libmpv facade and playback state.
@@ -254,6 +256,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/TrickplayDecoder.h
     src/app/TrickplayService.cpp
     src/app/TrickplayService.h
+    src/app/PendingRowGuard.cpp
+    src/app/PendingRowGuard.h
     src/app/TrickplayPreviewItem.cpp
     src/app/TrickplayPreviewItem.h
     src/app/BrowseIndex.cpp
@@ -272,6 +276,12 @@ set(SPOOL_SHELL_SOURCES
     src/app/RemoteTargetsController.h
     src/app/HomeModelController.cpp
     src/app/HomeModelController.h
+    src/app/LiveSessionOpener.cpp
+    src/app/LiveSessionOpener.h
+    src/app/LiveTvController.cpp
+    src/app/LiveTvController.h
+    src/app/LiveTvGuideModel.cpp
+    src/app/LiveTvGuideModel.h
     src/app/LocalThumbnail.cpp
     src/app/LocalThumbnail.h
     src/app/LibraryPrefetchController.cpp
@@ -305,6 +315,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/SettingsSyncDocument.h
     src/app/ShortcutRegistry.cpp
     src/app/ShortcutRegistry.h
+    src/app/LaunchParameters.cpp
+    src/app/LaunchParameters.h
     src/app/UpdateManifest.cpp
     src/app/UpdateManifest.h
     src/app/AppController.cpp
@@ -324,14 +336,19 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/StorageSpace.cpp
+    src/common/StorageSpace.h
     src/common/UserErrorFormatter.cpp
     src/common/UserErrorFormatter.h
+    src/common/OpenSslProviderPin.cpp
+    src/common/OpenSslProviderPin.h
     src/common/TlsTrust.cpp
     src/common/TlsTrust.h
     src/common/VariantUtils.cpp
     src/common/VariantUtils.h
     src/media/MediaTypes.cpp
     src/media/MediaTypes.h
+    src/media/LiveTv.h
     src/media/SeriesTrackPreferences.h
     src/models/LibraryListModel.cpp
     src/models/LibraryListModel.h
@@ -372,6 +389,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/SpeedTest.h
     src/provider/SearchSource.h
     src/provider/DownloadSource.h
+    src/provider/LiveTvSource.h
     src/provider/SourceHub.cpp
     src/provider/SourceHubRemote.cpp
     src/provider/SourceHub.h
@@ -392,6 +410,15 @@ set(SPOOL_LOCAL_SOURCES
     src/providers/local/LocalProvider.cpp
     src/providers/local/LocalProvider.h
 )
+
+# Only DirectWrite needs its lazily populated font families warmed off the
+# GUI thread (see FontFallbackWarmup.h); main.cpp starts it on Windows alone.
+if(WIN32)
+    list(APPEND SPOOL_SHELL_SOURCES
+        src/common/FontFallbackWarmup.cpp
+        src/common/FontFallbackWarmup.h
+    )
+endif()
 
 set(SPOOL_CORE_SOURCES
     ${SPOOL_PLATFORM_SOURCES}
@@ -426,6 +453,8 @@ target_sources(spool PRIVATE
     src/automation/LocalCommandServer.h
     src/automation/LocalControlProtocol.cpp
     src/automation/LocalControlProtocol.h
+    src/automation/SceneQuery.cpp
+    src/automation/SceneQuery.h
 )
 if(NOT ANDROID AND NOT SPOOL_WEBOS AND NOT SPOOL_APPLE_MOBILE)
     include(tools/cmake/Spoolet.cmake)
@@ -465,6 +494,11 @@ foreach(target IN LISTS SPOOL_TARGETS)
         endif()
     endif()
 endforeach()
+# PendingRowGuard reads Qt's private item-view state, a class Qt does not
+# export, so UBSan's vptr check could not link against its typeinfo.
+if(SPOOL_SANITIZERS AND NOT MSVC)
+    set_source_files_properties(src/app/PendingRowGuard.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=vptr)
+endif()
 
 if(SPOOL_SANITIZERS AND MSVC)
     message(FATAL_ERROR "SPOOL_SANITIZERS requires GCC or Clang")
@@ -606,6 +640,8 @@ qt_add_qml_module(spool
         qml/pages/LibraryFilters.js
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
+        qml/pages/LiveTvGuide.qml
+        qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
         qml/primitives/ModelAccess.js
         qml/pages/OpenSourceNoticesPage.qml
@@ -619,6 +655,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerOverlayPage.qml
         qml/pages/PlayerQueuePanel.qml
         qml/pages/PlayerChaptersPanel.qml
+        qml/pages/PlayerLiveBanner.qml
         qml/pages/ChapterNavigation.js
         qml/pages/PlayerQueueRow.qml
         qml/pages/PlayerSeekBar.qml
@@ -884,8 +921,28 @@ target_link_libraries(spool-core PUBLIC
     Qt6::WebSockets
     libzstd_static
 )
+# PendingRowGuard reaches an item view's pending row, which only the view's
+# private state holds.
+find_package(Qt6 REQUIRED COMPONENTS QuickPrivate)
+target_link_libraries(spool-core PUBLIC Qt6::QuickPrivate)
 if(ANDROID)
     target_link_libraries(spool-core PUBLIC Qt6::CorePrivate)
+endif()
+# Where Qt hashes through OpenSSL 3 (Linux, webOS, Android) QCryptographicHash
+# loads and unloads OpenSSL's default provider per hash;
+# src/common/OpenSslProviderPin.h says why Spool must hold one activation of it.
+# The pin only works on the libcrypto Qt itself uses, so cross builds name the
+# prefix Qt was linked against, and a static copy (its own provider store) is
+# refused.
+get_target_property(SPOOL_QT_CORE_PRIVATE_FEATURES Qt6::Core QT_ENABLED_PRIVATE_FEATURES)
+if("openssl_hash" IN_LIST SPOOL_QT_CORE_PRIVATE_FEATURES)
+    find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+    if(OPENSSL_CRYPTO_LIBRARY MATCHES "\\.a$")
+        message(FATAL_ERROR "The OpenSSL provider pin needs the shared libcrypto Qt loads, "
+                            "not ${OPENSSL_CRYPTO_LIBRARY}")
+    endif()
+    target_link_libraries(spool-core PUBLIC OpenSSL::Crypto)
+    target_compile_definitions(spool-core PUBLIC SPOOL_PIN_OPENSSL_DEFAULT_PROVIDER)
 endif()
 if(NOT ANDROID)
     target_link_libraries(spool-core PUBLIC Qt6::GuiPrivate)
@@ -921,6 +978,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         watch-history-model tests/app/WatchHistoryModelTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
+        live-tv-models tests/app/LiveTvModelsTest.cpp
+        live-tv-app tests/app/LiveTvAppTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
@@ -929,17 +988,29 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         group-playback-policy tests/app/GroupPlaybackPolicyTest.cpp
         group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
+        launch-parameters tests/app/LaunchParametersTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
     set(SPOOL_TESTS_cache
         database-manager tests/cache/DatabaseManagerTest.cpp
     )
+    # Fake a full volume and a failing disk with seccomp filters, each in its own process.
+    # The filters name the CPU's audit architecture, which SyscallFault.h knows
+    # for these two; other CPUs skip the selectors.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
+        list(APPEND SPOOL_TESTS_cache
+            database-storage-full tests/cache/DatabaseStorageFullTest.cpp
+            database-io-error tests/cache/DatabaseIoErrorTest.cpp
+        )
+    endif()
     set(SPOOL_TESTS_common
         request-generation tests/common/RequestGenerationTest.cpp
         diagnostic-redaction tests/common/DiagnosticRedactionTest.cpp
+        storage-space tests/common/StorageSpaceTest.cpp
         user-error-formatter tests/common/UserErrorFormatterTest.cpp
         tls-trust tests/common/TlsTrustTest.cpp
+        openssl-provider-pin tests/common/OpenSslProviderPinTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
@@ -959,6 +1030,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         screensaver-inhibitor tests/platform/ScreenSaverInhibitorTest.cpp
         native-window-input tests/platform/NativeAppWindowInputTest.cpp
         platform-paths tests/platform/PlatformPathsTest.cpp
+        core-dumps tests/platform/CoreDumpsTest.cpp
     )
     if(APPLE)
         list(APPEND SPOOL_TESTS_platform
@@ -991,7 +1063,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-qml-cache tests/providers/ProviderQmlCacheTest.cpp
         provider-package-unpack tests/providers/ProviderPackageTest.cpp
         stream-quality-control tests/providers/StreamQualityControlTest.cpp
+        multi-episode-providers tests/providers/MultiEpisodeTest.cpp
         live-jellyfin tests/providers/LiveJellyfinTest.cpp
+        live-jellyfin-tv tests/providers/LiveJellyfinTvTest.cpp
     )
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_providers
@@ -1033,6 +1107,12 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             list(APPEND SPOOL_TESTS_platform
                 linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp)
         endif()
+    endif()
+    if(WIN32)
+        list(APPEND SPOOL_TESTS_platform
+            windows-credential-store tests/platform/WindowsCredentialStoreTest.cpp
+        )
+        list(APPEND SPOOL_TESTS_common font-fallback-warmup tests/common/FontFallbackWarmupTest.cpp)
     endif()
     set(SPOOL_TEST_RENDER_BACKEND "all" CACHE STRING "GPU tests: all or opengl")
     set_property(CACHE SPOOL_TEST_RENDER_BACKEND PROPERTY STRINGS all opengl)
@@ -1083,7 +1163,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(JOIN SPOOL_TEST_PLUGIN_DIRS "${qt_runtime_separator}" qt_test_plugin_paths)
         list(APPEND SPOOL_TEST_ENV "QT_PLUGIN_PATH=${qt_test_plugin_paths}")
     endif()
-    set(SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSAudioSyncPolicy.cpp)
+    set(SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSAudioSyncPolicy.cpp tests/e2e/JellyfinFixture.cpp)
     foreach(test_group IN LISTS SPOOL_TEST_GROUPS)
         list(LENGTH SPOOL_TESTS_${test_group} group_entry_count)
         math(EXPR group_entry_last "${group_entry_count} - 1")
@@ -1109,10 +1189,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set(SPOOL_TEST_DEVICE_ARTIFACTS "${CMAKE_CURRENT_SOURCE_DIR}/build/tvos/smoke")
         endif()
         foreach(phase IN ITEMS traditional e2e)
+            set(device_selectors "")
+            if(SPOOL_APPLE_MOBILE AND phase STREQUAL "traditional")
+                # Known at build time: no selector-listing launch.
+                set(device_selectors --selectors "${CMAKE_CURRENT_BINARY_DIR}/spool-tests-selectors.txt")
+            endif()
             add_test(NAME "${phase}-native-device"
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/run-device-tests.py"
                     --platform "${SPOOL_TEST_DEVICE_PLATFORM}" --phase "${phase}"
-                    --artifact-dir "${SPOOL_TEST_DEVICE_ARTIFACTS}")
+                    --artifact-dir "${SPOOL_TEST_DEVICE_ARTIFACTS}" ${device_selectors})
             set_tests_properties("${phase}-native-device" PROPERTIES LABELS "${phase}" TIMEOUT 0)
         endforeach()
     else()
@@ -1151,12 +1236,31 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
             tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp
             src/automation/LocalControlProtocol.cpp
-            src/automation/LocalCommandServer.cpp)
+            src/automation/LocalCommandServer.cpp src/automation/SceneQuery.cpp)
         add_dependencies(spool-tests spoolet)
         target_compile_definitions(spool-tests PRIVATE SPOOL_TEST_SPOOLET="$<TARGET_FILE:spoolet>")
     endif()
+    cmake_host_system_information(RESULT _spool_host_cores QUERY NUMBER_OF_LOGICAL_CORES)
+    if(NOT _spool_host_cores OR _spool_host_cores LESS 1)
+        set(_spool_host_cores 4)
+    endif()
+    if(APPLE)
+        if(_spool_host_cores GREATER 1)
+            math(EXPR SPOOL_TRADITIONAL_PROCESSORS "${_spool_host_cores} - 1")
+        else()
+            set(SPOOL_TRADITIONAL_PROCESSORS 1)
+        endif()
+    elseif(_spool_host_cores GREATER 4)
+        set(SPOOL_TRADITIONAL_PROCESSORS 4)
+    else()
+        set(SPOOL_TRADITIONAL_PROCESSORS "${_spool_host_cores}")
+    endif()
+    # spool-tests spawns SPOOL_TEST_WORKERS parallel child processes, so reserve
+    # its processor slots to stop CTest from oversubscribing the runner.
+    # High COST runs native unit tests first before long transport suites.
     add_test(NAME traditional-native COMMAND spool-tests --run-all --results "${CMAKE_CURRENT_BINARY_DIR}/traditional-results.json")
-    set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}" TIMEOUT 0)
+    set_tests_properties(traditional-native PROPERTIES LABELS traditional ENVIRONMENT "${SPOOL_TEST_ENV}"
+        PROCESSORS "${SPOOL_TRADITIONAL_PROCESSORS}" COST 500 TIMEOUT 0)
     add_test(NAME bundled-jellyfin-interpreter-explicit-fixture
         COMMAND spool-tests --child bundled-jellyfin-interpreter "${CMAKE_CURRENT_BINARY_DIR}/missing-contract-fixture.mjs")
     set_tests_properties(bundled-jellyfin-interpreter-explicit-fixture PROPERTIES
@@ -1237,6 +1341,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         )
         add_test(NAME webos-tooling
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/WebosToolingTest.py")
+        add_test(NAME bigalloc-table
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/BigallocTest.py")
     endif()
     add_test(NAME module-seam
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-module-seam.sh"
@@ -1247,7 +1353,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     add_test(NAME streaming-candidates
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingCandidatesTest.py")
 
-    foreach(policy_test IN ITEMS ArtifactWorkflowPolicy InfraFailure ProviderCompatibilityRunner)
+    foreach(policy_test IN ITEMS AppleSimulatorSelectors ArtifactWorkflowPolicy FailureCensus InfraFailure
+        ProviderCompatibilityRunner RunnerHealth)
         add_test(NAME ${policy_test} COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/${policy_test}Test.py")
         set_tests_properties(${policy_test} PROPERTIES LABELS traditional TIMEOUT 30)
@@ -1296,6 +1403,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/JellyfinFixture.cpp)
     if(APPLE AND NOT SPOOL_APPLE_MOBILE)
         set_source_files_properties(tests/player/MpvFullscreenTest.cpp PROPERTIES LANGUAGE OBJCXX)
+        list(APPEND SPOOL_E2E_SOURCES src/platform/macos/MacOSPlatformStartup.cpp)
     endif()
     qt_add_executable(spool-e2e-tests ${SPOOL_E2E_SOURCES})
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/native-spool-e2e-path.txt"
@@ -1406,6 +1514,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_RouteStack.qml
                 tests/qml/tst_HomeSearch.qml
                 tests/qml/SurfaceTestUtils.js
+                tests/qml/ViewIncubation.js
                 tests/qml/tst_PlayerQueuePanel.qml
                 tests/qml/tst_ItemContextMenu.qml
                 tests/qml/tst_CollectionEditorPage.qml
@@ -1515,10 +1624,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         endforeach()
         set_tests_properties(provider-sdk-tool local-provider-overrides ffmpeg-capability-generator module-seam toolchain-versions
             network-shaper streaming-candidates render-benchmark-report altstore-source player-setup-report test-driver-ordering PROPERTIES LABELS traditional)
+        # Account for nested CMake/build work (toolchain-versions) and the
+        # nested ctest --parallel 2 run inside test-driver-ordering; schedule
+        # both early once slots open so they do not form a tail.
+        set_tests_properties(toolchain-versions PROPERTIES PROCESSORS 2 COST 20)
+        set_tests_properties(test-driver-ordering PROPERTIES PROCESSORS 2 COST 15)
         if(UNIX)
             add_test(NAME streaming-dependencies COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/StreamingDependenciesTest.py")
-            set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional TIMEOUT 120)
+            # Schedule early on macOS (27-46 s) so it does not form a late tail.
+            set_tests_properties(streaming-dependencies PROPERTIES LABELS traditional PROCESSORS 2 COST 30 TIMEOUT 120)
         endif()
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             set_tests_properties(package-audit webos-tooling PROPERTIES LABELS traditional)
@@ -1528,13 +1643,15 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             add_test(NAME curl-transport
                 COMMAND "${Python3_EXECUTABLE}" "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
                     --libmpv "${SPOOL_CURL_TEST_MPV}" -v)
-            # The real-HTTP suite runs about 330 s of playback serially.
-            set_tests_properties(curl-transport PROPERTIES LABELS traditional TIMEOUT 600)
+            # The real-HTTP suite runs about 330 s of playback serially with a
+            # local HTTP server thread alongside libmpv's transport threads.
+            set_tests_properties(curl-transport PROPERTIES LABELS traditional PROCESSORS 2 COST 400 TIMEOUT 600)
             add_test(NAME transport-protocols COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport/protocols.py"
                 --transport-helper "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}")
-            set_tests_properties(transport-protocols PROPERTIES LABELS traditional TIMEOUT 300)
+            # Runs nginx, openssl keygen, network-shaper, and libmpv concurrently.
+            set_tests_properties(transport-protocols PROPERTIES LABELS traditional PROCESSORS 2 COST 20 TIMEOUT 300)
             add_test(NAME jellyfin-latency-e2e COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/jellyfin_latency_e2e.py"
                 --libmpv "${SPOOL_CURL_TEST_MPV}"

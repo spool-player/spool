@@ -609,6 +609,8 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
         item.seriesName = meta.value(QStringLiteral("seriesName")).toString();
         item.seasonNumber = meta.value(QStringLiteral("seasonNumber")).toInt();
         item.episodeNumber = meta.value(QStringLiteral("episodeNumber")).toInt();
+        item.episodeNumberEnd = meta.value(QStringLiteral("episodeNumberEnd")).toInt();
+        item.mediaFileId = meta.value(QStringLiteral("mediaFileId")).toString();
         item.runtimeTicks = meta.value(QStringLiteral("runtimeTicks")).toLongLong();
         item.resumeTicks = meta.value(QStringLiteral("resumeTicks")).toLongLong();
         item.path = path;
@@ -636,7 +638,7 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
 
 QString LocalProvider::libraryScopeKey() const
 {
-    return QStringLiteral("local:4:") + m_roots.join(QLatin1Char('\n'));
+    return QStringLiteral("local:5:") + m_roots.join(QLatin1Char('\n'));
 }
 
 const LocalProvider::Record *LocalProvider::record(const QString& itemId) const

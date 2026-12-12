@@ -17,7 +17,7 @@ extern "C" {
 
 namespace Spool {
 
-bool MpvOptionProfile::applyRequestHeaders(mpv_handle *handle, QByteArray headers)
+bool MpvOptionProfile::applyRequestHeaders(mpv_handle *handle, QByteArray headers, bool async)
 {
     // Providers use newline-delimited HTTP fields. mpv's string setter instead
     // parses a comma-delimited option list; pass typed nodes so header values
@@ -50,7 +50,9 @@ bool MpvOptionProfile::applyRequestHeaders(mpv_handle *handle, QByteArray header
     mpv_node node {};
     node.format = MPV_FORMAT_NODE_ARRAY;
     node.u.list = &list;
-    return mpv_set_property(handle, "http-header-fields", MPV_FORMAT_NODE, &node) >= 0;
+    const int error = async ? mpv_set_property_async(handle, 0, "http-header-fields", MPV_FORMAT_NODE, &node)
+                            : mpv_set_property(handle, "http-header-fields", MPV_FORMAT_NODE, &node);
+    return error >= 0;
 }
 
 QByteArray MpvOptionProfile::inputKey(int key, int modifiers, const QString& text)
@@ -389,17 +391,18 @@ MpvOptionProfile::NetworkProfile MpvOptionProfile::networkProfile(Platform platf
 
 QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
 {
-    if (session.playMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) != 0)
-        return {};
-
-    const QUrl url(session.url);
-    if (!url.path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive))
-        return {};
-
+    QByteArrayList options;
     // Jellyfin's HLS master manifest is a non-seekable HTTP response. Tell
     // lavf what it is up front so mpv does not repeatedly probe and seek the
     // small manifest back to byte zero before HLS can open its media playlist.
-    return QByteArrayLiteral("demuxer=lavf,demuxer-lavf-format=hls,initial-audio-sync=no");
+    if (session.playMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) == 0
+        && QUrl(session.url).path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive))
+        options.append(QByteArrayLiteral("demuxer=lavf,demuxer-lavf-format=hls,initial-audio-sync=no"));
+    // A live stream is one unending response from a tuner. A second parallel
+    // range request would open, and hold, a second tuner stream.
+    if (session.live)
+        options.append(QByteArrayLiteral("curl-parallel-requests=1"));
+    return options.join(',');
 }
 
 bool MpvOptionProfile::needsVideoSurface(const PlaybackSession& session)
@@ -555,6 +558,9 @@ std::vector<MpvOption> MpvOptionProfile::applicationOptions(Platform platform, b
         options.push_back({ "vid", "no" });
         options.push_back({ "audio-display", "no" });
     }
+    // Verification never depends on a bundle: without one libcurl falls back
+    // to its own trust store, which fails closed for an unknown server.
+    options.push_back({ "tls-verify", "yes" });
     if (!certificateBundlePath.isEmpty())
         options.push_back({ "tls-ca-file", certificateBundlePath });
     if (!webOS) {

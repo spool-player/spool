@@ -19,6 +19,8 @@ namespace {
     const QString userId = QStringLiteral("journey-user");
     const QString movieId = QStringLiteral("journey-movie");
     const QString episodeId = QStringLiteral("journey-episode");
+    const QString multiEpisodeId = QStringLiteral("journey-multi-episode");
+    const QString multiEpisodeNextId = QStringLiteral("journey-multi-episode-next");
     const QByteArray token = "journey-loopback-token";
     const QByteArray authorizationToken = "Token=\"" + token + '"';
     void respond(QTcpSocket *socket, int status, QByteArray bytes, const QByteArray& type = "application/json",
@@ -93,21 +95,46 @@ QJsonObject JellyfinFixture::episode() const
         { "SeriesId", "journey-series" }, { "SeriesName", "Journey Series" }, { "SeasonId", "journey-season" },
         { "ParentIndexNumber", 1 }, { "IndexNumber", 1 }, { "MediaSources", QJsonArray { source() } } };
 }
-void JellyfinFixture::setEpisodeDetailsHeld(bool held)
+QJsonObject JellyfinFixture::multiEpisode() const
 {
-    episodeDetailsHeld = held;
-    if (held)
-        return;
+    return QJsonObject { { "Id", multiEpisodeId }, { "Name", "The Doorway (1) / The Doorway (2)" },
+        { "SortName", "Multi Series 01" }, { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false },
+        { "LocationType", "FileSystem" }, { "RunTimeTicks", 1800000000 }, { "ProductionYear", 2026 },
+        { "Overview", "A double-length premiere spanning episodes one and two." },
+        { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
+        { "UserData",
+            QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", playedItems.contains(multiEpisodeId) } } },
+        { "SeriesId", "journey-multi-series" }, { "SeriesName", "Multi Series" },
+        { "SeasonId", "journey-multi-season" }, { "ParentIndexNumber", 1 }, { "IndexNumber", 1 },
+        { "IndexNumberEnd", 2 }, { "MediaSources", QJsonArray { source() } } };
+}
+QJsonObject JellyfinFixture::multiEpisodeNext() const
+{
+    return QJsonObject { { "Id", multiEpisodeNextId }, { "Name", "Aftermath" }, { "SortName", "Multi Series 03" },
+        { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
+        { "RunTimeTicks", 900000000 }, { "ProductionYear", 2026 },
+        { "Overview", "The first episode after the double premiere." },
+        { "ImageTags", QJsonObject { { "Primary", "journey-poster" } } },
+        { "UserData",
+            QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", playedItems.contains(multiEpisodeNextId) } } },
+        { "SeriesId", "journey-multi-series" }, { "SeriesName", "Multi Series" },
+        { "SeasonId", "journey-multi-season" }, { "ParentIndexNumber", 1 }, { "IndexNumber", 3 },
+        { "MediaSources", QJsonArray { source() } } };
+}
+void JellyfinFixture::releaseEpisodeDetails()
+{
+    episodeDetailsHeld = false;
     if (heldDetailsClock.isValid())
         releasedDetailsHeldMs = heldDetailsClock.elapsed();
     heldDetailsClock.invalidate();
     for (const auto& [socket, snapshot] : std::exchange(pendingDetails, decltype(pendingDetails) {})) {
-        if (!socket)
+        if (!socket || socket->state() != QAbstractSocket::ConnectedState)
             continue;
         socket->setProperty("heldDetails", false);
         respond(socket, 200, snapshot);
         ++detailResponses;
         ++episodeDetailResponses;
+        ++releasedEpisodeDetails;
     }
 }
 void JellyfinFixture::setLibraryBrowseHeld(bool held)
@@ -148,6 +175,9 @@ bool JellyfinFixture::sendEvent(const QJsonObject& message)
 void JellyfinFixture::accept()
 {
     while (auto *socket = server.nextPendingConnection()) {
+        // A refused request on a connection accepted before the cutoff was in
+        // flight across it, not started by the offline path.
+        socket->setProperty("connectedOnline", newRequestsAvailable);
         auto pending = std::make_shared<QByteArray>();
         QObject::connect(socket, &QTcpSocket::disconnected, socket, [this, socket] {
             if (socket->property("heldDetails").toBool())
@@ -223,7 +253,7 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
     ++authenticatedRequests;
     if (!newRequestsAvailable) {
         ++offlineSocketRequests;
-        respond(socket, 503, "{}");
+        refuseOffline(socket, "GET", QUrl::fromEncoded(request[1]));
         return true;
     }
     socket->setProperty("websocket", true);
@@ -231,6 +261,51 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
     QObject::disconnect(socket, nullptr, socket, nullptr);
     webSockets.handleConnection(socket);
     return true;
+}
+QString JellyfinFixture::redactedOfflineTarget(const QUrl& url)
+{
+    QString path = url.path();
+    if (path.startsWith(QLatin1String("/Users/"))) {
+        const qsizetype nextSlash = path.indexOf(QLatin1Char('/'), 7);
+        const QString segment = nextSlash < 0 ? path.mid(7) : path.mid(7, nextSlash - 7);
+        if (!segment.isEmpty() && segment != QLatin1String("Public")
+            && segment != QLatin1String("AuthenticateByName")) {
+            path = QStringLiteral("/Users/<redacted>") + (nextSlash < 0 ? QString() : path.mid(nextSlash));
+        }
+    }
+    const QUrlQuery query(url);
+    if (query.isEmpty())
+        return path;
+    const auto sensitiveKey = [](const QString& key) {
+        QString compact = key.toLower();
+        compact.remove(QLatin1Char('_'));
+        compact.remove(QLatin1Char('-'));
+        return compact == QLatin1String("apikey") || compact == QLatin1String("key")
+            || compact.contains(QLatin1String("token")) || compact.contains(QLatin1String("secret"))
+            || compact.contains(QLatin1String("password")) || compact.contains(QLatin1String("auth"))
+            || compact.contains(QLatin1String("cookie")) || compact == QLatin1String("userid")
+            || compact == QLatin1String("user") || compact.endsWith(QLatin1String("userid"))
+            || compact == QLatin1String("deviceid") || compact == QLatin1String("device")
+            || compact.endsWith(QLatin1String("deviceid")) || compact.contains(QLatin1String("clientidentifier"));
+    };
+    QStringList parts;
+    const auto items = query.queryItems(QUrl::FullyDecoded);
+    parts.reserve(items.size());
+    for (const auto& [key, value] : items) {
+        const bool redact = sensitiveKey(key) || value.contains(QLatin1String("://"))
+            || value == QString::fromLatin1(token) || value == userId;
+        parts.append(key + QLatin1Char('=') + (redact ? QStringLiteral("<redacted>") : value));
+    }
+    return path + QLatin1Char('?') + parts.join(QLatin1Char('&'));
+}
+void JellyfinFixture::refuseOffline(QTcpSocket *socket, const QByteArray& method, const QUrl& url)
+{
+    offlineRequests.append(QStringLiteral("%1 %2 at +%3 ms%4")
+            .arg(QString::fromLatin1(method), redactedOfflineTarget(url))
+            .arg(offlineClock.elapsed())
+            .arg(socket->property("connectedOnline").toBool() ? QStringLiteral(", connected before the cutoff")
+                                                              : QString()));
+    respond(socket, 503, "{}");
 }
 void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body)
 {
@@ -312,7 +387,7 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
             ++offlineProgressRequests;
         if (path.startsWith("/DisplayPreferences/") || path == "/Users/" + userId)
             ++offlinePreferenceRequests;
-        json(QJsonObject {}, 503);
+        refuseOffline(socket, method, url);
         return;
     }
     if (path == "/socket") {
@@ -341,6 +416,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
     }
     if (method == "GET" && path == "/Users/" + userId + "/Views") {
         ++authenticatedViews;
+        if (!libraryListingAvailable) {
+            json(QJsonObject {}, 503);
+            return;
+        }
         json(QJsonObject { { "Items",
                                QJsonArray { QJsonObject { { "Id", "journey-library" }, { "Name", "Journey Library" },
                                    { "CollectionType", "movies" } } } },
@@ -380,12 +459,17 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
             json(result);
         }
     } else if (method == "GET"
-        && (path == "/Users/" + userId + "/Items/" + movieId || path == "/Users/" + userId + "/Items/" + episodeId)) {
+        && (path == "/Users/" + userId + "/Items/" + movieId || path == "/Users/" + userId + "/Items/" + episodeId
+            || path == "/Users/" + userId + "/Items/" + multiEpisodeId
+            || path == "/Users/" + userId + "/Items/" + multiEpisodeNextId)) {
         ++detailRequests;
         const bool episodeRequest = path == "/Users/" + userId + "/Items/" + episodeId;
         if (episodeRequest)
             ++episodeDetailRequests;
-        const QJsonObject item = episodeRequest ? episode() : movie();
+        const QJsonObject item = episodeRequest                           ? episode()
+            : path == "/Users/" + userId + "/Items/" + multiEpisodeId     ? multiEpisode()
+            : path == "/Users/" + userId + "/Items/" + multiEpisodeNextId ? multiEpisodeNext()
+                                                                          : movie();
         if (episodeRequest && episodeDetailsHeld) {
             socket->setProperty("heldDetails", true);
             if (pendingDetails.isEmpty())
@@ -400,6 +484,9 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
     } else if (method == "GET" && path == "/Shows/journey-series/Episodes") {
         ++episodeRequests;
         json(QJsonObject { { "Items", QJsonArray { episode() } }, { "TotalRecordCount", 1 } });
+    } else if (method == "GET" && path == "/Shows/journey-multi-series/Episodes") {
+        ++episodeRequests;
+        json(QJsonObject { { "Items", QJsonArray { multiEpisode(), multiEpisodeNext() } }, { "TotalRecordCount", 2 } });
     } else if (method == "GET" && path == "/Shows/journey-series/Seasons") {
         json(QJsonObject { { "Items",
                                QJsonArray { QJsonObject { { "Id", "journey-season" }, { "Name", "Season 1" },
@@ -419,6 +506,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         json(QJsonObject { { "Items", QJsonArray {} }, { "TotalRecordCount", 0 } });
     } else if (method == "GET" && path == "/Items/Filters") {
         json(QJsonObject { { "Genres", QJsonArray {} }, { "Years", QJsonArray {} } });
+    } else if (method == "GET" && path == "/LiveTv/Channels") {
+        // A server without a tuner, as Jellyfin answers it: the provider
+        // offers Live TV only when the user can see a channel.
+        json(QJsonObject { { "Items", QJsonArray() }, { "TotalRecordCount", 0 }, { "StartIndex", 0 } });
     } else if (method == "GET" && path == "/System/Endpoint") {
         json(QJsonObject { { "IsLocal", true }, { "IsInNetwork", true } });
     } else if (method == "GET" && path == "/Users/" + userId) {
@@ -487,7 +578,9 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         }
     } else if (method == "POST"
         && (path == "/Users/" + userId + "/PlayedItems/" + movieId
-            || path == "/Users/" + userId + "/PlayedItems/" + episodeId)) {
+            || path == "/Users/" + userId + "/PlayedItems/" + episodeId
+            || path == "/Users/" + userId + "/PlayedItems/" + multiEpisodeId
+            || path == "/Users/" + userId + "/PlayedItems/" + multiEpisodeNextId)) {
         playedItems.append(path.section('/', -1));
         // Accept the real mutation but keep detail snapshots stale, as on a
         // lagging server. The product owns progress/watched reconciliation.
@@ -502,11 +595,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         report.insert("endpoint", path);
         reports.append(report);
         json(QJsonObject {});
-        // Deliver held details the moment the app has reported its stop: a
-        // pre-stop snapshot now lands after the newer stop, while the app's
-        // own request deadline still has it waiting for the answer.
+        // Release pre-stop snapshots after the newer stop. A details refresh
+        // can already have cancelled an older request by this point.
         if (path == "/Sessions/Playing/Stopped" && report["ItemId"] == episodeId && episodeDetailsHeld)
-            setEpisodeDetailsHeld(false);
+            releaseEpisodeDetails();
     } else if (method == "POST" && (path == "/Sessions/Capabilities/Full" || path == "/Sessions/Logout")) {
         json(QJsonObject {});
     } else {

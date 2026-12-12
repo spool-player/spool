@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <functional>
+#include <future>
 #include <memory>
 #include <thread>
 
@@ -22,8 +23,11 @@ public:
     void destroy(BeforeDestroy beforeDestroy = {});
     // Stops event delivery before returning, then hands mpv_terminate_destroy
     // to a detached worker. Event handlers may refer to the owning controller;
-    // only destruction of the self-contained mpv core may outlive it.
-    void destroyAsync(BeforeDestroy beforeDestroy = {});
+    // only destruction of the self-contained mpv core may outlive it. The
+    // future is ready once mpv_terminate_destroy has returned (invalid when
+    // there was no core), so a successor can wait for the old core's media
+    // resources without blocking the caller.
+    std::shared_future<void> destroyAsync(BeforeDestroy beforeDestroy = {});
 
     void beginFileLoad();
     void cancelFileLoad();

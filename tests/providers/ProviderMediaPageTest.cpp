@@ -1,5 +1,6 @@
 #include "provider/ProviderMediaPage.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "provider/ScriptRuntime.h"
 
 #include <QCoreApplication>
@@ -11,13 +12,7 @@
 #include <stdexcept>
 
 namespace {
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 template <typename T> void rejects(QCoro::Task<T> task, const char *code, const char *message)
 {
     bool rejected = false;
@@ -177,6 +172,46 @@ SPOOL_TEST_MAIN("provider-media-page")
     const auto textBudget = read(
         QStringLiteral("({items:Array.from({length:32},()=>({id:'x',overview:'x'.repeat(65535)})),exhausted:true})"));
     require(textBudget.items.size() == 32, "page permits exactly the aggregate UTF-16 text budget");
+    // Live TV: a channel says what airs on it; a programme where and when.
+    const auto lineup = read(QStringLiteral(R"JS(({
+        exhausted: true, items: [
+            {id:'ch', type:'TvChannel', title:'One', channelNumber:'7.1', radio:true,
+             airing:{id:'p', channelId:'ch', title:'News', startMs:1000, endMs:2000}},
+            {id:'p2', type:'TvProgram', title:'Film', channelId:'ch', channelName:'One', startMs:3000, endMs:4000}]
+    }))JS"));
+    const auto& channel = lineup.items.front();
+    require(channel.channelNumber == "7.1" && channel.radio && channel.airingId == "p" && channel.airingTitle == "News"
+            && channel.airingStartMs == 1000 && channel.airingEndMs == 2000,
+        "a channel carries its number and what is airing on it");
+    const auto& programme = lineup.items.back();
+    require(programme.channelId == "ch" && programme.channelName == "One" && programme.startMs == 3000
+            && programme.endMs == 4000,
+        "a programme carries its channel and airing window");
+    invalid(QStringLiteral(
+        "({exhausted:true,items:[{id:'ch',airing:{id:'p',channelId:'ch',title:'x',startMs:5,endMs:5}}]})"));
+    const auto guide = [&](const QString& expression) {
+        const QJSValue value = engine.evaluate(expression);
+        require(!value.isError(), "guide fixture is valid JavaScript");
+        return Detail::readProviderGuide(value, 3);
+    };
+    const auto cells = guide(QStringLiteral(R"JS(({programmes: [
+        {id:'a', channelId:'ch', title:'A', startMs:0, endMs:1800000, season:2, episode:5, flags:['live','hd']},
+        {id:'b', channelId:'ch', title:'B', startMs:1800000, endMs:3600000}]}))JS"));
+    require(cells.size() == 2 && cells[0].season == 2 && cells[0].episode == 5
+            && cells[0].flags == QStringList { QStringLiteral("live"), QStringLiteral("hd") } && cells[1].season == -1,
+        "guide cells keep their numbering and flags, and say when they have none");
+    for (const char *bad : { "({programmes:[{id:'a',channelId:'ch',startMs:10,endMs:10}]})",
+             "({programmes:[{id:'',channelId:'ch',startMs:0,endMs:10}]})",
+             "({programmes:[{id:'a',startMs:0,endMs:10}]})",
+             "({programmes:[1,2,3,4].map(i=>({id:'p'+i,channelId:'c',startMs:i,endMs:i+1}))})" }) {
+        bool rejected = false;
+        try {
+            guide(QString::fromLatin1(bad));
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        require(rejected, "a guide cell without an identity, a channel or a window, or past the limit, is refused");
+    }
     const auto empty = read(QStringLiteral("({items: [], total: null, cursor: null, exhausted: true})"));
     require(empty.items.empty() && !empty.total && !empty.cursor && empty.exhausted,
         "unknown total is not a fabricated zero");
@@ -190,6 +225,26 @@ SPOOL_TEST_MAIN("provider-media-page")
             && occurrences.items[0].playlistItemId == QStringLiteral("first")
             && occurrences.items[1].playlistItemId == QStringLiteral("second"),
         "duplicate media occurrences retain their independent container entry identities");
+    const auto ranged = read(QStringLiteral(R"JS(({
+        items: [
+            {id:'ep-1-2', type:'Episode', title:'Double Premiere', season:1, episode:1, episodeEnd:2,
+             mediaFileId:'file:abc', coveredItemIds:['ep-1','ep-2','ep-1','']},
+            {id:'ep-bad-end', type:'Episode', title:'Single', season:1, episode:3, episodeEnd:2},
+            {id:'ep-no-start', type:'Episode', title:'No Start', season:1, episodeEnd:4}
+        ], exhausted:true
+    }))JS"));
+    require(ranged.items.size() == 3 && ranged.items[0].episodeNumber == 1 && ranged.items[0].episodeNumberEnd == 2
+            && ranged.items[0].mediaFileId == QStringLiteral("file:abc")
+            && ranged.items[0].coveredItemIds == QStringList({ QStringLiteral("ep-1"), QStringLiteral("ep-2") }),
+        "provider page parses episodeEnd, mediaFileId and deduplicated coveredItemIds");
+    require(ranged.items[1].episodeNumberEnd == 0 && ranged.items[2].episodeNumberEnd == 0,
+        "episodeEnd that does not extend episodeNumber is normalized to zero");
+    invalid(QStringLiteral("({items:[{id:'x',episodeEnd:-1}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',episodeEnd:2.5}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',episodeEnd:'two'}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',mediaFileId:42}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',coveredItemIds:[42]}],exhausted:true})"));
+    invalid(QStringLiteral("({items:[{id:'x',coveredItemIds:Array(65).fill('id')}],exhausted:true})"));
     const auto analyzed = read(QStringLiteral(R"JS(({
         items: [{id:'episode', variants:[{id:'file', streams:[
             {index:-1, type:'Video', codec:'h264', frameRate:23.976},

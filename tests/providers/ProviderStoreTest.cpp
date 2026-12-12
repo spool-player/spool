@@ -7,6 +7,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QNetworkAccessManager>
@@ -20,6 +21,7 @@
 #include <sys/stat.h>
 #endif
 
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -67,6 +69,19 @@ QVariantMap entryFor(const QByteArray& archive, const QString& id, const QString
         { QStringLiteral("version"), version }, { QStringLiteral("format"), 3 }, { QStringLiteral("url"), url },
         { QStringLiteral("sha256"),
             QString::fromLatin1(QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex()) } };
+}
+
+// A release built for a newer host: it declares a capability this one does
+// not know, as Jellyfin 0.2.18's liveTv is to a host from before Live TV.
+QByteArray newerHostArchive(const QString& id, const QString& version)
+{
+    auto contents = ProviderFixture::package(id, version);
+    QJsonObject manifest = QJsonDocument::fromJson(contents.files.value(QStringLiteral("manifest.json"))).object();
+    QJsonArray capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
+    capabilities.append(QStringLiteral("capabilityFromANewerHost"));
+    manifest.insert(QStringLiteral("capabilities"), capabilities);
+    contents.files.insert(QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson());
+    return ProviderFixture::archive(contents);
 }
 
 QByteArray catalog(const QVariantList& entries)
@@ -526,6 +541,18 @@ SPOOL_TEST_MAIN("provider-store")
         require(registry.module(id)->manifest.version == "1.1.0", "the approved local update is active");
         require(inspect(first).isEmpty() && registry.module(id)->manifest.version == "1.1.0",
             "a stale local version cannot delete the active newer installation");
+        {
+            writeFile(newerHostArchive(id, QStringLiteral("1.2.0")));
+            const QString request = store.inspectFile(fileUrl);
+            waitUntil([&] { return inspectionOutcomes.contains(request); }, "a newer host's package is inspected");
+            require(!inspectionOutcomes.value(request).value("error").toString().isEmpty()
+                    && inspectionOutcomes.value(request).value("preview").toMap().isEmpty()
+                    && store.inspectedPackage().isEmpty(),
+                "a sideloaded package needing a capability this host lacks is refused before consent");
+            require(registry.module(id) && registry.module(id)->manifest.version == "1.1.0"
+                    && QFileInfo::exists(QDir(registry.installDirectory()).filePath(id + "/1.1.0")),
+                "the refused sideload leaves the installed provider in place");
+        }
 
         store.refresh(true);
         waitUntil([&] { return !store.loading(); }, "takeover catalogue loads");
@@ -847,12 +874,54 @@ SPOOL_TEST_MAIN("provider-store")
             const auto *module = registry.module(id);
             return module && module->bundled && module->manifest.version == bundledVersion;
         };
+        const auto updateAndWait = [&](const char *message) {
+            QEventLoop completion;
+            bool installed = false;
+            const qsizetype problemsBefore = problems.size();
+            QString lastBusy;
+            QObject::connect(&store, &ProviderStore::busyChanged, &completion, [&] {
+                const QString state = store.busy().value(id).toString();
+                if (!state.isEmpty())
+                    lastBusy = state;
+            });
+            QObject::connect(&store, &ProviderStore::installed, &completion, [&](const QString& installedId) {
+                if (installedId == id) {
+                    installed = true;
+                    completion.quit();
+                }
+            });
+            QObject::connect(&store, &ProviderStore::problem, &completion, &QEventLoop::quit);
+            store.update(id);
+            if (!installed && problems.size() == problemsBefore) {
+                // The staging worker syncs every file to disk before activation.
+                QTimer::singleShot(std::chrono::seconds(30), Qt::PreciseTimer, &completion, &QEventLoop::quit);
+                completion.exec();
+            }
+            if (!installed) {
+                QString stage = lastBusy.isEmpty() ? QStringLiteral("starting the update") : lastBusy;
+                if (lastBusy == QStringLiteral("installing")) {
+                    const auto *module = registry.module(id);
+                    const QDir providerDir(QDir(registry.installDirectory()).filePath(id));
+                    if (module && module->manifest.version == overrideVersion)
+                        stage = QStringLiteral("finishing the store update after registration");
+                    else if (providerDir.exists(overrideVersion))
+                        stage = QStringLiteral("registering the activated package");
+                    else if (!providerDir.entryList({ QStringLiteral(".staging-*") }, QDir::Dirs | QDir::Hidden)
+                                 .isEmpty())
+                        stage = QStringLiteral("staging files or activating the staged package");
+                    else
+                        stage = QStringLiteral("validating the archive or preparing staging");
+                }
+                const QString detail = problems.size() > problemsBefore ? problems.last() : QStringLiteral("timed out");
+                require(false, qPrintable(QStringLiteral("%1 (%2: %3)").arg(QLatin1String(message), stage, detail)));
+            }
+            require(store.busy().isEmpty(), "the completed official update clears the busy state");
+        };
         const auto installOverride = [&] {
             offer(overrideVersion);
             checked(store);
             require(listed(store.updates(), id), "the bundled provider can receive an official update");
-            store.update(id);
-            waitUntil([&] { return store.busy().isEmpty(); }, "the official override finishes installing");
+            updateAndWait("the official override finishes installing");
             require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
                 "the official override shadows the bundled copy");
         };
@@ -918,10 +987,79 @@ SPOOL_TEST_MAIN("provider-store")
         store.refresh();
         waitUntil([&] { return listed(store.official(), id, "updateAvailable"); },
             "refreshing the catalogue offers the repaired manual update");
-        store.update(id);
-        waitUntil([&] { return store.busy().isEmpty(); }, "the manual retry after refresh finishes installing");
+        updateAndWait("the manual retry after refresh finishes installing");
         require(registry.module(id)->overridesBundled && registry.module(id)->manifest.version == overrideVersion,
             "manual retry succeeds after staging failure and catalogue refresh");
+
+        // A catalogue that lists, as an entry's own version, a release needing
+        // a capability this host lacks gets it downloaded and refused while
+        // validating; the host keeps what it has. `releases`, below, is how a
+        // catalogue keeps such a release from hosts that cannot run it.
+        const QString newerVersion = QStringLiteral("902.0.0");
+        const QByteArray newer = newerHostArchive(id, newerVersion);
+        routes.insert("/store.test/902.0.0.tar.zst", newer);
+        routes.insert("/store.test/official.json",
+            catalog({ entryFor(newer, id, newerVersion, QStringLiteral("https://store.test/902.0.0.tar.zst")) }));
+        checked(store);
+        require(listed(store.updates(), id), "nothing filters a release for a newer host out of the catalogue");
+        const qsizetype problemsBeforeNewer = problems.size();
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty() && problems.size() > problemsBeforeNewer; },
+            "the update for a newer host is refused");
+        const auto *kept = registry.module(id);
+        require(kept && kept->manifest.version == overrideVersion
+                && QFileInfo::exists(QDir(registry.installDirectory()).filePath(id + "/" + overrideVersion))
+                && !QFileInfo::exists(QDir(registry.installDirectory()).filePath(id + "/" + newerVersion)),
+            "a refused update leaves the installed provider active and its files in place");
+        rollback();
+        checked(store);
+        require(listed(store.updates(), id), "the bundled copy is offered the same release");
+        store.update(id);
+        waitUntil([&] { return store.busy().isEmpty() && problems.size() > problemsBeforeNewer + 1; },
+            "the same release is refused over the bundled copy");
+        require(haveBundled(), "a refused update over the bundled copy leaves the bundled provider active");
+
+        // A release for newer hosts goes in its entry's `releases`, naming
+        // the capabilities it needs. Hosts from before the field read only
+        // the entry's own version; this one passes over a release needing
+        // what it lacks, so never downloads it or says it didn't match.
+        const auto targeted = [&](const QString& version, const QByteArray& archive, const QString& needs) {
+            const QString path = QStringLiteral("/store.test/%1.tar.zst").arg(version);
+            routes.insert(path.toUtf8(), archive);
+            QVariantMap release
+                = entryFor(archive, id, version, QStringLiteral("https://store.test/%1.tar.zst").arg(version));
+            release.insert(QStringLiteral("requires"), QStringList { needs });
+            QVariantMap entry = publish(id, officialHost, overrideVersion);
+            entry.insert(QStringLiteral("releases"), QVariantList { release });
+            routes.insert("/store.test/official.json", catalog({ entry }));
+            checked(store);
+            return path.toUtf8();
+        };
+        const auto officialVersion = [&] {
+            for (const QVariant& value : store.official()) {
+                if (value.toMap().value(QStringLiteral("id")) == id)
+                    return value.toMap().value(QStringLiteral("version")).toString();
+            }
+            return QString();
+        };
+        const QString unknownNeeds = QStringLiteral("904.0.0");
+        const qsizetype problemsBeforeTargeted = problems.size();
+        const QByteArray unknownPath
+            = targeted(unknownNeeds, newerHostArchive(id, unknownNeeds), QStringLiteral("capabilityFromANewerHost"));
+        require(officialVersion() == overrideVersion && listed(store.updates(), id),
+            "a release needing a capability this host lacks is passed over for the entry's own version");
+        updateAndWait("the entry's own version installs");
+        require(registry.module(id)->manifest.version == overrideVersion && problems.size() == problemsBeforeTargeted
+                && !requested.contains(unknownPath),
+            "the release for a newer host is never downloaded or refused");
+        const QString liveVersion = QStringLiteral("905.0.0");
+        targeted(
+            liveVersion, ProviderFixture::archive(ProviderFixture::package(id, liveVersion)), QStringLiteral("liveTv"));
+        require(officialVersion() == liveVersion && listed(store.updates(), id),
+            "a host that knows what a release needs is offered it");
+        updateAndWait("the release this host can run installs");
+        require(registry.module(id)->manifest.version == liveVersion && problems.size() == problemsBeforeTargeted,
+            "a host that knows what a release needs takes it");
     }
     return 0;
 }

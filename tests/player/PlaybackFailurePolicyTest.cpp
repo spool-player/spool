@@ -56,6 +56,12 @@ SPOOL_TEST_MAIN("playback-failure-policy")
         "an mpv error stays a failure");
     require(PlaybackFailurePolicy::classifyFileEnd(false, MPV_END_FILE_REASON_EOF, 90.0, 100.0) == FileEnd::Interrupted,
         "a synthetic EOF at the watched percentage is still interrupted, not a natural queue-advancing end");
+    require(PlaybackFailurePolicy::classifyLiveFileEnd(false, MPV_END_FILE_REASON_EOF) == FileEnd::Interrupted,
+        "a live stream that ends has dropped, not finished");
+    require(PlaybackFailurePolicy::classifyLiveFileEnd(false, MPV_END_FILE_REASON_STOP) == FileEnd::Stopped,
+        "stopping a live stream is a stop");
+    require(PlaybackFailurePolicy::classifyLiveFileEnd(true, MPV_END_FILE_REASON_ERROR) == FileEnd::Failed,
+        "a live stream that cannot be read is a failure");
     require(!PlaybackFailurePolicy::watchedOnStop(false, false, true, true, 90.0, 100.0, 90),
         "an interruption at the configured position cannot use explicit-stop completion");
     require(!PlaybackFailurePolicy::watchedOnStop(true, false, true, true, 95.0, 0.0, 90),

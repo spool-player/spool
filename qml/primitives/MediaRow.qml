@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Spool
 import "../theme"
 import "ModelAccess.js" as ModelAccess
 
@@ -156,7 +157,13 @@ FocusScope {
         target: root.model && root.model.rowCount !== undefined ? root.model : null
         ignoreUnknownSignals: true
 
+        function onModelAboutToBeReset() {
+            // Cancel delegate incubation while its indexes still exist.
+            listView.model = null
+        }
+
         function onModelReset() {
+            listView.model = root.model
             if (!root.publishingMove) {
                 root.finishMove()
                 root.currentIndex = root.count > 0 ? Math.max(0, Math.min(root.currentIndex, root.count - 1)) : -1
@@ -207,7 +214,7 @@ FocusScope {
     }
 
     function positionIndexAtStart(index) {
-        if (count <= 0 || index < 0 || index >= count || listView.width <= 0)
+        if (index < 0 || index >= count || index >= listView.count || listView.width <= 0)
             return false
         currentIndex = index
         syncViewCurrentIndex()
@@ -368,7 +375,8 @@ FocusScope {
             syncViewCurrentIndex()
             listView.forceLayout()
             listView.contentX = listView.originX + scrollOffset
-            listView.positionViewAtIndex(movedIndex, ListView.Contain)
+            if (movedIndex < listView.count)
+                listView.positionViewAtIndex(movedIndex, ListView.Contain)
             focusList()
             return true
         } finally {
@@ -656,6 +664,9 @@ FocusScope {
         // Assigned by bindModel(), never bound: see boundModelKind.
         delegate: cardDelegate
 
+        // Removing cards must not leave the row a stale pending card.
+        PendingRowGuard {}
+
         highlightFollowsCurrentItem: true
         highlightMoveDuration: 16
         highlightResizeDuration: Theme.reducedMotion ? 0 : 75
@@ -675,7 +686,7 @@ FocusScope {
         }
 
         Component.onCompleted: root.syncViewCurrentIndex()
-        onCurrentIndexChanged: if (currentIndex >= 0)
+        onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex < count)
                                    positionViewAtIndex(currentIndex, ListView.Contain)
 
         FastWheelHandler {

@@ -1,4 +1,5 @@
 import QtQuick
+import Qt.labs.qmlmodels
 import QtTest
 import "../../qml/primitives" as Primitives
 import "../../qml/browse" as Browse
@@ -125,6 +126,36 @@ TestCase {
         }
     }
 
+    Component {
+        id: contextRowComponent
+
+        Item {
+            // Eleven cards fit in the viewport, leaving the final card to the cache buffer.
+            width: 11 * contextRow.cardWidth + 10 * contextRow.cardGap
+            visible: false
+            property alias row: contextRow
+            property alias episodes: episodes
+
+            TableModel {
+                id: episodes
+                property int count: rowCount
+
+                TableModelColumn {
+                    display: "episode"
+                }
+            }
+
+            Primitives.MediaRow {
+                id: contextRow
+                model: episodes
+                cardKind: "landscape"
+                cardWidth: 156
+                cardGap: 16
+                allowTrailingSpace: true
+            }
+        }
+    }
+
     SignalSpy {
         id: activatedSpy
         target: libraryRow
@@ -244,6 +275,49 @@ TestCase {
             tryVerify(() => recycledRow.currentCard() !== null)
             compare(recycledRow.currentCard().titleText(), "Shows")
         }
+    }
+
+    function episodeRows(prefix) {
+        const rows = []
+        for (let index = 1; index <= 12; ++index) {
+            const episode = {
+                "title": prefix + " " + index,
+                "movieId": "episode-" + index
+            }
+            rows.push({
+                          "episode": episode
+                      })
+        }
+        return rows
+    }
+
+    function test_positionRequestSurvivingModelResetIsCancelledSafely() {
+        failOnWarning(/DelegateModel/)
+        const context = createTemporaryObject(contextRowComponent, testCase)
+        verify(context)
+        context.episodes.rows = episodeRows("Old episode")
+        verify(context.row.positionIndexAtStart(0))
+        context.episodes.clear()
+        context.episodes.rows = episodeRows("New episode")
+        context.visible = true
+        tryVerify(() => context.row.positionIndexAtStart(11))
+        tryVerify(() => context.row.currentCard() !== null)
+        compare(context.row.currentCard().titleText(), "New episode 12")
+    }
+
+    function test_contextRowPositionRetriesUntilViewCatchesUp() {
+        const context = createTemporaryObject(contextRowComponent, testCase)
+        verify(context)
+        // Publish the model count before the rows reach the view.
+        context.episodes.count = 12
+        compare(context.row.count, 12)
+        verify(!context.row.positionIndexAtStart(11))
+        context.episodes.rows = episodeRows("Episode")
+        context.visible = true
+        tryVerify(() => context.row.positionIndexAtStart(11))
+        tryVerify(() => context.row.currentCard() !== null)
+        compare(context.row.currentCard().titleText(), "Episode 12")
+        fuzzyCompare(context.row.currentCard().x, context.row.contentX, 1)
     }
 
     function test_libraryRefreshKeepsSelectedIdentityWhenOrderChanges() {

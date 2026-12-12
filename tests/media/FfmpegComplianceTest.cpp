@@ -10,6 +10,7 @@ extern "C" {
 }
 
 #include "FfmpegCapabilities.h"
+#include "TestRequire.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -32,10 +33,7 @@ std::string_view primaryName(const char *names)
 
 void require(bool condition, const std::string& message)
 {
-    if (condition)
-        return;
-    std::cerr << message << '\n';
-    std::exit(EXIT_FAILURE);
+    SpoolTests::require(condition, message.c_str());
 }
 
 template <size_t N>

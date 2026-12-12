@@ -1,6 +1,7 @@
 #include "media/MediaTypes.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QDebug>
 
@@ -11,13 +12,7 @@ using Spool::BrowseKind;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 void requireDescriptor(const BrowseDescriptor& descriptor, BrowseKind kind, const QString& id, const QString& name,
     const QString& collectionType, const QString& seriesId, const QString& seasonId, const char *message)

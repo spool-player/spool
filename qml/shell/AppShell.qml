@@ -775,6 +775,13 @@ KeyRouter {
         if (action === "home") {
             exitPlaybackForRemoteNavigation("remote-home")
             goHome()
+            return
+        }
+        if (action === "guide" && ProviderCapabilities.liveTv) {
+            exitPlaybackForRemoteNavigation("remote-guide")
+            pushRoute("liveTv", {
+                          "tab": "guide"
+                      })
         }
     }
 
@@ -943,10 +950,12 @@ KeyRouter {
                                                                                    context || ({})) : false
     }
 
-    function openDownloads(itemId, returnFocus, destination) {
+    function openDownloads(itemId, returnFocus, destination, item) {
         downloadsReturnFocus = returnFocus || navigationTarget
         downloadsDestinationRequested = Boolean(destination)
-        Downloads.open(itemId || "")
+        const fileItems = item && item.coveredItemIds ? item.coveredItemIds : []
+        const fileId = item && item.mediaFileId ? String(item.mediaFileId) : ""
+        Downloads.open(itemId || "", fileItems, fileId)
     }
 
     Connections {
@@ -1327,6 +1336,7 @@ KeyRouter {
         diagnosticsVisible: root.diagnosticsVisible
         onPlaybackBackRequested: item => root.preparePlaybackBackNavigation(item)
         onMinimizeRequested: root.minimizeAudioPlayback()
+        onGuideRequested: root.handleRemoteUiAction("guide")
         z: 19
     }
 

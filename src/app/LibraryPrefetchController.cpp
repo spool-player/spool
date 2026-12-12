@@ -50,6 +50,46 @@ void LibraryPrefetchController::reset()
     m_cachedKeys.clear();
 }
 
+void LibraryPrefetchController::setPaused(bool paused)
+{
+    if (m_paused == paused)
+        return;
+    m_paused = paused;
+    if (m_paused) {
+        m_timer.stop();
+        if (m_active) {
+            m_generation.invalidate();
+            if (m_api)
+                m_api->cancelRequests(PrefetchScope);
+            m_active = false;
+            if (m_index > 0)
+                --m_index;
+        }
+        return;
+    }
+    if (!m_active && hasPendingUncached())
+        m_timer.start(m_idleDelayMs);
+}
+
+void LibraryPrefetchController::setIdleDelayMs(int ms)
+{
+    m_idleDelayMs = std::max(0, ms);
+}
+
+void LibraryPrefetchController::setStepDelayMs(int ms)
+{
+    m_stepDelayMs = std::max(0, ms);
+}
+
+bool LibraryPrefetchController::hasPendingUncached() const
+{
+    for (int index = std::max(0, m_index); index < static_cast<int>(m_queue.size()); ++index) {
+        if (!m_cachedKeys.contains(m_queue[static_cast<size_t>(index)].cacheKey))
+            return true;
+    }
+    return false;
+}
+
 void LibraryPrefetchController::schedule(const std::vector<LibraryItem>& libraries, const QStringList& recentLibraryIds)
 {
     stop();
@@ -105,7 +145,8 @@ void LibraryPrefetchController::schedule(const std::vector<LibraryItem>& librari
         return;
 
     qInfo() << "library prefetch: scheduled" << m_queue.size() << "libraries for post-launch idle";
-    m_timer.start(10000);
+    if (!m_paused)
+        m_timer.start(m_idleDelayMs);
 }
 
 std::optional<PagedMovieItems> LibraryPrefetchController::cachedPage(const QString& cacheKey) const
@@ -127,6 +168,13 @@ void LibraryPrefetchController::storePage(const QString& cacheKey, const PagedMo
     m_pages.insert(cacheKey, page);
     m_pageStoredAtMs.insert(cacheKey, QDateTime::currentMSecsSinceEpoch());
     m_cachedKeys.insert(cacheKey);
+    if (m_index >= 0 && m_index < static_cast<int>(m_queue.size())) {
+        m_queue.erase(std::remove_if(m_queue.begin() + m_index, m_queue.end(),
+                          [&cacheKey](const PrefetchRequest& request) { return request.cacheKey == cacheKey; }),
+            m_queue.end());
+    }
+    if (!m_active && !hasPendingUncached())
+        m_timer.stop();
 }
 
 qint64 LibraryPrefetchController::pageAgeMs(const QString& cacheKey) const
@@ -162,8 +210,12 @@ void LibraryPrefetchController::prefetchPosters(
 
 void LibraryPrefetchController::startNext()
 {
-    if (m_active || !m_api || !m_api->signedIn())
+    if (m_paused || m_active || !m_api || !m_api->signedIn())
         return;
+    while (m_index >= 0 && m_index < static_cast<int>(m_queue.size())
+        && m_cachedKeys.contains(m_queue[static_cast<size_t>(m_index)].cacheKey)) {
+        ++m_index;
+    }
     if (m_index < 0 || m_index >= static_cast<int>(m_queue.size()))
         return;
 
@@ -179,12 +231,12 @@ void LibraryPrefetchController::startNext()
             qInfo() << "library prefetch: cached" << request.title << page.items.size();
             storePage(request.cacheKey, page);
             m_active = false;
-            m_timer.start(2000);
+            if (!m_paused && hasPendingUncached())
+                m_timer.start(m_stepDelayMs);
         },
         [this](const std::exception_ptr&) {
             qWarning("library prefetch: failed");
-            m_active = false;
-            m_timer.start(2000);
+            stop();
         });
 }
 

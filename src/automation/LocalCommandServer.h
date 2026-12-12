@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QTcpServer>
 #include <QTimer>
+#include <functional>
 #include <memory>
 
 class QIODevice;
@@ -40,6 +41,20 @@ private:
     void reject(QIODevice *socket, const QString& id, const QString& code, const QString& message);
     QJsonObject state() const;
     QJsonObject focusState() const;
+    QJsonObject idleState() const;
+    void deliverPointer(const QString& action, const QPointF& local);
+#ifdef Q_OS_IOS
+    // How one input went through UIKit's keyboard: whether it did, how long
+    // the field took to get the keyboard, and how long the insertText: call
+    // held the GUI thread, including any first-responder change it made.
+    struct IOSTyping {
+        bool keyboard = false;
+        qint64 attachMs = 0;
+        qint64 typeMs = 0;
+        void addTo(QJsonObject& result) const;
+    };
+    void typeOnIOS(QIODevice *socket, const QString& id, const QString& text, std::function<void(IOSTyping)> typed);
+#endif
     QJsonObject items(const QJsonObject& args) const;
     void screenshot(QIODevice *socket, const QString& id, const QString& path);
     QString startCapture(const QJsonObject& args);

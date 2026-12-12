@@ -1,0 +1,319 @@
+#include "../providers/ProviderFixture.h"
+#include "TestMain.h"
+#include "TestWait.h"
+#include "app/AppController.h"
+#include "app/LiveTvController.h"
+#include "cache/DatabaseManager.h"
+#include "platform/NativeAppWindow.h"
+#include "player/PlayerController.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/SourceHub.h"
+
+#include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+
+using namespace Spool;
+
+namespace Spool {
+// Stands in for what a live channel playing, and its stream dropping, leave
+// behind, without an mpv core.
+struct LiveTvAppTestAccess {
+    static void playing(AppController& app, PlayerController& player, const MovieItem& channel)
+    {
+        app.m_activePlaybackItem = channel;
+        app.m_activePlaybackLive = true;
+        app.m_liveReconnects = 0;
+        player.m_sessionActive = true;
+        player.m_session.itemId = channel.id;
+        player.m_session.live = true;
+    }
+    static void dropped(AppController& app, PlayerController& player, const MovieItem& channel)
+    {
+        playing(app, player, channel);
+        player.m_sessionActive = false;
+        emit player.playbackInterrupted(channel.id, 0, false, std::nullopt);
+    }
+};
+} // namespace Spool
+
+namespace {
+using Access = LiveTvAppTestAccess;
+using SpoolTests::require;
+using SpoolTests::waitUntil;
+
+// Two accounts of one module: one offers Live TV, the other has channels in
+// its library but no Live TV, as an Emby server does. Tuning fails at once
+// here, so a tune is counted without a player, except for the channels
+// three and slow: they take a while to open their stream, which the log
+// shows opening and, through its stop report, closing. A play these lose
+// to never reaches the player.
+class Fixture {
+public:
+    QTemporaryDir directory;
+    DatabaseManager database;
+    std::unique_ptr<ProviderRegistry> registry;
+    std::unique_ptr<SourceHub> hub;
+    std::unique_ptr<NativeAppWindow> window;
+    std::unique_ptr<PlayerController> player;
+    std::unique_ptr<AppController> app;
+    QString live;
+    QString library;
+
+    Fixture()
+    {
+        require(directory.isValid(), "live tv fixture directory");
+        qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+        require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "live tv fixture database");
+        auto package = ProviderFixture::package(QStringLiteral("fixture.live-tv-app"));
+        QJsonObject manifest = QJsonDocument::fromJson(package.files.value(QStringLiteral("manifest.json"))).object();
+        QJsonArray capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
+        capabilities.append(QStringLiteral("liveTv"));
+        manifest.insert(QStringLiteral("capabilities"), capabilities);
+        package.files.insert(QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson());
+        package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
+        package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
+export function createSource(configuration, host) {
+    const now = Date.now();
+    let resolves = 0;
+    let sessions = 0;
+    const log = [];
+    const streams = new Map();
+    const opening = {three: 1500, slow: 6000};
+    const items = {
+        one: {id: 'one', title: 'One', type: 'TvChannel', channelNumber: '1'},
+        two: {id: 'two', title: 'Two', type: 'TvChannel', channelNumber: '12'},
+        three: {id: 'three', title: 'Three', type: 'TvChannel', channelNumber: '3'},
+        slow: {id: 'slow', title: 'Slow', type: 'TvChannel', channelNumber: '4'},
+        movie: {id: 'movie', title: 'Movie', type: 'Movie', runtimeTicks: '600000000'},
+        news: {id: 'news', title: 'News', type: 'TvProgram', channelId: 'one',
+            startMs: now - 60000, endMs: now + 3600000},
+        film: {id: 'film', title: 'Film', type: 'TvProgram', channelId: 'one',
+            startMs: now + 3600000, endMs: now + 7200000}
+    };
+    return {
+        describe() { return {capabilities: {liveTv: configuration.live === true, reporting: true}}; },
+        details(args) { return {item: items[args.itemId]}; },
+        channels() { return {items: [items.one, items.two], exhausted: true, total: 2}; },
+        guideRange() { return {startMs: now - 3600000, endMs: now + 86400000}; },
+        resolve(args, host) {
+            ++resolves;
+            log.push('open ' + args.itemId + (streams.size ? ' while a stream is open' : ''));
+            if (items[args.itemId].type !== 'TvChannel')
+                throw new Error('playback_unavailable');
+            if (!(args.itemId in opening))
+                throw new Error('tuner_unavailable');
+            return host.delay(opening[args.itemId]).then(function() {
+                const playSessionId = 'live-' + (++sessions);
+                streams.set(playSessionId, args.itemId);
+                return {url: 'https://live.invalid/' + args.itemId, live: true, playSessionId: playSessionId};
+            });
+        },
+        report(args) {
+            if (args.event === 'stop' && streams.delete(args.playSessionId))
+                log.push('close ' + args.itemId);
+            return {};
+        },
+        stats() { return {resolves: resolves, log: log, streams: streams.size}; }
+    };
+}
+)JS");
+        const QString installs = directory.filePath(QStringLiteral("providers"));
+        require(ProviderPackage::install(package, installs).has_value(), "live tv fixture provider installs");
+        registry = std::make_unique<ProviderRegistry>(&database);
+        registry->setInstallDirectory(installs);
+        registry->loadModules();
+        hub = std::make_unique<SourceHub>(registry.get());
+        hub->setPlaybackActive(true);
+        QCoro::waitFor(registry->restore());
+        const auto add = [&](const char *key, bool offersLiveTv) {
+            const QString id = registry->finishSetup({},
+                { { QStringLiteral("module"), package.manifest.id }, { QStringLiteral("account"), QLatin1String(key) },
+                    { QStringLiteral("group"), QLatin1String(key) }, { QStringLiteral("label"), QLatin1String(key) },
+                    { QStringLiteral("configuration"), QVariantMap { { QStringLiteral("live"), offersLiveTv } } } });
+            registry->useAccount(id);
+            return id;
+        };
+        live = add("live", true);
+        library = add("library", false);
+        waitUntil([&] { return hub->sources().size() == 2 && hub->capabilities().testFlag(Provider::LiveTv); },
+            "both accounts start, one offering Live TV");
+        window = std::make_unique<NativeAppWindow>(QStringLiteral("live-tv-app-test"));
+        player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
+        app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+    }
+
+    MovieItem item(const QString& account, const char *id)
+    {
+        return QCoro::waitFor(hub->fetchItemDetails(hub->scoped(account, QLatin1String(id))));
+    }
+    QVariantMap stats()
+    {
+        return QCoro::waitFor(hub->call(live, QStringLiteral("stats")));
+    }
+    int resolves()
+    {
+        return stats().value(QStringLiteral("resolves")).toInt();
+    }
+    // The live account's opens and closes since entry `from`.
+    QStringList log(qsizetype from = 0)
+    {
+        return stats().value(QStringLiteral("log")).toStringList().mid(from);
+    }
+    int streams()
+    {
+        return stats().value(QStringLiteral("streams")).toInt();
+    }
+    void remote(const char *command)
+    {
+        emit hub->accountEvent(
+            live, QStringLiteral("remote"), { { QStringLiteral("command"), QLatin1String(command) } });
+    }
+};
+
+void turn(int milliseconds)
+{
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (elapsed.elapsed() < milliseconds)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+
+// Only an account offering Live TV tunes its channels and airing programmes.
+// Elsewhere, as on an Emby server, a channel keeps its details page; with
+// accounts of both kinds, each is judged on its own.
+void tuningFollowsTheItemsOwnAccount(Fixture& f)
+{
+    require(f.item(f.live, "one").isPlayable() && f.item(f.live, "news").isPlayable(),
+        "a channel and the programme on now tune on an account offering Live TV");
+    require(!f.item(f.live, "film").isPlayable(), "a programme later on opens its details instead");
+    require(!f.item(f.library, "one").isPlayable() && !f.item(f.library, "news").isPlayable(),
+        "on an account without Live TV, channels and programmes do not tune");
+    const QString liveLibrary = f.hub->scoped(f.live, QStringLiteral("tv"));
+    const QString otherLibrary = f.hub->scoped(f.library, QStringLiteral("tv"));
+    require(f.app->liveTv()->offers(liveLibrary) && !f.app->liveTv()->offers(otherLibrary),
+        "each Live TV library opens the lineup only where its own account offers Live TV");
+}
+
+// A movie picked while a channel is still opening supersedes the channel
+// where the hub or the provider resolves it, before the app sees it. The
+// stream the channel opened on the server is closed all the same, whichever
+// account the movie comes from.
+void movieMidOpenClosesTheChannel(Fixture& f)
+{
+    for (const QString& account : { f.live, f.library }) {
+        const qsizetype from = f.log().size();
+        f.app->playItemId(f.hub->scoped(f.live, QStringLiteral("three")));
+        waitUntil([&] { return f.log(from).contains(QStringLiteral("open three")); }, "the channel starts opening");
+        f.app->playItemId(f.hub->scoped(account, QStringLiteral("movie")));
+        waitUntil([&] { return f.log(from).contains(QStringLiteral("close three")); },
+            account == f.live ? "a movie from the same account, picked while a channel opens, closes its stream"
+                              : "a movie from another account, picked while a channel opens, closes its stream");
+        require(f.streams() == 0, "no stream is left open");
+        waitUntil([&] { return !f.app->property("busy").toBool(); }, "the movie's own failure ends");
+    }
+}
+
+// A channel slower to open than the release bound is waited for, not cut
+// off: the next channel opens once its stream is closed, with the tuner free.
+void slowOpensAreNotCutOff(Fixture& f)
+{
+    const qsizetype from = f.log().size();
+    f.app->playItemId(f.hub->scoped(f.live, QStringLiteral("slow")));
+    waitUntil([&] { return f.log(from).contains(QStringLiteral("open slow")); }, "the slow channel starts opening");
+    f.app->playItemId(f.hub->scoped(f.live, QStringLiteral("two")));
+    waitUntil(
+        [&] {
+            const QStringList log = f.log(from);
+            return !log.isEmpty() && log.last().startsWith(QStringLiteral("open two"));
+        },
+        "the next channel still opens");
+    require(f.log(from)
+            == QStringList { QStringLiteral("open slow"), QStringLiteral("close slow"), QStringLiteral("open two") },
+        "the slow channel's stream is closed before the next channel opens");
+    require(f.streams() == 0, "no stream is left open");
+    waitUntil([&] { return !f.app->property("busy").toBool(); }, "the next channel's own failure ends");
+}
+
+// A dropped channel is rejoined after a pause, unless Stop or Back came in
+// the meantime: then nothing tunes, and no tuner is taken, after the user left.
+void reconnectHonoursStop(Fixture& f)
+{
+    const MovieItem channel = f.item(f.live, "one");
+    const int before = f.resolves();
+    Access::dropped(*f.app, *f.player, channel);
+    require(f.app->property("busy").toBool(), "the dropped channel says it is reconnecting");
+    waitUntil([&] { return f.resolves() == before + 1; }, "a dropped channel is tuned again after a pause");
+    waitUntil([&] { return !f.app->property("busy").toBool(); }, "the failed reconnect ends");
+
+    Access::dropped(*f.app, *f.player, channel);
+    f.player->stopWithReason(QStringLiteral("user"));
+    turn(3000);
+    require(f.resolves() == before + 1, "after Stop, the pending reconnect gives up");
+}
+
+// A server's channel up or down changes a channel that is playing and
+// leaves anything else alone.
+void remoteZapsOnlyLivePlayback(Fixture& f)
+{
+    LiveTvController *live = f.app->liveTv();
+    live->refresh();
+    waitUntil([&] { return !live->loading() && live->channels()->count() == 2; }, "the lineup loads");
+    const MovieItem one = live->channels()->movieAt(0);
+    live->notePlaying(one);
+    f.player->stopWithReason(QStringLiteral("user"));
+    const int before = f.resolves();
+    f.remote("channelUp");
+    turn(LiveTvController::kZapSettleMs + 500);
+    require(f.resolves() == before && live->targetChannel().id == one.id,
+        "channel up from the server does nothing while nothing live plays");
+
+    Access::playing(*f.app, *f.player, one);
+    f.remote("channelUp");
+    require(live->targetChannel().id == live->channels()->movieAt(1).id, "channel up moves on while a channel plays");
+    waitUntil([&] { return f.resolves() == before + 1; }, "and tunes the next channel");
+}
+
+// Presses and digits still gathering when Stop or Back comes tune nothing
+// once the viewer has left.
+void stopDropsGatheringPresses(Fixture& f)
+{
+    LiveTvController *live = f.app->liveTv();
+    live->refresh();
+    waitUntil([&] { return !live->loading() && live->channels()->count() == 2; }, "the lineup loads");
+    const MovieItem one = live->channels()->movieAt(0);
+    live->notePlaying(one);
+    const int before = f.resolves();
+    require(live->channelUp() && live->targetChannel().id == live->channels()->movieAt(1).id,
+        "channel up waits for more presses");
+    f.player->stopWithReason(QStringLiteral("user"));
+    require(live->targetChannel().id == one.id, "Stop forgets the channel the presses were heading for");
+    live->enterDigit(1);
+    require(live->pendingNumber() == QStringLiteral("1"), "a digit that starts a longer number waits for more");
+    f.player->stopWithReason(QStringLiteral("user"));
+    require(live->pendingNumber().isEmpty(), "Stop forgets the digits too");
+    turn(LiveTvController::kNumberEntryMs + 500);
+    require(f.resolves() == before, "and neither tunes a channel after the viewer has left");
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("live-tv-app")
+{
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+#endif
+    QGuiApplication application(argc, argv);
+    Fixture fixture;
+    tuningFollowsTheItemsOwnAccount(fixture);
+    movieMidOpenClosesTheChannel(fixture);
+    slowOpensAreNotCutOff(fixture);
+    stopDropsGatheringPresses(fixture);
+    reconnectHonoursStop(fixture);
+    remoteZapsOnlyLivePlayback(fixture);
+    std::cout << "live-tv-app: tuning by account, superseded opens, reconnect, remote zapping and Stop passed\n";
+    return 0;
+}
