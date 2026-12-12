@@ -1,6 +1,7 @@
 #include "app/BrowseSessionController.h"
 
 #include "TestMain.h"
+#include "TestRequire.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -25,13 +26,7 @@ using Spool::PagedMovieItems;
 
 namespace {
 
-void require(bool condition, const char *message)
-{
-    if (condition)
-        return;
-    qCritical() << message;
-    std::exit(EXIT_FAILURE);
-}
+using SpoolTests::require;
 
 constexpr int kRows = 2500;
 constexpr int kBlock = 100;
@@ -320,6 +315,28 @@ SPOOL_TEST_MAIN("browse-sparse-listing")
             "the failed block on screen is fetched again first");
         server.deliverAll();
         require(session.items()->isLoaded(1222), "the retried block fills the screen");
+    }
+
+    // Cancelling retries or beginning a refresh stops queued sparse block and index retries.
+    {
+        BrowseSessionController session(nullptr);
+        int indexRequests = 0;
+        QObject::connect(&session, &BrowseSessionController::indexRequested, [&indexRequests] { ++indexRequests; });
+        const auto titles = libraryTitles(false);
+        FakeServer server(session, titles);
+        openLibrary(session, titles, false);
+        indexRequests = 0;
+        session.prefetchVisibleRange(1210, 1245);
+        server.awaitRequest();
+        for (const int start : std::exchange(server.requests, {}))
+            session.blockFailed(start);
+        session.indexFailed(session.cacheKey());
+        session.cancelPendingRetries();
+        QEventLoop loop;
+        QTimer::singleShot(1200, &loop, &QEventLoop::quit);
+        loop.exec();
+        require(server.requests.empty() && indexRequests == 0,
+            "cancelled block and index retries do not fire after leaving the grid or starting playback");
     }
 
     // The server's counts place every letter, ascending or descending.

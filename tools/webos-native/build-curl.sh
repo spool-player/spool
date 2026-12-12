@@ -34,14 +34,15 @@ mkdir -p "$BUILD_ROOT/openssl"
   "$SRC_ROOT/openssl/Configure" linux-armv4 shared \
     no-apps no-docs no-tests no-comp no-dtls no-srp no-ssl3 no-weak-ssl-ciphers \
     --prefix="$TARGET_PREFIX" --libdir=lib --cross-compile-prefix="$SDK_ROOT/bin/arm-webos-linux-gnueabi-" \
-    "$(webos_tune_cflags)"
+    "$(webos_tune_cflags) $(webos_debug_cflags)" "$(webos_debug_ldflags)"
   make -j"$JOBS"
   make DESTDIR="$SYSROOT" install_sw
 )
 export DESTDIR="$SYSROOT"
 build_streaming_http "$SRC_ROOT" "$BUILD_ROOT" "$TARGET_PREFIX" ON \
   -DCMAKE_TOOLCHAIN_FILE="$ROOT/tools/webos-native/qt6-webos-toolchain.cmake" \
-  -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_C_FLAGS="$(webos_tune_cflags)" \
+  -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_C_FLAGS="$(webos_tune_cflags) $(webos_debug_cflags)" \
+  -DCMAKE_SHARED_LINKER_FLAGS="$(webos_debug_ldflags)" -DCMAKE_EXE_LINKER_FLAGS="$(webos_debug_ldflags)" \
   -DOPENSSL_ROOT_DIR="$PREFIX" -DOPENSSL_INCLUDE_DIR="$PREFIX/include" \
   -DOPENSSL_SSL_LIBRARY="$PREFIX/lib/libssl.so" -DOPENSSL_CRYPTO_LIBRARY="$PREFIX/lib/libcrypto.so" \
   -DOPENSSL_USE_STATIC_LIBS=OFF -DCURL_ZLIB=ON -DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt

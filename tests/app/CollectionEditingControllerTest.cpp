@@ -1,6 +1,7 @@
 #include "app/CollectionEditingController.h"
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "cache/DatabaseManager.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
@@ -17,13 +18,7 @@
 
 using namespace Spool;
 namespace {
-void require(bool value, const char *message)
-{
-    if (!value) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 void waitUntil(const std::function<bool()>& condition, const char *message, int timeoutMs = 5000)
 {
     QElapsedTimer timer;
@@ -203,9 +198,9 @@ SPOOL_TEST_MAIN("collection-editing")
             && !actions[1].toMap().value("enabled").toBool(),
         "negotiated account policy replaces the manifest action list and retains disabled reasons");
     bool denied = false;
-    QObject::connect(&hub, &Provider::toastRequested, [&](const QString&) { denied = true; });
+    QObject::connect(&hub, &Provider::toastRequested, [&](const QString&, bool isError) { denied = isError; });
     hub.runItemAction(QStringLiteral("denied"), item, QStringLiteral("Movie"), container, QStringLiteral("second"));
-    waitUntil([&] { return denied; }, "disabled action is rejected");
+    waitUntil([&] { return denied; }, "disabled action is rejected with an error toast");
     require(stats().value("actionRuns").toInt() == 0, "disabled actions never invoke provider execution");
     hub.runItemAction(QStringLiteral("allowed"), item, QStringLiteral("Movie"), container, QStringLiteral("second"));
     waitUntil([&] { return stats().value("actionRuns").toInt() == 1; }, "allowed action executes");

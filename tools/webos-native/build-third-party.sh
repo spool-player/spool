@@ -100,6 +100,8 @@ build_meson() {
   meson setup "$build_dir" "$src_dir" \
     --cross-file "$CROSS_FILE" \
     --prefix "$TARGET_PREFIX" \
+    "-Dc_args=$(webos_debug_cflags)" \
+    "-Dcpp_args=$(webos_debug_cflags)" \
     "$@"
   meson compile -C "$build_dir" -j "$WEBOS_BUILD_JOBS"
   DESTDIR="$SYSROOT" meson install -C "$build_dir"
@@ -110,7 +112,7 @@ make -C "$SRC_ROOT/lua/src" \
   CC="$SDK_BIN/arm-webos-linux-gnueabi-gcc -std=gnu99" \
   AR="$SDK_BIN/arm-webos-linux-gnueabi-ar rcu" \
   RANLIB="$SDK_BIN/arm-webos-linux-gnueabi-ranlib" \
-  MYCFLAGS="-fPIC" \
+  MYCFLAGS="-fPIC $(webos_debug_cflags)" \
   SYSLIBS="-ldl -lm" \
   liblua.a
 install -Dm644 "$SRC_ROOT/lua/src/liblua.a" "$PREFIX/lib/liblua.a"

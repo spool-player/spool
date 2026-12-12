@@ -141,8 +141,14 @@ void WatchHistoryModel::record(const QString& accountId, const MovieItem& item, 
     entry.series = item.seriesName;
     entry.episode = item.episodeLabel;
     if (entry.episode.isEmpty() && item.episodeNumber > 0) {
-        entry.episode = item.seasonNumber > 0 ? tr("S%1 E%2").arg(item.seasonNumber).arg(item.episodeNumber)
-                                              : tr("Episode %1").arg(item.episodeNumber);
+        if (isMultiEpisode(item)) {
+            entry.episode = item.seasonNumber > 0
+                ? tr("S%1 E%2\u2013E%3").arg(item.seasonNumber).arg(item.episodeNumber).arg(item.episodeNumberEnd)
+                : tr("Episodes %1\u2013%2").arg(item.episodeNumber).arg(item.episodeNumberEnd);
+        } else {
+            entry.episode = item.seasonNumber > 0 ? tr("S%1 E%2").arg(item.seasonNumber).arg(item.episodeNumber)
+                                                  : tr("Episode %1").arg(item.episodeNumber);
+        }
     }
     entry.artworkId = item.id;
     entry.artworkTag = item.posterTag;

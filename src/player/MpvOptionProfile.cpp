@@ -391,17 +391,18 @@ MpvOptionProfile::NetworkProfile MpvOptionProfile::networkProfile(Platform platf
 
 QByteArray MpvOptionProfile::loadFileOptions(const PlaybackSession& session)
 {
-    if (session.playMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) != 0)
-        return {};
-
-    const QUrl url(session.url);
-    if (!url.path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive))
-        return {};
-
+    QByteArrayList options;
     // Jellyfin's HLS master manifest is a non-seekable HTTP response. Tell
     // lavf what it is up front so mpv does not repeatedly probe and seek the
     // small manifest back to byte zero before HLS can open its media playlist.
-    return QByteArrayLiteral("demuxer=lavf,demuxer-lavf-format=hls,initial-audio-sync=no");
+    if (session.playMethod.compare(QStringLiteral("Transcode"), Qt::CaseInsensitive) == 0
+        && QUrl(session.url).path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive))
+        options.append(QByteArrayLiteral("demuxer=lavf,demuxer-lavf-format=hls,initial-audio-sync=no"));
+    // A live stream is one unending response from a tuner. A second parallel
+    // range request would open, and hold, a second tuner stream.
+    if (session.live)
+        options.append(QByteArrayLiteral("curl-parallel-requests=1"));
+    return options.join(',');
 }
 
 bool MpvOptionProfile::needsVideoSurface(const PlaybackSession& session)

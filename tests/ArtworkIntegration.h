@@ -89,10 +89,10 @@ public:
                 .arg(request.imageType, request.itemId);
         return {};
     }
-    Q_INVOKABLE void prepareLibrary(QObject *window, QObject *settings)
+    static std::vector<Spool::MovieItem> libraryItems(int count)
     {
         std::vector<Spool::MovieItem> items;
-        for (int i = 0; i < 300; ++i) {
+        for (int i = 0; i < count; ++i) {
             Spool::MovieItem item;
             item.id = QStringLiteral("01234567:library-%1").arg(i);
             item.title = QStringLiteral("Movie %1").arg(i);
@@ -100,11 +100,38 @@ public:
             item.posterTag = "poster";
             items.push_back(std::move(item));
         }
+        return items;
+    }
+    Q_INVOKABLE void prepareLibrary(QObject *window, QObject *settings)
+    {
         dense = std::make_unique<Spool::BrowseSessionController>(nullptr);
         const Spool::LibraryItem library { "01234567:dense", "Movies", "movies", {} };
         dense->enterLibrary(library, QStringLiteral("test-artwork"));
-        dense->setPage({ std::move(items), 300, 0, 300 }, QStringLiteral("dense"), false);
+        replaceLibrary(300);
         exposeBrowse(dense.get(), window, settings);
+    }
+    // The dense library's one page becomes its first `count` titles.
+    Q_INVOKABLE void replaceLibrary(int count)
+    {
+        dense->setPage({ libraryItems(count), count, 0, count }, QStringLiteral("dense"), false);
+    }
+    // A row model of the first `count` library titles, of which the first
+    // `resumable` are part watched, replacing what it held.
+    Q_INVOKABLE QObject *fillRowModel(int count, int resumable)
+    {
+        auto items = libraryItems(count);
+        for (int i = 0; i < resumable; ++i) {
+            items[static_cast<size_t>(i)].runtimeTicks = 600'000'000;
+            items[static_cast<size_t>(i)].resumeTicks = 280'000'000;
+        }
+        QQmlEngine::setObjectOwnership(&rowModel, QQmlEngine::CppOwnership);
+        rowModel.setMovies(std::move(items));
+        return &rowModel;
+    }
+    // Continue Watching drops what is no longer resumable this way.
+    Q_INVOKABLE void removeUnresumableRows()
+    {
+        rowModel.removeUnresumable();
     }
     // A name-sorted library of `rows` titles behind a server that answers
     // each block `latencyMs` later, through the real browse controller: the
@@ -210,6 +237,7 @@ public:
     QStringList requestedItems;
     QTemporaryDir directory;
     Spool::MovieGridModel model;
+    Spool::MovieGridModel rowModel;
     Spool::ArtworkService artwork;
     QTcpServer server;
     QByteArray png;

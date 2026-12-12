@@ -82,6 +82,20 @@ Local video artwork is extracted on demand through `ArtworkService`'s serial thu
 worker using libmpv software rendering and Qt image encoding.
 Core never includes `src/providers/`; `tools/check-module-seam.sh` (ctest `module-seam`) enforces it.
 
+`LiveTvSource` (capability `liveTv`) reads one account's channel lineup, guide
+windows (at most 100 channels by 24 hours, decoded on the worker into
+`LiveProgramme` cells), On Now and the guide range. Lineups are per account and
+never merged; `SourceHub::fetchGuide` refuses channel IDs from two accounts.
+`LiveTvController` holds the lineup, On Now and zapping; `LiveTvGuideModel`
+loads the guide in 50-channel by 6-hour blocks, two at a time, keeping 64 for
+half an hour. A resolve result with `live: true` makes a live session: no
+duration, resume point, watched state or up-next, seeks only inside mpv's
+buffer, one HTTP connection, and EOF reconnects to the live edge with backoff.
+Session start, progress and stop reports still go to the provider, which
+closes the server's live stream on stop. A host that does not know `liveTv`
+refuses a package declaring it (store update or sideload) while validating,
+before anything is written, and keeps the installed or bundled version.
+
 `DownloadSource` negotiates original or finite server-transcoded media independently
 of playback `resolve` and reporting. Manifest `downloads` and `downloadTranscode`
 capabilities gate choices per owning account; the latter is not inferred from
@@ -255,6 +269,19 @@ On first launch after upgrading, sign-ins saved by the old native Jellyfin clien
 Every download is installed only when its SHA-256 matches the entry. Installing a newer version
 restarts that module's accounts in place.
 
+A catalogue entry's own `version`, `url` and `sha256` are what every host reads. A release that
+needs a newer host goes in the entry's `releases` instead, each with its `version`, `url`,
+`sha256` and the capabilities it `requires`:
+
+```json
+{ "id": "spool.jellyfin", "version": "0.2.17", "url": "…", "sha256": "…",
+  "releases": [{ "version": "0.2.18", "url": "…", "sha256": "…", "requires": ["liveTv"] }] }
+```
+
+Hosts from before `releases` never look there, so they are not offered the release, download
+it or report that it did not match. A host that reads it takes the newest release whose
+`requires` are all capabilities it knows, falling back to the entry's own version.
+
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
 `fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.
 The preview's opaque token binds exact validated contents and the installed-provider revision.
@@ -342,8 +369,15 @@ all pages, with a 10,000-row ceiling. Every collector has a 256-page ceiling and
 Metadata lookup requests contain at most 50 unique IDs, with at most two requests in flight
 per account. Results restore the caller's order and duplicate occurrences, omitting missing IDs.
 Server-bound group and remote-play queues reject foreign account IDs with `mixed_source_queue`
-before invoking the provider. Media/container IDs are account-scoped; playlist entry IDs remain
+before invoking the provider. Media/container IDs, `mediaFileId`, and `coveredItemIds` are account-scoped; playlist entry IDs remain
 opaque within their container.
+
+Multi-episode files can be represented in two ways: a single `Episode` item with `episode` and an
+inclusive `episodeEnd` (e.g. Jellyfin/Emby `IndexNumber` + `IndexNumberEnd`), or separate `Episode`
+items sharing an opaque `mediaFileId` (e.g. Plex items backed by the same `Part.file`, hashed so
+server paths never leave the provider). Spool collapses split items sharing `mediaFileId` into one
+range entry for listings, playback, queues and downloads, advances past the covered range, and marks
+every covered item ID watched when playback completes or is toggled.
 
 Normal episode EOF advances the local queue unpaused. If no queued successor is
 available, Spool expands that episode's account-scoped series context and selects

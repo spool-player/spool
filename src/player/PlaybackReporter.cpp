@@ -158,6 +158,7 @@ void PlaybackReporter::finishStop(const ReportPtr& report)
         m_stopTails.remove(report->session.itemId);
     if (report->watched)
         emit watchedPersistenceRequested(report->session.itemId, report->id);
+    emit stopSettled(report->id);
     if (const ReportPtr successor = report->successor.lock())
         sendStopIfReady(successor);
 }

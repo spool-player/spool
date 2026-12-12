@@ -27,6 +27,9 @@ public:
 
     void stop();
     void reset();
+    void setPaused(bool paused);
+    void setIdleDelayMs(int ms);
+    void setStepDelayMs(int ms);
     void schedule(const std::vector<LibraryItem>& libraries, const QStringList& recentLibraryIds);
     std::optional<PagedMovieItems> cachedPage(const QString& cacheKey) const;
     void storePage(const QString& cacheKey, const PagedMovieItems& page);
@@ -44,6 +47,7 @@ private:
         QString title;
     };
 
+    bool hasPendingUncached() const;
     void startNext();
 
     Catalog *m_api = nullptr;
@@ -52,6 +56,9 @@ private:
     RequestGeneration m_generation;
     int m_index = 0;
     bool m_active = false;
+    bool m_paused = false;
+    int m_idleDelayMs = 10000;
+    int m_stepDelayMs = 2000;
     std::vector<PrefetchRequest> m_queue;
     QHash<QString, PagedMovieItems> m_pages;
     QHash<QString, qint64> m_pageStoredAtMs;

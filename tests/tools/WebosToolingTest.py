@@ -202,6 +202,28 @@ class WebosToolingTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertGreater(len(output.read_text().splitlines()), 1)
 
+    def test_capture_records_first_sample_across_second_boundary(self):
+        counter = self.work / 'date-calls'
+        self.executable(self.bin / 'date', f'''
+            import pathlib, sys
+            assert sys.argv[1:] == ['+%s'], sys.argv
+            path = pathlib.Path({str(counter)!r})
+            calls = int(path.read_text()) if path.exists() else 0
+            path.write_text(str(calls + 1))
+            print(1700000000 + calls)
+            ''', python=True)
+        output = self.work / 'capture-boundary.csv'
+        started = time.monotonic()
+        result = self.run_script('tools/webos/capture-memory.sh', '--duration', '1',
+            '--interval', '120', '--wait-timeout', '1', '--no-plot', '--out', output,
+            env={'SCENARIO': 'capture-local'})
+        self.assert_success(result)
+        self.assertLess(time.monotonic() - started, 5)
+        lines = output.read_text().splitlines()
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(lines[0].startswith('epoch,'))
+        self.assertGreaterEqual(int(lines[1].split(',')[0]), 1700000000)
+
     def test_benchmark_never_patches_installed_tree_or_wakes_panel(self):
         result = self.run_script('tools/webos/bench-device.sh', '--out', self.work / 'bench')
         self.assert_success(result)

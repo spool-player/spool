@@ -59,6 +59,14 @@ function plan(item, context) {
             "action": "playModel",
             "browseRoute": String(ctx.browseRoute || "")
         }
+    // A channel, or a programme on now, tunes in when its own account offers
+    // Live TV; a programme later on, or a channel from any other account,
+    // opens its details as it always did.
+    if ((type === "TvChannel" || type === "TvProgram") && item.playable === true)
+        return {
+            "action": "playModel",
+            "browseRoute": ""
+        }
     return {
         "action": "details",
         "source": type === "MusicAlbum" ? "album" : String(ctx.source || "movies"),

@@ -34,7 +34,8 @@ unset CMAKE_PREFIX_PATH CMAKE_INCLUDE_PATH CMAKE_LIBRARY_PATH CMAKE_FRAMEWORK_PA
 # CMAKE_FIND_ROOT_PATH, so cross-compiled packages resolve despite the ONLY find
 # root mode. It is also what androiddeployqt scans, so it must list Android
 # prefixes and nothing else.
-export QT_ADDITIONAL_PACKAGES_PREFIX_PATH="$ROOT/build/android/qcoro/$ABI:$DEPS_PREFIX"
+QCORO_PREFIX="${ANDROID_QCORO_PREFIX:-$ROOT/build/android/qcoro/$ABI}"
+export QT_ADDITIONAL_PACKAGES_PREFIX_PATH="$QCORO_PREFIX:$DEPS_PREFIX"
 # nixpkgs patches CMake's Unix platform module to drop /usr from the default
 # search prefixes, which also stops find_path from looking in the NDK sysroot's
 # /usr/include. Put it back so EGL/GLESv2 resolve against the NDK.
@@ -72,7 +73,7 @@ source "$ROOT/tools/android/signing.sh"
 
 build_qcoro() {
   local build="$ROOT/build/android/qcoro-build/$ABI"
-  local prefix="$ROOT/build/android/qcoro/$ABI"
+  local prefix="$QCORO_PREFIX"
   local source="$ROOT/build/android/sources/third-party/qcoro"
   if [[ -f "$prefix/lib/cmake/QCoro6/QCoro6Config.cmake" ]]; then
     printf 'Android QCoro for %s is current\n' "$ABI"
@@ -126,6 +127,9 @@ build_app() {
     build="$ROOT/build/android/app-$ABI-release"
   fi
   rm -rf "$build"
+  # Qt Core hashes through the OpenSSL that build-qt6.sh linked from DEPS_PREFIX;
+  # the app's provider pin must take the same shared libcrypto, which
+  # androiddeployqt bundles from there.
   "$QT_PREFIX/bin/qt-cmake" -S "$ROOT" -B "$build" -GNinja \
     -DQt6_DIR="$QT_PREFIX/lib/cmake/Qt6" \
     -DQt6Core_DIR="$QT_PREFIX/lib/cmake/Qt6Core" \
@@ -149,6 +153,10 @@ build_app() {
     -DANDROID_ABI="$ABI" \
     -DANDROID_PLATFORM="android-$MINIMUM_SDK" \
     -DANDROID_DEPS_PREFIX="$DEPS_PREFIX" \
+    -DOPENSSL_ROOT_DIR="$DEPS_PREFIX" \
+    -DOPENSSL_INCLUDE_DIR="$DEPS_PREFIX/include" \
+    -DOPENSSL_CRYPTO_LIBRARY="$DEPS_PREFIX/lib/libcrypto.so" \
+    -DOPENSSL_USE_STATIC_LIBS=OFF \
     -DQT_ANDROID_SIGN_APK=ON
   # androiddeployqt scans SOURCE_DIR recursively and does not forward
   # QT_QML_IMPORT_SCANNER_EXTRA_ARGS. A cache miss leaves Qt's sources under

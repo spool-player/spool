@@ -1,0 +1,751 @@
+#include "TestMain.h"
+#include "TestRequire.h"
+#include "app/LiveSessionOpener.h"
+#include "app/LiveTvController.h"
+#include "app/LiveTvGuideModel.h"
+#include "common/AsyncTask.h"
+#include "common/RequestGeneration.h"
+#include "player/PlaybackReporter.h"
+#include "provider/LiveTvSource.h"
+
+#include <QCoreApplication>
+#include <QCoroFuture>
+#include <QElapsedTimer>
+#include <QPromise>
+#include <QSet>
+#include <QTimer>
+
+#include <algorithm>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+
+using namespace Spool;
+using SpoolTests::require;
+
+namespace {
+
+constexpr qint64 kHour = 3600 * 1000LL;
+
+// A lineup and guide source whose guide blocks answer only when the test
+// says, so loading order and the in-flight cap are visible.
+class FakeLiveTv final : public LiveTvSource {
+public:
+    struct GuideCall {
+        QStringList channelIds;
+        qint64 startMs = 0;
+        qint64 endMs = 0;
+        QString scope;
+        std::shared_ptr<QPromise<std::vector<LiveProgramme>>> answer;
+    };
+
+    QHash<QString, std::vector<MovieItem>> lineups;
+    QList<int> channelOffsets;
+    QList<std::optional<QString>> channelCursors;
+    // Pages by cursor and never says how many channels there are, as a
+    // provider may: the total then reads as the rows so far.
+    bool cursorPaging = false;
+    std::vector<GuideCall> guideCalls;
+    QStringList cancelled;
+    QHash<QString, LiveGuideRange> ranges;
+
+    QCoro::Task<PagedMovieItems> fetchChannels(
+        QString accountId, int offset, int limit, LiveTvChannelQuery query, QString) override
+    {
+        channelOffsets.append(offset);
+        channelCursors.append(query.cursor);
+        const std::vector<MovieItem>& all = lineups.value(accountId);
+        PagedMovieItems page;
+        for (int row = offset; row < std::min<int>(offset + limit, static_cast<int>(all.size())); ++row)
+            page.items.push_back(all[size_t(row)]);
+        page.totalRecordCount = static_cast<int>(all.size());
+        page.startIndex = offset;
+        page.limit = limit;
+        page.exhausted = offset + limit >= static_cast<int>(all.size());
+        if (cursorPaging) {
+            page.totalRecordCount = offset + static_cast<int>(page.items.size());
+            if (!page.exhausted)
+                page.nextCursor = QStringLiteral("after-%1").arg(page.totalRecordCount);
+        }
+        co_return page;
+    }
+
+    QCoro::Task<std::vector<LiveProgramme>> fetchGuide(
+        QStringList channelIds, qint64 startMs, qint64 endMs, QString scope) override
+    {
+        auto answer = std::make_shared<QPromise<std::vector<LiveProgramme>>>();
+        answer->start();
+        guideCalls.push_back({ channelIds, startMs, endMs, scope, answer });
+        auto future = answer->future();
+        co_return co_await qCoro(future).takeResult();
+    }
+
+    QCoro::Task<std::vector<MovieItem>> fetchOnNow(int) override
+    {
+        co_return {};
+    }
+
+    QCoro::Task<LiveGuideRange> fetchGuideRange(QString accountId) override
+    {
+        co_return ranges.value(accountId);
+    }
+
+    void cancelLiveTvRequests(const QString& scope) override
+    {
+        cancelled.append(scope);
+    }
+};
+
+void settle(const std::function<bool()>& done = [] { return false; }, int limitMs = 200)
+{
+    QElapsedTimer timer;
+    timer.start();
+    do
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    while (!done() && timer.elapsed() < limitMs);
+}
+
+// Playback whose resolve opens a live stream and whose stop report closes
+// it, logging both in order. Resolves and stops can be held for the test to
+// let go; a stop otherwise lands on the next turn of the event loop, as a
+// provider's does.
+class FakePlayback final : public PlaybackSource {
+public:
+    struct Held {
+        PlaybackSession session;
+        std::shared_ptr<QPromise<PlaybackSession>> answer;
+    };
+
+    QStringList events;
+    bool holdResolves = false;
+    bool holdStops = false;
+    std::vector<Held> resolves;
+    std::vector<std::shared_ptr<QPromise<void>>> stops;
+    int sessions = 0;
+
+    QByteArray mediaRequestHeaders() const override
+    {
+        return {};
+    }
+    QUrl mediaOrigin() const override
+    {
+        return {};
+    }
+    bool signedIn() const override
+    {
+        return true;
+    }
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool) override
+    {
+        PlaybackSession session;
+        session.itemId = item.id;
+        session.itemType = item.itemType;
+        session.live = true;
+        session.playSessionId = QStringLiteral("ps-%1").arg(++sessions);
+        events.append(QStringLiteral("open ") + item.id);
+        if (!holdResolves)
+            co_return session;
+        auto answer = std::make_shared<QPromise<PlaybackSession>>();
+        answer->start();
+        resolves.push_back({ session, answer });
+        auto future = answer->future();
+        co_return co_await qCoro(future).takeResult();
+    }
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    {
+        co_return;
+    }
+    QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
+    {
+        co_return;
+    }
+    QCoro::Task<void> reportPlaybackStopped(PlaybackSession session, qint64, bool, double) override
+    {
+        events.append(QStringLiteral("close ") + session.itemId);
+        auto done = std::make_shared<QPromise<void>>();
+        done->start();
+        if (holdStops)
+            stops.push_back(done);
+        else
+            QTimer::singleShot(0, [done] { done->finish(); });
+        auto future = done->future();
+        co_await qCoro(future).waitForFinished();
+    }
+};
+
+void deliver(FakePlayback::Held& held)
+{
+    held.answer->addResult(held.session);
+    held.answer->finish();
+}
+
+// The app's channel path around the parts under test: a newer play
+// supersedes an older one, the playing channel is let go through its
+// reporter, and an opened channel goes to the "player" (the reporter).
+struct Tuner {
+    FakePlayback playback;
+    LiveSessionOpener opener { &playback };
+    PlaybackReporter reporter { &playback };
+    RequestGeneration generation;
+    bool playing = false;
+    QStringList played;
+    std::function<void(const MovieItem&)> started;
+
+    void play(const MovieItem& channel)
+    {
+        const RequestGeneration::Token token = generation.next();
+        std::function<QCoro::Task<void>()> release;
+        if (playing) {
+            release = [this] {
+                playing = false;
+                return stopSettled(&reporter, &PlaybackReporter::stopSettled, reporter.stop(0, false));
+            };
+        }
+        Async::runScoped(
+            &opener,
+            opener.open(channel, false, std::move(release), [this, token] { return generation.isCurrent(token); }),
+            [this, channel](std::optional<PlaybackSession> session) {
+                if (!session)
+                    return;
+                reporter.start(*session, 1.0, 100, false);
+                playing = true;
+                played.append(session->itemId);
+                if (started)
+                    started(channel);
+            },
+            [](const std::exception_ptr&) {}, "test tune");
+    }
+};
+
+void answer(FakeLiveTv::GuideCall& call, std::vector<LiveProgramme> programmes)
+{
+    call.answer->addResult(std::move(programmes));
+    call.answer->finish();
+}
+
+void fail(FakeLiveTv::GuideCall& call)
+{
+    call.answer->setException(std::make_exception_ptr(std::runtime_error("network_error")));
+    call.answer->finish();
+}
+
+LiveProgramme programme(const QString& id, const QString& channelId, qint64 startMs, qint64 endMs)
+{
+    LiveProgramme cell;
+    cell.id = id;
+    cell.channelId = channelId;
+    cell.title = id;
+    cell.startMs = startMs;
+    cell.endMs = endMs;
+    return cell;
+}
+
+MovieItem channel(const QString& id, const QString& number, const QString& type = QStringLiteral("TvChannel"))
+{
+    MovieItem item;
+    item.id = id;
+    item.itemType = type;
+    item.title = id;
+    item.channelNumber = number;
+    return item;
+}
+
+QStringList channelIds(int count)
+{
+    QStringList ids;
+    for (int i = 0; i < count; ++i)
+        ids.append(QStringLiteral("acct:ch%1").arg(i));
+    return ids;
+}
+
+QStringList programmeIds(const LiveTvGuideModel& guide, int row)
+{
+    QStringList ids;
+    for (const QVariant& cell : guide.data(guide.index(row), LiveTvGuideModel::ProgrammesRole).toList())
+        ids.append(cell.toMap().value(QStringLiteral("id")).toString());
+    return ids;
+}
+
+void guideBlocksLoadByScreenful()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(120));
+    const qint64 slot = 100 * LiveTvGuideModel::kBlockMs;
+
+    // A screen of 60 channels over three hours needs two blocks.
+    guide.show(0, 59, slot + kHour, slot + 4 * kHour);
+    require(source.guideCalls.size() == 2, "the rows on screen ask for exactly their two blocks");
+    require(source.guideCalls[0].channelIds == channelIds(50) && source.guideCalls[1].channelIds.size() == 50
+            && source.guideCalls[1].channelIds.constFirst() == QStringLiteral("acct:ch50"),
+        "a block is fifty channels of one lineup");
+    require(source.guideCalls[0].startMs == slot && source.guideCalls[0].endMs == slot + LiveTvGuideModel::kBlockMs,
+        "a block is six aligned hours, whatever the window");
+    require(guide.loading(), "the guide says it is loading");
+
+    // Scrolling to the last rows wants a third block; two are in flight.
+    guide.show(0, 119, slot + kHour, slot + 4 * kHour);
+    require(source.guideCalls.size() == 2, "no more than two blocks load at once");
+    answer(source.guideCalls[0], { programme("a", "acct:ch0", slot + kHour, slot + 2 * kHour) });
+    settle([&] { return source.guideCalls.size() == 3; });
+    require(source.guideCalls.size() == 3 && source.guideCalls[2].channelIds.size() == 20,
+        "the waiting block starts when one lands, with the lineup's last twenty channels");
+    require(programmeIds(guide, 0) == QStringList { QStringLiteral("a") }, "a landed block fills its rows");
+}
+
+// The rows on screen come from the scroll position, never from asking the
+// list what is at a point: on the spacing between rows that was nothing,
+// which read as every row. And however many rows are asked for, the blocks
+// they need are capped, kept while shown, and each asked for once.
+void guideAsksOnlyForTheScreen()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(2000));
+    const qint64 slot = 300 * LiveTvGuideModel::kBlockMs;
+    const qint64 start = slot + 5 * kHour;
+    const qint64 end = slot + 8 * kHour;
+    const auto running = [&] {
+        return std::any_of(source.guideCalls.begin(), source.guideCalls.end(),
+            [](const FakeLiveTv::GuideCall& call) { return call.answer->future().isRunning(); });
+    };
+    const auto answerAll = [&] {
+        for (int round = 0; round < 500 && (running() || guide.loading()); ++round) {
+            for (auto& call : source.guideCalls) {
+                if (call.answer->future().isRunning())
+                    answer(call, {});
+            }
+            settle([&] { return running() || !guide.loading(); });
+        }
+    };
+    const auto distinctBlocks = [&] {
+        QSet<QString> keys;
+        for (const auto& call : source.guideCalls)
+            keys.insert(call.channelIds.constFirst() + QLatin1Char('@') + QString::number(call.startMs));
+        return keys.size();
+    };
+
+    // Rows 64 px apart, 60 tall: the top edge sits on the gap after row 47,
+    // and rows up to 49 show. Counting rows without the gaps would put the
+    // screen in the next block.
+    guide.showViewport(47 * 64 + 62, 120, 60, 4, start, end);
+    answerAll();
+    require(source.guideCalls.size() == 2 && source.guideCalls[0].channelIds == channelIds(50)
+            && source.guideCalls[1].channelIds == channelIds(50),
+        "a screen whose edge is on the spacing asks for its own block, over both six-hour slots");
+
+    // The whole lineup at once, as a list without delegates used to ask.
+    guide.show(0, 1999, start, end);
+    answerAll();
+    const size_t loaded = source.guideCalls.size();
+    require(loaded <= size_t(LiveTvGuideModel::kMaximumBlocks) && distinctBlocks() == int(loaded),
+        "the blocks one view needs are capped, and none is asked for twice");
+    guide.show(0, 1999, start, end);
+    answerAll();
+    require(source.guideCalls.size() == loaded, "every block on screen is kept while it is shown");
+}
+
+// A block scrolled away is cancelled, so its place goes to one on screen;
+// a block that fails is asked for again on its own after a growing pause,
+// and the blocks waiting behind it start at once.
+void guideCancelsAndRetriesBlocks()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(200));
+    const qint64 slot = 400 * LiveTvGuideModel::kBlockMs;
+    const qint64 start = slot + kHour;
+    const qint64 end = slot + 2 * kHour;
+
+    guide.show(0, 10, start, end);
+    require(source.guideCalls.size() == 1, "the first screen asks for its block");
+    const QString first = source.guideCalls[0].scope;
+    guide.show(100, 110, start, end);
+    require(source.cancelled == QStringList { first } && source.guideCalls.size() == 2
+            && source.guideCalls[1].channelIds.constFirst() == QStringLiteral("acct:ch100"),
+        "scrolling away cancels the block, and the one on screen loads");
+    answer(source.guideCalls[0], { programme("late", "acct:ch0", start, end) });
+    settle();
+    guide.show(0, 10, start, end);
+    require(source.guideCalls.size() == 3 && programmeIds(guide, 0).isEmpty(),
+        "a cancelled block's late answer never lands; showing it again asks again");
+
+    // Two in flight; a third waits behind them.
+    guide.show(0, 160, start, end);
+    require(source.guideCalls.size() == 4, "no more than two blocks load at once");
+    fail(source.guideCalls[3]);
+    settle([&] { return source.guideCalls.size() == 5; });
+    require(
+        source.guideCalls.size() == 5 && source.guideCalls[4].channelIds.constFirst() == QStringLiteral("acct:ch100"),
+        "a failure lets the next block on screen start at once");
+    answer(source.guideCalls[2], {});
+    answer(source.guideCalls[4], {});
+    settle([&] { return source.guideCalls.size() == 6; });
+    require(
+        source.guideCalls.size() == 6 && source.guideCalls[5].channelIds.constFirst() == QStringLiteral("acct:ch150"),
+        "the rest of the screen loads");
+    answer(source.guideCalls[5], {});
+    QElapsedTimer waited;
+    waited.start();
+    settle([&] { return source.guideCalls.size() == 7; }, LiveTvGuideModel::kFirstRetryMs + 1000);
+    require(source.guideCalls.size() == 7 && source.guideCalls[6].channelIds.constFirst() == QStringLiteral("acct:ch50")
+            && waited.elapsed() >= LiveTvGuideModel::kFirstRetryMs - 200,
+        "a failed block is asked for again after a pause, without a scroll");
+    fail(source.guideCalls[6]);
+    waited.restart();
+    settle([&] { return source.guideCalls.size() == 8; }, 3 * LiveTvGuideModel::kFirstRetryMs);
+    require(source.guideCalls.size() == 8 && waited.elapsed() >= 2 * LiveTvGuideModel::kFirstRetryMs - 200,
+        "each failure doubles the pause");
+    answer(source.guideCalls[7], { programme("back", "acct:ch50", start, end) });
+    settle([&] { return !guide.loading(); });
+    require(programmeIds(guide, 50) == QStringList { QStringLiteral("back") }, "the retried block fills its rows");
+}
+
+// A lineup is paged until the source says it is done, whatever its totals
+// say, and a source paging by cursor is handed the cursor back.
+void lineupPagesUntilExhausted()
+{
+    FakeLiveTv source;
+    source.cursorPaging = true;
+    std::vector<MovieItem> lineup;
+    for (int i = 0; i < 250; ++i)
+        lineup.push_back(channel(QStringLiteral("a:ch%1").arg(i), QString::number(i + 1)));
+    source.lineups.insert(QStringLiteral("a"), lineup);
+    LiveTvController live(&source,
+        { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
+    live.refresh();
+    settle([&] { return !live.loading(); });
+    require(live.channels()->count() == 250 && source.channelOffsets == QList<int> { 0, 100, 200 },
+        "a lineup without a total is paged to its end");
+    require(source.channelCursors
+            == QList<std::optional<QString>> { std::nullopt, QStringLiteral("after-100"), QStringLiteral("after-200") },
+        "each page asks after the cursor the last one gave");
+}
+
+void guideJoinsBlockEdges()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(3));
+    const qint64 edge = 200 * LiveTvGuideModel::kBlockMs;
+    guide.show(0, 2, edge - kHour, edge + kHour);
+    require(source.guideCalls.size() == 2, "a window across a block edge needs both blocks");
+    const LiveProgramme across = programme("across", "acct:ch1", edge - 30 * 60 * 1000, edge + 30 * 60 * 1000);
+    answer(source.guideCalls[0], { programme("before", "acct:ch1", edge - kHour, edge - 30 * 60 * 1000), across });
+    answer(source.guideCalls[1], { across, programme("after", "acct:ch1", edge + 30 * 60 * 1000, edge + kHour) });
+    settle([&] { return !guide.loading(); });
+    require(programmeIds(guide, 1)
+            == QStringList { QStringLiteral("before"), QStringLiteral("across"), QStringLiteral("after") },
+        "a programme across the edge shows once, in start order");
+    require(guide.programmeAt(1, edge).value(QStringLiteral("id")) == QStringLiteral("across")
+            && guide.adjacentProgramme(1, edge, 1).value(QStringLiteral("id")) == QStringLiteral("after")
+            && guide.adjacentProgramme(1, edge, -1).value(QStringLiteral("id")) == QStringLiteral("before"),
+        "focus moves a programme at a time across the edge");
+    require(programmeIds(guide, 0).isEmpty() && guide.programmeAt(0, edge).isEmpty(),
+        "a channel's row never shows another channel's programmes");
+}
+
+void guideKeepsRecentBlocks()
+{
+    FakeLiveTv source;
+    LiveTvGuideModel guide(&source);
+    guide.setChannels(channelIds(1));
+    const auto showSlot = [&](qint64 slot) {
+        guide.show(0, 0, slot * LiveTvGuideModel::kBlockMs, slot * LiveTvGuideModel::kBlockMs + kHour);
+        for (auto& call : source.guideCalls) {
+            if (call.answer->future().isRunning())
+                answer(call, {});
+        }
+        settle([&] { return !guide.loading(); });
+    };
+    for (qint64 slot = 0; slot <= LiveTvGuideModel::kMaximumBlocks; ++slot)
+        showSlot(slot);
+    const size_t loaded = source.guideCalls.size();
+    require(loaded == size_t(LiveTvGuideModel::kMaximumBlocks + 1), "each new window loads its block once");
+    showSlot(LiveTvGuideModel::kMaximumBlocks);
+    require(source.guideCalls.size() == loaded, "a block shown recently is kept");
+    showSlot(0);
+    require(source.guideCalls.size() == loaded + 1, "past the limit, the least recently shown block is dropped");
+
+    // A new lineup drops everything, including answers still on their way.
+    guide.show(0, 0, 500 * LiveTvGuideModel::kBlockMs, 500 * LiveTvGuideModel::kBlockMs + kHour);
+    auto& late = source.guideCalls.back();
+    guide.setChannels({ QStringLiteral("acct:other") });
+    answer(late,
+        { programme(
+            "stale", "acct:other", 500 * LiveTvGuideModel::kBlockMs, 500 * LiveTvGuideModel::kBlockMs + kHour) });
+    settle();
+    require(programmeIds(guide, 0).isEmpty(), "an answer for the old lineup never lands in the new one");
+}
+
+void lineupZappingAndNumbers()
+{
+    FakeLiveTv source;
+    std::vector<MovieItem> lineup;
+    for (int i = 0; i < 220; ++i)
+        lineup.push_back(channel(QStringLiteral("a:ch%1").arg(i), QString::number(i + 1)));
+    lineup[5] = channel(QStringLiteral("a:program"), {}, QStringLiteral("TvProgram"));
+    source.lineups.insert(QStringLiteral("a"), lineup);
+    source.lineups.insert(QStringLiteral("b"), { channel(QStringLiteral("b:one"), QStringLiteral("1")) });
+    source.ranges.insert(QStringLiteral("a"), { 1000, 5000 });
+    source.ranges.insert(QStringLiteral("b"), { 1000, 9000 });
+    std::vector<QString> tuned;
+    LiveTvController live(&source,
+        { [] {
+             return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } },
+                 QVariantMap { { QStringLiteral("id"), QStringLiteral("b") } } };
+         },
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
+            [&](const MovieItem& item) { tuned.push_back(item.id); } });
+    live.refresh();
+    settle([&] { return !live.loading(); });
+    require(live.accountId() == QStringLiteral("a") && source.channelOffsets == QList<int> { 0, 100, 200 },
+        "the first Live TV account's lineup loads a page at a time");
+    require(live.channels()->count() == 219 && live.guide()->rowCount() == 219,
+        "the lineup and the guide hold only its channels");
+    require(live.guideEndMs() == 5000, "the guide reaches as far as the account's guide data");
+
+    require(!live.channelUp(), "with nothing playing there is no channel to move from");
+    live.notePlaying(live.channels()->movieAt(0));
+    require(live.channelDown() && tuned.empty() && live.targetChannel().id == QStringLiteral("a:ch219"),
+        "down from the first channel wraps, and waits for more presses");
+    settle([&] { return !tuned.empty(); }, 1000);
+    require(tuned.size() == 1 && tuned.back() == QStringLiteral("a:ch219"), "the channel pressed to tunes once");
+    live.notePlaying(live.channels()->movieAt(218));
+    require(live.channelUp(), "up from the last channel");
+    settle([&] { return tuned.size() == 2; }, 1000);
+    require(tuned.back() == QStringLiteral("a:ch0"), "up from the last channel wraps");
+    require(live.lastChannel() && tuned.back() == QStringLiteral("a:ch0"), "last channel goes back to the one before");
+
+    tuned.clear();
+    live.enterDigit(1);
+    live.enterDigit(2);
+    require(tuned.empty() && live.pendingNumber() == QStringLiteral("12"),
+        "a number that starts others waits for more digits");
+    live.enterDigit(0);
+    require(tuned.size() == 1 && tuned.back() == QStringLiteral("a:ch119") && live.pendingNumber().isEmpty(),
+        "a number no other starts with tunes at once");
+    QString missing;
+    QObject::connect(&live, &LiveTvController::numberNotFound, [&](const QString& number) { missing = number; });
+    live.enterDigit(0);
+    live.enterDigit(0);
+    live.enterDigit(7);
+    require(!live.commitNumber() && missing == QStringLiteral("007") && tuned.size() == 1,
+        "a number no channel has tunes nothing and says so");
+
+    // Zapping walks the playing channel's own lineup.
+    live.notePlaying(channel(QStringLiteral("b:one"), QStringLiteral("1")));
+    settle([&] { return !live.loading(); });
+    require(live.accountId() == QStringLiteral("b") && live.channels()->count() == 1,
+        "a channel from another account brings its lineup");
+    require(live.guideEndMs() == 9000, "and that account's guide range");
+}
+
+std::vector<MovieItem> twentyChannels(FakeLiveTv& source, LiveTvController& live)
+{
+    std::vector<MovieItem> lineup;
+    for (int i = 0; i < 20; ++i)
+        lineup.push_back(channel(QStringLiteral("a:ch%1").arg(i), QString::number(i + 1)));
+    source.lineups.insert(QStringLiteral("a"), lineup);
+    live.refresh();
+    settle([&] { return !live.loading(); });
+    return lineup;
+}
+
+LiveTvController::Hooks tunerHooks(Tuner& tuner)
+{
+    return { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
+        [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
+        [&tuner](const MovieItem& item) { tuner.play(item); } };
+}
+
+void zapPressesGather()
+{
+    FakeLiveTv source;
+    Tuner tuner;
+    LiveTvController live(&source, tunerHooks(tuner));
+    tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
+    twentyChannels(source, live);
+    live.playChannel(0);
+    settle([&] { return tuner.played.size() == 1; });
+    tuner.playback.events.clear();
+
+    QStringList targets;
+    for (int press = 0; press < 3; ++press) {
+        require(live.channelUp(), "channel up moves on");
+        targets.append(live.targetChannel().id);
+    }
+    require(targets == QStringList { QStringLiteral("a:ch1"), QStringLiteral("a:ch2"), QStringLiteral("a:ch3") },
+        "each press steps from the channel last asked for, and the banner can show it");
+    require(tuner.playback.events.isEmpty(), "presses gather before anything resolves");
+    settle([&] { return tuner.played.size() == 2; }, 2000);
+    require(tuner.playback.events == QStringList { QStringLiteral("close a:ch0"), QStringLiteral("open a:ch3") },
+        "three quick presses resolve one channel, three on, after closing the one playing");
+
+    // Presses while a channel is still resolving step on from it, and the
+    // channel they leave behind is closed once it opens.
+    tuner.playback.events.clear();
+    tuner.playback.holdResolves = true;
+    require(live.channelUp(), "channel up during playback");
+    settle([&] { return tuner.playback.resolves.size() == 1; }, 2000);
+    require(live.channelUp() && live.channelUp() && live.targetChannel().id == QStringLiteral("a:ch6"),
+        "presses during a resolve step from the channel resolving, not the one playing");
+    settle([] { return false; }, 700);
+    require(tuner.playback.resolves.size() == 1, "the next channel waits while an earlier one is still opening");
+    deliver(tuner.playback.resolves[0]);
+    settle([&] { return tuner.playback.resolves.size() == 2; }, 2000);
+    require(tuner.playback.events
+            == QStringList { QStringLiteral("close a:ch3"), QStringLiteral("open a:ch4"), QStringLiteral("close a:ch4"),
+                QStringLiteral("open a:ch6") },
+        "a superseded channel is closed before the newer one opens");
+    deliver(tuner.playback.resolves[1]);
+    settle([&] { return tuner.played.size() == 3; });
+    require(tuner.played.back() == QStringLiteral("a:ch6") && live.currentChannel().id == QStringLiteral("a:ch6"),
+        "only the channel settled on plays");
+}
+
+void releaseComesFirst()
+{
+    FakeLiveTv source;
+    Tuner tuner;
+    LiveTvController live(&source, tunerHooks(tuner));
+    tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
+    twentyChannels(source, live);
+    live.playChannel(0);
+    settle([&] { return tuner.played.size() == 1; });
+    tuner.playback.events.clear();
+
+    tuner.playback.holdStops = true;
+    live.playChannel(1);
+    settle([] { return false; }, 300);
+    require(tuner.playback.events == QStringList { QStringLiteral("close a:ch0") },
+        "the next channel does not open while the playing one is closing");
+    tuner.playback.stops[0]->finish();
+    settle([&] { return tuner.played.size() == 2; });
+    require(tuner.playback.events == QStringList { QStringLiteral("close a:ch0"), QStringLiteral("open a:ch1") },
+        "it opens once the playing channel has closed");
+
+    // A close that never answers holds the next channel back only so long.
+    tuner.playback.events.clear();
+    QElapsedTimer waited;
+    waited.start();
+    live.playChannel(2);
+    settle([&] { return tuner.played.size() == 3; }, LiveSessionOpener::kReleaseWaitMs + 2000);
+    require(tuner.played.size() == 3 && waited.elapsed() >= LiveSessionOpener::kReleaseWaitMs - 50
+            && waited.elapsed() < LiveSessionOpener::kReleaseWaitMs + 1000,
+        "a close that never answers delays the next channel by the bounded wait");
+    require(tuner.playback.events == QStringList { QStringLiteral("close a:ch1"), QStringLiteral("open a:ch2") },
+        "and the close was still asked for first");
+    for (const auto& stop : tuner.playback.stops) {
+        if (!stop->future().isFinished())
+            stop->finish();
+    }
+    settle();
+}
+
+// A channel that takes longer to open than the release bound is waited for,
+// not cut off: resolving the next one sooner would leave the slow one holding
+// a tuner that nothing closes.
+void slowOpensAreWaitedFor()
+{
+    FakeLiveTv source;
+    Tuner tuner;
+    LiveTvController live(&source, tunerHooks(tuner));
+    tuner.started = [&](const MovieItem& item) { live.notePlaying(item); };
+    twentyChannels(source, live);
+    live.playChannel(0);
+    settle([&] { return tuner.played.size() == 1; });
+    tuner.playback.events.clear();
+
+    tuner.playback.holdResolves = true;
+    live.playChannel(1);
+    settle([&] { return tuner.playback.resolves.size() == 1; }, 2000);
+    live.playChannel(2);
+    settle([] { return false; }, LiveSessionOpener::kReleaseWaitMs + 500);
+    require(
+        tuner.playback.resolves.size() == 1, "a channel still opening after the release bound holds the next one back");
+    deliver(tuner.playback.resolves[0]);
+    settle([&] { return tuner.playback.resolves.size() == 2; }, 2000);
+    require(tuner.playback.events
+            == QStringList { QStringLiteral("close a:ch0"), QStringLiteral("open a:ch1"), QStringLiteral("close a:ch1"),
+                QStringLiteral("open a:ch2") },
+        "once it answers it is closed, and then the next channel opens");
+    deliver(tuner.playback.resolves[1]);
+    settle([&] { return tuner.played.size() == 2; });
+    require(tuner.played.back() == QStringLiteral("a:ch2"), "and the next channel plays");
+}
+
+// A zap that never got there leaves the playing channel to step from once
+// it is played again.
+void replayedChannelIsSteppedFrom()
+{
+    FakeLiveTv source;
+    std::vector<QString> tuned;
+    LiveTvController live(&source,
+        { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); },
+            [&](const MovieItem& item) { tuned.push_back(item.id); } });
+    const std::vector<MovieItem> lineup = twentyChannels(source, live);
+    live.notePlaying(lineup[5]);
+    require(live.channelUp(), "channel up");
+    settle([&] { return !tuned.empty(); }, 1000);
+    require(tuned.back() == QStringLiteral("a:ch6") && live.targetChannel().id == QStringLiteral("a:ch6"),
+        "the zap tunes the next channel");
+    live.notePlaying(lineup[5]);
+    require(live.targetChannel().id == QStringLiteral("a:ch5"),
+        "a zap that failed leaves the banner on the channel played again");
+    require(live.channelUp() && live.targetChannel().id == QStringLiteral("a:ch6"), "and the next press steps from it");
+}
+
+void abandonedSessionsClose()
+{
+    FakePlayback playback;
+    LiveSessionOpener opener(&playback);
+    PlaybackSession session;
+    session.itemId = QStringLiteral("a:ch7");
+    session.live = true;
+    {
+        LiveSessionClaim claim(&opener, session);
+    }
+    {
+        LiveSessionClaim claim(&opener, session);
+        claim.handOff();
+    }
+    PlaybackSession recording = session;
+    recording.live = false;
+    {
+        LiveSessionClaim claim(&opener, recording);
+    }
+    settle();
+    require(playback.events == QStringList { QStringLiteral("close a:ch7") },
+        "a live session that never reaches the player is closed, one handed to it is not");
+}
+
+} // namespace
+
+SPOOL_TEST_MAIN("live-tv-models")
+{
+    QCoreApplication app(argc, argv);
+    guideBlocksLoadByScreenful();
+    guideAsksOnlyForTheScreen();
+    guideCancelsAndRetriesBlocks();
+    guideJoinsBlockEdges();
+    guideKeepsRecentBlocks();
+    lineupZappingAndNumbers();
+    lineupPagesUntilExhausted();
+    zapPressesGather();
+    releaseComesFirst();
+    slowOpensAreWaitedFor();
+    replayedChannelIsSteppedFrom();
+    abandonedSessionsClose();
+    return 0;
+}

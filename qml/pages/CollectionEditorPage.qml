@@ -90,6 +90,12 @@ FocusScope {
 
     function updateEntries(reset) {
         if (reset) {
+            // Detach the view first. A ListView keeps the index of a cache
+            // buffer row it is still incubating across removals and cancels it
+            // on its next clear (teardown, reset), by then on a row that is
+            // gone ("DelegateModel::cancel: index out range"). Detaching
+            // cancels it while the row exists.
+            list.model = null
             entryRows.clear()
             revealedIndex = -1
         }
@@ -101,6 +107,11 @@ FocusScope {
                                  entryId: entry.entryId,
                                  title: entry.title
                              })
+        }
+        if (reset) {
+            list.model = entryRows
+            // Attaching a model moves the current row to the first one.
+            list.currentIndex = Qt.binding(() => CollectionEditing.selectedIndex)
         }
     }
 
@@ -163,6 +174,9 @@ FocusScope {
         return false
     }
 
+    ListModel {
+        id: entryRows
+    }
     Rectangle {
         anchors.fill: parent
         color: Theme.bg
@@ -213,9 +227,7 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: ListModel {
-                id: entryRows
-            }
+            model: entryRows
             currentIndex: CollectionEditing.selectedIndex
             boundsBehavior: Flickable.StopAtBounds
             delegate: MenuRow {

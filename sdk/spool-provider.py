@@ -37,7 +37,7 @@ CAPABILITIES = {"search", "userState", "reporting", "segments", "streamQuality",
                 "groupPlayback", "remoteControl", "speedTest", "downloads", "downloadTranscode",
                 "artworkOwners", "suggestions", "playbackPreferences", "settingsStorage", "itemActions",
                 "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata",
-                "originGrants", "lanProbe", "accountActivation"}
+                "originGrants", "lanProbe", "accountActivation", "liveTv"}
 UI_ROLES = {"login", "settings", "picker"}
 ROOTS = ("manifest.json", "LICENSE", "NOTICE", "logic", "ui", "assets")
 NATIVE_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\0asm")
@@ -104,7 +104,7 @@ def validate(files: dict[str, bytes]) -> dict:
             fail(f"manifest.ui.{role} names a missing QML file")
     capabilities = manifest.get("capabilities")
     if not isinstance(capabilities, list) or len(capabilities) > len(CAPABILITIES):
-        fail("manifest.capabilities must be an array with at most 24 declarations")
+        fail(f"manifest.capabilities must be an array with at most {len(CAPABILITIES)} declarations")
     declared = set()
     for capability in capabilities:
         if not isinstance(capability, str) or capability not in CAPABILITIES:

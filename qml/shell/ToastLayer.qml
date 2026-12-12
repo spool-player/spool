@@ -21,22 +21,28 @@ Item {
     readonly property int defaultDurationMs: 2400
     readonly property int briefDurationMs: 1100
 
-    function show(text, durationMs) {
+    function display(text, duration, assertive) {
+        message = text
+        timer.interval = duration
+        timer.restart()
+        Accessible.announce(text, assertive ? Accessible.Assertive : Accessible.Polite)
+    }
+
+    function show(text, durationMs, isError) {
         const normalized = String(text || "")
         if (normalized.length === 0)
             return
         const duration = durationMs > 0 ? durationMs : defaultDurationMs
         if (message.length === 0) {
-            message = normalized
             clearAction()
-            timer.interval = duration
-            timer.restart()
+            display(normalized, duration, isError)
             return
         }
         const next = pending.slice()
         next.push({
                       "text": normalized,
-                      "duration": duration
+                      "duration": duration,
+                      "isError": isError
                   })
         while (next.length > 2)
             next.shift()
@@ -47,12 +53,10 @@ Item {
         const normalized = String(text || "")
         if (normalized.length === 0)
             return
-        message = normalized
         actionText = String(label || "")
         actionCallback = callback
         pending = []
-        timer.interval = defaultDurationMs
-        timer.restart()
+        display(normalized, defaultDurationMs, true)
     }
 
     function triggerAction() {
@@ -73,10 +77,8 @@ Item {
         }
         const next = pending.slice()
         const entry = next.shift()
-        message = entry.text
         pending = next
-        timer.interval = entry.duration > 0 ? entry.duration : defaultDurationMs
-        timer.restart()
+        display(entry.text, entry.duration, entry.isError)
     }
 
     Timer {
@@ -104,8 +106,11 @@ Item {
             spacing: Metrics.scaled(16)
 
             AppText {
+                objectName: "toastMessage"
                 Layout.fillWidth: true
                 text: root.message
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
                 color: Theme.textPrimary
                 font.pixelSize: Metrics.bodySizePx
                 wrapMode: Text.Wrap

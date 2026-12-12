@@ -21,6 +21,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QUuid>
 #include <algorithm>
 #include <clocale>
 #include <functional>
@@ -61,13 +62,7 @@ void decodeOffline(const QString& url)
     bool ended = false;
     int endReason = -1;
     int endError = 0;
-#if defined(Q_OS_IOS) && defined(Q_PROCESSOR_X86_64)
-    // The hosted Intel simulator required over five minutes to finish its
-    // system-app boot stage. Allow bounded decoder scheduling headroom there.
-    constexpr int deadlineMs = 30000;
-#else
     constexpr int deadlineMs = 10000;
-#endif
     QElapsedTimer timer;
     timer.start();
     while (!ended && timer.elapsed() < deadlineMs) {
@@ -286,7 +281,13 @@ SPOOL_TEST_MAIN("download-manager")
 export function createSource(config, sourceHost) {
     return {
         describe: function() { return {capabilities: {downloads:true, downloadTranscode:true}}; },
-        details: function(args) { return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:'Movie',runtimeTicks:'10000000'}}; },
+        details: function(args) {
+            if (args.itemId === 'multi-ep-1')
+                return {item:{id:args.itemId,title:'Part One / Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:1,episodeEnd:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
+            if (args.itemId === 'multi-ep-2')
+                return {item:{id:args.itemId,title:'Part Two',type:'Episode',seriesName:'Split Show',season:1,episode:2,mediaFileId:'file:shared-1-2',runtimeTicks:'10000000'}};
+            return {item:{id:args.itemId,title:'Offline ' + args.itemId,type:'Movie',runtimeTicks:'10000000'}};
+        },
         download: function(args, host) {
             if (args.itemId === 'resume-no-space')
                 return {url:config.origin + '/resume-no-space.mp4',container:'mp4',size:'9000000000000000',headers:{Authorization:'Download account-secret'},cleanup:{id:args.itemId}};
@@ -546,12 +547,16 @@ export function createSource(config, sourceHost) {
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;
     {
+        QList<bool> toastErrors;
         DownloadManager downloads(&hub, root.filePath("ledger"));
+        QObject::connect(&downloads, &DownloadManager::toastRequested,
+            [&](const QString&, bool isError) { toastErrors.append(isError); });
         downloads.setDestination(QUrl::fromLocalFile(destination));
         downloads.setEnabled(false);
         downloads.start(movie, hub.downloadOptions(movie).front().toMap());
         require(downloads.jobs().isEmpty() && authenticated == resumableRequests,
             "disabled downloads cannot create a job or start a media request");
+        require(toastErrors == QList<bool> { true }, "a blocked download reports an error toast");
         downloads.setEnabled(true);
         const QString pickerCancelledItem = hub.scoped(account, "picker-cancelled");
         const QString pickerOtherItem = hub.scoped(account, "picker-other");
@@ -597,6 +602,7 @@ export function createSource(config, sourceHost) {
         const auto options = hub.downloadOptions(movie);
         require(options.size() > 1, "server quality offered for this account");
         const auto quality = options[1].toMap();
+        toastErrors.clear();
         downloads.start(movie, quality);
         waitUntil([&] { return downloads.statusFor(movie).value("received").toLongLong() > 0; },
             "native streaming reports progress before completion");
@@ -604,6 +610,7 @@ export function createSource(config, sourceHost) {
             "progress is visible while finite output streams");
         waitUntil([&] { return downloads.statusFor(movie).value("state").toString() == "complete"; },
             "finite transcode download completes");
+        require(toastErrors == QList<bool> { false }, "a completed download reports an informational toast");
         completedId = downloads.statusFor(movie).value("id").toString();
         completedPath = downloads.libraryFiles().front().toMap().value("path").toString();
         require(readFile(completedPath) == media && transcodeRequested,
@@ -630,9 +637,11 @@ export function createSource(config, sourceHost) {
         for (const QString& failure :
             { QStringLiteral("playlist"), QStringLiteral("redirect"), QStringLiteral("truncated") }) {
             const QString item = hub.scoped(account, failure);
+            toastErrors.clear();
             downloads.start(item, hub.downloadOptions(item).front().toMap());
             waitUntil([&] { return downloads.statusFor(item).value("state").toString() == "failed"; },
                 "invalid download fails visibly");
+            require(toastErrors == QList<bool> { true }, "a failed download reports an error toast");
             require(!downloads.statusFor(item).value("error").toString().isEmpty(),
                 "failed transfer exposes an actionable status");
             require(downloads.libraryFiles().size() == 1, "failure never publishes a partial to the offline library");
@@ -667,6 +676,89 @@ export function createSource(config, sourceHost) {
                     && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
                 "destruction releases exactly once and keeps the interrupted bytes resumable");
             restored.cancel(status.value("id").toString());
+        }
+        // Multi-episode download deduplication and offline episode range restoration.
+        {
+            const QString multiEp1 = hub.scoped(account, "multi-ep-1");
+            const QString multiEp2 = hub.scoped(account, "multi-ep-2");
+            const QVariantMap multiOption = hub.downloadOptions(multiEp1).front().toMap();
+            downloads.start(multiEp1, multiOption);
+            waitUntil([&] { return downloads.statusFor(multiEp1).value("state").toString() == "complete"; },
+                "first multi-episode download completes");
+            const QString multiJobId = downloads.statusFor(multiEp1).value("id").toString();
+            const int jobsBeforeDuplicate = downloads.jobs().size();
+            downloads.start(multiEp2, multiOption);
+            waitUntil(
+                [&] {
+                    return downloads.jobs().size() == jobsBeforeDuplicate
+                        && downloads.statusFor(multiEp2).value("id").toString() == multiJobId;
+                },
+                "second episode sharing mediaFileId deduplicates onto the existing download job");
+            require(downloads.statusFor(multiEp2).value("state").toString() == "complete",
+                "shared multi-episode file is never downloaded twice");
+            LocalProvider multiOffline(
+                "spool-downloads", {}, nullptr, downloads.libraryFiles(), root.filePath("offline-state-multi"));
+            multiOffline.scan();
+            const MovieItem offlineMulti
+                = QCoro::waitFor(multiOffline.fetchItemDetails(SourceHub::rawId(downloads.offlineItemId(multiJobId))));
+            require(offlineMulti.episodeNumber == 1 && offlineMulti.episodeNumberEnd == 2
+                    && offlineMulti.episodeCode() == QStringLiteral("S01E01\u2013E02"),
+                "offline local provider restores multi-episode range metadata");
+            downloads.remove(multiJobId);
+
+            // Opened from a row that names its file, a download of the other
+            // item joins the job already holding that file: no second job
+            // appears, and that job's own prepare keeps both items.
+            const QString sharedFile = hub.scoped(account, "file:shared-1-2");
+            const int jobsBefore = downloads.jobs().size();
+            int jobsSeen = jobsBefore;
+            const auto counter = QObject::connect(&downloads, &DownloadManager::changed, &app,
+                [&] { jobsSeen = std::max(jobsSeen, static_cast<int>(downloads.jobs().size())); });
+            downloads.open(multiEp1, {}, sharedFile);
+            downloads.start(multiEp1, multiOption);
+            downloads.open(multiEp2, {}, sharedFile);
+            downloads.start(multiEp2, multiOption);
+            const QString joinedJobId = downloads.statusFor(multiEp1).value("id").toString();
+            waitUntil([&] { return downloads.statusFor(multiEp1).value("state").toString() == "complete"; },
+                "the joined multi-episode download completes");
+            QObject::disconnect(counter);
+            downloads.close();
+            require(jobsSeen == jobsBefore + 1 && downloads.statusFor(multiEp2).value("id").toString() == joinedJobId,
+                "a download of the other item of a file in progress joins that job at once");
+            downloads.remove(joinedJobId);
+
+            // A download made before file IDs existed names only its item.
+            const QString legacyLedger = root.filePath("legacy-ledger");
+            require(QDir().mkpath(legacyLedger), "legacy download ledger directory");
+            const QString legacyPath = QDir(destination).filePath("legacy-part-two.mp4");
+            {
+                QFile legacyFile(legacyPath);
+                require(
+                    legacyFile.open(QIODevice::WriteOnly) && legacyFile.write("legacy") == 6, "legacy download file");
+            }
+            const QString legacyJobId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const QJsonObject legacyJob { { "id", legacyJobId }, { "itemId", multiEp2 }, { "title", "Part Two" },
+                { "option", QJsonObject::fromVariantMap(multiOption) }, { "destination", destination },
+                { "path", legacyPath }, { "state", "complete" }, { "received", "6" }, { "total", "6" },
+                { "metadata", QJsonObject { { "title", "Part Two" }, { "type", "Episode" } } } };
+            {
+                QFile ledger(QDir(legacyLedger).filePath("downloads.json"));
+                require(ledger.open(QIODevice::WriteOnly)
+                        && ledger.write(QJsonDocument(QJsonObject { { "version", 2 }, { "destination", destination },
+                                                          { "jobs", QJsonArray { legacyJob } } })
+                                   .toJson())
+                            > 0,
+                    "legacy download ledger");
+            }
+            DownloadManager legacy(&hub, legacyLedger);
+            legacy.setEnabled(true);
+            require(legacy.statusFor(multiEp1, { multiEp1, multiEp2 }).value("id").toString() == legacyJobId,
+                "a multi-episode row finds its file's download made before file IDs existed");
+            legacy.open(multiEp1, { multiEp1, multiEp2 }, sharedFile);
+            legacy.start(multiEp1, multiOption);
+            legacy.close();
+            require(legacy.jobs().size() == 1 && legacy.statusFor(multiEp1).value("id").toString() == legacyJobId,
+                "downloading from that row joins the old download instead of fetching the file again");
         }
         const QString removedItem = hub.scoped(account, "picker-account-removed");
         const qsizetype beforeAccountRemoval = pickers.size();

@@ -163,8 +163,11 @@ SPOOL_TEST_MAIN("user-error-formatter")
     Spool::PlayerController player(nullptr, hub.playback(), nullptr, {});
     Spool::AppController controller(&database, &hub, nullptr, &player);
     QStringList toasts;
-    QObject::connect(&controller, &Spool::AppController::toastMessage,
-        [&toasts](const QString& message) { toasts.append(message); });
+    QList<bool> toastErrors;
+    QObject::connect(&controller, &Spool::AppController::toastMessage, [&](const QString& message, bool isError) {
+        toasts.append(message);
+        toastErrors.append(isError);
+    });
     QObject::connect(&registry, &Spool::ProviderRegistry::problem, &controller, &Spool::AppController::showProblem);
     QObject::connect(&store, &Spool::ProviderStore::problem, &controller, &Spool::AppController::showProblem);
     // Registry and store problems are written for the viewer and may name a
@@ -172,21 +175,22 @@ SPOOL_TEST_MAIN("user-error-formatter")
     const QString stopped = QStringLiteral("Jellyfin stopped responding and was turned off");
     registry.problem(stopped, true);
     store.problem(stopped, true);
-    require(toasts == QStringList { stopped },
+    require(toasts == QStringList { stopped } && toastErrors == QList<bool> { true },
         "provider problem routes must keep their copy and deduplicate background repeats");
     store.problem(stopped);
-    require(toasts.size() == 2 && toasts.last() == stopped, "explicit retries bypass background deduplication");
+    require(toasts.size() == 2 && toasts.last() == stopped && toastErrors.last(),
+        "explicit retries bypass background deduplication");
     // Success notices from Spool and providers are not failures, whatever
     // words or punctuation a title or a provider's message contains.
     for (const QString& notice : { QStringLiteral("Renamed"), QStringLiteral("Added to Sci-Fi & Fantasy: Classics"),
              QStringLiteral("Heat downloaded. Available in Downloads offline."),
              QString::fromUtf8("Enable Allow downloads in Settings → Downloads first.") }) {
         controller.showToast(notice);
-        require(toasts.last() == notice, "app and provider notices must be shown as written");
+        require(toasts.last() == notice && !toastErrors.last(), "app and provider notices must be shown as written");
     }
     const auto toastCount = toasts.size();
     emit controller.settings()->errorOccurred(raw);
-    require(toasts.size() == toastCount + 1 && toasts.last() == displayed,
+    require(toasts.size() == toastCount + 1 && toasts.last() == displayed && toastErrors.last(),
         "raw failure detail reaching a toast must be sanitized");
     hub.errorOccurred(raw);
     require(controller.property("errorText").toString() == displayed,

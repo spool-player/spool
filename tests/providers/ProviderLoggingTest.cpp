@@ -1,4 +1,5 @@
 #include "TestMain.h"
+#include "TestRequire.h"
 #include "media/MediaTypes.h"
 #include "provider/ScriptRuntime.h"
 
@@ -34,13 +35,7 @@ QList<Message> takeMessages()
     result.swap(messages);
     return result;
 }
-void require(bool condition, const char *message)
-{
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
-}
+using SpoolTests::require;
 }
 
 SPOOL_TEST_MAIN("provider-logging")

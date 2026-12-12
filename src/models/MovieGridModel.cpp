@@ -217,6 +217,15 @@ MovieItem MovieGridModel::movieAt(int index) const
     return m_movies[static_cast<size_t>(slot)];
 }
 
+void MovieGridModel::replaceMovie(int index, MovieItem movie)
+{
+    const int slot = slotOfRow(index);
+    if (slot < 0)
+        return;
+    m_movies[static_cast<size_t>(slot)] = std::move(movie);
+    emit dataChanged(this->index(index, 0), this->index(index, 0));
+}
+
 void MovieGridModel::beginSparse(int count)
 {
     const int oldCount = rowCount();
@@ -299,7 +308,7 @@ bool MovieGridModel::updateResumeTicks(const QString& itemId, qint64 resumeTicks
     for (int slot = 0; slot < loadedCount(); ++slot) {
         auto& movie = m_movies[static_cast<size_t>(slot)];
         const qint64 normalizedTicks = normalizedResumeTicks(resumeTicks, movie.runtimeTicks);
-        if (movie.id != itemId || movie.resumeTicks == normalizedTicks)
+        if (!itemCoversId(movie, itemId) || movie.resumeTicks == normalizedTicks)
             continue;
 
         movie.resumeTicks = normalizedTicks;
@@ -318,7 +327,7 @@ bool MovieGridModel::updateFavorite(const QString& itemId, bool favorite)
     bool updated = false;
     for (int slot = 0; slot < loadedCount(); ++slot) {
         auto& movie = m_movies[static_cast<size_t>(slot)];
-        if (movie.id != itemId || movie.favorite == favorite)
+        if (!itemCoversId(movie, itemId) || movie.favorite == favorite)
             continue;
 
         movie.favorite = favorite;
@@ -337,12 +346,9 @@ bool MovieGridModel::updatePlayed(const QString& itemId, bool played)
     bool updated = false;
     for (int slot = 0; slot < loadedCount(); ++slot) {
         auto& movie = m_movies[static_cast<size_t>(slot)];
-        const bool clearsResume = !played && movie.resumeTicks != 0;
-        if (movie.id != itemId || (movie.played == played && !clearsResume))
+        if (!setItemPlayedState(movie, itemId, played))
             continue;
 
-        movie.played = played;
-        movie.resumeTicks = 0;
         const QModelIndex changed = index(rowOfSlot(slot), 0);
         emit dataChanged(changed, changed, { ItemRole, ProgressRole, PlayActionLabelRole });
         updated = true;

@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Spool
+import "ViewIncubation.js" as Incubation
 
 TestCase {
     id: testCase
@@ -89,7 +90,22 @@ TestCase {
         property var values: ({})
         property int uiScalePercent: 100
     }
-    function test_zLibraryScrollLoadsViewportOnly() {
+    // Removing cards while one is still incubating must not leave the row a
+    // stale pending card, which it cancels on a model that no longer has it
+    // when the row is next rebound.
+    function test_rowRemovalWhileCardsIncubate() {
+        failOnWarning(/DelegateModel/)
+        currentModel = ArtworkFixture.fillRowModel(40, 2)
+        const list = row.children.find(child => child.orientation === ListView.Horizontal)
+        tryCompare(list, "count", 40)
+        Incubation.startBufferIncubation(testCase, list)
+        ArtworkFixture.removeUnresumableRows()
+        list.forceLayout()
+        compare(list.count, 2)
+        currentModel = null
+        compare(list.count, 0)
+    }
+    function libraryPage() {
         ArtworkFixture.prepareLibrary(nativeWindow, settings)
         const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
         compare(component.status, Component.Ready, component.errorString())
@@ -101,6 +117,11 @@ TestCase {
         const grid = findChild(page, "libraryResultsGrid")
         verify(grid)
         tryVerify(() => grid.cacheBuffer > 0)
+        return page
+    }
+    function test_zLibraryScrollLoadsViewportOnly() {
+        const page = libraryPage()
+        const grid = findChild(page, "libraryResultsGrid")
         tryVerify(() => ArtworkFixture.requestedItems.length > 0)
         wait(150)
         const topTail = Math.ceil(grid.height / grid.cellHeight) * page.columns
@@ -121,5 +142,13 @@ TestCase {
         waitForRendering(picture)
         const pixels = grabImage(picture)
         verify(pixels.green(Math.floor(picture.width / 2), Math.floor(picture.height / 2)) > 140)
+    }
+    function test_zLibraryShrinkWhileRowsIncubate() {
+        failOnWarning(/DelegateModel/)
+        const grid = findChild(libraryPage(), "libraryResultsGrid")
+        Incubation.startBufferIncubation(testCase, grid)
+        ArtworkFixture.replaceLibrary(3)
+        grid.forceLayout()
+        compare(grid.count, 3)
     }
 }

@@ -598,7 +598,17 @@
         unset repo_root
       '';
 
-      commonShellHook = pkgs: gitHooksShellHook + ''
+      ccacheShellHook = ''
+        ccache_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+        if [ -n "$ccache_root" ]; then
+          export CCACHE_BASEDIR="''${CCACHE_BASEDIR:-$ccache_root}"
+        fi
+        export CCACHE_NOHASHDIR="''${CCACHE_NOHASHDIR:-1}"
+        export CCACHE_SLOPPINESS="''${CCACHE_SLOPPINESS:-time_macros,file_macro}"
+        unset ccache_root
+      '';
+
+      commonShellHook = pkgs: gitHooksShellHook + ccacheShellHook + ''
         export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
         export CURL_CA_BUNDLE="$SSL_CERT_FILE"
         export NIX_ENFORCE_PURITY=0
@@ -861,7 +871,7 @@
           ANDROID_NDK_ROOT = "${android.sdk}/libexec/android-sdk/ndk/${androidToolchain.ndkVersion}";
           JAVA_HOME = pkgs.jdk17_headless.home;
           SPOOL_ANDROID_QT_HOST = "${androidQtHost}";
-          shellHook = gitHooksShellHook;
+          shellHook = gitHooksShellHook + ccacheShellHook;
         };
 
         android-packaging = pkgs.mkShell {

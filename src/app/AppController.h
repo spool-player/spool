@@ -14,6 +14,8 @@
 #include "ContentModelController.h"
 #include "HomeModelController.h"
 #include "LibraryQuery.h"
+#include "LiveSessionOpener.h"
+#include "LiveTvController.h"
 #include "PlaybackStopPolicy.h"
 #include "RemoteTargetsController.h"
 #include "SearchController.h"
@@ -51,6 +53,7 @@ class TlsTrustController;
 // which stands for every enabled account at once.
 class AppController final : public QObject {
     Q_OBJECT
+    friend struct LiveTvAppTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // True only while the queue is stepping from one item to the next, so the
@@ -107,6 +110,10 @@ public:
     HomeModelController *home()
     {
         return m_home;
+    }
+    LiveTvController *liveTv()
+    {
+        return m_liveTv;
     }
     ContentModelController *content()
     {
@@ -220,7 +227,8 @@ public:
     // showFailure instead: the formatter rejects or reclassifies anything that
     // is not a plain sentence. Background problems share a cooldown; explicit
     // actions bypass it for immediate retry.
-    void showToast(const QString& message);
+    void showToast(const QString& message, bool isError = false);
+    Q_INVOKABLE void showErrorToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
     void showFailure(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
 
@@ -245,7 +253,7 @@ signals:
     void errorTextChanged();
     void initializedChanged();
     void aggressiveMemoryPressure();
-    void toastMessage(const QString& message);
+    void toastMessage(const QString& message, bool isError);
     void remoteUiActionRequested(const QString& action);
     void remoteMessageRequested(const QString& message);
     void remoteContentRequested(const QString& itemId, const QString& itemType, const QString& title);
@@ -281,6 +289,8 @@ private:
     QCoro::Task<BrowsePageResult> fetchCurrentBrowsePage(BrowseDescriptor descriptor, LibraryQueryPlan plan,
         int startIndex, int sourceOffset, std::optional<QString> cursor, RequestGeneration::Token generation);
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
+    // Lets the playing live channel go and waits for its stream to close.
+    QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
         std::optional<bool> initialMute = {});
@@ -353,6 +363,8 @@ private:
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
+    LiveTvController *m_liveTv = nullptr;
+    LiveSessionOpener *m_liveSessions = nullptr;
     SettingsController *m_settings = nullptr;
     SettingsSyncController *m_settingsSync = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
@@ -373,6 +385,10 @@ private:
     MovieItem m_historyPlaybackItem;
     QString m_historyPlaybackAccount;
     MovieItem m_activePlaybackItem;
+    // The active stream is live, and how many times in a row it dropped
+    // before playing for long enough to count as recovered.
+    bool m_activePlaybackLive = false;
+    int m_liveReconnects = 0;
     QString m_activeMediaSourceId;
     qint64 m_activeSourceBitrate = 0;
     int m_activeSourceHeight = 0;

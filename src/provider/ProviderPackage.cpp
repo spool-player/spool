@@ -292,7 +292,7 @@ std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, 
         return std::nullopt;
     }
     const QJsonValue declared = root.value(QStringLiteral("capabilities"));
-    if (!declared.isArray() || declared.toArray().size() > 24) {
+    if (!declared.isArray() || declared.toArray().size() > ProviderCapabilityContract::capabilityCount()) {
         fail(error, QStringLiteral("manifest.capabilities is invalid (invalid_capabilities)"));
         return std::nullopt;
     }

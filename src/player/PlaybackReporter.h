@@ -33,6 +33,9 @@ signals:
     // final stop attempts. A late report cannot then undo the newest played
     // mutation or restore its cleared resume position.
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
+    // A stop report reached the source, or gave up; for a live session the
+    // source has closed its stream by then.
+    void stopSettled(quint64 reportId);
 
 private:
     struct Report {

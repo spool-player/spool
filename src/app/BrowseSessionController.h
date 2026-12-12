@@ -164,6 +164,7 @@ public:
     void reset();
     void resetPaging(const QString& cacheKey = {});
     void beginRefresh();
+    void cancelPendingRetries();
     void setPage(const PagedMovieItems& page, const QString& cacheKey, bool append);
     void setLoadingMore(bool loading);
     // A requested block of a sparse listing arrived, or could not be had.
@@ -230,6 +231,8 @@ private:
     bool m_hasMore = false;
     int m_totalCount = 0;
     int m_nextStartIndex = 0;
+    // Provider items joined into another row: what row counts trail offsets by.
+    int m_foldedRows = 0;
     int m_pageSize = 0;
     std::optional<QString> m_nextCursor;
     QSet<QString> m_seenCursors;
@@ -263,6 +266,10 @@ private:
     int m_lastScheduledBlock = 0;
     quint64 m_useClock = 0;
     QTimer m_blockTimer;
+    QTimer m_blockRetryTimer;
+    QTimer m_indexRetryTimer;
+    QString m_blockRetryKey;
+    QString m_indexRetryKey;
     BrowseIndex m_index;
     // Type-to-seek in progress: the folded prefix and how many guesses so far.
     QString m_seekKey;
