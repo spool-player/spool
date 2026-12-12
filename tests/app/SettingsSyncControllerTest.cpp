@@ -2,6 +2,7 @@
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "app/AudioLibrarySync.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSchema.h"
 #include "app/SettingsSyncDocument.h"
@@ -17,6 +18,7 @@
 #include <QLocale>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QUuid>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -623,146 +625,215 @@ void boundedFutureKeysSurviveRestart()
         require(retained.value(it.key()) == it.value(), "unknown future records survive local restart unchanged");
 }
 
-void audioFilterProfilesSyncAndRecoverOnTheSameDevice()
+QVariantMap libraryRecords(const QVariantMap& stats)
+{
+    return stats.value("snapshots")
+        .toMap()
+        .value(QLatin1String(AudioLibrarySync::LibraryDocument))
+        .toMap()
+        .value("value")
+        .toMap()
+        .value("entries")
+        .toMap();
+}
+QVariant libraryValue(const QVariantMap& stats, const QString& key)
+{
+    return libraryRecords(stats).value(key).toMap().value("value");
+}
+QStringList chainNames(Replica& replica)
+{
+    QStringList names;
+    for (const auto& row : replica.settings->audioFilters())
+        names.append(row.toMap().value("name").toString());
+    return names;
+}
+AudioFilters::Profile profileOf(Replica& replica)
+{
+    QString error;
+    const auto profile
+        = AudioFilters::decodeProfile(replica.settings->value(AudioFilters::ProfileKey).toString(), error);
+    require(profile.has_value(), "the local audio profile decodes");
+    return *profile;
+}
+
+void audioLibrarySyncsByChainAndOutputsByDevice()
 {
     const QString key = QString::fromLatin1(AudioFilters::ProfileKey);
-    const QString saltKey = QStringLiteral("audioFilterRecovery/salt");
+    const QString saltKey = QLatin1String(AudioLibrarySync::SaltKey);
     const QByteArray device = "sample-device-a";
     const QByteArray scope = R"(["fixture.settings","audio filters"])";
-    const auto derive = [&](const QVariantMap& stats) {
-        const auto salt = remoteValue(stats, saltKey).toString();
-        require(Doc::validNonce(salt), "the account document must contain a random 128-bit salt");
-        const auto bytes = QByteArray::fromHex(salt.toLatin1());
-        const auto snapshot = DeviceIdentity::audioFilterSnapshotKey(device, bytes, scope);
-        require(!snapshot.isEmpty()
-                && snapshot != DeviceIdentity::audioFilterSnapshotKey("sample-device-b", bytes, scope)
-                && snapshot
-                    != DeviceIdentity::audioFilterSnapshotKey(device, bytes, R"(["other.provider","audio filters"])")
-                && snapshot
-                    != DeviceIdentity::audioFilterSnapshotKey(device, bytes, R"(["fixture.settings","other account"])")
-                && DeviceIdentity::audioFilterSnapshotKey({}, bytes, scope).isEmpty()
-                && DeviceIdentity::audioFilterSnapshotKey(device, {}, scope).isEmpty(),
-            "keys depend on the salt, device, provider and account");
-        return snapshot;
-    };
-
-    auto filters = AudioFilters::defaults();
-    auto& eq = filters.filters[4];
+    auto profile = AudioFilters::defaults();
+    auto& eq = profile.filters[4];
     const auto eqId = eq.id;
+    const auto eqChain = eq.chain;
     eq.name = QStringLiteral("Portable EQ");
     eq.starred = true;
-    filters.defaultStack.entries.prepend({ eqId, true });
-    const auto output = QStringLiteral("pulse/speakers");
-    filters.outputs.insert(
-        output, { QStringLiteral("Speakers"), { filters.defaultStack.entries.last(), { eqId, true } } });
-    const auto profile = AudioFilters::encodeProfile(filters);
+    profile.defaultStack.entries.prepend({ eqId, true });
+    const auto output = AudioFilters::outputKey(QStringLiteral("pulse/speakers"));
+    profile.outputs.insert(output, { QStringLiteral("Speakers"), { { eqId, true } } });
 
     Server server;
     const auto account = server.add("audio filters", { { "cas", true } });
-    QString snapshotKey;
-    QVariantMap saltRecord;
-    {
-        Replica original(server, "original-install", device);
-        original.start();
-        original.edit(key, profile);
-        original.cycle();
-        const auto withoutConsent = server.stats(account);
-        require(remoteValue(withoutConsent, key) == profile && !records(withoutConsent).contains(saltKey)
-                && withoutConsent.value("snapshotReads").toInt() == 0
-                && withoutConsent.value("snapshots").toMap().isEmpty(),
-            "ordinary account sync must never look up or write a device key before consent");
-        original.sync->setAudioFilterRecoveryEnabled(true);
-        original.cycle();
-        const auto stats = server.stats(account);
-        snapshotKey = derive(stats);
-        saltRecord = records(stats).value(saltKey).toMap();
-        const auto snapshot = stats.value("snapshots").toMap().value(snapshotKey).toMap().value("value").toMap();
-        require(snapshot.value("entries").toMap().value(key).toMap().value("value") == profile,
-            "device storage must snapshot the confirmed profile using the salted document key");
+    Replica first(server, "first", device);
+    first.start();
+    first.edit(key, AudioFilters::encodeProfile(profile));
+    first.cycle();
+    auto stats = server.stats(account);
+    require(libraryValue(stats, "chain/" + eqId).toMap().value("name") == "Portable EQ"
+            && libraryValue(stats, "stack").toList().first().toMap().value("id") == eqId
+            && !records(stats).contains(key) && !libraryRecords(stats).contains(saltKey)
+            && stats.value("snapshots").toMap().size() == 1 && first.state(key).value("status") == "synced",
+        "chains and the default stack sync in the library document, with no device key before consent");
 
-        const auto secondAccount = server.add("another audio account", { { "cas", true } });
-        original.sync->setAccountId(secondAccount);
-        original.sync->confirmAccountChange(true);
-        original.cycle();
-        const auto secondStats = server.stats(secondAccount);
-        require(!original.sync->audioFilterRecoveryEnabled() && secondStats.value("snapshotReads").toInt() == 0,
-            "device recovery consent must not carry over when changing accounts");
-        original.sync->setAudioFilterRecoveryEnabled(true);
-        original.cycle();
-        const auto secondOptedIn = server.stats(secondAccount);
-        require(remoteValue(secondOptedIn, saltKey).toString() != saltRecord.value("value").toString()
-                && secondOptedIn.value("snapshots").toMap().size() == 1
-                && !secondOptedIn.value("snapshots").toMap().contains(snapshotKey),
-            "each opted-in account gets a separately salted snapshot for the same device");
-    }
-    {
-        Replica other(server, "other-device");
-        other.start();
-        require(other.settings->value(key) == profile, "account sync applies even when a device ID is unavailable");
-        const auto row = other.settings->audioFilterStack({}).first().toMap();
-        require(row.value("name") == "Portable EQ" && row.value("enabled").toBool() && row.value("starred").toBool(),
-            "sync must preserve order, names and flags");
-        require(other.settings->audioFilterStack(output).last().toMap() == row,
-            "the same chain and its per-output assignment survive account sync");
-        eq.chain = QStringLiteral("volume=1,amovie=secret");
-        server.configure(account,
-            { { "document",
-                document({ { saltKey, saltRecord }, { key, entry(AudioFilters::encodeProfile(filters)) } }) } });
-        other.cycle();
-        require(other.settings->value(key) == profile, "a server profile containing injection must never apply");
-    }
+    Replica second(server, "second");
+    second.start();
+    const auto row = second.settings->audioFilterStack({}).first().toMap();
+    require(row.value("name") == "Portable EQ" && row.value("enabled").toBool() && row.value("starred").toBool()
+            && !second.settings->hasAudioFilterStack(output),
+        "another device gets the library and the default stack, not this device's output stacks");
 
-    server.configure(account, { { "document", document({ { saltKey, saltRecord } }) } });
+    auto firstEdit = profileOf(first);
+    firstEdit.filters[0].name = QStringLiteral("Light from first");
+    first.edit(key, AudioFilters::encodeProfile(firstEdit));
+    auto secondEdit = profileOf(second);
+    secondEdit.filters[1].name = QStringLiteral("Standard from second");
+    second.edit(key, AudioFilters::encodeProfile(secondEdit));
+    first.cycle();
+    second.cycle();
+    first.cycle();
+    for (auto *replica : { &first, &second })
+        require(
+            chainNames(*replica).contains("Light from first") && chainNames(*replica).contains("Standard from second"),
+            "edits to different chains on two devices both survive");
+
+    const auto g2 = QString::fromLatin1(AudioFilters::G2Id);
+    require(second.settings->removeAudioFilter(g2).isEmpty(), "remove a chain on the second device");
+    second.cycle();
+    first.cycle();
+    first.cycle();
+    stats = server.stats(account);
+    require(!chainNames(first).contains("G2 speakers") && libraryRecords(stats).contains("chain/" + g2)
+            && libraryValue(stats, "chain/" + g2).isNull() && !profileOf(first).find(g2),
+        "a deleted chain leaves a tombstone, disappears everywhere and stays deleted");
+
+    auto rows = libraryRecords(stats);
+    auto hostile = rows.value("chain/" + eqId).toMap();
+    auto hostileChain = hostile.value("value").toMap();
+    hostileChain.insert("chain", "volume=1,amovie=secret");
+    hostile.insert("value", hostileChain);
+    hostile.insert("clock", "100000");
+    rows.insert("chain/" + eqId, hostile);
+    const auto revision = stats.value("snapshots")
+                              .toMap()
+                              .value(QLatin1String(AudioLibrarySync::LibraryDocument))
+                              .toMap()
+                              .value("revision")
+                              .toInt();
+    server.configure(account,
+        { { "snapshots",
+            QVariantMap { { QLatin1String(AudioLibrarySync::LibraryDocument),
+                QVariantMap { { "revision", revision + 1 }, { "value", document(rows) } } } } } });
+    first.cycle();
+    require(profileOf(first).find(eqId) && profileOf(first).find(eqId)->chain == eqChain
+            && libraryValue(server.stats(account), "chain/" + eqId).toMap().value("chain") == "volume=1,amovie=secret",
+        "a chain this device rejects never applies here and is not deleted for others");
+    hostile.insert("value", libraryValue(stats, "chain/" + eqId));
+    hostile.insert("clock", "100001");
+    rows.insert("chain/" + eqId, hostile);
+    server.configure(account,
+        { { "snapshots",
+            QVariantMap { { QLatin1String(AudioLibrarySync::LibraryDocument),
+                QVariantMap { { "revision", revision + 3 }, { "value", document(rows) } } } } } });
+    first.cycle();
+
+    first.sync->setAudioFilterRecoveryEnabled(true);
+    first.cycle();
+    stats = server.stats(account);
+    const auto salt = libraryValue(stats, saltKey).toString();
+    require(Doc::validNonce(salt), "consent adds a random 128-bit salt to the library");
+    const auto bytes = QByteArray::fromHex(salt.toLatin1());
+    const auto deviceKey = DeviceIdentity::audioDeviceDocumentKey(device, bytes, scope);
+    require(!deviceKey.isEmpty() && deviceKey != DeviceIdentity::audioDeviceDocumentKey("sample-device-b", bytes, scope)
+            && deviceKey
+                != DeviceIdentity::audioDeviceDocumentKey(device, bytes, R"(["other.provider","audio filters"])")
+            && DeviceIdentity::audioDeviceDocumentKey({}, bytes, scope).isEmpty(),
+        "the device document key depends on the salt, device, provider and account");
+    const auto outputs
+        = stats.value("snapshots").toMap().value(deviceKey).toMap().value("value").toMap().value("entries").toMap();
+    require(outputs.value("output/" + output).toMap().value("value").toMap().value("description") == "Speakers",
+        "with consent, this device's output stacks sync in its own document under the salted key");
+
     {
-        const int reads = server.stats(account).value("snapshotReads").toInt();
+        const auto deviceReads
+            = [&] { return server.stats(account).value("keyReads").toMap().value(deviceKey).toInt(); };
+        const int reads = deviceReads();
         Replica reinstalled(server, "reinstalled", device);
         reinstalled.start();
-        require(!reinstalled.sync->audioFilterRecoveryEnabled() && reinstalled.settings->value(key) != profile
-                && server.stats(account).value("snapshotReads").toInt() == reads,
-            "a clean reinstall requires fresh consent before reading the device snapshot");
+        require(chainNames(reinstalled).contains("Portable EQ") && !reinstalled.settings->hasAudioFilterStack(output)
+                && deviceReads() == reads,
+            "a reinstall gets the library but reads no device document before consent");
         reinstalled.sync->setAudioFilterRecoveryEnabled(true);
         reinstalled.cycle();
-        require(reinstalled.settings->value(key) == profile && remoteValue(server.stats(account), key) == profile,
-            "a clean reinstall must recover the same device profile even when the shared entry is absent");
+        require(reinstalled.settings->hasAudioFilterStack(output)
+                && reinstalled.settings->audioFilterStack(output).first().toMap().value("name") == "Portable EQ",
+            "after consent a reinstall recovers its output stacks");
     }
-    const auto newer = AudioFilters::encodeProfile(AudioFilters::defaults(true));
-    server.configure(account, { { "document", document({ { saltKey, saltRecord }, { key, entry(newer, "1000") } }) } });
-    Replica latest(server, "reinstalled-later", device);
-    latest.start();
-    latest.sync->setAudioFilterRecoveryEnabled(true);
-    latest.cycle();
-    require(latest.settings->value(key) == newer, "an older device snapshot must not replace a newer account edit");
 
-    latest.sync->setAudioFilterRecoveryEnabled(false);
-    latest.cycle();
-    auto stats = server.stats(account);
-    require(!stats.value("snapshots").toMap().contains(snapshotKey) && stats.value("snapshotDeletes").toInt() == 1
-            && remoteValue(stats, key) == newer,
-        "revoking recovery deletes only the current account's device snapshot");
-
-    latest.sync->setAudioFilterRecoveryEnabled(true);
-    latest.cycle();
-    require(server.stats(account).value("snapshots").toMap().contains(snapshotKey),
-        "opting back in reuses the confirmed account salt");
-    latest.sync->setSettingEnabled(key, false);
-    latest.cycle();
+    first.sync->setAudioFilterRecoveryEnabled(false);
+    first.cycle();
     stats = server.stats(account);
-    require(!stats.value("snapshots").toMap().contains(snapshotKey) && stats.value("snapshotDeletes").toInt() == 2,
-        "disabling audio filter sync also deletes the snapshot");
+    require(!stats.value("snapshots").toMap().contains(deviceKey) && stats.value("snapshotDeletes").toInt() == 1
+            && first.settings->hasAudioFilterStack(output),
+        "revoking consent deletes the device document and keeps the output stacks locally");
 
-    eq.chain = QStringLiteral("volume=16,volume=16");
-    server.configure(account,
-        { { "document", document({ { saltKey, saltRecord } }) },
-            { "snapshots",
-                QVariantMap { { snapshotKey,
-                    QVariantMap { { "revision", 1 },
-                        { "value", document({ { key, entry(AudioFilters::encodeProfile(filters)) } }) } } } } } });
-    Replica hostile(server, "hostile-snapshot", device);
-    hostile.start();
-    hostile.sync->setAudioFilterRecoveryEnabled(true);
-    hostile.cycle();
-    require(!hostile.settings->hasSavedAudioFilterProfile() && !records(server.stats(account)).contains(key),
-        "a hostile device snapshot cannot change settings or populate account sync");
+    const auto joining = [&](const char *name, const char *choice) {
+        auto own = AudioFilters::defaults();
+        own.filters.append(own.filters.first());
+        own.filters.last().id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        own.filters.last().name = QString::fromLatin1(name);
+        auto replica = std::make_unique<Replica>(server, QString::fromLatin1(name));
+        replica->edit(key, AudioFilters::encodeProfile(own));
+        replica->start();
+        require(replica->sync->audioLibraryChoicePending()
+                && !libraryRecords(server.stats(account)).contains("chain/" + own.filters.last().id),
+            "a device with different saved chains asks before touching the account's");
+        replica->sync->resolveAudioLibraryChoice(QString::fromLatin1(choice));
+        replica->cycle();
+        require(!replica->sync->audioLibraryChoicePending(), "the choice is consumed");
+        return std::make_pair(std::move(replica), own.filters.last().id);
+    };
+    {
+        const auto [merged, id] = joining("Merged chain", "merge");
+        require(chainNames(*merged).contains("Merged chain") && chainNames(*merged).contains("Portable EQ")
+                && !libraryValue(server.stats(account), "chain/" + id).isNull(),
+            "merging keeps both libraries on the device and in the account");
+    }
+    {
+        const auto [adopted, id] = joining("Adopted chain", "account");
+        require(!chainNames(*adopted).contains("Adopted chain") && chainNames(*adopted).contains("Merged chain")
+                && !libraryRecords(server.stats(account)).contains("chain/" + id),
+            "using the account's chains replaces this device's and changes nothing remotely");
+    }
+    {
+        const auto [replaced, id] = joining("Replacing chain", "device");
+        stats = server.stats(account);
+        require(chainNames(*replaced).contains("Replacing chain") && !chainNames(*replaced).contains("Merged chain")
+                && !libraryValue(stats, "chain/" + id).isNull() && libraryRecords(stats).contains("chain/" + eqId)
+                && libraryValue(stats, "chain/" + eqId).toMap().value("name") != "Portable EQ",
+            "replacing with this device's chains overwrites the account's");
+    }
+
+    const auto single = server.add("single document", { { "cas", true }, { "maxDocuments", 1 } });
+    Replica local(server, "single-document");
+    local.start();
+    local.sync->setAccountId(single);
+    local.sync->confirmAccountChange(true);
+    local.edit(key, AudioFilters::encodeProfile(profile));
+    local.cycle();
+    require(local.state(key).value("status") == "unsupported"
+            && server.stats(single).value("snapshots").toMap().isEmpty()
+            && !records(server.stats(single)).contains(key),
+        "an account that keeps one document leaves the audio library on the device");
 }
 }
 
@@ -780,6 +851,6 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     boundedFutureKeysSurviveRestart();
     unavailableNativePreferencesUseSpoolStorage();
     automaticSelectionPrefersStorage();
-    audioFilterProfilesSyncAndRecoverOnTheSameDevice();
+    audioLibrarySyncsByChainAndOutputsByDevice();
     return EXIT_SUCCESS;
 }
