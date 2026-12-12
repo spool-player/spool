@@ -4,9 +4,9 @@
     {
       "id": "spool.jellyfin",
       "appleAppStore": true,
-      "version": "0.2.18",
-      "archive": "bundled/spool.jellyfin-0.2.18.szo",
-      "sha256": "7158224765079f9add3df024619e43831c81878810daadac196a17b825bdaa83"
+      "version": "0.2.19",
+      "archive": "bundled/spool.jellyfin-0.2.19.szo",
+      "sha256": "45009fadf06024b699c0ac3be5bbc849ff8d5f8e172edaaa0d23f79ee8e29aa6"
     },
     {
       "id": "spool.emby",

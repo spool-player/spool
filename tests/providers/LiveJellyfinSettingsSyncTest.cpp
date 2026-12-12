@@ -125,39 +125,34 @@ SPOOL_TEST_MAIN("live-jellyfin-settings-sync")
     const auto info = QCoro::waitFor(first.registry->callSource(first.account, QStringLiteral("dataInfo")));
     const int documents = info.value(QStringLiteral("maxDocuments"), 1).toInt();
     std::cout << "settings-sync documents: " << documents << '\n';
-    if (documents < 2) {
-        step("the account keeps one document: the audio library stays on the device");
-        first.edit(ProfileKey, AudioFilters::encodeProfile(AudioFilters::defaults()));
-        first.cycle();
-        require(first.status(ProfileKey) == QStringLiteral("unsupported"),
-            "an account with one document reports the audio library as local");
-    } else {
-        step("chains and the default stack reach the other install, output stacks do not");
-        auto profile = AudioFilters::defaults();
-        auto& eq = profile.filters[4];
-        eq.name = QStringLiteral("Live EQ");
-        profile.defaultStack.entries.prepend({ eq.id, true });
-        const auto output = AudioFilters::outputKey(QStringLiteral("pulse/live-speakers"));
-        profile.outputs.insert(output, { QStringLiteral("Speakers"), { { eq.id, true } } });
-        first.edit(ProfileKey, AudioFilters::encodeProfile(profile));
-        first.sync->setAudioFilterRecoveryEnabled(true);
-        first.cycle();
-        second.cycle();
-        require(second.chainNames().contains(QStringLiteral("Live EQ"))
-                && second.settings->audioFilterStack({}).first().toMap().value(QStringLiteral("name")) == "Live EQ"
-                && !second.settings->hasAudioFilterStack(output),
-            "the library syncs and output stacks stay with their device");
+    // The bundled provider keeps many documents; a one-document account is
+    // covered by settings-sync-controller.
+    require(documents >= 2, "the bundled Jellyfin provider keeps the library in its own document");
+    step("chains and the default stack reach the other install, output stacks do not");
+    auto profile = AudioFilters::defaults();
+    auto& eq = profile.filters[4];
+    eq.name = QStringLiteral("Live EQ");
+    profile.defaultStack.entries.prepend({ eq.id, true });
+    const auto output = AudioFilters::outputKey(QStringLiteral("pulse/live-speakers"));
+    profile.outputs.insert(output, { QStringLiteral("Speakers"), { { eq.id, true } } });
+    first.edit(ProfileKey, AudioFilters::encodeProfile(profile));
+    first.sync->setAudioFilterRecoveryEnabled(true);
+    first.cycle();
+    second.cycle();
+    require(second.chainNames().contains(QStringLiteral("Live EQ"))
+            && second.settings->audioFilterStack({}).first().toMap().value(QStringLiteral("name")) == "Live EQ"
+            && !second.settings->hasAudioFilterStack(output),
+        "the library syncs and output stacks stay with their device");
 
-        step("a chain deleted on one install is deleted on the other");
-        const auto g2 = QString::fromLatin1(AudioFilters::G2Id);
-        require(second.settings->removeAudioFilter(g2).isEmpty(), "remove a chain");
-        second.cycle();
-        first.cycle();
-        require(!first.chainNames().contains(QStringLiteral("G2 speakers"))
-                && first.status(ProfileKey) == QStringLiteral("synced")
-                && second.status(ProfileKey) == QStringLiteral("synced"),
-            "the deletion converges");
-    }
+    step("a chain deleted on one install is deleted on the other");
+    const auto g2 = QString::fromLatin1(AudioFilters::G2Id);
+    require(second.settings->removeAudioFilter(g2).isEmpty(), "remove a chain");
+    second.cycle();
+    first.cycle();
+    require(!first.chainNames().contains(QStringLiteral("G2 speakers"))
+            && first.status(ProfileKey) == QStringLiteral("synced")
+            && second.status(ProfileKey) == QStringLiteral("synced"),
+        "the deletion converges");
 
     step("no document carries a credential");
     const auto token = first.registry->accountList().front().configuration.value(QStringLiteral("token")).toString();
