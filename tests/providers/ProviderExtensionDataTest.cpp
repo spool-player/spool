@@ -79,6 +79,25 @@ SPOOL_TEST_MAIN("provider-extension-data")
     require(
         failure([&] { storageInfo({ { "maxBytes", 64 }, { "conditionalWrites", 0 } }); }) == "invalid_extension_result",
         "CAS metadata is boolean, not truthy");
+    require(storageInfo({ { "maxBytes", 64 }, { "conditionalWrites", false } }).maxDocuments == 1,
+        "a provider that declares no document budget offers one document");
+    require(
+        storageInfo({ { "maxBytes", 64 }, { "maxDocuments", 16 }, { "conditionalWrites", false } }).maxDocuments == 16,
+        "a declared document budget is kept");
+    require(storageInfo({ { "maxBytes", 64 }, { "maxDocuments", 1e9 }, { "conditionalWrites", false } }).maxDocuments
+            == MaximumDocuments,
+        "provider budgets never exceed the host document limit");
+    for (const QVariant& invalid : QVariantList { true, "16", 0, -1, 2.5, QVariant() }) {
+        require(failure([&] {
+            storageInfo({ { "maxBytes", 64 }, { "maxDocuments", invalid }, { "conditionalWrites", false } });
+        }) == "invalid_extension_result",
+            "a declared document budget must be a positive integral number");
+    }
+    require(
+        storageResult("dataInfo", { { "maxBytes", 64 }, { "maxDocuments", 4 }, { "conditionalWrites", false } }, weak)
+                .value("maxDocuments")
+            == 4,
+        "dataInfo reports the validated document budget");
     for (const QString& invalid : QStringList { key.toUpper(), "{" + key + "}", "../data", key + "/", "" }) {
         require(failure([&] { storageArguments("dataRead", { { "key", invalid } }, &weak); }) == "invalid_data",
             "document keys cannot become paths or noncanonical aliases");
