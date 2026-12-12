@@ -317,6 +317,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/SettingsSyncController.h
     src/app/SettingsSyncDocument.cpp
     src/app/SettingsSyncDocument.h
+    src/app/AudioChainFile.cpp
+    src/app/AudioChainFile.h
     src/app/AudioFilterSharing.cpp
     src/app/AudioFilterSharing.h
     src/app/FilterCatalog.cpp
@@ -978,6 +980,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         settings-schema tests/app/SettingsSchemaTest.cpp
         settings-controller tests/app/SettingsControllerTest.cpp
         audio-filters tests/player/AudioFiltersTest.cpp
+        audio-chain-file tests/app/AudioChainFileTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
         settings-sync-controller tests/app/SettingsSyncControllerTest.cpp
         settings-sync-document tests/app/SettingsSyncDocumentTest.cpp
@@ -1279,6 +1282,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/provider_package_test.py")
     add_test(NAME local-provider-overrides
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/LocalProviderOverridesTest.py")
+    add_subdirectory(tools/chain-check)
+    add_test(NAME chain-check-tool
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ChainCheckTest.py"
+            "$<TARGET_FILE:spool-chain-check>")
     if(SPOOL_WEBOS)
         set(SPOOL_FFMPEG_AUDIT_PLATFORM webos)
     elseif(APPLE)
