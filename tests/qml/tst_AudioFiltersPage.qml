@@ -16,6 +16,7 @@ TestCase {
         property string audioFilterCatalogError: ""
         property bool audioFilterCatalogLoading: false
         property int importCount: 0
+        property bool longFile: false
         property string enabledFilterId: ""
         property var audioFilters: [
             {
@@ -86,7 +87,8 @@ TestCase {
                 }
             return {
                 slug: "night-mode",
-                file: "{\n    \"name\": \"Night mode\"\n}\n",
+                file: longFile ? "{\n" + "    \"chain\": \"equalizer=f=1000:t=q:w=1:g=-1\",\n".repeat(60) + "}\n" :
+                                 "{\n    \"name\": \"Night mode\"\n}\n",
                 url: "https://spool-player.github.io/spool-audio-chains/submit/#c=abc",
                 qr: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiLz4=",
                 catalogChecked: true
@@ -176,6 +178,43 @@ TestCase {
         compare(findChild(page, "audioFilterPreviewChain").text, "volume=1")
         page.confirmPreview()
         compare(stored.enabledFilterId, id)
+    }
+
+    function test_submissionReachableWithDpad() {
+        stored.longFile = true
+        page.selectedId = "first"
+        page.activateRow(page.rows.findIndex(row => row.action === "submit"))
+        page.activateRow(page.rows.findIndex(row => row.use === "night"))
+        verify(page.submission)
+        const view = findChild(page, "audioFilterSubmissionView")
+        const consent = findChild(page, "audioFilterSubmissionConsent")
+        const qr = findChild(page, "audioFilterSubmissionQr")
+        verify(consent.activeFocus, "the review opens on the consent button")
+        page.activate()
+        verify(page.submissionConsent)
+        tryVerify(() => qr.visible && qr.height > 0 && view.height > 0)
+        waitForRendering(page)
+        verify(view.contentHeight > view.height + qr.height, "the long file pushes the QR below the fold")
+        verify(qr.mapToItem(view, 0, 0).y >= view.height, "the QR starts off screen")
+        for (let i = 0; i < 4 && !qr.activeFocus; ++i)
+            verify(page.routeKey(Qt.Key_Down, "press", false))
+        verify(qr.activeFocus, "the remote reaches the QR")
+        waitForRendering(page)
+        const top = qr.mapToItem(view, 0, 0).y
+        verify(top >= 0 && top + qr.height <= view.height + 1, "the QR is scrolled fully on screen")
+        page.activate()
+        verify(page.submissionConsent, "selecting the QR changes nothing")
+        for (let i = 0; i < 4 && !consent.activeFocus; ++i)
+            verify(page.routeKey(Qt.Key_Up, "press", false))
+        verify(consent.activeFocus, "the remote returns to the consent button")
+        waitForRendering(page)
+        verify(consent.mapToItem(view, 0, 0).y >= 0, "the consent button is scrolled back on screen")
+        page.activate()
+        verify(!page.submissionConsent, "consent can be withdrawn from the remote")
+        verify(page.back())
+        verify(page.back())
+        verify(page.back())
+        stored.longFile = false
     }
 
     function test_shareToCatalogNeedsUseAndConsent() {
