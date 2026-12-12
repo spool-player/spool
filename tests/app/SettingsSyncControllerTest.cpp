@@ -826,8 +826,12 @@ void audioLibrarySyncsByChainAndOutputsByDevice()
     const auto single = server.add("single document", { { "cas", true }, { "maxDocuments", 1 } });
     Replica local(server, "single-document");
     local.start();
+    local.sync->setAudioFilterRecoveryEnabled(true);
+    require(local.sync->audioFilterRecoveryEnabled(), "consent is given for the first account");
     local.sync->setAccountId(single);
     local.sync->confirmAccountChange(true);
+    require(!local.sync->audioFilterRecoveryEnabled(),
+        "consent to a device document does not carry over to another account");
     local.edit(key, AudioFilters::encodeProfile(profile));
     local.cycle();
     require(local.state(key).value("status") == "unsupported"
