@@ -5,10 +5,13 @@
 namespace Spool::ProviderExtensionData {
 
 inline constexpr int MaximumBytes = 64 * 1024;
+inline constexpr int MaximumDocuments = 64;
 
 struct StorageInfo {
     int maxBytes = MaximumBytes;
     bool conditionalWrites = false;
+    // Documents an account may keep. Providers that do not say offer one.
+    int maxDocuments = 1;
 };
 
 StorageInfo storageInfo(const QVariantMap& result);

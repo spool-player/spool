@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
+#include <QUrl>
 #include <QVariantList>
 
 class QNetworkReply;
@@ -16,15 +17,17 @@ class FilterCatalog : public QObject {
     Q_OBJECT
 
 public:
-    // cacheDirectory holds the last good index and its ETag.
-    explicit FilterCatalog(QString cacheDirectory, QObject *parent = nullptr);
+    // cacheDirectory holds the last good index, its ETag and when it was
+    // fetched; index is where it is published, normally indexUrl().
+    FilterCatalog(QString cacheDirectory, QUrl index, QObject *parent = nullptr);
     static QUrl indexUrl();
     // The library id a catalog chain gets, so adding it twice replaces it.
     static QString libraryId(const QString& slug);
     static QVariantList decode(const QByteArray& json, QString& error);
 
-    // Uses the cached index when it is younger than six hours, otherwise
-    // revalidates it; offline, the cached copy is returned with a note.
+    // Uses the cached index when it was fetched less than six hours ago by
+    // this clock, otherwise revalidates it. Offline, or when the server's
+    // copy has nothing usable, the cached copy is returned with a note.
     void browse();
 
 signals:
@@ -32,8 +35,10 @@ signals:
 
 private:
     void finishFromCache(const QString& note);
+    void finishFromCache(const QString& note, qint64 fetchedAt);
 
     QString m_cacheDirectory;
+    QUrl m_index;
     QNetworkAccessManager m_network;
     QPointer<QNetworkReply> m_reply;
 };

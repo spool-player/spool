@@ -987,6 +987,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         settings-controller tests/app/SettingsControllerTest.cpp
         audio-filters tests/player/AudioFiltersTest.cpp
         audio-chain-file tests/app/AudioChainFileTest.cpp
+        filter-catalog tests/app/FilterCatalogTest.cpp
         streaming-cache-policy tests/app/StreamingCachePolicyTest.cpp
         settings-sync-controller tests/app/SettingsSyncControllerTest.cpp
         settings-sync-document tests/app/SettingsSyncDocumentTest.cpp

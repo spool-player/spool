@@ -16,6 +16,7 @@
 #include <QCoreApplication>
 #include <QCoroTask>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -159,6 +160,14 @@ void migratesLegacyNightMode(DatabaseManager& database)
                 > 0,
         "write the cached catalog index");
     index.close();
+    QFile meta(cache.filePath(QStringLiteral("index.meta")));
+    require(meta.open(QIODevice::WriteOnly)
+            && meta.write(QJsonDocument(QJsonObject { { QStringLiteral("fetchedAt"),
+                                            static_cast<double>(QDateTime::currentMSecsSinceEpoch()) } })
+                       .toJson())
+                > 0,
+        "record when the cached index was fetched");
+    meta.close();
     settings.browseAudioFilterCatalog();
     const auto stateOf = [&] {
         return settings.audioFilterCatalog().first().toMap().value(QStringLiteral("libraryState")).toString();
