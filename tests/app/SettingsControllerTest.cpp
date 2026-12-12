@@ -1,4 +1,5 @@
 #include "app/SettingsController.h"
+#include "app/AudioChainFile.h"
 
 #include "app/ArtworkService.h"
 #include "app/LocalizationManager.h"
@@ -87,6 +88,46 @@ void migratesLegacyNightMode(DatabaseManager& database)
     require(copy.value(QStringLiteral("id")) != QLatin1String(Filters::SpeakerEqId)
             && !copy.value(QStringLiteral("enabled")).toBool() && !copy.value(QStringLiteral("starred")).toBool(),
         "an imported filter has a new ID and starts disabled and unstarred");
+
+    // Share to catalog: local checks, then a file that the catalog checker accepts.
+    const auto speaker = QString::fromLatin1(Filters::SpeakerEqId);
+    require(settings.prepareAudioFilterSubmission(speaker, QStringLiteral("party"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .contains(QStringLiteral("for")),
+        "a submission needs a known use");
+    require(!settings.prepareAudioFilterSubmission(QStringLiteral("missing"), QStringLiteral("night"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .isEmpty(),
+        "a removed chain cannot be submitted");
+    const auto submission
+        = settings.prepareAudioFilterSubmission(speaker, QStringLiteral("speaker-eq"), QStringLiteral("  Sam  "));
+    QString submissionError;
+    const auto submitted
+        = Spool::AudioChainFile::parse(submission.value(QStringLiteral("file")).toString().toUtf8(), submissionError);
+    require(!submission.contains(QStringLiteral("error")) && submitted
+            && submitted->slug == QStringLiteral("living-room-speaker-eq")
+            && submitted->filter.author == QStringLiteral("Sam")
+            && submission.value(QStringLiteral("url"))
+                .toString()
+                .startsWith(QLatin1String(Spool::AudioChainFile::SubmitPage))
+            && submission.value(QStringLiteral("qr"))
+                .toString()
+                .startsWith(QStringLiteral("data:image/svg+xml;base64,")),
+        "a valid chain becomes a catalog file, a submission link and a QR code");
+    require(!submission.value(QStringLiteral("file")).toString().contains(speaker),
+        "the submitted file carries no library id");
+    definition.insert(QStringLiteral("name"), QStringLiteral("No description"));
+    definition.insert(QStringLiteral("description"), QString());
+    definition.insert(QStringLiteral("chain"), QStringLiteral("volume=0.5"));
+    require(settings.saveAudioFilter({}, definition).isEmpty(), "create a chain without a description");
+    const auto bare = settings.audioFilters().last().toMap().value(QStringLiteral("id")).toString();
+    require(settings.prepareAudioFilterSubmission(bare, QStringLiteral("other"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .contains(QStringLiteral("description")),
+        "a submission needs a description");
 }
 
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)

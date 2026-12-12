@@ -161,11 +161,14 @@ public:
     Q_INVOKABLE QString audioFilterShareCode(const QString& id) const;
     bool audioFilterClipboardAvailable() const;
     Q_INVOKABLE bool copyAudioFilterCode(const QString& id, bool asLink) const;
-    Q_INVOKABLE void browseAudioFilterCatalog(const QString& url);
-    QVariantList audioFilterCatalog() const
-    {
-        return m_audioFilterCatalog;
-    }
+    Q_INVOKABLE void browseAudioFilterCatalog();
+    // Each entry also says whether the library holds it: "", "installed" or "differs".
+    QVariantList audioFilterCatalog() const;
+    Q_INVOKABLE QString addAudioFilterFromCatalog(const QString& slug);
+    // Checks a library chain for the public catalog and returns the file,
+    // the submission link and a QR code for it, or an error.
+    Q_INVOKABLE QVariantMap prepareAudioFilterSubmission(
+        const QString& id, const QString& use, const QString& author) const;
     bool audioFilterCatalogLoading() const
     {
         return m_audioFilterCatalogLoading;

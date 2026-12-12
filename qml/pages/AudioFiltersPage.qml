@@ -23,6 +23,36 @@ FocusScope {
     property string issue: ""
     property string shareMode: ""
     property bool showingCatalog: false
+    // Share to catalog: choose what the chain is for, then review and consent.
+    property bool submitting: false
+    property var submission: null
+    property bool submissionConsent: false
+    readonly property var uses: [
+        {
+            use: "night",
+            label: qsTr("Night mode")
+        },
+        {
+            use: "speaker-eq",
+            label: qsTr("Speaker EQ")
+        },
+        {
+            use: "headphones",
+            label: qsTr("Headphones")
+        },
+        {
+            use: "dialogue",
+            label: qsTr("Dialogue")
+        },
+        {
+            use: "loudness",
+            label: qsTr("Loudness")
+        },
+        {
+            use: "other",
+            label: qsTr("Other")
+        }
+    ]
     property string shareStatus: ""
     readonly property bool fileDialogsAvailable: !Platform.isTV
     readonly property string title: {
@@ -32,7 +62,9 @@ FocusScope {
             return qsTr("Share audio filter")
         if (shareMode === "code")
             return qsTr("Import audio filter")
-        if (shareMode === "catalogUrl" || showingCatalog)
+        if (submitting)
+            return qsTr("Share to the Spool catalog")
+        if (showingCatalog)
             return qsTr("Audio filter catalog")
         if (draft)
             return draft.id.length ? qsTr("Edit audio filter") : qsTr("New audio filter")
@@ -73,17 +105,23 @@ FocusScope {
         }
     ]
     readonly property var rows: {
+        if (submitting && !submission) {
+            const choices = uses.map(entry => ({
+                action: "submitUse",
+                use: entry.use,
+                label: entry.label
+            }))
+            return choices
+        }
         if (showingCatalog) {
             const catalog = settingsController.audioFilterCatalog.map(filter => ({
                 action: "catalogImport",
                 filter: filter,
                 label: filter.name,
-                detail: [filter.author, filter.chain].filter(Boolean).join(" · ")
+                checked: filter.libraryState === "installed",
+                detail: [useLabel(filter.use), filter.author, libraryStateLabel(filter.libraryState)].filter(Boolean).join(
+                    " · ")
             }))
-            catalog.push({
-                             action: "catalogUrl",
-                             label: qsTr("Change catalog URL")
-                         })
             return catalog
         }
         if (removing)
@@ -126,6 +164,10 @@ FocusScope {
                             label: qsTr("Share filter")
                         },
                         {
+                            action: "submit",
+                            label: qsTr("Share to the Spool catalog…")
+                        },
+                        {
                             action: "confirmRemove",
                             label: qsTr("Remove filter…")
                         }
@@ -154,10 +196,54 @@ FocusScope {
                              label: qsTr("Import filter file")
                          })
         filters.push({
-                         action: "catalogUrl",
-                         label: qsTr("Browse a catalog")
+                         action: "catalog",
+                         label: qsTr("Browse the Spool catalog")
                      })
         return filters
+    }
+
+    function useLabel(use) {
+        const entry = uses.find(candidate => candidate.use === use)
+        return entry ? entry.label : ""
+    }
+
+    function libraryStateLabel(state) {
+        if (state === "installed")
+            return qsTr("In your library")
+        if (state === "differs")
+            return qsTr("Your copy differs")
+        return ""
+    }
+
+    function previewActionLabel(filter) {
+        if (!filter)
+            return ""
+        if (filter.id)
+            return qsTr("Enable filter")
+        if (filter.libraryState === "differs")
+            return qsTr("Replace with catalog version")
+        if (filter.libraryState === "installed")
+            return qsTr("Add again")
+        if (filter.slug)
+            return qsTr("Add to library")
+        return qsTr("Import filter")
+    }
+
+    function closeSubmission() {
+        submitting = false
+        submission = null
+        submissionConsent = false
+        menu.currentIndex = 0
+        InputKeys.focus(menu)
+    }
+
+    function prepareSubmission(use) {
+        const prepared = settingsController.prepareAudioFilterSubmission(selectedId, use, selected.author || "")
+        issue = prepared.error || ""
+        if (issue.length)
+            return
+        submission = prepared
+        InputKeys.focus(consentButton)
     }
 
     function focusEntry() {
@@ -203,6 +289,17 @@ FocusScope {
     function back() {
         if (filterPreview) {
             closePreview()
+            return true
+        }
+        if (submitting) {
+            issue = ""
+            if (submission) {
+                submission = null
+                submissionConsent = false
+                InputKeys.focus(menu)
+            } else {
+                closeSubmission()
+            }
             return true
         }
         if (shareMode.length) {
@@ -255,8 +352,21 @@ FocusScope {
             break
         case "code":
         case "share":
-        case "catalogUrl":
             openShare(row.action)
+            break
+        case "catalog":
+            settingsController.browseAudioFilterCatalog()
+            showingCatalog = true
+            menu.currentIndex = 0
+            break
+        case "submit":
+            submitting = true
+            submission = null
+            submissionConsent = false
+            menu.currentIndex = 0
+            break
+        case "submitUse":
+            prepareSubmission(row.use)
             break
         case "importFile":
             importFileDialog.open()
@@ -308,12 +418,7 @@ FocusScope {
     }
 
     function submitShare() {
-        if (shareMode === "catalogUrl") {
-            if (!shareInput.text.trim().length)
-                return
-            settingsController.browseAudioFilterCatalog(shareInput.text)
-            showingCatalog = true
-        } else if (shareMode === "code") {
+        if (shareMode === "code") {
             showPreview(settingsController.previewAudioFilterCode(shareInput.text))
             return
         }
@@ -350,6 +455,10 @@ FocusScope {
                 return
             }
             issue = settingsController.setAudioFilterEnabled(filter.id, true)
+        } else if (filter.slug) {
+            issue = settingsController.addAudioFilterFromCatalog(filter.slug)
+            if (!issue.length)
+                shareStatus = qsTr("Added %1. Enable it from your filters.").arg(filter.name)
         } else {
             issue = settingsController.saveAudioFilter("", filter)
             if (!issue.length)
@@ -365,6 +474,10 @@ FocusScope {
 
     }
 
+    function submissionControls() {
+        return [consentButton, openSubmissionButton].filter(control => control.visible)
+    }
+
     function formControls() {
         const controls = []
         for (let i = 0; i < fieldRepeater.count; ++i)
@@ -373,10 +486,10 @@ FocusScope {
     }
 
     function moveForm(direction) {
-        const controls = shareMode.length ? shareControls() : formControls()
+        const controls = submission ? submissionControls() : shareMode.length ? shareControls() : formControls()
         const index = controls.findIndex(control => control.activeFocus)
         const target = controls[Math.max(0, Math.min(index + direction, controls.length - 1))]
-        if (!shareMode.length) {
+        if (!shareMode.length && !submission) {
             const y = target.mapToItem(editor.contentItem, 0, 0).y
             editor.contentY = Math.max(0, Math.min(y, editor.contentHeight - editor.height))
         }
@@ -393,6 +506,12 @@ FocusScope {
                 closePreview()
             else
                 confirmPreview()
+            return
+        }
+        if (submission) {
+            const control = submissionControls().find(candidate => candidate.activeFocus)
+            if (control)
+                control.clicked()
             return
         }
         if (shareMode.length) {
@@ -511,7 +630,7 @@ FocusScope {
             objectName: "audioFilterMenu"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !root.draft && !root.shareMode.length && !root.filterPreview
+            visible: !root.draft && !root.shareMode.length && !root.filterPreview && !root.submission
             dismissOnBack: false
             dismissOnHorizontal: false
             model: root.rows
@@ -589,7 +708,7 @@ FocusScope {
             visible: Boolean(root.filterPreview)
             ActionButton {
                 id: confirmPreviewButton
-                text: root.filterPreview && root.filterPreview.id ? qsTr("Enable filter") : qsTr("Import filter")
+                text: root.previewActionLabel(root.filterPreview)
                 kind: "primary"
                 onClicked: root.confirmPreview()
             }
@@ -608,7 +727,7 @@ FocusScope {
                 id: shareInput
                 objectName: "audioFilterShareInput"
                 Layout.fillWidth: true
-                label: root.shareMode === "catalogUrl" ? qsTr("Static catalog HTTPS URL") : qsTr("Share code or link")
+                label: qsTr("Share code or link")
                 readOnly: root.shareMode === "share"
                 inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 onAccepted: root.shareMode === "share" ? root.moveForm(1) : root.submitShare()
@@ -616,7 +735,7 @@ FocusScope {
             ActionButton {
                 id: shareSubmit
                 visible: root.shareMode !== "share"
-                text: root.shareMode === "catalogUrl" ? qsTr("Load catalog") : qsTr("Review filter")
+                text: qsTr("Review filter")
                 kind: "primary"
                 onClicked: root.submitShare()
             }
@@ -646,6 +765,77 @@ FocusScope {
             }
             Item {
                 Layout.fillHeight: true
+            }
+        }
+
+        Flickable {
+            id: submissionView
+            objectName: "audioFilterSubmissionView"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: Boolean(root.submission)
+            contentHeight: submissionContent.height
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+
+            ColumnLayout {
+                id: submissionContent
+                width: submissionView.width
+                spacing: Metrics.scaled(8)
+
+                SecondaryText {
+                    Layout.fillWidth: true
+                    text: qsTr(
+                              "This file and your GitHub account name will be public. Spool adds no device or account identifiers. A maintainer reviews every chain before it reaches the catalog.")
+                    wrapMode: Text.Wrap
+                }
+                SecondaryText {
+                    Layout.fillWidth: true
+                    visible: Boolean(root.submission) && !root.submission.catalogChecked
+                    text: qsTr("The catalog could not be checked for a chain with the same name. Review will catch it.")
+                    wrapMode: Text.Wrap
+                }
+                SecondaryText {
+                    objectName: "audioFilterSubmissionFile"
+                    Layout.fillWidth: true
+                    text: root.submission ? root.submission.file : ""
+                    font.family: "monospace"
+                    wrapMode: Text.WrapAnywhere
+                }
+                ActionButton {
+                    id: consentButton
+                    objectName: "audioFilterSubmissionConsent"
+                    text: root.submissionConsent ? qsTr("✓ Released under CC0 1.0 (public domain)") : qsTr(
+                                                       "Release this chain under CC0 1.0 (public domain)")
+                    onClicked: root.submissionConsent = !root.submissionConsent
+                }
+                ActionButton {
+                    id: openSubmissionButton
+                    objectName: "audioFilterSubmissionOpen"
+                    visible: root.submissionConsent && !Platform.isTV
+                    text: qsTr("Open the pull request page in your browser")
+                    kind: "primary"
+                    onClicked: {
+                        if (Qt.openUrlExternally(root.submission.url))
+                            root.shareStatus = qsTr("Finish on GitHub in your browser.")
+                    }
+                }
+                SecondaryText {
+                    Layout.fillWidth: true
+                    visible: root.submissionConsent
+                    text: qsTr("Scan with your phone to open the pull request page:")
+                    wrapMode: Text.Wrap
+                }
+                Image {
+                    objectName: "audioFilterSubmissionQr"
+                    visible: root.submissionConsent && source.toString().length > 0
+                    Layout.preferredWidth: Math.min(submissionView.width, Metrics.scaled(360))
+                    Layout.preferredHeight: Layout.preferredWidth
+                    source: root.submission ? root.submission.qr : ""
+                    sourceSize: Qt.size(Layout.preferredWidth, Layout.preferredWidth)
+                    smooth: false
+                    fillMode: Image.PreserveAspectFit
+                }
             }
         }
 

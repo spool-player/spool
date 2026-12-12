@@ -1,4 +1,5 @@
 #include "player/AudioFilters.h"
+#include "app/AudioChainFile.h"
 #include "app/AudioFilterSharing.h"
 #include "app/FilterCatalog.h"
 #include "player/MpvOptionProfile.h"
@@ -7,6 +8,7 @@
 #include "TestRequire.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
@@ -160,15 +162,41 @@ SPOOL_TEST_MAIN("audio-filters")
     require(!AudioFilterSharing::decode(AudioFilterSharing::encode(excessiveBoost), error)
             && !AudioFilterSharing::fromShareCode(AudioFilterSharing::shareCode(excessiveBoost), error),
         "file and share code imports enforce the gain budget");
-    const auto catalog = QJsonDocument(
-        QJsonObject { { QStringLiteral("format"), 1 },
-            { QStringLiteral("filters"),
-                QJsonArray { original.definition(), forbidden.definition(), excessiveBoost.definition() } } })
-                             .toJson();
-    const auto entries = StaticFilterCatalog::decode(catalog, error);
-    require(entries.size() == 1 && entries.first().toMap() == original.definition().toVariantMap() && !error.isEmpty(),
-        "catalog browsing retains safe entries and reports skipped graphs");
-    require(StaticFilterCatalog::decode(QByteArray(256 * 1024 + 1, 'X'), error).isEmpty() && !error.isEmpty(),
+    // The public catalog: entries are revalidated and checked against their published hash.
+    const auto catalogEntry = [](const Filter& filter, const QString& slug, bool tamper = false) {
+        const AudioChainFile::ChainFile file { slug, QStringLiteral("night"), filter };
+        auto object = QJsonDocument::fromJson(AudioChainFile::canonical(file)).object();
+        object.insert(QStringLiteral("sha256"),
+            QString::fromLatin1(
+                QCryptographicHash::hash(AudioChainFile::canonical(file), QCryptographicHash::Sha256).toHex()));
+        object.insert(QStringLiteral("requires"), QJsonArray { QStringLiteral("ignored") });
+        if (tamper)
+            object.insert(QStringLiteral("chain"), QStringLiteral("volume=volume=2"));
+        return object;
+    };
+    auto unsafe = QJsonObject { { QStringLiteral("format"), 1 }, { QStringLiteral("slug"), QStringLiteral("unsafe") },
+        { QStringLiteral("use"), QStringLiteral("other") }, { QStringLiteral("licence"), QStringLiteral("CC0-1.0") },
+        { QStringLiteral("name"), QStringLiteral("Unsafe") }, { QStringLiteral("chain"), forbidden.chain },
+        { QStringLiteral("sha256"), QString(64, u'0') } };
+    const auto catalog
+        = QJsonDocument(QJsonObject { { QStringLiteral("format"), 1 },
+                            { QStringLiteral("chains"),
+                                QJsonArray { catalogEntry(original, QStringLiteral("shared-one")),
+                                    catalogEntry(original, QStringLiteral("tampered"), true), unsafe } } })
+              .toJson();
+    const auto entries = FilterCatalog::decode(catalog, error);
+    require(entries.size() == 1 && entries.first().toMap().value(QStringLiteral("slug")) == QStringLiteral("shared-one")
+            && entries.first().toMap().value(QStringLiteral("chain")) == original.chain && error.contains(u'2'),
+        "the catalog keeps only entries that validate and match their published hash");
+    require(entries.first().toMap().value(QStringLiteral("libraryId"))
+                == FilterCatalog::libraryId(QStringLiteral("shared-one"))
+            && FilterCatalog::libraryId(QStringLiteral("shared-one")) != FilterCatalog::libraryId(QStringLiteral("x-y"))
+            && !QUuid::fromString(FilterCatalog::libraryId(QStringLiteral("shared-one"))).isNull(),
+        "catalog chains get a stable library id per slug");
+    require(FilterCatalog::decode(QByteArray(1024 * 1024 + 1, 'X'), error).isEmpty() && !error.isEmpty(),
         "oversized catalog payloads must be rejected");
+    require(FilterCatalog::indexUrl()
+            == QUrl(QStringLiteral("https://spool-player.github.io/spool-audio-chains/index.json")),
+        "the catalog URL is fixed");
     return 0;
 }

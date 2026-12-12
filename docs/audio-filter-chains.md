@@ -75,13 +75,26 @@ new local UUID and start disabled. Spool shows the chain and finalizer before
 import and before enabling a filter. TVs use codes, links and account sync.
 Local stars, enabled flags, account data and device identity stay in the profile.
 
-`FilterCatalog` exposes trusted client operations over untrusted definitions.
-The first implementation reads a bounded HTTPS index with a `format` of 1
-and a `filters` array containing filter definitions. Settings accepts a
-catalog URL until Spool has an official catalog host. Publishing can
-start with a reviewed PR to a catalog served with the Spool website. Gists
-could support user-managed entries. A service could support submissions and
-moderation directly in the app. This change provisions no external service.
+The public catalog is [spool-player/spool-audio-chains](https://github.com/spool-player/spool-audio-chains):
+one CC0 file per chain, reviewed as pull requests and served as `index.json`
+from GitHub Pages. The catalog's CI checks each file with `spool-chain-check`,
+which `tools/chain-check` builds from this repository's `AudioChainFile` and
+`AudioFilters` sources, so it accepts exactly what Spool accepts.
+**Browse the Spool catalog** caches the index for six hours and revalidates it
+with its ETag; offline, it shows the cached copy. Every entry is validated
+again and must match its published SHA-256, or it is skipped. A catalog chain
+gets a library id derived from its slug, so adding it again replaces it, and
+the list marks chains already in the library or whose local copy differs.
+
+**Share to the Spool catalog** asks what the chain is for and checks it
+locally: a description, a name that makes a slug, Spool's validator, and a
+name or slug already in the catalog. It shows the exact file and a privacy
+note, and asks for CC0 consent before showing anything that leaves the device.
+The file travels in the `#c=` fragment of the catalog's submit page, which
+opens GitHub's new-file form. Desktop opens the browser; TVs and phones show a
+QR code. Real chains give links under 600 characters; above 4,000 the page
+asks the user to paste the file, because a signed-out visitor's prefilled form
+does not survive GitHub's login redirect beyond about 4.5 KB.
 
 ## UI and decisions
 

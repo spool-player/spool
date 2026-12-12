@@ -82,6 +82,20 @@ QString slugFor(const QString& name)
     return slug;
 }
 
+QString foldName(const QString& name)
+{
+    QString folded;
+    for (const QChar c : name.normalized(QString::NormalizationForm_KD).toCaseFolded()) {
+        if (c.isMark())
+            continue;
+        if (c.isLetterOrNumber())
+            folded += c;
+        else if (!folded.isEmpty() && !folded.endsWith(u' '))
+            folded += u' ';
+    }
+    return folded.trimmed();
+}
+
 std::optional<ChainFile> parse(const QByteArray& json, QString& error)
 {
     if (json.size() > MaximumBytes) {
