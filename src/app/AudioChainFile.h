@@ -28,6 +28,8 @@ const QStringList& uses();
 bool validSlug(const QString& slug);
 // Lowercase ASCII words joined by hyphens; empty when the name has none.
 QString slugFor(const QString& name);
+// Names that read the same to a person fold to the same text.
+QString foldName(const QString& name);
 
 std::optional<ChainFile> parse(const QByteArray& json, QString& error);
 // The only accepted spelling of a file: sorted keys, indented, final newline.

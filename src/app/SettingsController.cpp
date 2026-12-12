@@ -2,6 +2,7 @@
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
+#include "../common/QrCode.h"
 #include "../diagnostics/InputLatencyMonitor.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "../player/MpvOptionProfile.h"
@@ -9,6 +10,7 @@
 #include "../player/RenderTargetProfile.h"
 #include "../provider/ProviderRegistry.h"
 #include "ArtworkService.h"
+#include "AudioChainFile.h"
 #include "AudioFilterSharing.h"
 #include "FilterCatalog.h"
 #include "LocalizationManager.h"
@@ -18,6 +20,8 @@
 #include <QGuiApplication>
 #if QT_CONFIG(clipboard)
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QStandardPaths>
 #endif
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -88,6 +92,7 @@ SettingsController::SettingsController(
     , m_artwork(artwork)
     , m_uiScalePercent(platformDefaultUiScalePercent())
 {
+    connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
     if (m_player) {
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
@@ -1270,23 +1275,114 @@ bool SettingsController::copyAudioFilterCode(const QString& id, bool asLink) con
 #endif
 }
 
-void SettingsController::browseAudioFilterCatalog(const QString& url)
+void SettingsController::browseAudioFilterCatalog()
 {
     if (!m_filterCatalog) {
-        m_filterCatalog = new StaticFilterCatalog(this);
-        connect(m_filterCatalog, &FilterCatalog::finished, this,
-            [this](const QVariantList& definitions, const QString& error) {
-                m_audioFilterCatalog = definitions;
+        m_filterCatalog = new FilterCatalog(
+            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"), this);
+        connect(
+            m_filterCatalog, &FilterCatalog::finished, this, [this](const QVariantList& chains, const QString& error) {
+                m_audioFilterCatalog = chains;
                 m_audioFilterCatalogError = error;
                 m_audioFilterCatalogLoading = false;
                 emit audioFilterCatalogChanged();
             });
     }
-    m_audioFilterCatalog.clear();
     m_audioFilterCatalogError.clear();
     m_audioFilterCatalogLoading = true;
     emit audioFilterCatalogChanged();
-    m_filterCatalog->browse(QUrl(url.trimmed(), QUrl::StrictMode));
+    m_filterCatalog->browse();
+}
+
+namespace {
+    QString catalogSha(const AudioFilters::Filter& filter, const QString& slug, const QString& use)
+    {
+        const auto bytes = AudioChainFile::canonical({ slug, use, filter });
+        return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    }
+}
+
+QVariantList SettingsController::audioFilterCatalog() const
+{
+    QVariantList result;
+    result.reserve(m_audioFilterCatalog.size());
+    for (const auto& value : m_audioFilterCatalog) {
+        auto entry = value.toMap();
+        QString state;
+        if (const auto *local = m_audioFilters.find(entry.value(QStringLiteral("libraryId")).toString())) {
+            const auto slug = entry.value(QStringLiteral("slug")).toString();
+            const auto use = entry.value(QStringLiteral("use")).toString();
+            state = catalogSha(*local, slug, use) == entry.value(QStringLiteral("sha256")).toString()
+                ? QStringLiteral("installed")
+                : QStringLiteral("differs");
+        }
+        entry.insert(QStringLiteral("libraryState"), state);
+        result.append(entry);
+    }
+    return result;
+}
+
+QString SettingsController::addAudioFilterFromCatalog(const QString& slug)
+{
+    for (const auto& value : std::as_const(m_audioFilterCatalog)) {
+        const auto entry = value.toMap();
+        if (entry.value(QStringLiteral("slug")).toString() != slug)
+            continue;
+        QString error;
+        auto filter = AudioFilters::Filter::fromDefinition(QJsonObject::fromVariantMap(entry), error);
+        if (!filter)
+            return error;
+        filter->id = entry.value(QStringLiteral("libraryId")).toString();
+        auto profile = m_audioFilters;
+        const auto it = std::find_if(profile.filters.begin(), profile.filters.end(),
+            [&filter](const auto& row) { return row.id == filter->id; });
+        if (it != profile.filters.end()) {
+            // Replacing keeps the star; stacks refer to the chain by id and keep using it.
+            filter->starred = it->starred;
+            *it = std::move(*filter);
+        } else
+            profile.filters.append(std::move(*filter));
+        return commitAudioFilters(profile);
+    }
+    return tr("This chain is no longer in the catalog.");
+}
+
+QVariantMap SettingsController::prepareAudioFilterSubmission(
+    const QString& id, const QString& use, const QString& author) const
+{
+    const auto failure = [](const QString& error) { return QVariantMap { { QStringLiteral("error"), error } }; };
+    const auto *local = m_audioFilters.find(id);
+    if (!local)
+        return failure(tr("This audio chain has been removed."));
+    auto filter = *local;
+    filter.author = author.trimmed();
+    if (filter.description.trimmed().isEmpty())
+        return failure(tr("Add a description first, so people know when to use this chain."));
+    const auto slug = AudioChainFile::slugFor(filter.name);
+    if (!AudioChainFile::validSlug(slug))
+        return failure(tr("Give the chain a name with at least three Latin letters or digits."));
+    if (!AudioChainFile::uses().contains(use))
+        return failure(tr("Choose what the chain is for."));
+    for (const auto& value : m_audioFilterCatalog) {
+        const auto entry = value.toMap();
+        if (entry.value(QStringLiteral("libraryId")).toString() == id)
+            return failure(tr("This chain came from the catalog. Maintainers update published chains."));
+        if (entry.value(QStringLiteral("slug")).toString() == slug
+            || AudioChainFile::foldName(entry.value(QStringLiteral("name")).toString())
+                == AudioChainFile::foldName(filter.name))
+            return failure(tr("The catalog already has a chain called %1. Rename yours or describe how it differs.")
+                    .arg(entry.value(QStringLiteral("name")).toString()));
+    }
+    const AudioChainFile::ChainFile file { slug, use, filter };
+    const auto bytes = AudioChainFile::canonical(file);
+    QString error;
+    if (!AudioChainFile::parse(bytes, error))
+        return failure(error);
+    const auto url = AudioChainFile::submitUrl(file);
+    return QVariantMap { { QStringLiteral("slug"), slug }, { QStringLiteral("file"), QString::fromUtf8(bytes) },
+        { QStringLiteral("url"), url.toString(QUrl::FullyEncoded) },
+        { QStringLiteral("qr"), QrCode::svgDataUrl(url.toEncoded()) },
+        { QStringLiteral("catalogChecked"), !m_audioFilterCatalog.isEmpty() } };
 }
 void SettingsController::setAudioDelayMs(int delayMs)
 {

@@ -126,6 +126,23 @@ code, or a `spool://audio-filter/<code>` link. Imported chains get a new library
 and can be added to any output after preview. Local stars, output assignments
 and account information are excluded from exports.
 
-The catalog reads a bounded HTTPS index with a `format` of 1 and a `filters`
-array of definitions. Settings accepts a catalog URL. TVs can use codes,
-links, and account sync.
+The public catalog is [spool-player/spool-audio-chains](https://github.com/spool-player/spool-audio-chains):
+one CC0 file per chain, reviewed as pull requests and served as `index.json`
+from GitHub Pages. The catalog's CI checks each file with `spool-chain-check`,
+which `tools/chain-check` builds from this repository's `AudioChainFile` and
+`AudioFilters` sources, so it accepts exactly what Spool accepts.
+**Browse the Spool catalog** caches the index for six hours and revalidates it
+with its ETag; offline, it shows the cached copy. Every entry is validated
+again and must match its published SHA-256, or it is skipped. A catalog chain
+gets a library id derived from its slug, so adding it again replaces it, and
+the list marks chains already in the library or whose local copy differs.
+
+**Share to the Spool catalog** asks what the chain is for and checks it
+locally: a description, a name that makes a slug, Spool's validator, and a
+name or slug already in the catalog. It shows the exact file and a privacy
+note, and asks for CC0 consent before showing anything that leaves the device.
+The file travels in the `#c=` fragment of the catalog's submit page, which
+opens GitHub's new-file form. Desktop opens the browser; TVs and phones show a
+QR code. Real chains give links under 600 characters; above 4,000 the page
+asks the user to paste the file, because a signed-out visitor's prefilled form
+does not survive GitHub's login redirect beyond about 4.5 KB.

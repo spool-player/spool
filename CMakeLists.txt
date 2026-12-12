@@ -344,6 +344,10 @@ set(SPOOL_SHELL_SOURCES
     src/common/LogRotation.h
     src/common/MetaJson.h
     src/common/HttpRequest.cpp
+    src/common/QrCode.cpp
+    src/common/QrCode.h
+    src/common/qrcodegen/qrcodegen.cpp
+    src/common/qrcodegen/qrcodegen.hpp
     src/common/HttpRequest.h
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
