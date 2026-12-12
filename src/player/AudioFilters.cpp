@@ -14,10 +14,10 @@ namespace Spool::AudioFilters {
 namespace {
     constexpr qsizetype MaximumChainLength = 2048;
     constexpr qsizetype MaximumSteps = 32;
-    constexpr qsizetype MaximumFilters = 64;
+    constexpr qsizetype MaximumFilters = MaximumChains;
     constexpr qsizetype MaximumSpeechSteps = 4;
     constexpr double MaximumGainDb = 30;
-    constexpr qsizetype MaximumOutputs = 32;
+    constexpr qsizetype MaximumOutputs = MaximumOutputStacks;
     constexpr auto HeadroomLimiter = "alimiter=limit=0.68:attack=3:release=70:level=0:latency=1";
     constexpr auto SpeechReplacement = "acompressor=threshold=0.08:ratio=3:attack=12:release=400:makeup=1.4";
     constexpr auto NightLight = "acompressor=threshold=0.10:ratio=1.4:attack=650:release=1600:makeup=1.1:detection=rms";
@@ -483,6 +483,33 @@ QString validateProfile(const Profile& profile)
     if (encodeProfile(profile).toUtf8().size() > MaximumProfileBytes)
         return message("The audio filter store exceeds its size limit.");
     return {};
+}
+
+int disableOverBudget(Profile& profile)
+{
+    QHash<QString, const Filter *> filters;
+    for (const Filter& filter : profile.filters)
+        filters.insert(filter.id, &filter);
+    int disabled = 0;
+    const auto fit = [&](Stack& stack) {
+        ChainBudget active;
+        for (auto& entry : stack.entries) {
+            const auto *filter = filters.value(entry.id);
+            if (!entry.enabled || !filter)
+                continue;
+            auto trial = active;
+            if (validateFilterChain(*filter, trial).isEmpty()) {
+                active = trial;
+            } else {
+                entry.enabled = false;
+                ++disabled;
+            }
+        }
+    };
+    fit(profile.defaultStack);
+    for (auto& stack : profile.outputs)
+        fit(stack);
+    return disabled;
 }
 
 Profile defaults(bool legacyNightMode)

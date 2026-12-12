@@ -79,9 +79,13 @@ export function createSource(config, sourceHost) {
                 if (config.cas && (snapshot ? args.expectedRevision !== String(snapshot.revision) : args.expectedRevision !== null))
                     throw new Error('conflict');
                 if (!config.cas && args.expectedRevision !== undefined) throw new Error('unsupported_condition');
+                // A provider whose account is out of documents refuses a new one.
+                if (!snapshot && options.documentLimit !== undefined
+                    && Object.keys(snapshots).length >= options.documentLimit)
+                    throw new Error('storage_full');
                 const next = {revision: snapshot ? snapshot.revision + 1 : 1, value: clone(args.value)};
                 snapshots[args.key] = next;
-                return config.cas ? {revision: String(next.revision)} : {};
+                return respond('documentWrite', host, 0, config.cas ? {revision: String(next.revision)} : {});
             }
             if (config.cas && options.conflictOnce) {
                 options.conflictOnce = false;

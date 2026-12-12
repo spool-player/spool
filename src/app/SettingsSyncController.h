@@ -6,6 +6,7 @@
 #include <QCoroTask>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QVariantList>
@@ -40,6 +41,15 @@ class SettingsSyncController final : public QObject {
     Q_PROPERTY(bool audioFilterRecoveryAvailable READ audioFilterRecoveryAvailable NOTIFY changed)
     Q_PROPERTY(bool audioFilterRecoveryEnabled READ audioFilterRecoveryEnabled NOTIFY changed)
     Q_PROPERTY(bool audioLibraryChoicePending READ audioLibraryChoicePending NOTIFY changed)
+    // What each first-contact choice removes: "account" is how many of this
+    // device's chains "use the account's" drops here, "device" how many of the
+    // account's chains "replace" drops from every device.
+    Q_PROPERTY(QVariantMap audioLibraryChoiceCounts READ audioLibraryChoiceCounts NOTIFY changed)
+    // Why the last choice could not be carried out, such as a merge past 64 chains.
+    Q_PROPERTY(QString audioLibraryChoiceProblem READ audioLibraryChoiceProblem NOTIFY changed)
+    // Why this device's output stacks are not in the account; the library
+    // still syncs.
+    Q_PROPERTY(QString deviceDocumentProblem READ deviceDocumentProblem NOTIFY changed)
 public:
     SettingsSyncController(SettingsController *, DatabaseManager *, ProviderRegistry *, QObject * = nullptr,
         std::optional<QByteArray> testDeviceId = std::nullopt);
@@ -93,6 +103,18 @@ public:
     bool audioLibraryChoicePending() const
     {
         return m_libraryChoicePending;
+    }
+    QVariantMap audioLibraryChoiceCounts() const
+    {
+        return m_libraryChoiceCounts;
+    }
+    QString audioLibraryChoiceProblem() const
+    {
+        return m_libraryChoiceProblem;
+    }
+    QString deviceDocumentProblem() const
+    {
+        return m_deviceDocumentProblem;
     }
 
     // No I/O: SettingsController includes these serialized rows in its commit.
@@ -160,9 +182,21 @@ private:
     void resetLibrary();
     QCoro::Task<void> deleteDeviceDocument(Token token);
     QCoro::Task<QString> deviceDocumentKey(QString salt, Token token);
-    QCoro::Task<StoredDocument> readDocument(QString key);
-    QCoro::Task<StoredDocument> writeDocument(QString key, StoredDocument observed, Entries desired);
+    // Everything a document read or write needs, taken by value when it
+    // starts, so an account switch mid-write cannot redirect the read-back.
+    struct DocumentTarget {
+        QPointer<SettingsSyncController> owner;
+        SettingsStorage *storage = nullptr;
+        QString account;
+        qsizetype maximum = 0;
+        bool conditional = false;
+    };
+    DocumentTarget documentTarget();
+    static QCoro::Task<StoredDocument> readDocument(DocumentTarget target, QString key);
+    static QCoro::Task<StoredDocument> writeDocument(
+        DocumentTarget target, QString key, StoredDocument observed, Entries desired);
     QCoro::Task<void> libraryCycle(Token token);
+    QCoro::Task<void> deviceCycle(Token token, Entries replica, bool firstContact, QString choice);
     QCoro::Task<void> applyDeferred(QString key, Deferred value, Token token);
 
     SettingsController *m_settings;
@@ -204,6 +238,9 @@ private:
     Library m_library;
     QString m_libraryChoice;
     bool m_libraryChoicePending = false;
+    QVariantMap m_libraryChoiceCounts;
+    QString m_libraryChoiceProblem;
+    QString m_deviceDocumentProblem;
     bool m_libraryConfirmed = false;
     QString m_libraryProblem;
     qsizetype m_storageMaximum = 0;

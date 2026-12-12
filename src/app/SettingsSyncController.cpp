@@ -556,6 +556,9 @@ void SettingsSyncController::resetLibrary()
     m_library = {};
     m_libraryChoice.clear();
     m_libraryChoicePending = false;
+    m_libraryChoiceCounts.clear();
+    m_libraryChoiceProblem.clear();
+    m_deviceDocumentProblem.clear();
     m_libraryConfirmed = false;
     m_libraryProblem.clear();
 }
@@ -720,6 +723,7 @@ void SettingsSyncController::resolveAudioLibraryChoice(const QString& choice)
         return;
     m_libraryChoice = choice;
     m_libraryChoicePending = false;
+    m_libraryChoiceProblem.clear();
     schedule(0, true);
     emit changed();
 }
@@ -1388,12 +1392,20 @@ QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Tok
     co_return key;
 }
 
-QCoro::Task<SettingsSyncController::StoredDocument> SettingsSyncController::readDocument(QString key)
+SettingsSyncController::DocumentTarget SettingsSyncController::documentTarget()
 {
-    const auto data = co_await m_storage->read(m_accountId, key);
+    return { this, m_storage.get(), m_accountId, m_storageMaximum, m_storageConditional };
+}
+
+QCoro::Task<SettingsSyncController::StoredDocument> SettingsSyncController::readDocument(
+    DocumentTarget target, QString key)
+{
+    const auto data = co_await target.storage->read(target.account, key);
+    if (!target.owner)
+        throw std::runtime_error("cancelled");
     if (!data)
         co_return StoredDocument {};
-    const auto document = Doc::decode(data->payload, {}, m_storageMaximum);
+    const auto document = Doc::decode(data->payload, {}, target.maximum);
     if (document.status == Doc::DecodeStatus::UnsupportedFormat)
         throw std::runtime_error("unsupported_library");
     if (document.status != Doc::DecodeStatus::Valid)
@@ -1402,20 +1414,22 @@ QCoro::Task<SettingsSyncController::StoredDocument> SettingsSyncController::read
 }
 
 QCoro::Task<SettingsSyncController::StoredDocument> SettingsSyncController::writeDocument(
-    QString key, StoredDocument observed, Entries desired)
+    DocumentTarget target, QString key, StoredDocument observed, Entries desired)
 {
     std::optional<QString> revision;
-    if (m_storageConditional)
+    if (target.conditional)
         revision = observed.found ? observed.revision : QString();
     try {
-        co_await m_storage->write(m_accountId, key, Doc::encode(desired, {}, m_storageMaximum), revision);
+        co_await target.storage->write(target.account, key, Doc::encode(desired, {}, target.maximum), revision);
     } catch (const std::invalid_argument&) {
         throw;
     } catch (const std::exception& error) {
-        if (!m_storageConditional || !QString::fromUtf8(error.what()).contains(QStringLiteral("conflict")))
+        if (!target.conditional || !QString::fromUtf8(error.what()).contains(QStringLiteral("conflict")))
             throw;
     }
-    co_return co_await readDocument(key);
+    if (!target.owner)
+        throw std::runtime_error("cancelled");
+    co_return co_await readDocument(target, key);
 }
 
 QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
@@ -1430,108 +1444,103 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
         m_requested = true;
         co_return;
     }
+    const auto target = documentTarget();
     const auto generation = keyGeneration(AudioFilterKey);
     const auto local = Library::normalized(m_settings->value(AudioFilterKey).toString());
     if (local.isEmpty())
         throw std::runtime_error("invalid_local_profile");
     const bool saved = m_settings->hasSavedAudioFilterProfile();
     const auto parts = Library::split(local);
+    const auto outputs = m_settings->audioFilterOutputs();
     QString error;
-    const auto base = [&](const Entries& library, const std::optional<Entries>& device) {
-        const auto composed = Library::compose(library, device, local, error);
-        return composed ? Library::split(*composed) : Library::Parts {};
-    };
+    const auto composeLibrary
+        = [&](const Entries& library) { return Library::compose(library, std::nullopt, local, {}, outputs, error); };
     const auto hasLibrary = [](const Entries& entries) {
         for (auto it = entries.cbegin(); it != entries.cend(); ++it)
-            if (it.key() != QLatin1String(Library::SaltKey) && !it->value.isNull())
+            if (it.key() != QLatin1String(Library::SaltKey) && it.key() != QLatin1String(Library::EpochKey)
+                && !it->value.isNull())
                 return true;
         return false;
     };
-    const auto same = [this](const Entries& left, const Entries& right) {
-        return Doc::encode(left, {}, m_storageMaximum) == Doc::encode(right, {}, m_storageMaximum);
-    };
-    // How this device's parts meet the account's, asked on first contact.
-    // Merging adds what the account lacks; the account's stamped parts win.
-    const auto keep = [](const Entries& stamped, const QVariantMap& base, const QString& choice) {
-        Entries result;
-        for (auto it = stamped.cbegin(); it != stamped.cend(); ++it)
-            if (choice == QStringLiteral("device")
-                || (choice == QStringLiteral("merge") && !it->value.isNull() && !base.contains(it.key())))
-                result.insert(it.key(), *it);
-        return result;
+    const auto same = [&target](const Entries& left, const Entries& right) {
+        return Doc::encode(left, {}, target.maximum) == Doc::encode(right, {}, target.maximum);
     };
 
     const QString libraryKey = QLatin1String(Library::LibraryDocument);
-    auto stored = co_await readDocument(libraryKey);
+    auto stored = co_await readDocument(target, libraryKey);
     if (!guard || !current(token))
         co_return;
     m_counter = Doc::maximumClock(stored.entries, m_counter);
 
-    auto replica = m_library.linked ? m_library.replica : stored.entries;
+    // A replica from before a prune cannot be merged: what it still holds may
+    // be a deletion pruned since. Such a device takes the account's library.
+    const bool resync = m_library.linked && Library::epoch(m_library.replica) != Library::epoch(stored.entries);
+    const bool linked = m_library.linked && !resync;
+    auto replica = linked ? m_library.replica : stored.entries;
     QString choice;
-    if (!m_library.linked) {
-        if (!saved)
+    if (!linked) {
+        const auto remote = composeLibrary(stored.entries);
+        if (resync || !saved)
             choice = QStringLiteral("account");
         else if (!hasLibrary(stored.entries))
             choice = QStringLiteral("device");
-        else if (const auto remote = Library::compose(stored.entries, std::nullopt, local, error);
-            remote && Library::sameLibrary(*remote, local))
+        else if (remote && Library::sameLibrary(remote->profile, local))
             choice = QStringLiteral("account");
         else if (!m_libraryChoice.isEmpty())
             choice = m_libraryChoice;
         else {
+            const auto localIds = Library::chainIds(local);
+            const auto remoteIds = remote ? Library::chainIds(remote->profile) : QStringList {};
+            const auto missing = [](const QStringList& from, const QStringList& in) {
+                return static_cast<int>(
+                    std::count_if(from.cbegin(), from.cend(), [&in](const QString& id) { return !in.contains(id); }));
+            };
+            m_libraryChoiceCounts = { { QStringLiteral("account"), missing(localIds, remoteIds) },
+                { QStringLiteral("device"), missing(remoteIds, localIds) } };
             m_libraryChoicePending = true;
             co_return;
         }
     }
-    if (saved) {
-        const auto known = base(replica, std::nullopt).library;
-        const auto stamped = Library::changes(parts.library, known, m_counter);
-        replica = Doc::merge(replica, m_library.linked ? stamped : keep(stamped, known, choice));
+    if (saved && choice != QStringLiteral("account")) {
+        // Diff against what this device last composed from the replica,
+        // never against nothing: a part it could not compose is not deleted.
+        const auto composed = composeLibrary(replica);
+        const auto known = composed ? Library::split(composed->profile).library : parts.library;
+        const auto upload = Library::uploadable(parts.library, known, replica, known);
+        const auto base = Library::uploadable(known, known, replica, known);
+        auto stamped = Library::changes(upload, base, m_counter);
+        // Merging adds what the account lacks; the account's stamped parts win.
+        if (!linked && choice == QStringLiteral("merge"))
+            stamped.removeIf(
+                [&base](Entries::iterator entry) { return entry->value.isNull() || base.contains(entry.key()); });
+        replica = Doc::merge(replica, stamped);
     }
     replica = Doc::merge(replica, stored.entries);
+    if (!linked && choice == QStringLiteral("merge")) {
+        // A merge never writes a union no device could compose whole.
+        const auto whole = composeLibrary(replica);
+        if (!whole || whole->leftOut > 0) {
+            m_libraryChoice.clear();
+            m_libraryChoicePending = true;
+            m_libraryChoiceProblem = tr("Together the account and this device have more chains than Spool keeps "
+                                        "(64). Use one of them, or remove some chains first.");
+            co_return;
+        }
+    }
     const bool deviceSync = deviceDocumentAllowed() && m_storageDocuments >= 3;
     if (deviceSync && librarySalt(replica).isEmpty()) {
         const auto salt = Doc::makeEntry(Doc::randomNonce(), m_counter);
         m_counter = salt.clock;
         replica.insert(QLatin1String(Library::SaltKey), salt);
     }
-    replica = Library::pruned(replica);
+    replica = Library::pruned(replica, m_counter);
     for (int attempt = 0; attempt != 2 && !same(replica, stored.entries); ++attempt) {
-        stored = co_await writeDocument(libraryKey, stored, replica);
+        stored = co_await writeDocument(target, libraryKey, stored, replica);
         if (!guard || !current(token))
             co_return;
-        replica = Library::pruned(Doc::merge(replica, stored.entries));
+        replica = Library::pruned(Doc::merge(replica, stored.entries), m_counter);
     }
-    bool converged = same(replica, stored.entries);
-
-    std::optional<Entries> device;
-    if (deviceSync) {
-        const auto key = co_await deviceDocumentKey(librarySalt(replica), token);
-        if (!guard || !current(token))
-            co_return;
-        if (!key.isEmpty()) {
-            auto storedDevice = co_await readDocument(key);
-            if (!guard || !current(token))
-                co_return;
-            m_counter = Doc::maximumClock(storedDevice.entries, m_counter);
-            auto outputs = m_library.linked ? m_library.device : Entries {};
-            if (saved) {
-                const auto known = base(replica, outputs).device;
-                const auto stamped = Library::changes(parts.device, known, m_counter);
-                outputs = Doc::merge(outputs, m_library.linked ? stamped : keep(stamped, known, choice));
-            }
-            outputs = Library::pruned(Doc::merge(outputs, storedDevice.entries));
-            for (int attempt = 0; attempt != 2 && !same(outputs, storedDevice.entries); ++attempt) {
-                storedDevice = co_await writeDocument(key, storedDevice, outputs);
-                if (!guard || !current(token))
-                    co_return;
-                outputs = Library::pruned(Doc::merge(outputs, storedDevice.entries));
-            }
-            converged = converged && same(outputs, storedDevice.entries);
-            device = std::move(outputs);
-        }
-    }
+    const bool converged = same(replica, stored.entries);
 
     // The replica only advances together with the local profile it composes,
     // so an application deferred by an edit is never mistaken for a local edit.
@@ -1539,23 +1548,109 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
         || keyGeneration(AudioFilterKey) != generation
         || Library::normalized(m_settings->value(AudioFilterKey).toString()) != local)
         co_return;
-    const auto composed = Library::compose(replica, device, local, error);
+    // The library applies first; this device's output stacks follow, best effort.
+    const auto composed = composeLibrary(replica);
     if (!composed)
         throw std::runtime_error("invalid_library_composition");
-    m_library = { true, replica, device.value_or(m_library.device) };
+    m_library = { true, replica, linked ? m_library.device : Entries {} };
     m_libraryChoice.clear();
     m_libraryChoicePending = false;
+    m_libraryChoiceCounts.clear();
+    m_libraryChoiceProblem.clear();
     // An account without chains never empties a device that has not saved any.
-    if (*composed != local && (saved || hasLibrary(replica)))
+    if (composed->profile != local && (saved || hasLibrary(replica)))
         co_await m_settings->applyValues(
-            { { AudioFilterKey, *composed } }, ChangeOrigin::RemoteSync, serializedLedger());
+            { { AudioFilterKey, composed->profile } }, ChangeOrigin::RemoteSync, serializedLedger());
     else
         co_await m_database->saveSettings(serializedLedger());
     if (!guard || !current(token))
         co_return;
     m_libraryConfirmed = converged;
+
+    if (deviceSync) {
+        try {
+            co_await deviceCycle(token, replica, !linked, choice);
+            if (guard)
+                m_deviceDocumentProblem.clear();
+        } catch (const std::exception& failure) {
+            if (!guard || !current(token))
+                co_return;
+            const auto code = QString::fromUtf8(failure.what());
+            m_deviceDocumentProblem = code.contains(QStringLiteral("full")) || code.contains(QStringLiteral("limit"))
+                    || code.contains(QStringLiteral("quota"))
+                ? tr("This account has no room for another device's output stacks (it keeps %n documents). "
+                     "They stay on this device.",
+                      nullptr, static_cast<int>(m_storageDocuments))
+                : tr("This device's output stacks could not be synced. They stay on this device.");
+        }
+    } else {
+        m_deviceDocumentProblem.clear();
+    }
     if (!converged)
         throw std::runtime_error("library_readback_differed");
+}
+
+QCoro::Task<void> SettingsSyncController::deviceCycle(Token token, Entries replica, bool firstContact, QString choice)
+{
+    namespace Library = AudioLibrarySync;
+    QPointer<SettingsSyncController> guard(this);
+    const auto salt = librarySalt(replica);
+    const auto key = co_await deviceDocumentKey(salt, token);
+    if (!guard || !current(token) || key.isEmpty())
+        co_return;
+    const auto target = documentTarget();
+    const auto generation = keyGeneration(AudioFilterKey);
+    const auto local = Library::normalized(m_settings->value(AudioFilterKey).toString());
+    const auto outputs = m_settings->audioFilterOutputs();
+    QString error;
+    const auto composeWith = [&](const std::optional<Entries>& device) {
+        return Library::compose(replica, device, local, salt, outputs, error);
+    };
+    const auto same = [&target](const Entries& left, const Entries& right) {
+        return Doc::encode(left, {}, target.maximum) == Doc::encode(right, {}, target.maximum);
+    };
+
+    auto stored = co_await readDocument(target, key);
+    if (!guard || !current(token))
+        co_return;
+    m_counter = Doc::maximumClock(stored.entries, m_counter);
+    auto device = firstContact ? Entries {} : m_library.device;
+    if (m_settings->hasSavedAudioFilterProfile() && choice != QStringLiteral("account")) {
+        const auto composed = composeWith(device);
+        const auto composedParts = composed ? Library::split(composed->profile, salt) : Library::split(local, salt);
+        const auto parts = Library::split(local, salt);
+        const auto upload = Library::uploadable(parts.device, composedParts.device, device, composedParts.library);
+        const auto base
+            = Library::uploadable(composedParts.device, composedParts.device, device, composedParts.library);
+        auto stamped = Library::changes(upload, base, m_counter);
+        if (firstContact && choice == QStringLiteral("merge"))
+            stamped.removeIf(
+                [&base](Entries::iterator entry) { return entry->value.isNull() || base.contains(entry.key()); });
+        device = Doc::merge(device, stamped);
+    }
+    device = Library::prunedOldest(Doc::merge(device, stored.entries));
+    for (int attempt = 0; attempt != 2 && !same(device, stored.entries); ++attempt) {
+        stored = co_await writeDocument(target, key, stored, device);
+        if (!guard || !current(token))
+            co_return;
+        device = Library::prunedOldest(Doc::merge(device, stored.entries));
+    }
+    if (!same(device, stored.entries))
+        throw std::runtime_error("device_readback_differed");
+
+    if (m_pendingLocalCommits || m_controlWrites || m_editing.contains(AudioFilterKey)
+        || keyGeneration(AudioFilterKey) != generation
+        || Library::normalized(m_settings->value(AudioFilterKey).toString()) != local)
+        co_return;
+    const auto composed = composeWith(device);
+    if (!composed)
+        throw std::runtime_error("invalid_device_composition");
+    m_library.device = device;
+    if (composed->profile != local)
+        co_await m_settings->applyValues(
+            { { AudioFilterKey, composed->profile } }, ChangeOrigin::RemoteSync, serializedLedger());
+    else
+        co_await m_database->saveSettings(serializedLedger());
 }
 
 QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
