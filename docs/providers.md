@@ -559,7 +559,8 @@ require per-account opt-in. System subtitle fonts require opt-in in both directi
 The Spool document uses decimal logical counters and random per-edit nonces,
 not clocks or device identifiers. Retained per-key maxima repair replacement-store
 races when clients reconnect, including edits overwritten after acknowledgment.
-DisplayPreferences provides eventual convergence, not atomic distributed writes
+Providers declare a document budget with `dataInfo.maxDocuments` (default 1,
+host bound 64); each document stays within `maxBytes`. DisplayPreferences provides eventual convergence, not atomic distributed writes
 or a durability guarantee for a permanently disconnected client. Real CAS stores
 use their revisions; unsupported conditions are never simulated.
 

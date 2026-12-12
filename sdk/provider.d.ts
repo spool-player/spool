@@ -371,8 +371,11 @@ export interface PreferenceOperations {
     preferencesWrite?: Operation<{ values: Partial<PreferenceValues> }, {}>;
 }
 export interface ApplicationDataOperations {
-    /** settingsStorage: maxBytes cannot exceed the host's 64 KiB/depth-16 bound. */
-    dataInfo?: Operation<{}, { maxBytes: number; conditionalWrites: boolean }>;
+    /**
+     * settingsStorage: maxBytes is per document and cannot exceed the host's 64 KiB/depth-16 bound.
+     * maxDocuments is how many documents one account may keep (host bound 64); omitted means 1.
+     */
+    dataInfo?: Operation<{}, { maxBytes: number; maxDocuments?: number; conditionalWrites: boolean }>;
     /** key is a canonical application-owned UUID, not a path; found distinguishes absent from null. */
     dataRead?: Operation<{ key: string }, { found: boolean; value?: Value; revision?: string }>;
     /** null expectedRevision is create-if-absent. Unsupported conditions must reject, not be ignored. */

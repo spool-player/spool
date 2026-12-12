@@ -501,6 +501,9 @@ UUID, not filesystem or service paths. Values include JSON null; `found:false`
 alone means absence. Documents are bounded to 64 KiB of compact UTF-8 JSON and
 depth 16, or the provider's smaller advertised limit. Malformed, oversized or
 inaccessible documents are errors, never empty documents to overwrite.
+`dataInfo.maxDocuments` declares how many such documents one account may keep
+(at most 64; omitted means 1). Spool keeps settings, chain definitions and
+per-device data in separate documents and syncs only what fits the budget.
 
 `dataInfo.conditionalWrites` describes actual server guarantees. With CAS,
 `expectedRevision:null` means create-if-absent and a stale revision is

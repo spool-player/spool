@@ -1626,6 +1626,7 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
         } else if (m_running.value(sourceId).storageInfo) {
             info = *m_running.value(sourceId).storageInfo;
             co_return QVariantMap { { QStringLiteral("maxBytes"), info.maxBytes },
+                { QStringLiteral("maxDocuments"), info.maxDocuments },
                 { QStringLiteral("conditionalWrites"), info.conditionalWrites } };
         }
     }
