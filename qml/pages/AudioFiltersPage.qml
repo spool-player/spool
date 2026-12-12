@@ -582,12 +582,25 @@ FocusScope {
     }
 
     function closePreview() {
+        settingsController.endAudioFilterTrial()
         filterPreview = null
         issue = ""
         InputKeys.focus(menu)
     }
 
+    function toggleTrial() {
+        if (settingsController.audioFilterTrial === filterPreview.slug)
+            settingsController.endAudioFilterTrial()
+        else
+            issue = settingsController.tryAudioFilterFromCatalog(filterPreview.slug)
+    }
+
+    function previewControls() {
+        return [confirmPreviewButton, tryPreviewButton, cancelPreviewButton].filter(control => control.visible)
+    }
+
     function confirmPreview() {
+        settingsController.endAudioFilterTrial()
         const filter = filterPreview
         if (filter.id) {
             if (!selected || selected.id !== filter.id || selected.chain !== filter.chain || selected.finalizer
@@ -661,6 +674,8 @@ FocusScope {
         if (filterPreview) {
             if (cancelPreviewButton.activeFocus)
                 closePreview()
+            else if (tryPreviewButton.activeFocus)
+                toggleTrial()
             else
                 confirmPreview()
             return
@@ -712,11 +727,12 @@ FocusScope {
         }
         if (filterPreview && InputKeys.isDirection(key)) {
             if (phase === "press") {
-                if (key === Qt.Key_Left)
-                    InputKeys.focus(confirmPreviewButton)
-                else if (key === Qt.Key_Right)
-                    InputKeys.focus(cancelPreviewButton)
-                else
+                if (key === Qt.Key_Left || key === Qt.Key_Right) {
+                    const controls = previewControls()
+                    const index = controls.findIndex(control => control.activeFocus)
+                    const next = Math.max(0, Math.min(controls.length - 1, index + (key === Qt.Key_Left ? -1 : 1)))
+                    InputKeys.focus(controls[next])
+                } else
                     previewChain.contentY = Math.max(0, Math.min(previewChain.contentY + (key === Qt.Key_Up ? -1 : 1)
                                                                  * previewChain.height / 2, previewChain.contentHeight
                                                                  - previewChain.height))
@@ -733,6 +749,7 @@ FocusScope {
     }
 
     onVisibleChanged: if (!visible) {
+                          settingsController.endAudioFilterTrial()
                           if (draft)
                               closeEditor(false)
                           if (shareMode.length)
@@ -882,6 +899,16 @@ FocusScope {
                 text: root.previewActionLabel(root.filterPreview)
                 kind: "primary"
                 onClicked: root.confirmPreview()
+            }
+            ActionButton {
+                id: tryPreviewButton
+                objectName: "audioFilterTryButton"
+                // A/B on the current output; nothing is saved.
+                visible: Boolean(root.filterPreview && root.filterPreview.slug)
+                text: root.filterPreview && settingsController.audioFilterTrial === root.filterPreview.slug ? qsTr(
+                                                                                                                  "Stop trying") :
+                                                                                                              qsTr("Try it now")
+                onClicked: root.toggleTrial()
             }
             ActionButton {
                 id: cancelPreviewButton

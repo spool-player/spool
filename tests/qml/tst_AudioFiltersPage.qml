@@ -89,6 +89,14 @@ TestCase {
                         }
                     ]
         }
+        property string audioFilterTrial: ""
+        function tryAudioFilterFromCatalog(slug) {
+            audioFilterTrial = slug
+            return ""
+        }
+        function endAudioFilterTrial() {
+            audioFilterTrial = ""
+        }
         function addAudioFilterFromCatalog(slug) {
             if (slug === "catalog-filter")
                 ++importCount
@@ -200,7 +208,14 @@ TestCase {
         page.activateRow(0)
         compare(stored.importCount, 1)
         compare(findChild(page, "audioFilterPreviewFinalizer").text, "alimiter")
+        const tryButton = findChild(page, "audioFilterTryButton")
+        verify(tryButton.visible)
+        tryButton.clicked()
+        compare(stored.audioFilterTrial, "catalog-filter")
+        compare(tryButton.text, "Stop trying")
+        compare(stored.importCount, 1)
         page.confirmPreview()
+        compare(stored.audioFilterTrial, "")
         compare(stored.importCount, 2)
         verify(page.shareStatus.includes("Catalog filter"))
         verify(page.back())
