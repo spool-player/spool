@@ -15,6 +15,9 @@ FocusScope {
     property bool choosingAccount: false
     property bool advancedExpanded: false
     property bool libraryChoiceDismissed: false
+    // A choice that removes chains waits here for confirmation.
+    property string pendingLibraryChoice: ""
+    readonly property var libraryChoiceCounts: syncController.audioLibraryChoiceCounts || ({})
     readonly property var account: syncController.accounts.find(candidate => candidate.id === syncController.accountId)
                                    || null
     readonly property var accounts: syncController.accounts.filter(candidate => candidate.syncSupported)
@@ -298,8 +301,9 @@ FocusScope {
                         focusPolicy: Qt.NoFocus
                         rowFocus: rowLoader.rowCurrent
                         title: qsTr("Keep this device's output stacks in the account")
-                        description: qsTr(
-                                         "Stores them under a hashed device ID, so they come back after reinstalling Spool. Otherwise they stay on this device.")
+                        description: root.syncController.deviceDocumentProblem.length
+                                     ? root.syncController.deviceDocumentProblem : qsTr(
+                                           "Uploads which chains each output plays, in order, filed under codes derived from this device and each output. Output names and device IDs stay here. The stacks come back after reinstalling Spool.")
                         checked: root.syncController.audioFilterRecoveryEnabled
                         onToggled: root.activateRow(rowLoader.index)
                     }
@@ -391,23 +395,62 @@ FocusScope {
     }
     Loader {
         id: libraryPicker
+        objectName: "libraryPicker"
         anchors.fill: parent
-        active: root.syncController.audioLibraryChoicePending && !root.libraryChoiceDismissed
+        active: root.syncController.audioLibraryChoicePending && !root.libraryChoiceDismissed &&
+                !root.pendingLibraryChoice.length
         z: 205
         sourceComponent: OptionPickerDialog {
             visible: true
-            title: qsTr("This account already has audio chains")
-            options: [qsTr("Use the account's chains"), qsTr("Replace them with this device's chains"), qsTr(
-                    "Merge both")]
+            title: root.syncController.audioLibraryChoiceProblem.length ? root.syncController.audioLibraryChoiceProblem :
+                                                                          qsTr("This account already has audio chains")
+            options: [root.libraryChoiceCounts.account > 0 ? qsTr(
+                                                                 "Use the account's chains (removes %n from this device)",
+                                                                 "", root.libraryChoiceCounts.account) : qsTr(
+                                                                 "Use the account's chains"),
+                root.libraryChoiceCounts.device > 0 ? qsTr(
+                                                          "Replace them with this device's chains (removes %n from all your devices)",
+                                                          "", root.libraryChoiceCounts.device) : qsTr(
+                                                          "Replace them with this device's chains"), qsTr("Merge both")]
             currentIndex: 2
             onSelected: index => {
-                root.syncController.resolveAudioLibraryChoice(["account", "device", "merge"][index])
+                const choice = ["account", "device", "merge"][index]
+                if (choice !== "merge" && root.libraryChoiceCounts[choice] > 0) {
+                    root.pendingLibraryChoice = choice
+                    return
+                }
+                root.syncController.resolveAudioLibraryChoice(choice)
                 InputKeys.focus(list)
             }
             onDismissed: {
                 root.libraryChoiceDismissed = true
                 InputKeys.focus(list)
             }
+        }
+    }
+    Loader {
+        id: libraryConfirmation
+        objectName: "libraryConfirmation"
+        anchors.fill: parent
+        active: root.pendingLibraryChoice.length > 0
+        z: 206
+        sourceComponent: ConfirmationDialog {
+            readonly property int removed: root.libraryChoiceCounts[root.pendingLibraryChoice] || 0
+            title: root.pendingLibraryChoice === "account" ? qsTr("Use the account's chains?") : qsTr(
+                                                                 "Replace the account's chains?")
+            message: root.pendingLibraryChoice === "account" ? qsTr("This removes %n chains from this device.", "",
+                                                                    removed) : qsTr(
+                                                                   "This removes %n chains from all your devices.", "",
+                                                                   removed)
+            confirmText: root.pendingLibraryChoice === "account" ? qsTr("Use the account's") : qsTr("Replace")
+            destructive: true
+            onAccepted: {
+                const choice = root.pendingLibraryChoice
+                root.pendingLibraryChoice = ""
+                root.syncController.resolveAudioLibraryChoice(choice)
+                InputKeys.focus(list)
+            }
+            onDismissed: root.pendingLibraryChoice = ""
         }
     }
     Loader {
