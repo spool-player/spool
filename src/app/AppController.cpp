@@ -412,7 +412,7 @@ AppController::AppController(
                 m_liveReconnects = resumable ? 0 : m_liveReconnects + 1;
                 if (m_liveReconnects > kLiveReconnectAttempts) {
                     m_liveReconnects = 0;
-                    showToast(tr("The channel stopped broadcasting. Try again in a moment."));
+                    showErrorToast(tr("The channel stopped broadcasting. Try again in a moment."));
                     return;
                 }
                 delayMs = m_liveReconnects * 2000;
@@ -756,7 +756,7 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
         return;
     }
     if (inGroup()) {
-        showToast(tr("Leave the playback group before playing from local history."));
+        showErrorToast(tr("Leave the playback group before playing from local history."));
         return;
     }
     // Local history never relays a position or play request to a remote device.
@@ -1555,7 +1555,7 @@ void AppController::playQueuedItem(const MovieItem& item, bool fromStart, PlayDe
         if (isAiringProgramme(item, QDateTime::currentMSecsSinceEpoch()))
             playQueuedItem(liveChannelItem(item), true, destination);
         else
-            showToast(tr("This programme isn't on now."));
+            showErrorToast(tr("This programme isn't on now."));
         return;
     }
     if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty()) {

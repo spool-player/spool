@@ -457,7 +457,7 @@ QCoro::Task<void> DownloadManager::prepare(std::shared_ptr<Job> job, int generat
         persist();
         emit changed();
         if (guard)
-            emit toastRequested(tr("This file is already in Downloads."));
+            emit toastRequested(tr("This file is already in Downloads."), false);
         if (guard)
             startQueued();
         co_return;
