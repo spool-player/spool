@@ -3088,12 +3088,17 @@ void PlayerController::restoreAudioTrackAfterFilterFailure()
         return;
 
     const auto command = m_tracks.audioCommand(m_tracks.selectedAudioIndex());
-    if (command && mpvCommand(*command))
-        return;
-    // error_on_track leaves the aid option at "auto" while deselecting the
-    // track; toggling through "no" forces mpv to re-run default audio selection.
-    mpv_set_property_string(handle, "aid", "no");
-    mpv_set_property_string(handle, "aid", "auto");
+    if (!command || !mpvCommand(*command)) {
+        // error_on_track leaves the aid option at "auto" while deselecting the
+        // track; toggling through "no" forces mpv to re-run default audio selection.
+        mpv_set_property_string(handle, "aid", "no");
+        mpv_set_property_string(handle, "aid", "auto");
+    }
+    // When this lands after mpv has finished its first playback restart, the
+    // re-selected track can wait forever for packets: no AO opens and video
+    // stays on its first frame. An exact seek to the current position restarts
+    // both streams together, as a viewer seeking by hand would.
+    mpvCommand({ QByteArrayLiteral("seek"), QByteArrayLiteral("0"), QByteArrayLiteral("relative+exact") });
 }
 
 void PlayerController::setToneMappingVisualizationEnabled(bool enabled)
