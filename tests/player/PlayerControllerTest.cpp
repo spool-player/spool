@@ -1,6 +1,7 @@
 #include "player/PlayerController.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/AudioChainFile.h"
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
@@ -402,14 +403,17 @@ using namespace Spool;
 namespace {
 using SpoolTests::require;
 
-void waitUntil(const std::function<bool()>& condition, const char *message)
+void waitUntil(
+    const std::function<bool()>& condition, const char *message, const std::function<QByteArray()>& describe = {})
 {
     QElapsedTimer timer;
     timer.start();
-    while (!condition() && timer.elapsed() < 10000) {
+    while (!condition() && timer.elapsed() < SpoolTests::kHangGuardMs) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         QThread::msleep(1);
     }
+    if (!condition() && describe)
+        std::cerr << "state: " << describe().constData() << '\n';
     require(condition(), message);
 }
 
@@ -1177,7 +1181,15 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
                 && !mpvProperty(player, "af").contains("spool-audio")
                 && mpvProperty(player, "audio-out-params/hr-channels") == "stereo";
         },
-        "a failing pre-installed audio filter graph must be dropped and audio must recover");
+        "a failing pre-installed audio filter graph must be dropped and audio must recover",
+        [&] {
+            QByteArray state = "applied=" + player.m_appliedAudioFilter
+                + " bypassed=" + (player.audioFilterBypassed() ? "yes" : "no");
+            for (const char *name : { "af", "aid", "current-tracks/audio/id", "audio-params", "audio-out-params",
+                     "current-ao", "core-idle", "playback-time" })
+                state += QByteArray(" ") + name + '=' + mpvProperty(player, name);
+            return state;
+        });
 #else
     const auto path = QFile::encodeName(mediaPath);
     const char *load[] { "loadfile", path.constData(), nullptr };
