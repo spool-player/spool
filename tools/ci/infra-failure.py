@@ -47,13 +47,20 @@ ACTIONS_SERVICE_SIGNATURES = {
         r"Failed request: \(5[0-9]{2}\)|Unexpected HTTP response from blob storage: 5[0-9]{2}\b|"
         r"Unable to download artifact\. Unexpected status: 5[0-9]{2}\b"),
 }
-# A tool-install step whose every error is one hosted-image fault. The step
-# runs before any Spool code is built, and a compiler error anywhere in the
-# log still vetoes it.
+# A step whose every error is one service or hosted-image fault, and which
+# printed each of the rows listed after that message. Neither step builds or
+# runs Spool code, and a compiler error anywhere in the log still vetoes it.
 STEP_SIGNATURES = {
     "homebrew-sandbox": (
         re.compile(r"##\[group\]Run bash tools/apple/install-build-tools\.sh"),
         re.compile(r"##\[error\]Homebrew's files could not be checked inside the macOS sandbox\.")),
+    # GitHub Pages stopped syncing the uploaded site, and deploy-pages gave up
+    # and cancelled the deployment it had created.
+    "pages-deploy-timeout": (
+        re.compile(r"##\[group\]Run actions/deploy-pages@\S+"),
+        re.compile(r"##\[error\]Timeout reached, aborting!"),
+        re.compile(r"Current status: syncing_files"),
+        re.compile(r"Canceled deployment with ID \S+")),
 }
 STEP_EXIT = re.compile(r"##\[error\]Process completed with exit code [0-9]+\.")
 COMPILER_ERROR = re.compile(
@@ -147,19 +154,28 @@ def actions_service_failure(rows):
 
 
 def step_failure(rows):
-    """Match a STEP_SIGNATURES entry: the failing step is that step and every
-    error it printed, its in-step retry included, is that message."""
-    first = next((index for index, row in enumerate(rows) if row.startswith("##[error]")), None)
-    if first is None or any(COMPILER_ERROR.search(row) for row in rows):
+    """Match a STEP_SIGNATURES entry: every step that printed an error is that
+    step, every error it printed is that message, and it printed each required
+    row. A retry, in the step or as a later step of the same kind, may fail the
+    same way; any other error anywhere is a real failure."""
+    if any(COMPILER_ERROR.search(row) for row in rows):
         return None
-    start = max((index for index, row in enumerate(rows[:first]) if row.startswith("##[group]Run ")), default=None)
-    if start is None:
-        return None
-    end = next((index for index in range(first, len(rows)) if rows[index].startswith("##[group]Run ")), len(rows))
-    errors = [row for row in rows[first:end] if row.startswith("##[error]")]
-    for name, (header, message) in STEP_SIGNATURES.items():
-        if (header.fullmatch(rows[start]) and any(message.fullmatch(row) for row in errors)
-                and all(message.fullmatch(row) or STEP_EXIT.fullmatch(row) for row in errors)):
+    steps = []
+    for row in rows:
+        if row.startswith("##[group]Run "):
+            steps.append([row])
+        elif steps:
+            steps[-1].append(row)
+        elif row.startswith("##[error]"):
+            return None
+    failed = [step for step in steps if any(row.startswith("##[error]") for row in step)]
+    for name, (header, message, *required) in STEP_SIGNATURES.items():
+        if failed and all(
+                header.fullmatch(step[0]) and any(message.fullmatch(row) for row in step)
+                and all(message.fullmatch(row) or STEP_EXIT.fullmatch(row)
+                        for row in step if row.startswith("##[error]"))
+                and all(any(pattern.fullmatch(row) for row in step) for pattern in required)
+                for step in failed):
             return name
     return None
 
