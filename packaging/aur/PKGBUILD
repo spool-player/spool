@@ -20,7 +20,7 @@ _bundle="Spool-${pkgver}-linux-x86_64"
 source=("https://github.com/spool-player/spool/releases/download/v${pkgver}/${_bundle}.tar.zst")
 # Written by tools/update-aur-checksums.sh from SHA256SUMS.txt once the release
 # above is published; SKIP until then.
-sha256sums=('SKIP')
+sha256sums=('695c0685918abbaff96880dea5d01692a9ea842fa6f7aefe2a19420d1972654e')
 
 package() {
     install -dm755 "$pkgdir/opt/spool"
