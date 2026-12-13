@@ -1149,7 +1149,9 @@ void awayEditsSurviveAPrune()
     first.cycle();
     Replica away(server, "away-edits-away");
     away.start();
-    // While away (no cycle): rename a chain and create one.
+    // While away (in the background, so no sync runs): rename a chain and
+    // create one.
+    away.sync->setForeground(false);
     auto offline = profileOf(away);
     for (auto& filter : offline.filters)
         if (filter.id == QLatin1String(AudioFilters::NightModeId))
@@ -1164,12 +1166,14 @@ void awayEditsSurviveAPrune()
         first.edit(key, AudioFilters::encodeProfile(profile));
         first.cycle();
         auto trimmed = profileOf(first);
-        trimmed.filters.resize(trimmed.filters.size() - 50);
+        trimmed.filters.removeIf([](const auto& filter) { return filter.name.startsWith(QLatin1String("Batch ")); });
         first.edit(key, AudioFilters::encodeProfile(trimmed));
         first.cycle();
     }
     require(libraryRecords(server.stats(account)).contains(QLatin1String(AudioLibrarySync::EpochKey)),
         "another device's prune renewed the epoch");
+    require(!chainNames(first).contains("Created while away"), "the away device's edits have not reached the account");
+    away.sync->setForeground(true);
     away.cycle();
     away.cycle();
     first.cycle();
@@ -1195,6 +1199,7 @@ void prunedDeletionsStayDeleted()
     away.start();
     const auto g2 = QString::fromLatin1(AudioFilters::G2Id);
     require(chainNames(away).contains("G2 speakers"), "the away device has the chain about to be deleted");
+    away.sync->setForeground(false);
 
     require(first.settings->removeAudioFilter(g2).isEmpty(), "delete a chain while the other device is away");
     first.cycle();
@@ -1207,13 +1212,14 @@ void prunedDeletionsStayDeleted()
         first.edit(key, AudioFilters::encodeProfile(profile));
         first.cycle();
         auto trimmed = profileOf(first);
-        trimmed.filters.resize(trimmed.filters.size() - 50);
+        trimmed.filters.removeIf([](const auto& filter) { return filter.name.startsWith(QLatin1String("Batch ")); });
         first.edit(key, AudioFilters::encodeProfile(trimmed));
         first.cycle();
     }
     const auto rows = libraryRecords(server.stats(account));
     require(!rows.contains("chain/" + g2) && rows.contains(QLatin1String(AudioLibrarySync::EpochKey)),
         "past the threshold the tombstones are pruned and the epoch renewed");
+    away.sync->setForeground(true);
     away.cycle();
     away.cycle();
     require(!libraryRecords(server.stats(account)).contains("chain/" + g2) && !chainNames(away).contains("G2 speakers"),
