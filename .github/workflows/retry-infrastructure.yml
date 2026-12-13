@@ -25,6 +25,9 @@ name: Retry infrastructure failures
 #   actions-service-5xx       GitHub artifact or cache action request error with a service HTTP 5xx
 #   maven-http-429-5xx        Gradle "Could not GET '…'. Received status code 429|5xx from server"
 #   chocolatey-5xx            community.chocolatey.org "… does not indicate success: 5xx"
+#   homebrew-sandbox          "Homebrew's files could not be checked inside the macOS sandbox." as
+#                             every error of a failing "bash tools/apple/install-build-tools.sh"
+#                             step (hosted macOS image fault, still after its in-step brew retry)
 #   plex-upstream-startup     "Plex upstream: server never became ready (infrastructure)"
 #                             (pinned PMS container failed to become ready after its in-job restart)
 #   runner-shutdown           "The runner has received a shutdown signal"
@@ -40,6 +43,8 @@ name: Retry infrastructure failures
 # the failed set and classified as infrastructure in the same run; a ci-gate
 # failing on its own, for any other reason, or on a non-infrastructure or
 # unfailed need is never retried.
+#
+# The homebrew-sandbox signature is vetoed by a compiler error anywhere in the log.
 #
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
 # start-failed|interrupted", a crash or timeout without its infrastructure line,
