@@ -11,6 +11,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <optional>
+
 namespace Spool {
 class SettingsController;
 class DatabaseManager;
@@ -33,8 +35,11 @@ class SettingsSyncController final : public QObject {
     Q_PROPERTY(QString pendingAccountId READ pendingAccountId NOTIFY changed)
     Q_PROPERTY(QString accountChangeWarning READ accountChangeWarning NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool audioFilterRecoveryAvailable READ audioFilterRecoveryAvailable NOTIFY changed)
+    Q_PROPERTY(bool audioFilterRecoveryEnabled READ audioFilterRecoveryEnabled NOTIFY changed)
 public:
-    SettingsSyncController(SettingsController *, DatabaseManager *, ProviderRegistry *, QObject * = nullptr);
+    SettingsSyncController(SettingsController *, DatabaseManager *, ProviderRegistry *, QObject * = nullptr,
+        std::optional<QByteArray> testDeviceId = std::nullopt);
     ~SettingsSyncController() override;
     QCoro::Task<void> loadLocalAsync();
     bool enabled() const
@@ -71,11 +76,14 @@ public:
     Q_INVOKABLE void setSettingEnabled(const QString& key, bool enabled);
     Q_INVOKABLE void setSettingsEnabled(const QStringList& keys, bool enabled);
     Q_INVOKABLE void resetSettingOverrides();
+    Q_INVOKABLE void setAudioFilterRecoveryEnabled(bool enabled);
     Q_INVOKABLE void retry();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void setForeground(bool foreground);
     Q_INVOKABLE void beginEdit(const QString& key);
     Q_INVOKABLE void endEdit(const QString& key, bool changed);
+    bool audioFilterRecoveryAvailable() const;
+    bool audioFilterRecoveryEnabled() const;
 
     // No I/O: SettingsController includes these serialized rows in its commit.
     QVariantMap prepareLocalCommit(const QVariantMap& normalizedValues);
@@ -124,6 +132,11 @@ private:
     QCoro::Task<void> cycle(Token token);
     QCoro::Task<void> nativeCycle(Token token);
     QCoro::Task<void> storageCycle(Token token);
+    bool audioFilterSnapshotAllowed() const;
+    bool audioFilterSnapshotDeletionPending() const;
+    QCoro::Task<void> deleteAudioFilterSnapshot(Token token);
+    QCoro::Task<std::optional<SettingsSyncDocument::Entry>> syncAudioFilterSnapshot(QString accountSalt,
+        std::optional<SettingsSyncDocument::Entry> desired, qsizetype maximum, bool conditional, Token token);
     QCoro::Task<void> applyDeferred(QString key, Deferred value, Token token);
 
     SettingsController *m_settings;
@@ -159,6 +172,10 @@ private:
     bool m_nativeOffline = false;
     bool m_storageOffline = false;
     QSet<QString> m_editing;
+    QVariantMap m_audioFilterRecovery;
+    std::optional<QByteArray> m_testDeviceId;
+    std::optional<SettingsSyncDocument::Entry> m_audioFilterSnapshot;
+    bool m_audioFilterSnapshotObserved = false;
     QMap<QString, Deferred> m_deferred;
     QSet<QString> m_confirmed;
     QString m_lastConnectionState;

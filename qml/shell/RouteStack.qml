@@ -41,6 +41,7 @@ FocusScope {
         case "remoteControl":
         case "watchHistory":
         case "liveTv":
+        case "audioFilters":
             return nextRoute
         case "itemDetails":
             return "itemDetails"
@@ -93,6 +94,8 @@ FocusScope {
             return Qt.resolvedUrl("../pages/SettingsPage.qml")
         case "settingsSync":
             return Qt.resolvedUrl("../pages/SettingsSyncPage.qml")
+        case "audioFilters":
+            return Qt.resolvedUrl("../pages/AudioFiltersPage.qml")
         case "subtitleSettings":
             return Qt.resolvedUrl("../pages/SubtitleSettingsPanel.qml")
         default:

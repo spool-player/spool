@@ -85,8 +85,8 @@ public:
     static QByteArray certificateBundle(const QStringList& candidates);
     static QByteArray systemCertificateBundle();
     static QByteArray inputKey(int key, int modifiers, const QString& text);
-    static QByteArray nightModeFilter(bool enabled, bool passthroughEnabled);
-    static constexpr const char *nightModeFilterLabel = "@spool-night-mode";
+    static QByteArray audioFilter(const QByteArray& chain, bool passthroughEnabled);
+    static constexpr const char *audioFilterLabel = "@spool-night-mode";
 
     static std::vector<MpvOption> preInitializeOptions(const MpvConfigPolicy& policy);
     static std::vector<MpvOption> applicationOptions(Platform platform, bool needsVideoSurface,

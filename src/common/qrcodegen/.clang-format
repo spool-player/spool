@@ -1,0 +1,3 @@
+# Vendored upstream source: keep byte-identical to the release named in README.
+DisableFormat: true
+SortIncludes: Never

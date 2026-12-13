@@ -129,13 +129,24 @@ OverlayDialog {
         }
     }
 
-    ActionButton {
+    SecondaryText {
         Layout.fillWidth: true
         visible: root.overlay.syncTarget !== "subtitle"
+        wrapMode: Text.Wrap
+        maximumLineCount: 4
+        elide: Text.ElideRight
+        text: root.overlay.player.audioPassthroughEnabled ? qsTr("Audio filters bypassed during passthrough") :
+                                                            Settings.activeAudioFilterNames.length > 0
+                                                            ? Settings.activeAudioFilterNames.join(" → ") : qsTr(
+                                                                  "No active audio filters")
+    }
+
+    ActionButton {
+        Layout.fillWidth: true
+        visible: root.overlay.syncTarget !== "subtitle" && Settings.nightModeAvailable
         enabled: root.overlay.nightModeAvailable
         kind: root.overlay.audioSyncRow === "nightMode" ? "primary" : "secondary"
-        text: enabled ? (root.overlay.nightModeEnabled ? qsTr("Night mode · On") : qsTr("Night mode · Off")) : qsTr(
-                            "Night mode paused during audio passthrough")
+        text: root.overlay.nightModeEnabled ? qsTr("Night mode · On") : qsTr("Night mode · Off")
         onClicked: {
             root.overlay.audioSyncRow = "nightMode"
             root.overlay.toggleNightMode()

@@ -187,14 +187,11 @@ SPOOL_TEST_MAIN("mpv-option-profile")
         mpv_free_node_contents(&headers);
         mpv_terminate_destroy(handle);
     }
-    const QByteArray nightMode = MpvOptionProfile::nightModeFilter(true, false);
-    require(nightMode.startsWith(QByteArray(MpvOptionProfile::nightModeFilterLabel) + ":lavfi=["),
-        "night mode needs a label so it can be removed without clearing user filters");
-    require(nightMode.contains("acompressor="), "night mode should compress decoded audio");
-    require(MpvOptionProfile::nightModeFilter(true, true).isEmpty(), "passthrough should suspend night mode");
-    require(MpvOptionProfile::nightModeFilter(false, false).isEmpty(), "night mode should be opt-in");
-    require(
-        MpvOptionProfile::nightModeFilter(false, true).isEmpty(), "disabled night mode should stay off in passthrough");
+    require(MpvOptionProfile::audioFilter("volume=0.5", false) == "@spool-night-mode:lavfi=[volume=0.5]",
+        "audio filters need a label so they can be replaced without clearing unrelated filters");
+    require(MpvOptionProfile::audioFilter("volume=0.5", true).isEmpty(), "passthrough should suspend audio filters");
+    require(MpvOptionProfile::audioFilter({}, false).isEmpty(), "an empty profile should skip the mpv filter");
+    require(MpvOptionProfile::audioFilter({}, true).isEmpty(), "an empty profile stays empty during passthrough");
 #ifdef Q_OS_MACOS
     constexpr auto controlModifier = Qt::MetaModifier;
     constexpr auto metaModifier = Qt::ControlModifier;

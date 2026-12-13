@@ -652,7 +652,8 @@ FocusScope {
         }
         if (row.type === "text")
             return String(settingsValue(row) || "")
-        if (row.key === "action/settingsSync" || row.key === "action/watchHistory")
+        if (row.key === "action/settingsSync" || row.key === "action/watchHistory" || row.key
+                === "settings/audioFilters")
             return "Manage"
         if (row.key === "action/connectionSpeed")
             return "Measure again"
@@ -843,6 +844,8 @@ FocusScope {
                 Settings.resetServerValue(row.resetKey, sourceId)
             else if (row.key === "action/settingsSync" && shell)
                 shell.pushRoute("settingsSync")
+            else if (row.key === "settings/audioFilters" && shell)
+                shell.pushRoute("audioFilters")
             else if (row.key === "action/watchHistory" && shell)
                 shell.pushRoute("watchHistory")
             else if (row.key === "action/accounts" && shell)

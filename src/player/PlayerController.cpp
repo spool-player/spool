@@ -665,7 +665,7 @@ void PlayerController::teardownMpv(bool async)
 #endif
     m_adoptedMpvMetadata.reset();
     m_appliedRequestHeaders.clear();
-    m_nightModeFilterApplied = false;
+    m_appliedAudioFilter.clear();
     if (std::exchange(m_audioPassthroughEnabled, false))
         emit audioPassthroughEnabledChanged();
     m_embeddedVideoOutput = false;
@@ -739,7 +739,7 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
     const bool toneMapping = m_toneMappingVisualizationEnabled.load();
     const int subtitleDelay = m_subtitleDelayMs.load();
     const bool subtitlesEnabled = m_tracks.subtitlesEnabled();
-    const bool nightMode = m_nightModeEnabled.load();
+    const QByteArray audioFilter = MpvOptionProfile::audioFilter(m_audioFilterChain, !m_audioSpdifCodecs.isEmpty());
     const int volume = m_volume.load();
     const bool muted = m_muted.load();
     // A user's mpv.conf is parsed during initialization and overrides
@@ -754,7 +754,7 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
         .muted = muted,
         .volumeApplied = volumeApplied,
         .muteApplied = muteApplied,
-        .nightModeEnabled = nightMode,
+        .audioFilter = preparation->userConfig ? QByteArray() : audioFilter,
         .audioSpdifCodecs = m_audioSpdifCodecs,
         .toneMappingVisualization = toneMapping,
         .audioDelayMs = effectiveAudioDelay,
@@ -904,7 +904,7 @@ mpv_handle *PlayerController::takeIdleMpvHandle()
     return handle;
 }
 
-bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, const MpvPreparation& preparation)
+bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, MpvPreparation& preparation)
 {
     if (!handle)
         return false;
@@ -990,12 +990,12 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, const MpvPr
             if (!setMpvProperty(handle, option.name.constData(), option.value.constData()))
                 return false;
         }
-        const QByteArray filter = MpvOptionProfile::nightModeFilter(
-            preparation.metadata.nightModeEnabled, !preparation.metadata.audioSpdifCodecs.isEmpty());
-        if (!filter.isEmpty()) {
-            const char *command[] = { "af", "add", filter.constData(), nullptr };
-            if (mpv_command(handle, command) < 0)
-                qWarning() << "player: failed to initialize night mode filter";
+        if (!preparation.metadata.audioFilter.isEmpty()) {
+            const char *command[] = { "af", "add", preparation.metadata.audioFilter.constData(), nullptr };
+            if (mpv_command(handle, command) < 0) {
+                qWarning() << "player: failed to initialize audio filters";
+                preparation.metadata.audioFilter.clear();
+            }
         }
     }
     return true;
@@ -1368,11 +1368,6 @@ int PlayerController::currentChapter() const
     return m_tracks.currentChapter();
 }
 
-bool PlayerController::nightModeEnabled() const
-{
-    return m_nightModeEnabled.load();
-}
-
 bool PlayerController::toneMappingVisualizationEnabled() const
 {
     return m_toneMappingVisualizationEnabled.load();
@@ -1649,16 +1644,17 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     }
     if (embeddedChanged)
         emit playbackStateChanged();
-    if (matchesPreparedBase && adopted->nightModeEnabled == m_nightModeEnabled.load()
+    const bool passthroughEnabled = !m_audioSpdifCodecs.isEmpty();
+    const QByteArray desiredAudioFilter = MpvOptionProfile::audioFilter(m_audioFilterChain, passthroughEnabled);
+    m_appliedAudioFilter = adopted && !adopted->userConfig ? adopted->audioFilter : QByteArray();
+    if (matchesPreparedBase && adopted->audioFilter == desiredAudioFilter
         && adopted->audioSpdifCodecs == m_audioSpdifCodecs) {
-        const bool passthroughEnabled = !m_audioSpdifCodecs.isEmpty();
         const bool passthroughChanged
             = std::exchange(m_audioPassthroughEnabled, passthroughEnabled) != passthroughEnabled;
-        m_nightModeFilterApplied = m_nightModeEnabled.load() && !passthroughEnabled;
         if (passthroughChanged)
             emit audioPassthroughEnabledChanged();
     } else {
-        refreshNightMode();
+        refreshAudioFilters();
     }
     return true;
 }
@@ -2863,16 +2859,16 @@ void PlayerController::setWatchedThresholdPercent(int percent)
     m_watchedThresholdPercent = std::clamp(percent, 50, 100);
 }
 
-void PlayerController::setNightModeEnabled(bool enabled)
+void PlayerController::setAudioFilterChain(QByteArray chain)
 {
-    if (m_nightModeEnabled.exchange(enabled) == enabled)
+    if (m_audioFilterChain == chain)
         return;
 
-    refreshNightMode();
-    emit nightModeEnabledChanged();
+    m_audioFilterChain = std::move(chain);
+    refreshAudioFilters();
 }
 
-void PlayerController::refreshNightMode()
+void PlayerController::refreshAudioFilters()
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!handle)
@@ -2885,16 +2881,15 @@ void PlayerController::refreshNightMode()
     mpv_free(codecs);
     const bool passthroughChanged = std::exchange(m_audioPassthroughEnabled, passthroughEnabled) != passthroughEnabled;
 
-    const QByteArray filter = MpvOptionProfile::nightModeFilter(m_nightModeEnabled.load(), passthroughEnabled);
-    const bool applyFilter = !filter.isEmpty();
-    if (applyFilter != m_nightModeFilterApplied) {
-        const char *command[] = { "af", applyFilter ? "add" : "remove",
-            applyFilter ? filter.constData() : MpvOptionProfile::nightModeFilterLabel, nullptr };
+    const QByteArray filter = MpvOptionProfile::audioFilter(m_audioFilterChain, passthroughEnabled);
+    if (filter != m_appliedAudioFilter) {
+        const char *command[] = { "af", filter.isEmpty() ? "remove" : "add",
+            filter.isEmpty() ? MpvOptionProfile::audioFilterLabel : filter.constData(), nullptr };
         const int result = mpv_command(handle, command);
         if (result >= 0)
-            m_nightModeFilterApplied = applyFilter;
+            m_appliedAudioFilter = filter;
         else
-            qWarning() << "player: failed to update night mode filter" << mpv_error_string(result);
+            qWarning() << "player: failed to update audio filters" << mpv_error_string(result);
     }
     if (passthroughChanged)
         emit audioPassthroughEnabledChanged();
@@ -3965,7 +3960,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
     case MPV_EVENT_PROPERTY_CHANGE: {
         auto *property = static_cast<mpv_event_property *>(event->data);
         if (property && strcmp(property->name, "audio-spdif") == 0) {
-            postMpvEvent(generation, [this]() { refreshNightMode(); });
+            postMpvEvent(generation, [this]() { refreshAudioFilters(); });
             break;
         }
         if (!property || !property->data)
