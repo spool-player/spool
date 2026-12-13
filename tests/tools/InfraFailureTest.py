@@ -85,6 +85,31 @@ def log(*rows, prefix="2026-11-30T16:36:03.4299750Z "):
     return "".join(f"{prefix}{row}\n" for row in rows)
 
 
+PAGES_STEP = "##[group]Run actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"
+PAGES_TIMEOUT_ERROR = "##[error]Timeout reached, aborting!"
+PAGES_SYNCING = "Current status: syncing_files"
+PAGES_CANCELED = "Canceled deployment with ID a2cecc79902069a4ec888281465ff9858b89bb8a"
+# Job 151214227439 of release run 49142366695 (v0.12.0): an API log, BOM included,
+# with its 51 queued and 63 syncing polls cut to a few.
+PAGES_TIMEOUT = "﻿" + log(
+    "##[group]Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", "with:",
+    "  name: spool-update-pages",
+    "##[group]Run actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b",
+    "##[group]Run actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b",
+    "##[group]Run echo ::group::Archive artifact", "\x1b[36;1mecho ::group::Archive artifact\x1b[0m",
+    "##[group]Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+    PAGES_STEP, "with:", "  timeout: 600000", "  artifact_name: github-pages", "##[endgroup]",
+    'Fetching artifact metadata for "github-pages" in this workflow run',
+    "Created deployment for a2cecc79902069a4ec888281465ff9858b89bb8a, ID: a2cecc79902069a4ec888281465ff9858b89bb8a",
+    "Getting Pages deployment status...", "Current status: deployment_queued",
+    "Getting Pages deployment status...", PAGES_SYNCING, "Getting Pages deployment status...", PAGES_SYNCING,
+    PAGES_TIMEOUT_ERROR, PAGES_TIMEOUT_ERROR, "Canceling Pages deployment...", PAGES_CANCELED,
+    "Evaluate and set environment url", "Cleaning up orphan processes",
+    "##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run "
+    "on Node.js 24: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e.",
+    prefix="2026-12-13T20:05:07.8143655Z ")
+
+
 class Signatures(unittest.TestCase):
     def assert_not_retried(self, text, annotations="", reason=""):
         infrastructure, detail = classify(text, annotations)
@@ -315,6 +340,29 @@ class Signatures(unittest.TestCase):
                                 reason="no infrastructure signature")
         self.assert_not_retried(log(STEP, "traditional/ranged-download: failed", HOMEBREW_STEP, HOMEBREW_ERROR,
                                     FAILED), reason="test outcome")
+
+    def test_pages_deploy_stalled_syncing_files_is_infrastructure(self):
+        self.assertEqual(classify(PAGES_TIMEOUT), (True, "pages-deploy-timeout"))
+
+    def test_pages_timeout_needs_the_deploy_step_its_syncing_stall_and_its_cancel(self):
+        for label, old, new in (
+            ("another step", PAGES_STEP, "##[group]Run bash tools/publish-pages.sh"),
+            ("another failure", PAGES_TIMEOUT_ERROR, "##[error]Deployment failed, try again later."),
+            ("another error too", PAGES_CANCELED, f"{PAGES_CANCELED}\n##[error]Failed to cancel deployment."),
+            ("stalled while queued", PAGES_SYNCING, "Current status: deployment_queued"),
+            ("not cancelled", PAGES_CANCELED, "Canceling Pages deployment failed"),
+        ):
+            with self.subTest(label):
+                self.assert_not_retried(PAGES_TIMEOUT.replace(old, new), reason="no infrastructure signature")
+
+    def test_pages_retry_step_counts_only_when_it_stalls_the_same_way(self):
+        # release.yml deploys once more after a stall, in a step of its own.
+        gate = "##[group]Run elapsed=$(($(date +%s) - STARTED))"
+        self.assertEqual(classify(PAGES_TIMEOUT + log(gate, PAGES_STEP, PAGES_SYNCING, PAGES_TIMEOUT_ERROR,
+                                                      PAGES_TIMEOUT_ERROR, PAGES_CANCELED)),
+                         (True, "pages-deploy-timeout"))
+        self.assert_not_retried(PAGES_TIMEOUT + log(gate, PAGES_STEP, "##[error]Deployment failed, try again later."),
+                                reason="no infrastructure signature")
 
     def test_lost_launch_identity_during_measured_control_plane_stall_is_infrastructure(self):
         # Recorded d867ebf8 failure shape: lost launch identity + simctl capture timeout + very high load.

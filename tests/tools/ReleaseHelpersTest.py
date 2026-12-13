@@ -170,6 +170,87 @@ esac
         self.assertEqual(calls, ["create"])
         self.assertIn("produced no valid image", result.stderr)
 
+    AUR_SUM, AUR_BRANCH = "ab" * 32, "chore/aur-checksum-v0.1.2"
+
+    def propose_aur_checksum(self, name, *, version="0.1.2", pull_request="", refused="refs/heads/master",
+                             sums=f"{'cd' * 32}  Spool-0.1.2-macOS-arm64.dmg\n"
+                                  f"{'ab' * 32} *Spool-0.1.2-linux-x86_64.tar.zst\n"):
+        """Run the release job's script on a master checkout whose origin refuses master pushes like the ruleset."""
+        work, origin = self.root / name / "work", self.root / name / "origin.git"
+        self.write(f"{name}/work/VERSION", f"{version}\n")
+        self.write(f"{name}/work/packaging/aur/PKGBUILD", f"pkgver={version}\nsha256sums=('SKIP')\n")
+        # The real recipe update also regenerates .SRCINFO inside an Arch container.
+        self.write(f"{name}/work/tools/update-aur-checksums.sh",
+                   "sed -i \"s|^sha256sums=.*|sha256sums=('$1')|\" packaging/aur/PKGBUILD\n")
+        self.write(f"{name}/work/tools/propose-aur-checksum.sh",
+                   (ROOT / "tools/propose-aur-checksum.sh").read_text(encoding="utf-8"))
+        self.git("init", "--quiet", "-b", "master", cwd=work)
+        self.git("add", ".", cwd=work)
+        self.git("commit", "--quiet", "-m", "fixture", cwd=work)
+        self.git("clone", "--quiet", "--bare", work, origin)
+        self.git("remote", "add", "origin", origin, cwd=work)
+        self.write(f"{name}/origin.git/hooks/pre-receive", f"""#!/usr/bin/env bash
+while read -r old new ref; do
+  case "$ref" in {refused}) echo 'GH013: Changes must be made through the merge queue' >&2; exit 1 ;; esac
+done
+""").chmod(0o755)
+        self.write("bin/gh", """#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+  "pr list") printf '%s\\n' "$FAKE_PULL_REQUEST" ;;
+  "release download")
+    while (($#)); do [[ "$1" != --dir ]] || dir="$2"; shift; done
+    printf '%s' "$FAKE_SUMS" > "$dir/SHA256SUMS.txt" ;;
+  *) exit 99 ;;
+esac
+""").chmod(0o755)
+        summary = self.root / name / "summary.md"
+        self.env.update(PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
+                        GITHUB_REPOSITORY="example/spool", GITHUB_STEP_SUMMARY=str(summary),
+                        FAKE_PULL_REQUEST=pull_request, FAKE_SUMS=sums)
+        master = self.git("rev-parse", "HEAD", cwd=work)
+
+        def run():
+            result = self.run_command(["bash", "tools/propose-aur-checksum.sh", "v0.1.2"], cwd=work)
+            refs = dict(line.split()[::-1] for line in self.git(
+                "for-each-ref", "--format=%(objectname) %(refname)", cwd=origin).splitlines())
+            self.assertEqual(refs.pop("refs/heads/master"), master, "master moved")
+            return result, summary.read_text() if summary.exists() else "", refs, origin
+        return run
+
+    def test_aur_checksum_goes_to_a_branch_a_person_opens_the_pull_request_for(self):
+        run = self.propose_aur_checksum("proposal")
+        result, summary, refs, origin = run()
+        self.assert_ok(result)
+        self.assertEqual(list(refs), [f"refs/heads/{self.AUR_BRANCH}"])
+        self.assertIn(f"sha256sums=('{self.AUR_SUM}')",
+                      self.git("show", f"{self.AUR_BRANCH}:packaging/aur/PKGBUILD", cwd=origin))
+        opener = f"gh pr create --repo example/spool --base master --head {self.AUR_BRANCH} --fill"
+        self.assertIn(self.AUR_SUM, summary)
+        self.assertIn(opener, summary)
+        # A re-run leaves the pushed branch alone and points at it again.
+        again, summary, rerun_refs, _ = run()
+        self.assert_ok(again)
+        self.assertEqual(rerun_refs, refs)
+        self.assertEqual(summary.count(opener), 2)
+
+    def test_aur_checksum_proposal_stops_short_without_pushing(self):
+        for name, fixture, code, summary_names in (
+            ("already proposed", {"pull_request": "https://github.com/example/spool/pull/7"}, 0, None),
+            ("master past the tag", {"version": "0.1.3"}, 0, None),
+            ("checksum not published", {"sums": f"{self.AUR_SUM}  Spool-0.1.2-linux-x86_64.AppImage\n"}, 1, None),
+            ("branch push refused", {"refused": "refs/heads/*"}, 1,
+             f"bash tools/update-aur-checksums.sh {self.AUR_SUM}"),
+        ):
+            with self.subTest(name):
+                result, summary, refs, _ = self.propose_aur_checksum(name.replace(" ", "-"), **fixture)()
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual(refs, {})
+                if summary_names:
+                    self.assertIn(summary_names, summary)
+                else:
+                    self.assertEqual(summary, "")
+
     def test_version_sync_accepts_history_and_checks_only_release_tags(self):
         self.version_tree()
         for args in ((), ("--tag", "refs/tags/v0.1.2"), ("--tag", "preview")):

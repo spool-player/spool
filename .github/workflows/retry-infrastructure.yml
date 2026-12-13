@@ -28,6 +28,10 @@ name: Retry infrastructure failures
 #   homebrew-sandbox          "Homebrew's files could not be checked inside the macOS sandbox." as
 #                             every error of a failing "bash tools/apple/install-build-tools.sh"
 #                             step (hosted macOS image fault, still after its in-step brew retry)
+#   pages-deploy-timeout      an actions/deploy-pages step that polled "Current status: syncing_files"
+#                             until "Timeout reached, aborting!" (its every error) and printed
+#                             "Canceled deployment with ID …" (GitHub Pages stall; release runs only,
+#                             for the person who re-runs them)
 #   plex-upstream-startup     "Plex upstream: server never became ready (infrastructure)"
 #                             (pinned PMS container failed to become ready after its in-job restart)
 #   runner-shutdown           "The runner has received a shutdown signal"
@@ -44,7 +48,8 @@ name: Retry infrastructure failures
 # failing on its own, for any other reason, or on a non-infrastructure or
 # unfailed need is never retried.
 #
-# The homebrew-sandbox signature is vetoed by a compiler error anywhere in the log.
+# The homebrew-sandbox and pages-deploy-timeout signatures are vetoed by a
+# compiler error anywhere in the log.
 #
 # Never retried: any selector outcome "[<phase>/]<name>: failed|timed-out|
 # start-failed|interrupted", a crash or timeout without its infrastructure line,

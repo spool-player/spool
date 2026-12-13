@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import textwrap
+import time
 import unittest
 
 ROOT = Path(__file__).parents[2]
@@ -271,6 +272,57 @@ class InfrastructureRetry(unittest.TestCase):
             for job_name in job_names:
                 matched = [need for need in jobs if need_matches_job(need, job_name)]
                 self.assertEqual(matched, [expected_need], job_name)
+
+
+class ReleaseFollowUp(unittest.TestCase):
+    """The jobs after a published release (run 49142366695 published v0.12.0, then failed in both)."""
+
+    @staticmethod
+    def job(name):
+        text = (WORKFLOWS / "release.yml").read_text()
+        return re.search(rf"^  {name}:\n(.*?)(?=^  \S|\Z)", text, re.MULTILINE | re.DOTALL).group(1)
+
+    def test_aur_checksum_job_runs_the_tested_script_and_cannot_fail_the_release(self):
+        # Its push to master met the merge queue. tests/tools/ReleaseHelpersTest.py runs the
+        # script against an origin that refuses master pushes.
+        job = self.job("update-aur-recipe")
+        self.assertIn("\n    continue-on-error: true\n", job)
+        self.assertIn('run: bash tools/propose-aur-checksum.sh "$TAG"\n', job)
+        self.assertNotIn("git push", job)
+
+    def pages_deploy(self):
+        """The metadata job and its retry gate: the step between the two deploy-pages steps."""
+        job = self.job("deploy-update-metadata")
+        steps = job.split("\n      - ")[1:]
+        first, retry = (step for step in steps if "actions/deploy-pages@" in step)
+        gate = steps[steps.index(first) + 1]
+        self.assertEqual(steps.index(retry), steps.index(gate) + 1)
+        return job, steps, first, gate, retry
+
+    def test_pages_deploy_retries_once_after_its_gate_and_reruns_cleanly(self):
+        # Pages stalled in syncing_files until deploy-pages' timeout.
+        job, steps, first, gate, retry = self.pages_deploy()
+        # A re-run that re-uploaded one name would leave deploy-pages two artifacts to choose from.
+        self.assertIn("\n      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}\n", job)
+        upload, = (step for step in steps if "actions/upload-pages-artifact@" in step)
+        self.assertIn("\n          name: ${{ env.PAGES_ARTIFACT }}\n", upload)
+        for step in (first, retry):
+            self.assertIn("\n          artifact_name: ${{ env.PAGES_ARTIFACT }}\n", step)
+        self.assertIn("\n        continue-on-error: true\n", first)
+        self.assertIn("\n        if: steps.deployment.outcome == 'failure'\n", retry)
+        self.assertNotIn("continue-on-error", gate)
+
+    # bash on the hosted Windows runner is the WSL launcher, with no distribution.
+    @unittest.skipIf(os.name == "nt", "runs the gate's bash")
+    def test_pages_retry_gate_passes_only_after_the_deploy_timeout(self):
+        job, _, _, gate, _ = self.pages_deploy()
+        script = textwrap.dedent(gate.split("run: |\n", 1)[1])
+        timeout = re.search(r"\n      PAGES_TIMEOUT_MS: ([0-9]+)\n", job).group(1)
+        for elapsed, code in ((30, 1), (700, 0)):
+            with self.subTest(elapsed=elapsed):
+                result = subprocess.run(["bash", "-c", script], text=True, capture_output=True, env=dict(
+                    os.environ, PAGES_TIMEOUT_MS=timeout, STARTED=str(int(time.time()) - elapsed)))
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
 
 
 class MergeQueue(unittest.TestCase):

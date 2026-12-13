@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Record a published tarball's checksum in the AUR recipe and regenerate its
 # .SRCINFO. The recipe cannot carry the checksum before the release exists, so
-# the release workflow runs this once the assets are up and commits the result;
-# it is also what to run by hand after uploading a release manually.
+# tools/propose-aur-checksum.sh runs this once the assets are up and pushes the
+# result to a branch; it is also what to run by hand after uploading a release
+# manually.
 #
 # usage: update-aur-checksums.sh SHA256|TARBALL
 
