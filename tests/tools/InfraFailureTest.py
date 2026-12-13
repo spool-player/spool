@@ -48,6 +48,39 @@ LAUNCH_IDENTITY_STALL = (
 )
 
 
+# spool-player/spool PR #60, iOS iphonesimulator arm64 job 150862594181: the
+# composite apple-build-tools action failed installing host tools, before any
+# Spool code was built. Step headers and errors from the API log, and the
+# check-run annotation messages as retry-infrastructure.yml saves them.
+HOMEBREW_STEP = "##[group]Run bash tools/apple/install-build-tools.sh"
+HOMEBREW_ERROR = "##[error]Homebrew's files could not be checked inside the macOS sandbox."
+HOMEBREW_DETAIL = "Check Homebrew's sandbox setup and temporary directory permissions,\nthen rerun `brew doctor`.\n"
+HOMEBREW_SANDBOX = f"""2026-12-13T00:27:44.0588180Z ##[group]Run bash tools/apple/quiet-runner.sh
+2026-12-13T00:27:47.4637810Z ##[group]Run ./.github/actions/apple-build-tools
+2026-12-13T00:27:47.4755380Z ##[group]Run bash tools/toolchain-versions.sh >>"$GITHUB_OUTPUT"
+2026-12-13T00:27:56.5679760Z ##[end-action id=apple.pins;outcome=success;conclusion=success;duration_ms=9096]
+2026-12-13T00:27:56.5690230Z ##[start-action display=Install native build tools;id=apple.__run]
+2026-12-13T00:27:56.5733800Z {HOMEBREW_STEP}
+2026-12-13T00:27:56.5734390Z \x1b[36;1mbash tools/apple/install-build-tools.sh\x1b[0m
+2026-12-13T00:27:56.5778680Z shell: /bin/bash --noprofile --norc -e -o pipefail {{0}}
+2026-12-13T00:27:56.5783900Z ##[endgroup]
+2026-12-13T00:29:33.2338350Z {HOMEBREW_ERROR}
+{HOMEBREW_DETAIL}2026-12-13T00:29:39.6599440Z ##[error]Process completed with exit code 1.
+2026-12-13T00:29:40.6316830Z ##[end-action id=apple.__run;outcome=failure;conclusion=failure;duration_ms=104061]
+2026-12-13T00:29:47.6341370Z ##[group]Run python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv" \
+build/ios/smoke/simulator-boot.json
+2026-12-13T00:30:37.8396310Z ##[group]Run bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
+2026-12-13T00:30:56.9029750Z runner-health worst  cpu 33.6% rss=38MB \
+/opt/homebrew/Library/Homebrew/vendor/portable-ruby/current/bin/ruby
+2026-12-13T00:30:56.9946260Z {UPLOAD_STEP}
+"""
+HOMEBREW_ANNOTATIONS = f"""slow_simctl: max_simctl_ms=33939 min_free_pct=49 max_top5_cpu_pct=181 at 00:28:50
+Process completed with exit code 1.
+{HOMEBREW_ERROR.removeprefix("##[error]")}
+{HOMEBREW_DETAIL}Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+"""
+
+
 def log(*rows, prefix="2026-11-30T16:36:03.4299750Z "):
     return "".join(f"{prefix}{row}\n" for row in rows)
 
@@ -259,6 +292,30 @@ class Signatures(unittest.TestCase):
             log(plex_step, infra, "##[group]Run cmake --build build", "error: build failed", FAILED),
             reason="no infrastructure signature")
 
+    def test_homebrew_sandbox_fault_in_the_tool_install_step_is_infrastructure(self):
+        self.assertEqual(classify(HOMEBREW_SANDBOX, HOMEBREW_ANNOTATIONS), (True, "homebrew-sandbox"))
+        # install-build-tools.sh retries brew once on this message; both
+        # attempts failing the same way is still the hosted image.
+        self.assertEqual(classify(log(HOMEBREW_STEP, HOMEBREW_ERROR, "retrying once", HOMEBREW_ERROR, FAILED)),
+                         (True, "homebrew-sandbox"))
+
+    def test_homebrew_sandbox_message_outside_the_tool_install_step_is_not_infrastructure(self):
+        for step in (STEP, "##[group]Run cmake --build build/apple/iphonesimulator-arm64/app",
+                     "##[group]Run bash tools/apple/install-build-tools.sh --extra"):
+            with self.subTest(step=step):
+                self.assert_not_retried(log(step, HOMEBREW_ERROR, FAILED), HOMEBREW_ANNOTATIONS,
+                                        reason="no infrastructure signature")
+        # Another error in the same step, or a compiler error or test outcome
+        # anywhere in the log, is never this signature.
+        self.assert_not_retried(log(HOMEBREW_STEP, HOMEBREW_ERROR, "##[error]No available formula with the name "
+                                    "\"ninja\".", FAILED), reason="no infrastructure signature")
+        self.assert_not_retried(log("##[group]Run cmake --build build",
+                                    "src/app/Main.cpp:12:5: error: use of undeclared identifier 'x'",
+                                    HOMEBREW_STEP, HOMEBREW_ERROR, FAILED),
+                                reason="no infrastructure signature")
+        self.assert_not_retried(log(STEP, "traditional/ranged-download: failed", HOMEBREW_STEP, HOMEBREW_ERROR,
+                                    FAILED), reason="test outcome")
+
     def test_lost_launch_identity_during_measured_control_plane_stall_is_infrastructure(self):
         # Recorded d867ebf8 failure shape: lost launch identity + simctl capture timeout + very high load.
         self.assertEqual(classify(log(STEP, *LAUNCH_IDENTITY_STALL, FAILED)),
@@ -337,6 +394,11 @@ class Decision(unittest.TestCase):
         result = self.run_cli(self.JOBS, evidence)
         self.assertIn("iOS: infrastructure (actions-service-network)", result.stdout)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_homebrew_sandbox_job_retries_in_cli(self):
+        result = self.run_cli(self.JOBS[:1], {1: (HOMEBREW_SANDBOX, HOMEBREW_ANNOTATIONS)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("iOS: infrastructure (homebrew-sandbox)", result.stdout)
 
     def test_saved_logs_dry_run(self):
         with tempfile.TemporaryDirectory() as directory:

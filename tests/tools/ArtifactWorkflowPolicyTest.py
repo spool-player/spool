@@ -244,6 +244,7 @@ class InfrastructureRetry(unittest.TestCase):
         documented = set(re.findall(r"^#   ([a-z0-9-]+) {2,}\S", text, re.MULTILINE))
         self.assertEqual(documented, set(classifier["LOG_SIGNATURES"]) | set(classifier["ACTIONS_SERVICE_SIGNATURES"])
                          | set(classifier["ANNOTATION_SIGNATURES"]) | set(classifier["COMPOUND_SIGNATURES"])
+                         | set(classifier["STEP_SIGNATURES"])
                          | {classifier["GATE_SIGNATURE"]})
 
     def test_gate_need_patterns_cover_every_build_and_test_job(self):
