@@ -31,6 +31,7 @@ TestCase {
         property bool audioLibraryChoicePending: true
         property string audioLibraryChoiceProblem: ""
         property string deviceDocumentProblem: ""
+        property string audioLibraryNotice: ""
         property bool customized: false
         property bool enabled: true
         property string problemDetail: ""
@@ -114,5 +115,15 @@ TestCase {
         picker.item.selected(1)
         compare(sync.resolved, ["device"])
         compare(findChild(page, "libraryConfirmation").item, null)
+    }
+
+    function test_budgetNoticeShowsInTheSyncStatus() {
+        sync.audioLibraryChoicePending = false
+        sync.audioLibraryNotice = ""
+        const page = createTemporaryObject(pageComponent, testCase)
+        verify(page.rows.indexOf("libraryNotice") < 0)
+        sync.audioLibraryNotice = "Night · Light turned off: the combined boost would exceed 30 dB."
+        compare(page.rows[2], "libraryNotice")
+        sync.audioLibraryNotice = ""
     }
 }

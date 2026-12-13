@@ -139,4 +139,23 @@ QString readAudioDeviceDocumentKey(QByteArrayView accountSalt, QByteArrayView ac
     return audioDeviceDocumentKey(platformIdentifier(), accountSalt, accountScope);
 }
 
+QString audioOutputSecret(QByteArrayView platformId, QByteArrayView accountSalt, QByteArrayView accountScope)
+{
+    if (platformId.isEmpty() || accountSalt.size() != 16 || accountScope.isEmpty())
+        return {};
+    static constexpr char domain[] = "com.sachk.spool/audio-output-names/v1";
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArrayView(domain, sizeof(domain)));
+    hash.addData(accountSalt);
+    hash.addData(accountScope);
+    hash.addData(QByteArrayView("\0", 1));
+    hash.addData(platformId);
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+QString readAudioOutputSecret(QByteArrayView accountSalt, QByteArrayView accountScope)
+{
+    return audioOutputSecret(platformIdentifier(), accountSalt, accountScope);
+}
+
 } // namespace Spool::DeviceIdentity

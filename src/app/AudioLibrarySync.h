@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../player/AudioFilters.h"
 #include "SettingsSyncDocument.h"
 
 #include <QString>
@@ -58,10 +59,11 @@ Entries prunedOldest(Entries entries);
 
 struct Composition {
     QString profile;
-    // Stack rows disabled here to fit the gain or step budget.
-    int disabled = 0;
+    // Stack rows disabled here to fit the gain or step budget, with why.
+    QList<AudioFilters::BudgetNote> disabled;
     // Chains left out to fit 64 chains or the profile size.
     int leftOut = 0;
+    QStringList leftOutNames;
 };
 
 // Builds a profile from the library and device entries, degrading rather than
@@ -73,6 +75,11 @@ struct Composition {
 // digest; without `device`, the local profile's outputs are kept.
 std::optional<Composition> compose(const Entries& library, const std::optional<Entries>& device, const QString& local,
     const QString& salt, const QVariantMap& outputs, QString& error);
+
+// Drops output keys that are not digests, as builds before digests wrote
+// them (raw output IDs). They are removed rather than tombstoned: a
+// tombstone would keep the raw ID in its key.
+Entries withoutRawOutputs(Entries device);
 
 // The same profile, independent of key order and whitespace.
 QString normalized(const QString& profile);

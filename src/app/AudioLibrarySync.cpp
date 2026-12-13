@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageAuthenticationCode>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
@@ -183,6 +184,15 @@ Entries pruned(Entries entries, QString& counter)
     return entries;
 }
 
+Entries withoutRawOutputs(Entries device)
+{
+    static const QRegularExpression digest(QStringLiteral("^[0-9a-f]{32}$"));
+    device.removeIf([](Entries::iterator entry) {
+        return entry.key().startsWith(OutputPrefix) && !digest.match(entry.key().mid(OutputPrefix.size())).hasMatch();
+    });
+    return device;
+}
+
 QString epoch(const Entries& entries)
 {
     return entries.value(QLatin1String(EpochKey)).value.toString();
@@ -252,6 +262,8 @@ std::optional<Composition> compose(const Entries& library, const std::optional<E
     Composition result;
     if (filters.size() > Filters::MaximumChains) {
         result.leftOut += static_cast<int>(filters.size() - Filters::MaximumChains);
+        for (qsizetype index = Filters::MaximumChains; index < filters.size(); ++index)
+            result.leftOutNames.append(filters.at(index).name);
         filters.resize(Filters::MaximumChains);
     }
     Filters::Profile profile;
@@ -291,7 +303,9 @@ std::optional<Composition> compose(const Entries& library, const std::optional<E
     result.disabled = Filters::disableOverBudget(profile);
     while (
         !profile.filters.isEmpty() && Filters::encodeProfile(profile).toUtf8().size() > Filters::MaximumProfileBytes) {
-        removeRows(profile, profile.filters.takeLast().id);
+        const auto dropped = profile.filters.takeLast();
+        removeRows(profile, dropped.id);
+        result.leftOutNames.append(dropped.name);
         ++result.leftOut;
     }
     error = Filters::validateProfile(profile);

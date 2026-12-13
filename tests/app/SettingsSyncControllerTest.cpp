@@ -765,16 +765,39 @@ void audioLibrarySyncsByChainAndOutputsByDevice()
         "the device document key depends on the salt, device, provider and account");
     const auto outputs
         = stats.value("snapshots").toMap().value(deviceKey).toMap().value("value").toMap().value("entries").toMap();
-    const auto digest = AudioLibrarySync::outputDigest(output, salt);
+    // The HMAC key needs the platform ID: the account's salt alone cannot
+    // test guesses at an output name.
+    const auto outputSecret = DeviceIdentity::audioOutputSecret(device, bytes, scope);
+    const auto digest = AudioLibrarySync::outputDigest(output, outputSecret);
     const auto stored = outputs.value("output/" + digest).toMap().value("value").toMap();
     require(stored.value("stack").toList().value(0).toMap().value("id") == eqId && !stored.contains("description")
-            && digest != AudioLibrarySync::outputDigest(output, QString(32, u'0')),
-        "with consent, this device's output stacks sync in its own document, keyed by an HMAC under the salt");
+            && outputSecret != DeviceIdentity::audioOutputSecret("sample-device-b", bytes, scope)
+            && !outputs.contains("output/" + AudioLibrarySync::outputDigest(output, salt)),
+        "with consent, this device's output stacks sync in its own document, keyed by an HMAC under device-local "
+        "material");
     const auto everything = QJsonDocument::fromVariant(stats.value("snapshots")).toJson(QJsonDocument::Compact);
     for (const QByteArray& secret : { rawOutput.toUtf8(), QByteArray("AC_80_0A"), QByteArray("AirPods"), device })
         require(!everything.contains(secret),
             ("no document holds the raw output, its name or the device ID: " + secret).constData());
 
+    {
+        // Builds before digests wrote raw output keys with names into this
+        // document; the next write removes them.
+        auto deviceDocument = stats.value("snapshots").toMap().value(deviceKey).toMap();
+        auto rows = deviceDocument.value("value").toMap().value("entries").toMap();
+        rows.insert("output/" + output,
+            entry(QVariantMap { { "description", outputName }, { "stack", QVariantList {} } }, "1"));
+        server.configure(account,
+            { { "snapshots",
+                QVariantMap { { deviceKey,
+                    QVariantMap { { "revision", deviceDocument.value("revision").toInt() + 1 },
+                        { "value", document(rows) } } } } } });
+        first.cycle();
+        const auto cleaned = QJsonDocument::fromVariant(server.stats(account).value("snapshots")).toJson();
+        require(!cleaned.contains("AC_80_0A") && !cleaned.contains("AirPods")
+                && first.settings->audioFilterStack(output).value(0).toMap().value("id") == eqId,
+            "a raw output key left by an earlier build is removed, name and all, and the stack stays");
+    }
     {
         const auto deviceReads
             = [&] { return server.stats(account).value("keyReads").toMap().value(deviceKey).toInt(); };
@@ -923,8 +946,11 @@ void audioLibraryDegradesInsteadOfStalling()
     Replica first(server, "degrade-first");
     first.start();
     // A saved library in the account, which the second device then joins.
+    // Night · Standard is on, so a louder Light pushes the union past 30 dB.
+    const QString standardId = QString::fromLatin1(AudioFilters::NightModeId);
     auto seeded = AudioFilters::defaults();
     seeded.filters.first().name = QStringLiteral("Seeded");
+    seeded.defaultStack.entries = { { standardId, true } };
     first.edit(key, AudioFilters::encodeProfile(seeded));
     first.cycle();
     Replica second(server, "degrade-second");
@@ -937,6 +963,7 @@ void audioLibraryDegradesInsteadOfStalling()
     auto loud = profileOf(second);
     auto light = std::find_if(loud.filters.begin(), loud.filters.end(), [](const auto& f) { return f.id == LightId; });
     light->chain += QStringLiteral(",volume=16");
+    require(AudioFilters::validateProfile(loud).isEmpty(), "the louder Light is valid on its own device");
     second.edit(key, AudioFilters::encodeProfile(loud));
     first.cycle();
     second.cycle();
@@ -959,9 +986,19 @@ void audioLibraryDegradesInsteadOfStalling()
         const auto composed = profileOf(*replica);
         require(AudioFilters::validateProfile(composed).isEmpty() && replica->state(key).value("status") == "synced",
             "each device composes the union within the budget");
-        require(std::any_of(composed.defaultStack.entries.cbegin(), composed.defaultStack.entries.cend(),
-                    [](const auto& entry) { return !entry.enabled; }),
-            "the row past the budget plays disabled here");
+        const auto *standard = entryOf(composed.defaultStack, standardId);
+        const auto *lightRow = entryOf(composed.defaultStack, LightId);
+        require(standard && standard->enabled && lightRow && !lightRow->enabled,
+            "Light, the row past the budget, plays disabled here while Standard stays on");
+        QString note;
+        for (const auto& value : replica->settings->audioFilterStack({}))
+            if (value.toMap().value("id") == LightId)
+                note = value.toMap().value("syncNote").toString();
+        require(note == "Turned off: the combined boost would exceed 30 dB",
+            ("the stack row says why sync turned it off: " + note).toStdString().c_str());
+        require(replica->sync->audioLibraryNotice().contains("the combined boost would exceed 30 dB")
+                && replica->state(key).value("help").toString().contains("30 dB"),
+            "the sync status names the turned-off row and why");
     }
     const int settled = libraryRevision(server, account);
     first.cycle();
@@ -1098,6 +1135,50 @@ void audioDeviceDocumentIsBestEffort()
         "the device says its output stacks stay local because the account is full");
 }
 
+void awayEditsSurviveAPrune()
+{
+    using namespace LibraryCases;
+    const QString key = QString::fromLatin1(AudioFilters::ProfileKey);
+    Server server;
+    const auto account = server.add("away edits", { { "cas", true } });
+    Replica first(server, "away-edits-first");
+    first.start();
+    auto seeded = AudioFilters::defaults();
+    seeded.filters.first().name = QStringLiteral("Seeded");
+    first.edit(key, AudioFilters::encodeProfile(seeded));
+    first.cycle();
+    Replica away(server, "away-edits-away");
+    away.start();
+    // While away (no cycle): rename a chain and create one.
+    auto offline = profileOf(away);
+    for (auto& filter : offline.filters)
+        if (filter.id == QLatin1String(AudioFilters::NightModeId))
+            filter.name = QStringLiteral("Renamed while away");
+    offline.filters.append(copyOf(offline.filters.first(), QStringLiteral("Created while away")));
+    away.edit(key, AudioFilters::encodeProfile(offline));
+    for (int batch = 0; batch < 6; ++batch) {
+        auto profile = profileOf(first);
+        const auto base = profile.filters.first();
+        for (int index = 0; index < 50; ++index)
+            profile.filters.append(copyOf(base, QStringLiteral("Batch %1-%2").arg(batch).arg(index)));
+        first.edit(key, AudioFilters::encodeProfile(profile));
+        first.cycle();
+        auto trimmed = profileOf(first);
+        trimmed.filters.resize(trimmed.filters.size() - 50);
+        first.edit(key, AudioFilters::encodeProfile(trimmed));
+        first.cycle();
+    }
+    require(libraryRecords(server.stats(account)).contains(QLatin1String(AudioLibrarySync::EpochKey)),
+        "another device's prune renewed the epoch");
+    away.cycle();
+    away.cycle();
+    first.cycle();
+    for (auto *replica : { &away, &first })
+        require(
+            chainNames(*replica).contains("Renamed while away") && chainNames(*replica).contains("Created while away"),
+            "a rename and a new chain made while away survive the resync on every device");
+}
+
 void prunedDeletionsStayDeleted()
 {
     using namespace LibraryCases;
@@ -1160,5 +1241,6 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     audioLibraryMergeStaysComposable();
     audioDeviceDocumentIsBestEffort();
     prunedDeletionsStayDeleted();
+    awayEditsSurviveAPrune();
     return EXIT_SUCCESS;
 }

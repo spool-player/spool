@@ -1058,14 +1058,26 @@ QVariantList SettingsController::audioFilters() const
 QVariantList SettingsController::audioFilterStack(const QString& output) const
 {
     QVariantList result;
+    const auto stackOutput = m_audioFilters.outputs.contains(output) ? output : QString();
     for (const auto& entry : m_audioFilters.stack(output).entries) {
         if (const auto *filter = m_audioFilters.find(entry.id)) {
             auto row = filter->toJson().toVariantMap();
             row.insert(QStringLiteral("enabled"), entry.enabled);
+            const auto note = m_audioFilterSyncNotes.value(audioFilterNoteKey(stackOutput, entry.id));
+            if (!entry.enabled && !note.isEmpty())
+                row.insert(QStringLiteral("syncNote"), tr("Turned off: %1").arg(note));
             result.append(std::move(row));
         }
     }
     return result;
+}
+
+void SettingsController::setAudioFilterSyncNotes(const QHash<QString, QString>& notes)
+{
+    if (m_audioFilterSyncNotes == notes)
+        return;
+    m_audioFilterSyncNotes = notes;
+    emit audioFiltersChanged();
 }
 
 bool SettingsController::hasAudioFilterStack(const QString& output) const

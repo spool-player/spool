@@ -485,31 +485,39 @@ QString validateProfile(const Profile& profile)
     return {};
 }
 
-int disableOverBudget(Profile& profile)
+QList<BudgetNote> disableOverBudget(Profile& profile)
 {
     QHash<QString, const Filter *> filters;
     for (const Filter& filter : profile.filters)
         filters.insert(filter.id, &filter);
-    int disabled = 0;
-    const auto fit = [&](Stack& stack) {
+    QList<BudgetNote> notes;
+    const auto fit = [&](const QString& output, Stack& stack) {
         ChainBudget active;
         for (auto& entry : stack.entries) {
             const auto *filter = filters.value(entry.id);
             if (!entry.enabled || !filter)
                 continue;
             auto trial = active;
-            if (validateFilterChain(*filter, trial).isEmpty()) {
+            const auto error = validateFilterChain(*filter, trial);
+            if (error.isEmpty()) {
                 active = trial;
-            } else {
-                entry.enabled = false;
-                ++disabled;
+                continue;
             }
+            entry.enabled = false;
+            const auto reason = trial.gainDb > MaximumGainDb
+                ? QCoreApplication::translate("AudioFilters", "the combined boost would exceed 30 dB")
+                : trial.speechSteps > MaximumSpeechSteps
+                ? QCoreApplication::translate("AudioFilters", "the stack would have more than four speech steps")
+                : trial.steps > MaximumSteps
+                ? QCoreApplication::translate("AudioFilters", "the stack would have more than 32 steps")
+                : error;
+            notes.append({ output, entry.id, reason });
         }
     };
-    fit(profile.defaultStack);
-    for (auto& stack : profile.outputs)
-        fit(stack);
-    return disabled;
+    fit({}, profile.defaultStack);
+    for (auto it = profile.outputs.begin(); it != profile.outputs.end(); ++it)
+        fit(it.key(), *it);
+    return notes;
 }
 
 Profile defaults(bool legacyNightMode)

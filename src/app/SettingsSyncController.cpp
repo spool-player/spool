@@ -323,6 +323,8 @@ QVariantMap SettingsSyncController::states() const
         if (!label.isEmpty())
             help += QLatin1Char(' ') + label;
         help += QLatin1Char(' ') + (status == QStringLiteral("off") ? tr("Local only.") : status);
+        if (library && !m_libraryNotice.isEmpty())
+            help += QLatin1Char(' ') + m_libraryNotice;
         if (library && m_libraryChoicePending)
             help += QLatin1Char(' ') + tr("Choose how to combine this device's audio chains with the account's.");
         if (!channelProblem.isEmpty())
@@ -559,6 +561,9 @@ void SettingsSyncController::resetLibrary()
     m_libraryChoiceCounts.clear();
     m_libraryChoiceProblem.clear();
     m_deviceDocumentProblem.clear();
+    m_libraryNotice.clear();
+    if (m_settings)
+        m_settings->setAudioFilterSyncNotes({});
     m_libraryConfirmed = false;
     m_libraryProblem.clear();
 }
@@ -1350,7 +1355,7 @@ QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Tok
 {
     QPointer<SettingsSyncController> guard(this);
     auto recovery = m_audioFilterRecovery.value(m_accountId).toMap();
-    if (recovery.value(QStringLiteral("salt")).toString() == salt)
+    if (recovery.value(QStringLiteral("salt")).toString() == salt && recovery.contains(QStringLiteral("outputSecret")))
         co_return recovery.value(QStringLiteral("key")).toString();
     if (recovery.contains(QStringLiteral("key"))) {
         // A new salt means the account library was replaced: the old key is orphaned.
@@ -1369,14 +1374,18 @@ QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Tok
     const auto bytes = QByteArray::fromHex(salt.toLatin1());
     const auto deviceId = m_testDeviceId;
     const auto readKey = [bytes, scope, deviceId] {
-        return deviceId ? DeviceIdentity::audioDeviceDocumentKey(*deviceId, bytes, scope)
-                        : DeviceIdentity::readAudioDeviceDocumentKey(bytes, scope);
+        return deviceId ? QStringList { DeviceIdentity::audioDeviceDocumentKey(*deviceId, bytes, scope),
+            DeviceIdentity::audioOutputSecret(*deviceId, bytes, scope) }
+                        : QStringList { DeviceIdentity::readAudioDeviceDocumentKey(bytes, scope),
+                              DeviceIdentity::readAudioOutputSecret(bytes, scope) };
     };
-    const auto key = co_await Async::deferred(Async::background(readKey));
-    if (!guard || !current(token) || !deviceDocumentAllowed() || key.isEmpty())
+    const auto keys = co_await Async::deferred(Async::background(readKey));
+    const auto key = keys.value(0);
+    if (!guard || !current(token) || !deviceDocumentAllowed() || key.isEmpty() || keys.value(1).isEmpty())
         co_return {};
     recovery.insert(QStringLiteral("salt"), salt);
     recovery.insert(QStringLiteral("key"), key);
+    recovery.insert(QStringLiteral("outputSecret"), keys.value(1));
     m_audioFilterRecovery.insert(m_accountId, recovery);
     // Keep the key locally before sending it so revocation can remove
     // the document even after an interrupted write or a restart.
@@ -1390,6 +1399,28 @@ QCoro::Task<QString> SettingsSyncController::deviceDocumentKey(QString salt, Tok
     if (!guard || !current(token))
         co_return {};
     co_return key;
+}
+
+void SettingsSyncController::publishComposition(const AudioLibrarySync::Composition& composition)
+{
+    QString error;
+    const auto profile = AudioFilters::decodeProfile(composition.profile, error);
+    QHash<QString, QString> notes;
+    QStringList lines;
+    for (const auto& note : composition.disabled) {
+        notes.insert(SettingsController::audioFilterNoteKey(note.output, note.id), note.reason);
+        const auto *filter = profile ? profile->find(note.id) : nullptr;
+        const auto name = filter ? filter->name : note.id;
+        lines.append(note.output.isEmpty()
+                ? tr("%1 turned off: %2.").arg(name, note.reason)
+                : tr("%1 turned off on %2: %3.")
+                      .arg(name, profile->outputs.value(note.output).description, note.reason));
+    }
+    if (!composition.leftOutNames.isEmpty())
+        lines.append(
+            tr("Left out to fit Spool's limits: %1.").arg(composition.leftOutNames.join(QStringLiteral(", "))));
+    m_settings->setAudioFilterSyncNotes(notes);
+    m_libraryNotice = lines.join(QLatin1Char(' '));
 }
 
 SettingsSyncController::DocumentTarget SettingsSyncController::documentTarget()
@@ -1501,13 +1532,16 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
             co_return;
         }
     }
-    if (saved && choice != QStringLiteral("account")) {
+    if (saved && (resync || choice != QStringLiteral("account"))) {
         // Diff against what this device last composed from the replica,
         // never against nothing: a part it could not compose is not deleted.
-        const auto composed = composeLibrary(replica);
+        // A resync diffs against the replica from before the prune, so edits
+        // made while away are stamped onto the account's library.
+        const auto& previous = resync ? m_library.replica : replica;
+        const auto composed = composeLibrary(previous);
         const auto known = composed ? Library::split(composed->profile).library : parts.library;
-        const auto upload = Library::uploadable(parts.library, known, replica, known);
-        const auto base = Library::uploadable(known, known, replica, known);
+        const auto upload = Library::uploadable(parts.library, known, previous, known);
+        const auto base = Library::uploadable(known, known, previous, known);
         auto stamped = Library::changes(upload, base, m_counter);
         // Merging adds what the account lacks; the account's stamped parts win.
         if (!linked && choice == QStringLiteral("merge"))
@@ -1552,12 +1586,15 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
     const auto composed = composeLibrary(replica);
     if (!composed)
         throw std::runtime_error("invalid_library_composition");
-    m_library = { true, replica, linked ? m_library.device : Entries {} };
+    // The device document has no epoch: a resync keeps it.
+    const bool known = linked || resync;
+    m_library = { true, replica, known ? m_library.device : Entries {} };
     m_libraryChoice.clear();
     m_libraryChoicePending = false;
     m_libraryChoiceCounts.clear();
     m_libraryChoiceProblem.clear();
     // An account without chains never empties a device that has not saved any.
+    publishComposition(*composed);
     if (composed->profile != local && (saved || hasLibrary(replica)))
         co_await m_settings->applyValues(
             { { AudioFilterKey, composed->profile } }, ChangeOrigin::RemoteSync, serializedLedger());
@@ -1569,7 +1606,7 @@ QCoro::Task<void> SettingsSyncController::libraryCycle(Token token)
 
     if (deviceSync) {
         try {
-            co_await deviceCycle(token, replica, !linked, choice);
+            co_await deviceCycle(token, replica, !known, resync ? QString() : choice);
             if (guard)
                 m_deviceDocumentProblem.clear();
         } catch (const std::exception& failure) {
@@ -1594,10 +1631,11 @@ QCoro::Task<void> SettingsSyncController::deviceCycle(Token token, Entries repli
 {
     namespace Library = AudioLibrarySync;
     QPointer<SettingsSyncController> guard(this);
-    const auto salt = librarySalt(replica);
-    const auto key = co_await deviceDocumentKey(salt, token);
+    const auto key = co_await deviceDocumentKey(librarySalt(replica), token);
     if (!guard || !current(token) || key.isEmpty())
         co_return;
+    // Output names are keyed with device-local material, not the account salt.
+    const auto salt = m_audioFilterRecovery.value(m_accountId).toMap().value(QStringLiteral("outputSecret")).toString();
     const auto target = documentTarget();
     const auto generation = keyGeneration(AudioFilterKey);
     const auto local = Library::normalized(m_settings->value(AudioFilterKey).toString());
@@ -1628,12 +1666,12 @@ QCoro::Task<void> SettingsSyncController::deviceCycle(Token token, Entries repli
                 [&base](Entries::iterator entry) { return entry->value.isNull() || base.contains(entry.key()); });
         device = Doc::merge(device, stamped);
     }
-    device = Library::prunedOldest(Doc::merge(device, stored.entries));
+    device = Library::withoutRawOutputs(Library::prunedOldest(Doc::merge(device, stored.entries)));
     for (int attempt = 0; attempt != 2 && !same(device, stored.entries); ++attempt) {
         stored = co_await writeDocument(target, key, stored, device);
         if (!guard || !current(token))
             co_return;
-        device = Library::prunedOldest(Doc::merge(device, stored.entries));
+        device = Library::withoutRawOutputs(Library::prunedOldest(Doc::merge(device, stored.entries)));
     }
     if (!same(device, stored.entries))
         throw std::runtime_error("device_readback_differed");
@@ -1646,6 +1684,7 @@ QCoro::Task<void> SettingsSyncController::deviceCycle(Token token, Entries repli
     if (!composed)
         throw std::runtime_error("invalid_device_composition");
     m_library.device = device;
+    publishComposition(*composed);
     if (composed->profile != local)
         co_await m_settings->applyValues(
             { { AudioFilterKey, composed->profile } }, ChangeOrigin::RemoteSync, serializedLedger());

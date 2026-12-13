@@ -58,8 +58,14 @@ QString validateChain(const QString& chain);
 QString validateProfile(const Profile& profile);
 // Disables, in stack order, enabled rows that would take their stack past the
 // gain or step budget, and keeps the rows. Rows naming no chain are left as
-// they are. Returns how many rows were disabled.
-int disableOverBudget(Profile& profile);
+// they are. Returns a note per disabled row; `output` is empty for the
+// default stack.
+struct BudgetNote {
+    QString output;
+    QString id;
+    QString reason;
+};
+QList<BudgetNote> disableOverBudget(Profile& profile);
 Profile defaults(bool legacyNightMode = false);
 QString encodeProfile(const Profile& profile);
 std::optional<Profile> decodeProfile(const QString& json, QString& error);

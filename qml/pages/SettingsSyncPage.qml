@@ -65,6 +65,8 @@ FocusScope {
         const result = ["enabled", "account", "preset"]
         if (syncController.audioLibraryChoicePending)
             result.splice(2, 0, "libraryChoice")
+        if (syncController.audioLibraryNotice.length)
+            result.splice(2, 0, "libraryNotice")
         if (advancedExpanded && account)
             for (let index = 0; index < categories.length; ++index)
                 result.push("category/" + index)
@@ -303,7 +305,7 @@ FocusScope {
                         title: qsTr("Keep this device's output stacks in the account")
                         description: root.syncController.deviceDocumentProblem.length
                                      ? root.syncController.deviceDocumentProblem : qsTr(
-                                           "Uploads which chains each output plays, in order, filed under codes derived from this device and each output. Output names and device IDs stay here. The stacks come back after reinstalling Spool.")
+                                           "Uploads which chains each output plays, in order. Each output is filed under a code worked out on this device rather than its name, which makes the account copy harder to link to a particular device. The stacks come back after reinstalling Spool on this device.")
                         checked: root.syncController.audioFilterRecoveryEnabled
                         onToggled: root.activateRow(rowLoader.index)
                     }
@@ -336,31 +338,39 @@ FocusScope {
                         focus: false
                         focusPolicy: Qt.NoFocus
                         rowFocus: rowLoader.rowCurrent
-                        title: rowLoader.modelData === "libraryChoice" ? qsTr("Audio chains differ") :
-                                                                         rowLoader.modelData === "account" ? "Account" :
-                                                                                                             rowLoader.modelData
-                                                                                                             === "preset"
-                                                                                                             ? "What syncs" :
-                                                                                                               "Sync now"
-                        description: rowLoader.modelData === "libraryChoice" ? qsTr(
-                                                                                   "This device and the account have different audio chains. Audio chains sync once you choose.") :
-                                                                               rowLoader.modelData === "preset"
-                                                                               ? "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local." :
-                                                                                 rowLoader.modelData === "account"
-                                                                                 ? root.accountLabel :
-                                                                                   "Changes are saved locally even while sync is paused"
-                        valueText: rowLoader.modelData === "account" || rowLoader.modelData === "libraryChoice"
-                                   ? "Choose" : rowLoader.modelData === "preset" ? root.advancedExpanded ? "Less" :
-                                                                                                           root.syncController.customized
-                                                                                                           ? "Custom · manage" :
-                                                                                                             "Recommended · customize" :
-                                                                                                             root.status
-                                                                                                             === "syncing"
-                                                                                                             ? "Syncing…" :
-                                                                                                               root.status
-                                                                                                               === "synced"
-                                                                                                               ? "Up to date" :
-                                                                                                                 "Sync"
+                        title: rowLoader.modelData === "libraryNotice" ? qsTr("Audio chains adjusted to fit") :
+                                                                         rowLoader.modelData === "libraryChoice" ? qsTr(
+                                                                                                                       "Audio chains differ") :
+                                                                                                                   rowLoader.modelData
+                                                                                                                   === "account"
+                                                                                                                   ? "Account" :
+                                                                                                                     rowLoader.modelData
+                                                                                                                     === "preset"
+                                                                                                                     ? "What syncs" :
+                                                                                                                       "Sync now"
+                        description: rowLoader.modelData === "libraryNotice" ? root.syncController.audioLibraryNotice :
+                                                                               rowLoader.modelData === "libraryChoice"
+                                                                               ? qsTr("This device and the account have different audio chains. Audio chains sync once you choose.") :
+                                                                                 rowLoader.modelData === "preset"
+                                                                                 ? "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local." :
+                                                                                   rowLoader.modelData === "account"
+                                                                                   ? root.accountLabel :
+                                                                                     "Changes are saved locally even while sync is paused"
+                        valueText: rowLoader.modelData === "libraryNotice" ? "" : rowLoader.modelData === "account"
+                                                                             || rowLoader.modelData === "libraryChoice"
+                                                                             ? "Choose" : rowLoader.modelData
+                                                                               === "preset" ? root.advancedExpanded
+                                                                                              ? "Less" :
+                                                                                                root.syncController.customized
+                                                                                                ? "Custom · manage" :
+                                                                                                  "Recommended · customize" :
+                                                                                                  root.status
+                                                                                                  === "syncing"
+                                                                                                  ? "Syncing…" :
+                                                                                                    root.status
+                                                                                                    === "synced"
+                                                                                                    ? "Up to date" :
+                                                                                                      "Sync"
                         enabled: rowLoader.modelData !== "syncNow" || root.syncController.enabled && root.status !== "syncing"
                                  && Boolean(root.account && root.account.connectionState === "active")
                         onClicked: root.activateRow(rowLoader.index)

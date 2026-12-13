@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/RequestGeneration.h"
+#include "AudioLibrarySync.h"
 #include "SettingsSyncDocument.h"
 
 #include <QCoroTask>
@@ -50,6 +51,8 @@ class SettingsSyncController final : public QObject {
     // Why this device's output stacks are not in the account; the library
     // still syncs.
     Q_PROPERTY(QString deviceDocumentProblem READ deviceDocumentProblem NOTIFY changed)
+    // What sync turned off or left out here to fit the budget, and why.
+    Q_PROPERTY(QString audioLibraryNotice READ audioLibraryNotice NOTIFY changed)
 public:
     SettingsSyncController(SettingsController *, DatabaseManager *, ProviderRegistry *, QObject * = nullptr,
         std::optional<QByteArray> testDeviceId = std::nullopt);
@@ -115,6 +118,10 @@ public:
     QString deviceDocumentProblem() const
     {
         return m_deviceDocumentProblem;
+    }
+    QString audioLibraryNotice() const
+    {
+        return m_libraryNotice;
     }
 
     // No I/O: SettingsController includes these serialized rows in its commit.
@@ -197,6 +204,7 @@ private:
         DocumentTarget target, QString key, StoredDocument observed, Entries desired);
     QCoro::Task<void> libraryCycle(Token token);
     QCoro::Task<void> deviceCycle(Token token, Entries replica, bool firstContact, QString choice);
+    void publishComposition(const AudioLibrarySync::Composition& composition);
     QCoro::Task<void> applyDeferred(QString key, Deferred value, Token token);
 
     SettingsController *m_settings;
@@ -241,6 +249,7 @@ private:
     QVariantMap m_libraryChoiceCounts;
     QString m_libraryChoiceProblem;
     QString m_deviceDocumentProblem;
+    QString m_libraryNotice;
     bool m_libraryConfirmed = false;
     QString m_libraryProblem;
     qsizetype m_storageMaximum = 0;
