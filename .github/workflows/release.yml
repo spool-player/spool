@@ -350,6 +350,12 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      # deploy-pages' ceiling: past it, the action cancels the deployment and fails.
+      PAGES_TIMEOUT_MS: 600000
+      # A re-run of this job uploads the site again, and deploy-pages will not
+      # choose between two artifacts of one name in a run.
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -360,10 +366,38 @@ jobs:
           enablement: true
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: update-pages
+      - name: Note when the Pages deploy starts
+        id: deploy-start
+        run: echo "at=$(date +%s)" >>"$GITHUB_OUTPUT"
       - name: Deploy GitHub Pages
         id: deployment
+        # A stall gets one more attempt below; any other failure still fails the job there.
+        continue-on-error: true
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
+          timeout: ${{ env.PAGES_TIMEOUT_MS }}
+      # deploy-pages gives up only once its whole timeout has passed, and fails
+      # sooner on a deployment Pages rejected. Only the stall, which failed
+      # v0.12.0's run in syncing_files, is worth deploying the same site again.
+      - name: Retry only a deployment that stalled to the timeout
+        if: steps.deployment.outcome == 'failure'
+        env:
+          STARTED: ${{ steps.deploy-start.outputs.at }}
+        run: |
+          elapsed=$(($(date +%s) - STARTED))
+          if ((elapsed * 1000 < PAGES_TIMEOUT_MS)); then
+            echo "::error::Deploying Pages failed after ${elapsed}s, before its timeout; not retried."
+            exit 1
+          fi
+      - name: Deploy GitHub Pages again after the stall
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
+          timeout: ${{ env.PAGES_TIMEOUT_MS }}
 
   publish-website-metadata:
     name: Trigger website build with exact release metadata
