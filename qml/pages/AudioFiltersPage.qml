@@ -207,7 +207,7 @@ FocusScope {
             label: filter.name,
             icon: filter.starred ? "star" : "",
             checked: filter.enabled,
-            detail: filter.description
+            detail: filter.syncNote || filter.description
         }))
         if (!showingLibrary) {
             filters.unshift({

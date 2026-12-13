@@ -14,10 +14,10 @@ namespace Spool::AudioFilters {
 namespace {
     constexpr qsizetype MaximumChainLength = 2048;
     constexpr qsizetype MaximumSteps = 32;
-    constexpr qsizetype MaximumFilters = 64;
+    constexpr qsizetype MaximumFilters = MaximumChains;
     constexpr qsizetype MaximumSpeechSteps = 4;
     constexpr double MaximumGainDb = 30;
-    constexpr qsizetype MaximumOutputs = 32;
+    constexpr qsizetype MaximumOutputs = MaximumOutputStacks;
     constexpr auto HeadroomLimiter = "alimiter=limit=0.68:attack=3:release=70:level=0:latency=1";
     constexpr auto SpeechReplacement = "acompressor=threshold=0.08:ratio=3:attack=12:release=400:makeup=1.4";
     constexpr auto NightLight = "acompressor=threshold=0.10:ratio=1.4:attack=650:release=1600:makeup=1.1:detection=rms";
@@ -483,6 +483,41 @@ QString validateProfile(const Profile& profile)
     if (encodeProfile(profile).toUtf8().size() > MaximumProfileBytes)
         return message("The audio filter store exceeds its size limit.");
     return {};
+}
+
+QList<BudgetNote> disableOverBudget(Profile& profile)
+{
+    QHash<QString, const Filter *> filters;
+    for (const Filter& filter : profile.filters)
+        filters.insert(filter.id, &filter);
+    QList<BudgetNote> notes;
+    const auto fit = [&](const QString& output, Stack& stack) {
+        ChainBudget active;
+        for (auto& entry : stack.entries) {
+            const auto *filter = filters.value(entry.id);
+            if (!entry.enabled || !filter)
+                continue;
+            auto trial = active;
+            const auto error = validateFilterChain(*filter, trial);
+            if (error.isEmpty()) {
+                active = trial;
+                continue;
+            }
+            entry.enabled = false;
+            const auto reason = trial.gainDb > MaximumGainDb
+                ? QCoreApplication::translate("AudioFilters", "the combined boost would exceed 30 dB")
+                : trial.speechSteps > MaximumSpeechSteps
+                ? QCoreApplication::translate("AudioFilters", "the stack would have more than four speech steps")
+                : trial.steps > MaximumSteps
+                ? QCoreApplication::translate("AudioFilters", "the stack would have more than 32 steps")
+                : error;
+            notes.append({ output, entry.id, reason });
+        }
+    };
+    fit({}, profile.defaultStack);
+    for (auto it = profile.outputs.begin(); it != profile.outputs.end(); ++it)
+        fit(it.key(), *it);
+    return notes;
 }
 
 Profile defaults(bool legacyNightMode)

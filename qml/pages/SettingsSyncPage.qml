@@ -14,6 +14,10 @@ FocusScope {
     readonly property bool contentReady: true
     property bool choosingAccount: false
     property bool advancedExpanded: false
+    property bool libraryChoiceDismissed: false
+    // A choice that removes chains waits here for confirmation.
+    property string pendingLibraryChoice: ""
+    readonly property var libraryChoiceCounts: syncController.audioLibraryChoiceCounts || ({})
     readonly property var account: syncController.accounts.find(candidate => candidate.id === syncController.accountId)
                                    || null
     readonly property var accounts: syncController.accounts.filter(candidate => candidate.syncSupported)
@@ -59,6 +63,10 @@ FocusScope {
     }
     readonly property var rows: {
         const result = ["enabled", "account", "preset"]
+        if (syncController.audioLibraryChoicePending)
+            result.splice(2, 0, "libraryChoice")
+        if (syncController.audioLibraryNotice.length)
+            result.splice(2, 0, "libraryNotice")
         if (advancedExpanded && account)
             for (let index = 0; index < categories.length; ++index)
                 result.push("category/" + index)
@@ -95,6 +103,8 @@ FocusScope {
             syncController.setEnabled(!syncController.enabled)
         else if (key === "account")
             openAccountPicker()
+        else if (key === "libraryChoice")
+            libraryChoiceDismissed = false
         else if (key === "audioFilterRecovery")
             syncController.setAudioFilterRecoveryEnabled(!syncController.audioFilterRecoveryEnabled)
         else if (key === "preset") {
@@ -111,6 +121,11 @@ FocusScope {
     function back() {
         if (syncController.accountChangePending) {
             syncController.confirmAccountChange(false)
+            InputKeys.focus(list)
+            return true
+        }
+        if (libraryPicker.active) {
+            libraryChoiceDismissed = true
             InputKeys.focus(list)
             return true
         }
@@ -287,9 +302,10 @@ FocusScope {
                         focus: false
                         focusPolicy: Qt.NoFocus
                         rowFocus: rowLoader.rowCurrent
-                        title: qsTr("Recover audio filters on this device")
-                        description: qsTr(
-                                         "Let this sync account use a hashed device ID to restore audio filters after reinstalling Spool.")
+                        title: qsTr("Keep this device's output stacks in the account")
+                        description: root.syncController.deviceDocumentProblem.length
+                                     ? root.syncController.deviceDocumentProblem : qsTr(
+                                           "Uploads which chains each output plays, in order. Each output is filed under a code worked out on this device rather than its name, which makes the account copy harder to link to a particular device. The stacks come back after reinstalling Spool on this device.")
                         checked: root.syncController.audioFilterRecoveryEnabled
                         onToggled: root.activateRow(rowLoader.index)
                     }
@@ -322,24 +338,39 @@ FocusScope {
                         focus: false
                         focusPolicy: Qt.NoFocus
                         rowFocus: rowLoader.rowCurrent
-                        title: rowLoader.modelData === "account" ? "Account" : rowLoader.modelData === "preset"
-                                                                   ? "What syncs" : "Sync now"
-                        description: rowLoader.modelData === "preset"
-                                     ? "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local." :
-                                       rowLoader.modelData === "account" ? root.accountLabel :
-                                                                           "Changes are saved locally even while sync is paused"
-                        valueText: rowLoader.modelData === "account" ? "Choose" : rowLoader.modelData === "preset"
-                                                                       ? root.advancedExpanded ? "Less" :
-                                                                                                 root.syncController.customized
-                                                                                                 ? "Custom · manage" :
-                                                                                                   "Recommended · customize" :
-                                                                                                   root.status
-                                                                                                   === "syncing"
-                                                                                                   ? "Syncing…" :
-                                                                                                     root.status
-                                                                                                     === "synced"
-                                                                                                     ? "Up to date" :
-                                                                                                       "Sync"
+                        title: rowLoader.modelData === "libraryNotice" ? qsTr("Audio chains adjusted to fit") :
+                                                                         rowLoader.modelData === "libraryChoice" ? qsTr(
+                                                                                                                       "Audio chains differ") :
+                                                                                                                   rowLoader.modelData
+                                                                                                                   === "account"
+                                                                                                                   ? "Account" :
+                                                                                                                     rowLoader.modelData
+                                                                                                                     === "preset"
+                                                                                                                     ? "What syncs" :
+                                                                                                                       "Sync now"
+                        description: rowLoader.modelData === "libraryNotice" ? root.syncController.audioLibraryNotice :
+                                                                               rowLoader.modelData === "libraryChoice"
+                                                                               ? qsTr("This device and the account have different audio chains. Audio chains sync once you choose.") :
+                                                                                 rowLoader.modelData === "preset"
+                                                                                 ? "Recommended: language, look, audio and subtitle preferences. Device-specific settings stay local." :
+                                                                                   rowLoader.modelData === "account"
+                                                                                   ? root.accountLabel :
+                                                                                     "Changes are saved locally even while sync is paused"
+                        valueText: rowLoader.modelData === "libraryNotice" ? "" : rowLoader.modelData === "account"
+                                                                             || rowLoader.modelData === "libraryChoice"
+                                                                             ? "Choose" : rowLoader.modelData
+                                                                               === "preset" ? root.advancedExpanded
+                                                                                              ? "Less" :
+                                                                                                root.syncController.customized
+                                                                                                ? "Custom · manage" :
+                                                                                                  "Recommended · customize" :
+                                                                                                  root.status
+                                                                                                  === "syncing"
+                                                                                                  ? "Syncing…" :
+                                                                                                    root.status
+                                                                                                    === "synced"
+                                                                                                    ? "Up to date" :
+                                                                                                      "Sync"
                         enabled: rowLoader.modelData !== "syncNow" || root.syncController.enabled && root.status !== "syncing"
                                  && Boolean(root.account && root.account.connectionState === "active")
                         onClicked: root.activateRow(rowLoader.index)
@@ -370,6 +401,66 @@ FocusScope {
                 root.choosingAccount = false
                 InputKeys.focus(list)
             }
+        }
+    }
+    Loader {
+        id: libraryPicker
+        objectName: "libraryPicker"
+        anchors.fill: parent
+        active: root.syncController.audioLibraryChoicePending && !root.libraryChoiceDismissed &&
+                !root.pendingLibraryChoice.length
+        z: 205
+        sourceComponent: OptionPickerDialog {
+            visible: true
+            title: root.syncController.audioLibraryChoiceProblem.length ? root.syncController.audioLibraryChoiceProblem :
+                                                                          qsTr("This account already has audio chains")
+            options: [root.libraryChoiceCounts.account > 0 ? qsTr(
+                                                                 "Use the account's chains (removes %n from this device)",
+                                                                 "", root.libraryChoiceCounts.account) : qsTr(
+                                                                 "Use the account's chains"),
+                root.libraryChoiceCounts.device > 0 ? qsTr(
+                                                          "Replace them with this device's chains (removes %n from all your devices)",
+                                                          "", root.libraryChoiceCounts.device) : qsTr(
+                                                          "Replace them with this device's chains"), qsTr("Merge both")]
+            currentIndex: 2
+            onSelected: index => {
+                const choice = ["account", "device", "merge"][index]
+                if (choice !== "merge" && root.libraryChoiceCounts[choice] > 0) {
+                    root.pendingLibraryChoice = choice
+                    return
+                }
+                root.syncController.resolveAudioLibraryChoice(choice)
+                InputKeys.focus(list)
+            }
+            onDismissed: {
+                root.libraryChoiceDismissed = true
+                InputKeys.focus(list)
+            }
+        }
+    }
+    Loader {
+        id: libraryConfirmation
+        objectName: "libraryConfirmation"
+        anchors.fill: parent
+        active: root.pendingLibraryChoice.length > 0
+        z: 206
+        sourceComponent: ConfirmationDialog {
+            readonly property int removed: root.libraryChoiceCounts[root.pendingLibraryChoice] || 0
+            title: root.pendingLibraryChoice === "account" ? qsTr("Use the account's chains?") : qsTr(
+                                                                 "Replace the account's chains?")
+            message: root.pendingLibraryChoice === "account" ? qsTr("This removes %n chains from this device.", "",
+                                                                    removed) : qsTr(
+                                                                   "This removes %n chains from all your devices.", "",
+                                                                   removed)
+            confirmText: root.pendingLibraryChoice === "account" ? qsTr("Use the account's") : qsTr("Replace")
+            destructive: true
+            onAccepted: {
+                const choice = root.pendingLibraryChoice
+                root.pendingLibraryChoice = ""
+                root.syncController.resolveAudioLibraryChoice(choice)
+                InputKeys.focus(list)
+            }
+            onDismissed: root.pendingLibraryChoice = ""
         }
     }
     Loader {

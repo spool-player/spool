@@ -1,11 +1,13 @@
 #pragma once
 
 #include "../common/RequestGeneration.h"
+#include "AudioLibrarySync.h"
 #include "SettingsSyncDocument.h"
 
 #include <QCoroTask>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QVariantList>
@@ -39,6 +41,18 @@ class SettingsSyncController final : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool audioFilterRecoveryAvailable READ audioFilterRecoveryAvailable NOTIFY changed)
     Q_PROPERTY(bool audioFilterRecoveryEnabled READ audioFilterRecoveryEnabled NOTIFY changed)
+    Q_PROPERTY(bool audioLibraryChoicePending READ audioLibraryChoicePending NOTIFY changed)
+    // What each first-contact choice removes: "account" is how many of this
+    // device's chains "use the account's" drops here, "device" how many of the
+    // account's chains "replace" drops from every device.
+    Q_PROPERTY(QVariantMap audioLibraryChoiceCounts READ audioLibraryChoiceCounts NOTIFY changed)
+    // Why the last choice could not be carried out, such as a merge past 64 chains.
+    Q_PROPERTY(QString audioLibraryChoiceProblem READ audioLibraryChoiceProblem NOTIFY changed)
+    // Why this device's output stacks are not in the account; the library
+    // still syncs.
+    Q_PROPERTY(QString deviceDocumentProblem READ deviceDocumentProblem NOTIFY changed)
+    // What sync turned off or left out here to fit the budget, and why.
+    Q_PROPERTY(QString audioLibraryNotice READ audioLibraryNotice NOTIFY changed)
 public:
     SettingsSyncController(SettingsController *, DatabaseManager *, ProviderRegistry *, QObject * = nullptr,
         std::optional<QByteArray> testDeviceId = std::nullopt);
@@ -79,6 +93,9 @@ public:
     Q_INVOKABLE void setSettingsEnabled(const QStringList& keys, bool enabled);
     Q_INVOKABLE void resetSettingOverrides();
     Q_INVOKABLE void setAudioFilterRecoveryEnabled(bool enabled);
+    // "account", "device" or "merge": how this device's audio chains meet the
+    // account's when they first differ.
+    Q_INVOKABLE void resolveAudioLibraryChoice(const QString& choice);
     Q_INVOKABLE void retry();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void setForeground(bool foreground);
@@ -86,6 +103,26 @@ public:
     Q_INVOKABLE void endEdit(const QString& key, bool changed);
     bool audioFilterRecoveryAvailable() const;
     bool audioFilterRecoveryEnabled() const;
+    bool audioLibraryChoicePending() const
+    {
+        return m_libraryChoicePending;
+    }
+    QVariantMap audioLibraryChoiceCounts() const
+    {
+        return m_libraryChoiceCounts;
+    }
+    QString audioLibraryChoiceProblem() const
+    {
+        return m_libraryChoiceProblem;
+    }
+    QString deviceDocumentProblem() const
+    {
+        return m_deviceDocumentProblem;
+    }
+    QString audioLibraryNotice() const
+    {
+        return m_libraryNotice;
+    }
 
     // No I/O: SettingsController includes these serialized rows in its commit.
     QVariantMap prepareLocalCommit(const QVariantMap& normalizedValues);
@@ -134,11 +171,40 @@ private:
     QCoro::Task<void> cycle(Token token);
     QCoro::Task<void> nativeCycle(Token token);
     QCoro::Task<void> storageCycle(Token token);
-    bool audioFilterSnapshotAllowed() const;
-    bool audioFilterSnapshotDeletionPending() const;
-    QCoro::Task<void> deleteAudioFilterSnapshot(Token token);
-    QCoro::Task<std::optional<SettingsSyncDocument::Entry>> syncAudioFilterSnapshot(QString accountSalt,
-        std::optional<SettingsSyncDocument::Entry> desired, qsizetype maximum, bool conditional, Token token);
+    struct StoredDocument {
+        bool found = false;
+        QString revision;
+        Entries entries;
+    };
+    // The audio library: chains and the default stack in one account document,
+    // and with consent this device's output stacks in a document of its own.
+    struct Library {
+        bool linked = false;
+        Entries replica;
+        Entries device;
+    };
+    bool libraryEnabled() const;
+    bool deviceDocumentAllowed() const;
+    bool deviceDocumentDeletionPending() const;
+    void resetLibrary();
+    QCoro::Task<void> deleteDeviceDocument(Token token);
+    QCoro::Task<QString> deviceDocumentKey(QString salt, Token token);
+    // Everything a document read or write needs, taken by value when it
+    // starts, so an account switch mid-write cannot redirect the read-back.
+    struct DocumentTarget {
+        QPointer<SettingsSyncController> owner;
+        SettingsStorage *storage = nullptr;
+        QString account;
+        qsizetype maximum = 0;
+        bool conditional = false;
+    };
+    DocumentTarget documentTarget();
+    static QCoro::Task<StoredDocument> readDocument(DocumentTarget target, QString key);
+    static QCoro::Task<StoredDocument> writeDocument(
+        DocumentTarget target, QString key, StoredDocument observed, Entries desired);
+    QCoro::Task<void> libraryCycle(Token token);
+    QCoro::Task<void> deviceCycle(Token token, Entries replica, bool firstContact, QString choice);
+    void publishComposition(const AudioLibrarySync::Composition& composition);
     QCoro::Task<void> applyDeferred(QString key, Deferred value, Token token);
 
     SettingsController *m_settings;
@@ -177,8 +243,18 @@ private:
     QSet<QString> m_editing;
     QVariantMap m_audioFilterRecovery;
     std::optional<QByteArray> m_testDeviceId;
-    std::optional<SettingsSyncDocument::Entry> m_audioFilterSnapshot;
-    bool m_audioFilterSnapshotObserved = false;
+    Library m_library;
+    QString m_libraryChoice;
+    bool m_libraryChoicePending = false;
+    QVariantMap m_libraryChoiceCounts;
+    QString m_libraryChoiceProblem;
+    QString m_deviceDocumentProblem;
+    QString m_libraryNotice;
+    bool m_libraryConfirmed = false;
+    QString m_libraryProblem;
+    qsizetype m_storageMaximum = 0;
+    bool m_storageConditional = false;
+    qsizetype m_storageDocuments = 0;
     QMap<QString, Deferred> m_deferred;
     QSet<QString> m_confirmed;
     QString m_lastConnectionState;

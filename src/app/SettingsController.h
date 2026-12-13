@@ -216,6 +216,13 @@ public:
     }
     void updateAudioOutputRoute(const QString& output, int displayLatencyMs, int outputLatencyMs);
 
+    // Why sync turned off stack rows here, keyed by output ("" for the
+    // default stack) and chain ID. A row shows its reason while it stays off.
+    void setAudioFilterSyncNotes(const QHash<QString, QString>& notes);
+    static QString audioFilterNoteKey(const QString& output, const QString& id)
+    {
+        return output + u'\n' + id;
+    }
 signals:
     // Pushes toward the media source.
     void playbackPreferencesChanged(
@@ -290,6 +297,7 @@ private:
     bool m_hasSavedAudioFilterProfile = false;
     FilterCatalog *m_filterCatalog = nullptr;
     std::optional<AudioFilters::Filter> m_audioFilterTrial;
+    QHash<QString, QString> m_audioFilterSyncNotes;
     QString m_audioFilterTrialSlug;
     QVariantList m_audioFilterCatalog;
     bool m_audioFilterCatalogLoading = false;

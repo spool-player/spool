@@ -1,5 +1,7 @@
 #include "SettingsStorage.h"
 
+#include <algorithm>
+
 #include "../provider/ProviderRegistry.h"
 
 namespace Spool {
@@ -21,7 +23,8 @@ namespace {
         {
             const auto result = co_await m_registry.callSource(account, QStringLiteral("dataInfo"), {}, m_scope);
             co_return Limits { result.value(QStringLiteral("maxBytes")).toInt(),
-                result.value(QStringLiteral("conditionalWrites")).toBool() };
+                result.value(QStringLiteral("conditionalWrites")).toBool(),
+                std::max(1, result.value(QStringLiteral("maxDocuments"), 1).toInt()) };
         }
 
         QCoro::Task<std::optional<Document>> read(QString account, QString key) override

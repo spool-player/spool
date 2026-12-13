@@ -96,15 +96,28 @@ assignments in one atomic local setting. Format 1 profiles keep their chain
 order and enabled flags in the default stack. Migration of the bundled legacy
 Night mode separates room EQ from dynamics. The original standalone Night mode
 switch also migrates into the default stack. Stock Night mode processing is
-updated on load; customized processing stays as saved. Output-specific overrides transfer
-with the store and apply where the destination reports the same identifier.
+updated on load; customized processing stays as saved.
 
-Settings Sync sends the store through the selected account’s
-`settingsStorage` capability when the audio filter setting is enabled for sync.
-Jellyfin and Emby declare it. Plex, Stremio, Open Movies and Local do not.
-Reinstall recovery remains a separate opt-in and uses the account-salted
-device snapshot and existing conflict stamps. Disabling audio filter recovery
-or audio filter sync deletes that account’s device snapshot when reachable.
+Settings Sync carries the library when the audio filter setting is enabled for
+sync and the account's `settingsStorage` keeps at least two documents
+(`dataInfo.maxDocuments`). Jellyfin and Emby declare it; Plex, Stremio, Open
+Movies and Local do not, and an account that keeps one document leaves the
+library on the device. Chains and the default stack travel in one library
+document as separately stamped entries, so edits to different chains on two
+devices both survive and the newest edit to the same chain wins. A deleted
+chain leaves a stamped tombstone (the newest 256 are kept) so a device that
+still has it cannot bring it back. A chain this device rejects, such as one
+using a filter it does not allow, is never applied and never deleted for others.
+
+The first time a device with saved chains meets an account whose chains differ,
+Settings Sync asks: use the account's chains, replace them with this device's,
+or merge both (the account's version wins where both have a chain).
+
+Output stacks stay on the device unless **Keep this device's output stacks in
+the account** is on. That stores them in a document of their own under an
+account-salted device key, so a reinstall recovers them after the same consent
+and other devices never apply them. Turning it off, or turning off audio filter
+sync, deletes that document when reachable.
 
 The sync controller reads and writes opaque versioned JSON documents through
 `SettingsStorage`. The provider implementation translates those operations
