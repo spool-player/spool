@@ -290,22 +290,32 @@ class ReleaseFollowUp(unittest.TestCase):
         self.assertIn('run: bash tools/propose-aur-checksum.sh "$TAG"\n', job)
         self.assertNotIn("git push", job)
 
-    def test_pages_deploy_retries_once_only_after_a_stall_and_reruns_cleanly(self):
-        # Pages stalled in syncing_files until deploy-pages' timeout.
+    def pages_deploy(self):
+        """The metadata job and its retry gate: the step between the two deploy-pages steps."""
         job = self.job("deploy-update-metadata")
         steps = job.split("\n      - ")[1:]
+        first, retry = (step for step in steps if "actions/deploy-pages@" in step)
+        gate = steps[steps.index(first) + 1]
+        self.assertEqual(steps.index(retry), steps.index(gate) + 1)
+        return job, steps, first, gate, retry
+
+    def test_pages_deploy_retries_once_after_its_gate_and_reruns_cleanly(self):
+        # Pages stalled in syncing_files until deploy-pages' timeout.
+        job, steps, first, gate, retry = self.pages_deploy()
         # A re-run that re-uploaded one name would leave deploy-pages two artifacts to choose from.
         self.assertIn("\n      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}\n", job)
         upload, = (step for step in steps if "actions/upload-pages-artifact@" in step)
         self.assertIn("\n          name: ${{ env.PAGES_ARTIFACT }}\n", upload)
-        first, retry = (step for step in steps if "actions/deploy-pages@" in step)
         for step in (first, retry):
             self.assertIn("\n          artifact_name: ${{ env.PAGES_ARTIFACT }}\n", step)
         self.assertIn("\n        continue-on-error: true\n", first)
         self.assertIn("\n        if: steps.deployment.outcome == 'failure'\n", retry)
-        gate = steps[steps.index(first) + 1]
-        self.assertEqual(steps.index(retry), steps.index(gate) + 1)
         self.assertNotIn("continue-on-error", gate)
+
+    # bash on the hosted Windows runner is the WSL launcher, with no distribution.
+    @unittest.skipIf(os.name == "nt", "runs the gate's bash")
+    def test_pages_retry_gate_passes_only_after_the_deploy_timeout(self):
+        job, _, _, gate, _ = self.pages_deploy()
         script = textwrap.dedent(gate.split("run: |\n", 1)[1])
         timeout = re.search(r"\n      PAGES_TIMEOUT_MS: ([0-9]+)\n", job).group(1)
         for elapsed, code in ((30, 1), (700, 0)):
