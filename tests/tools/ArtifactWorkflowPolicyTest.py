@@ -273,6 +273,17 @@ class InfrastructureRetry(unittest.TestCase):
                 self.assertEqual(matched, [expected_need], job_name)
 
 
+class ReleaseFollowUp(unittest.TestCase):
+    def test_aur_checksum_job_runs_the_tested_script_and_cannot_fail_the_release(self):
+        # Release run 49142366695 went red after v0.12.0 was published: its push to master met the merge queue.
+        # tests/tools/ReleaseHelpersTest.py runs the script against an origin that refuses master pushes.
+        text = (WORKFLOWS / "release.yml").read_text()
+        job = re.search(r"^  update-aur-recipe:\n(.*?)^  \S", text, re.MULTILINE | re.DOTALL).group(1)
+        self.assertIn("\n    continue-on-error: true\n", job)
+        self.assertIn('run: bash tools/propose-aur-checksum.sh "$TAG"\n', job)
+        self.assertNotIn("git push", job)
+
+
 class MergeQueue(unittest.TestCase):
     TEXT = (WORKFLOWS / "build-artifacts.yml").read_text()
     TRIGGERS = TEXT.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]

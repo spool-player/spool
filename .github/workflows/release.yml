@@ -318,79 +318,26 @@ jobs:
           retention-days: 1
 
   update-aur-recipe:
-    name: Record the release checksum in the AUR recipe
+    name: Propose the release checksum for the AUR recipe
     needs: publish
     runs-on: ubuntu-24.04
+    # A follow-up to a release that is already published: nothing here may turn
+    # the release run red. Its summary carries the checksum either way.
+    continue-on-error: true
     permissions:
       contents: write
+      pull-requests: read
     steps:
       # master, not the tag: the recipe an AUR user builds from is the one on
       # the branch, and the checksum cannot exist until the assets are up.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
           ref: master
-          fetch-depth: 0
-      - name: Record the published tarball's checksum
+      - name: Push the published tarball's checksum to a branch
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version="${TAG#v}"
-          # master can already be on the next version by the time a tag
-          # finishes. A checksum for a release the recipe no longer names
-          # would be worse than the one it has.
-          if [[ "$(cat VERSION)" != "$version" ]] ||
-             ! grep -Fqx "pkgver=$version" packaging/aur/PKGBUILD; then
-            echo "::notice::packaging/aur is past $version on master; left alone"
-            exit 0
-          fi
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
-          bundle="Spool-$version-linux-x86_64.tar.zst"
-          checksum="$(awk -v want="$bundle" \
-            '{ sub(/^\*/, "", $2); if ($2 == want) print $1 }' \
-            "$RUNNER_TEMP/SHA256SUMS.txt")"
-          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]] || {
-            printf 'no checksum for %s in the release\n' "$bundle" >&2
-            exit 1
-          }
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-
-          update_recipe() {
-            bash tools/update-aur-checksums.sh "$checksum"
-            if ! git diff --quiet -- packaging/aur; then
-              git commit -m "chore(aur): record the $TAG tarball checksum" -- packaging/aur
-            fi
-          }
-
-          for attempt in 1 2 3; do
-            if git fetch --no-tags origin master; then
-              master="$(git rev-parse FETCH_HEAD)"
-              if [[ "$(git show "$master:VERSION")" != "$version" ]] ||
-                 ! git show "$master:packaging/aur/PKGBUILD" | grep -Fx "pkgver=$version" >/dev/null; then
-                echo "::notice::packaging/aur is past $version on master; left alone"
-                exit 0
-              fi
-              if ! git rebase "$master"; then
-                git rebase --abort
-                git switch --detach "$master"
-              fi
-              # Regenerate against the rebased recipe, including any concurrent
-              # recipe edits. A fresh checkout is enough after a rebase conflict.
-              update_recipe
-              if git push origin HEAD:master; then
-                exit 0
-              fi
-            fi
-            if (( attempt < 3 )); then
-              echo "::warning::Could not update master on attempt $attempt. Fetching the latest master before retrying."
-              sleep "$((attempt * 10))"
-            fi
-          done
-          echo '::error::Could not update the AUR checksum on master after three attempts.'
-          exit 1
+        run: bash tools/propose-aur-checksum.sh "$TAG"
 
   deploy-update-metadata:
     name: Publish platform update metadata
