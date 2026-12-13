@@ -22,3 +22,7 @@
 *.otf binary
 *.ttf binary
 *.pem binary
+
+# Vendored upstream sources stay byte-identical to their release, trailing
+# whitespace included, so git's whitespace checks skip them.
+src/common/qrcodegen/** -whitespace
