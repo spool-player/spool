@@ -197,7 +197,17 @@ jobs:
           purge-primary-key: never
 
       - name: Check commit whitespace
-        run: git show --check --format= HEAD
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # A pull_request run builds GitHub's merge commit, whose combined
+          # diff is empty for a clean merge; check everything the pull request
+          # changes against its base (the first parent) instead.
+          if [ "$EVENT" = pull_request ]; then
+            git diff --check HEAD^1 HEAD
+          else
+            git show --check --format= HEAD
+          fi
 
       - name: Verify mpv gitlink and Nix lock agree
         run: |
