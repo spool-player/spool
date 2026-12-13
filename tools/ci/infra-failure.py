@@ -47,6 +47,17 @@ ACTIONS_SERVICE_SIGNATURES = {
         r"Failed request: \(5[0-9]{2}\)|Unexpected HTTP response from blob storage: 5[0-9]{2}\b|"
         r"Unable to download artifact\. Unexpected status: 5[0-9]{2}\b"),
 }
+# A tool-install step whose every error is one hosted-image fault. The step
+# runs before any Spool code is built, and a compiler error anywhere in the
+# log still vetoes it.
+STEP_SIGNATURES = {
+    "homebrew-sandbox": (
+        re.compile(r"##\[group\]Run bash tools/apple/install-build-tools\.sh"),
+        re.compile(r"##\[error\]Homebrew's files could not be checked inside the macOS sandbox\.")),
+}
+STEP_EXIT = re.compile(r"##\[error\]Process completed with exit code [0-9]+\.")
+COMPILER_ERROR = re.compile(
+    r"^\S[^:]*:[0-9]+(?::[0-9]+)?: (?:fatal )?error: |\berror C[0-9]{4}: |^ninja: build stopped")
 # Check-run annotations of a job; a job that never started has no log.
 ANNOTATION_SIGNATURES = {
     "runner-not-acquired": re.compile(r"^The job was not acquired by Runner of type hosted even after multiple attempts"),
@@ -135,6 +146,24 @@ def actions_service_failure(rows):
     return signature
 
 
+def step_failure(rows):
+    """Match a STEP_SIGNATURES entry: the failing step is that step and every
+    error it printed, its in-step retry included, is that message."""
+    first = next((index for index, row in enumerate(rows) if row.startswith("##[error]")), None)
+    if first is None or any(COMPILER_ERROR.search(row) for row in rows):
+        return None
+    start = max((index for index, row in enumerate(rows[:first]) if row.startswith("##[group]Run ")), default=None)
+    if start is None:
+        return None
+    end = next((index for index in range(first, len(rows)) if rows[index].startswith("##[group]Run ")), len(rows))
+    errors = [row for row in rows[first:end] if row.startswith("##[error]")]
+    for name, (header, message) in STEP_SIGNATURES.items():
+        if (header.fullmatch(rows[start]) and any(message.fullmatch(row) for row in errors)
+                and all(message.fullmatch(row) or STEP_EXIT.fullmatch(row) for row in errors)):
+            return name
+    return None
+
+
 def launch_identity_stall_count(rows):
     """Count e2e/app-journey failures explained by a lost launch identity
     during a measured CoreSimulator control-plane stall (simctl capture
@@ -218,6 +247,8 @@ def classify(log="", annotations=""):
     if launch_identity_stall_count(step) > 0:
         return True, "simulator-launch-identity-stall"
     if signature := actions_service_failure(rows):
+        return True, signature
+    if signature := step_failure(rows):
         return True, signature
     return False, "no infrastructure signature in the failing step"
 

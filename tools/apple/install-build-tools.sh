@@ -19,7 +19,15 @@ for formula in "${formulae[@]}"; do
   fi
 done
 if [[ -n "${missing[0]:-}" ]]; then
-  HOMEBREW_NO_AUTO_UPDATE=1 brew install "${missing[@]}"
+  # A hosted macOS image sometimes fails Homebrew's sandbox self-check; that
+  # fault alone is retried once (tools/ci/infra-failure.py: homebrew-sandbox).
+  brew_log="$(mktemp)"
+  if ! HOMEBREW_NO_AUTO_UPDATE=1 brew install "${missing[@]}" 2>&1 | tee "$brew_log"; then
+    grep -qF "Homebrew's files could not be checked inside the macOS sandbox." "$brew_log" || exit 1
+    echo "brew install failed Homebrew's sandbox check; retrying once" >&2
+    HOMEBREW_NO_AUTO_UPDATE=1 brew install "${missing[@]}"
+  fi
+  rm -f "$brew_log"
 fi
 python3 -m venv "$RUNNER_TEMP/apple-build-tools"
 "$RUNNER_TEMP/apple-build-tools/bin/pip" install "${packages[@]}"
