@@ -4,6 +4,7 @@ function(spool_resolve_linux_dependencies)
     # The compositor is the only thing on Linux that knows what the display can
     # show, and wp_color_manager_v1 is how it says so.
     pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+    pkg_check_modules(PULSE REQUIRED IMPORTED_TARGET libpulse)
     # Generation runs on the build host, never through the target sysroot.
     find_program(WAYLAND_SCANNER_EXECUTABLE NAMES wayland-scanner
         REQUIRED NO_CMAKE_FIND_ROOT_PATH)
@@ -55,7 +56,7 @@ function(spool_configure_linux_targets native_target core_target)
         target_link_libraries(${core_target} PUBLIC Qt6::DBus)
     endif()
     target_link_libraries(${core_target} PUBLIC PkgConfig::MPV OpenGL::GL)
-    target_link_libraries(${core_target} PRIVATE PkgConfig::WAYLAND_CLIENT Qt6::GuiPrivate)
+    target_link_libraries(${core_target} PRIVATE PkgConfig::WAYLAND_CLIENT PkgConfig::PULSE Qt6::GuiPrivate)
     target_include_directories(${core_target} PUBLIC "${OPENGL_INCLUDE_DIR}")
     target_include_directories(${core_target} PRIVATE "${protocol_include_dir}")
     target_compile_options(${core_target} PUBLIC "-I${OPENGL_INCLUDE_DIR}")

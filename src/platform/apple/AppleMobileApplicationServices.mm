@@ -47,7 +47,17 @@ struct PlatformApplicationServices::PlatformData : QObject {
         }
         if (error)
             emit hooks.toastRequested(QStringLiteral("Could not activate the system audio output."));
+        syncAudioRoute();
         mediaControls->updateNowPlaying();
+    }
+    void syncAudioRoute()
+    {
+        AVAudioSessionPortDescription *port = AVAudioSession.sharedInstance.currentRoute.outputs.firstObject;
+        if (port.UID.length)
+            player->setPlatformAudioRoute(QStringLiteral("apple/") + QString::fromUtf8(port.portType.UTF8String)
+                    + u'/' + QString::fromUtf8(port.UID.UTF8String), QString::fromUtf8(port.portName.UTF8String));
+        else
+            player->setPlatformAudioRoute({}, {});
     }
 };
 PlatformApplicationServices::PlatformApplicationServices(
@@ -91,9 +101,14 @@ void PlatformApplicationServices::start()
         }]];
     [p->observers addObject:[notifications addObserverForName:AVAudioSessionRouteChangeNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-            if ([note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] == AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
-                QMetaObject::invokeMethod(p, [p] { p->player->setPaused(true); }, Qt::QueuedConnection);
+            const auto reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+            QMetaObject::invokeMethod(p, [p, reason] {
+                if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
+                    p->player->setPaused(true);
+                p->syncAudioRoute();
+            }, Qt::QueuedConnection);
         }]];
+    p->syncAudioRoute();
     [p->observers addObject:[notifications addObserverForName:AVAudioSessionMediaServicesWereResetNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
             QMetaObject::invokeMethod(p, [p] { p->syncSession(); p->player->setPaused(true); }, Qt::QueuedConnection);

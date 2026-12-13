@@ -167,8 +167,14 @@
     "abuffer",
     "abuffersink",
     "acompressor",
+    "aexciter",
+    "aformat",
     "alimiter",
+    "allpass",
     "aresample",
+    "bandpass",
+    "bandreject",
+    "bass",
     "buffer",
     "buffersink",
     "bwdif",
@@ -176,9 +182,14 @@
     "dialoguenhance",
     "equalizer",
     "highpass",
+    "highshelf",
+    "lowpass",
+    "lowshelf",
+    "mcompand",
     "pan",
     "speechnorm",
-    "treble"
+    "treble",
+    "volume"
   ],
   "muxers": [
     "spdif"

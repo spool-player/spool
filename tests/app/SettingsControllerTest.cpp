@@ -1,5 +1,6 @@
 #include "app/SettingsController.h"
 #include "app/AudioChainFile.h"
+#include "app/FilterCatalog.h"
 
 #include "app/ArtworkService.h"
 #include "app/LocalizationManager.h"
@@ -14,12 +15,20 @@
 
 #include <QCoreApplication>
 #include <QCoroTask>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -42,24 +51,26 @@ void migratesLegacyNightMode(DatabaseManager& database)
     QCoro::waitFor(settings.loadLocalAsync());
     QString error;
     auto profile = Filters::decodeProfile(settings.value(key).toString(), error);
-    require(profile && profile->size() == 2 && profile->at(0).enabled && !profile->at(1).enabled
-            && settings.nightModeEnabled(),
-        "legacy night mode must only enable the full Night mode filter");
-    require(
-        profile->at(0).chain.contains(profile->at(1).chain), "the migrated Night mode includes the legacy speaker EQ");
+    require(profile && profile->defaultStack.entries.size() == 2 && settings.nightModeEnabled(),
+        "legacy night mode migrates separate dynamics and speaker EQ entries");
+    const auto eqId = QString::fromLatin1(Filters::SpeakerEqId);
+    require(profile->defaultStack.entries.last().id == eqId && profile->defaultStack.entries.last().enabled,
+        "migration preserves the speaker EQ on the default output");
     require(QCoro::waitFor(database.loadSettingAsync(key)) == settings.value(key).toString(),
         "the migrated profile must persist");
     settings.setNightModeEnabled(false);
     QCoro::waitFor(settings.loadLocalAsync());
     profile = Filters::decodeProfile(settings.value(key).toString(), error);
-    require(profile && Filters::activeChain(*profile).isEmpty() && !settings.nightModeEnabled(),
-        "switching Night mode off removes the entire legacy graph, including after a reload");
+    require(
+        profile && Filters::activeChain(*profile).contains(profile->find(eqId)->chain) && !settings.nightModeEnabled(),
+        "switching Night mode off preserves the independent speaker EQ after reload");
     settings.setNightModeEnabled(true);
-    require(settings.activeAudioFilterNames() == QStringList { QStringLiteral("Night mode") },
-        "switching Night mode back on restores only the full Night mode filter");
+    require(
+        settings.activeAudioFilterNames().size() == 2, "switching Night mode back on restores dynamics alongside EQ");
     settings.setNightModeEnabled(false);
+    require(settings.setAudioFilterEnabled(eqId, false).isEmpty(), "disable EQ independently");
 
-    auto definition = profile->first().definition().toVariantMap();
+    auto definition = profile->filters.first().definition().toVariantMap();
     definition.insert(QStringLiteral("name"), QStringLiteral("Quieter"));
     definition.insert(QStringLiteral("chain"), QStringLiteral("volume=0.5"));
     require(settings.saveAudioFilter({}, definition).isEmpty(), "create a user filter through the editor API");
@@ -72,16 +83,16 @@ void migratesLegacyNightMode(DatabaseManager& database)
     definition.insert(QStringLiteral("chain"), QStringLiteral("volume=1,amovie=secret"));
     require(!settings.saveAudioFilter(id, definition).isEmpty(), "an invalid edit must retain its previous definition");
     QCoro::waitFor(settings.loadLocalAsync());
-    const auto edited = settings.audioFilters().at(1).toMap();
+    const auto edited = settings.audioFilterStack({}).at(1).toMap();
     require(edited.value(QStringLiteral("id")) == id && edited.value(QStringLiteral("starred")).toBool()
             && edited.value(QStringLiteral("chain")) == QStringLiteral("volume=0.5")
             && settings.activeAudioFilterNames().first() == QStringLiteral("Quieter"),
         "the edited profile reloads with its active order, flags, and valid chain");
-    require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 2,
+    require(settings.removeAudioFilter(id).isEmpty() && settings.audioFilters().size() == 6,
         "the editor can remove a user filter");
     const QString share = settings.audioFilterShareCode(QLatin1String(Filters::SpeakerEqId));
     const auto preview = settings.previewAudioFilterCode(share);
-    require(!share.isEmpty() && !preview.contains(QStringLiteral("error")) && settings.audioFilters().size() == 2
+    require(!share.isEmpty() && !preview.contains(QStringLiteral("error")) && settings.audioFilters().size() == 6
             && settings.saveAudioFilter({}, preview).isEmpty(),
         "share code preview leaves the profile untouched until import");
     const auto copy = settings.audioFilters().last().toMap();
@@ -128,6 +139,89 @@ void migratesLegacyNightMode(DatabaseManager& database)
                 .toString()
                 .contains(QStringLiteral("description")),
         "a submission needs a description");
+
+    // The catalog, from a fresh cached index so no network is needed.
+    QStandardPaths::setTestModeEnabled(true);
+    QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"));
+    require(QDir().mkpath(cache.path()), "catalog cache directory");
+    auto shared = profile->filters.first();
+    shared.name = QStringLiteral("Shared night");
+    shared.description = QStringLiteral("A gentle night chain.");
+    const Spool::AudioChainFile::ChainFile published { QStringLiteral("shared-night"), QStringLiteral("night"),
+        shared };
+    const auto catalogEntry = [](const Spool::AudioChainFile::ChainFile& file) {
+        auto entry = QJsonDocument::fromJson(Spool::AudioChainFile::canonical(file)).object();
+        entry.insert(QStringLiteral("sha256"),
+            QString::fromLatin1(
+                QCryptographicHash::hash(Spool::AudioChainFile::canonical(file), QCryptographicHash::Sha256).toHex()));
+        return entry;
+    };
+    const QString maximumId = QStringLiteral("c532e7a9-3872-4179-8522-e392efcf5eb5");
+    auto loud = *std::find_if(
+        profile->filters.begin(), profile->filters.end(), [&](const auto& filter) { return filter.id == maximumId; });
+    loud.name = QStringLiteral("Loud night");
+    QFile index(cache.filePath(QStringLiteral("index.json")));
+    require(index.open(QIODevice::WriteOnly)
+            && index.write(QJsonDocument(
+                   QJsonObject { { QStringLiteral("format"), 1 },
+                       { QStringLiteral("chains"),
+                           QJsonArray { catalogEntry(published),
+                               catalogEntry({ QStringLiteral("loud-night"), QStringLiteral("night"), loud }) } } })
+                       .toJson())
+                > 0,
+        "write the cached catalog index");
+    index.close();
+    QFile meta(cache.filePath(QStringLiteral("index.meta")));
+    require(meta.open(QIODevice::WriteOnly)
+            && meta.write(QJsonDocument(QJsonObject { { QStringLiteral("fetchedAt"),
+                                            static_cast<double>(QDateTime::currentMSecsSinceEpoch()) } })
+                       .toJson())
+                > 0,
+        "record when the cached index was fetched");
+    meta.close();
+    settings.browseAudioFilterCatalog();
+    const auto stateOf = [&] {
+        return settings.audioFilterCatalog().first().toMap().value(QStringLiteral("libraryState")).toString();
+    };
+    require(settings.audioFilterCatalog().size() == 2 && stateOf().isEmpty(), "a fresh cached index is listed");
+
+    // The reviewer's case: Night · Maximum already plays, and the catalog's
+    // copy of it would double the boost past the 30 dB budget.
+    require(settings.setAudioFilterEnabled(maximumId, true).isEmpty(), "enable Night · Maximum");
+    const auto loudActive = settings.activeAudioFilterNames();
+    const auto refused = settings.tryAudioFilterFromCatalog(QStringLiteral("loud-night"));
+    require(refused.contains(QStringLiteral("30 dB")) && settings.audioFilterTrial().isEmpty()
+            && settings.activeAudioFilterNames() == loudActive,
+        ("a trial past the stack budget does not start: " + refused).toStdString().c_str());
+    require(settings.setAudioFilterEnabled(maximumId, false).isEmpty(), "disable Night · Maximum");
+
+    const auto library = settings.audioFilters();
+    const auto active = settings.activeAudioFilterNames();
+    require(settings.tryAudioFilterFromCatalog(QStringLiteral("shared-night")).isEmpty()
+            && settings.audioFilterTrial() == QStringLiteral("shared-night")
+            && settings.activeAudioFilterNames() == active + QStringList { QStringLiteral("Shared night") }
+            && settings.audioFilters() == library,
+        "trying a catalog chain plays it after the current stack without adding it");
+    settings.endAudioFilterTrial();
+    QCoro::waitFor(settings.loadLocalAsync());
+    require(settings.audioFilterTrial().isEmpty() && settings.activeAudioFilterNames() == active
+            && settings.audioFilters() == library,
+        "ending a trial restores the stack, and nothing of it was saved");
+
+    require(settings.addAudioFilterFromCatalog(QStringLiteral("shared-night")).isEmpty() && stateOf() == "installed",
+        "an added catalog chain is marked as in the library");
+    const auto added = Spool::FilterCatalog::libraryId(QStringLiteral("shared-night"));
+    auto local = settings.audioFilters().last().toMap();
+    require(local.value(QStringLiteral("id")) == added, "the added chain keeps its catalog library id");
+    local.insert(QStringLiteral("chain"), QStringLiteral("volume=0.7"));
+    require(settings.saveAudioFilter(added, local).isEmpty() && stateOf() == "differs",
+        "a local edit is marked as differing from the catalog");
+    require(settings.prepareAudioFilterSubmission(added, QStringLiteral("night"), {})
+                .value(QStringLiteral("error"))
+                .toString()
+                .contains(QStringLiteral("catalog")),
+        "a chain from the catalog is not offered back to it");
+    cache.removeRecursively();
 }
 
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)

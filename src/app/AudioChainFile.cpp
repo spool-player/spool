@@ -25,28 +25,9 @@ namespace {
         return names;
     }
 
-    // Split at commas outside quoted option values.
-    QStringList chainSteps(const QString& chain)
-    {
-        QStringList steps;
-        qsizetype start = 0;
-        bool quoted = false;
-        for (qsizetype i = 0; i < chain.size(); ++i) {
-            if (chain[i] == u'\'')
-                quoted = !quoted;
-            if (chain[i] == u',' && !quoted) {
-                steps.append(chain.sliced(start, i - start));
-                start = i + 1;
-            }
-        }
-        if (!chain.isEmpty())
-            steps.append(chain.sliced(start));
-        return steps;
-    }
-
     QStringList steps(const AudioFilters::Filter& filter)
     {
-        return chainSteps(filter.chain) + chainSteps(filter.finalizer);
+        return AudioFilters::chainSteps(filter.chain) + AudioFilters::chainSteps(filter.finalizer);
     }
 }
 
@@ -188,12 +169,12 @@ qsizetype stepCount(const AudioFilters::Filter& filter)
 
 QString graph(const AudioFilters::Filter& filter, const QString& outputLayout)
 {
-    // A single profile runs at the source layout; outputLayout applies once
-    // stacks fold to the output.
-    Q_UNUSED(outputLayout)
-    auto enabled = filter;
-    enabled.enabled = true;
-    return AudioFilters::activeChain({ enabled });
+    auto entry = filter;
+    entry.id = QStringLiteral("catalog");
+    AudioFilters::Profile profile;
+    profile.filters.append(entry);
+    profile.defaultStack.entries.append({ entry.id, true });
+    return AudioFilters::composeStack(profile).graph(outputLayout);
 }
 
 QUrl submitUrl(const ChainFile& file)

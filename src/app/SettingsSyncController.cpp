@@ -1,5 +1,6 @@
 #include "SettingsSyncController.h"
 #include "../platform/DeviceIdentity.h"
+#include "SettingsStorage.h"
 
 #include "../cache/DatabaseManager.h"
 #include "../common/AsyncTask.h"
@@ -75,6 +76,7 @@ SettingsSyncController::SettingsSyncController(SettingsController *settings, Dat
     , m_settings(settings)
     , m_database(database)
     , m_registry(registry)
+    , m_storage(registry ? providerSettingsStorage(*registry, Scope) : nullptr)
     , m_testDeviceId(std::move(testDeviceId))
 {
     m_clock.start();
@@ -168,7 +170,7 @@ QVariantList SettingsSyncController::accounts() const
             && (module->manifest.capabilities.contains(Preferences) || module->manifest.capabilities.contains(Storage));
         row.insert(QStringLiteral("syncSupported"),
             row.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active")
-                ? m_registry->hasCapability(id, Preferences) || m_registry->hasCapability(id, Storage)
+                ? m_registry->hasCapability(id, Preferences) || m_storage->available(id)
                 : declared);
         row.insert(QStringLiteral("syncLabel"),
             row.value(QStringLiteral("providerName")).toString() + QStringLiteral(" — ")
@@ -575,7 +577,7 @@ void SettingsSyncController::selectAccount(const QString& id)
     m_deferred.clear();
     m_nativeKnown = false;
     m_nativeWritable.clear();
-    m_storageAvailable = m_registry->hasCapability(id, Storage);
+    m_storageAvailable = m_storage->available(id);
     m_lastConnectionState.clear();
     m_problem.clear();
     m_nativeProblem.clear();
@@ -681,8 +683,11 @@ void SettingsSyncController::reconcileAccounts()
     if (!m_loaded)
         return;
     if (m_accountId.isEmpty()) {
-        // Registry order is persisted connection order, not name, last-used, or
-        // the order in which parallel describe requests happened to complete.
+        // Prefer accounts that can store a complete document. Preserve
+        // connection order among accounts offering the same channels.
+        QString preferencesAccount;
+        bool waitingForPreferences = false;
+        bool waitingForStorage = false;
         for (const auto& item : m_registry->accounts()) {
             const auto row = item.toMap();
             if (!row.value(QStringLiteral("enabled")).toBool() && !row.value(QStringLiteral("pendingEnabled")).toBool())
@@ -690,19 +695,26 @@ void SettingsSyncController::reconcileAccounts()
             const auto state = row.value(QStringLiteral("connectionState")).toString();
             if (state == QStringLiteral("starting")) {
                 const auto *module = m_registry->module(row.value(QStringLiteral("moduleId")).toString());
-                if (module
-                    && (module->manifest.capabilities.contains(Preferences)
-                        || module->manifest.capabilities.contains(Storage)))
+                if (module && module->manifest.capabilities.contains(Storage)) {
+                    waitingForStorage = true;
                     break;
+                }
+                if (module && module->manifest.capabilities.contains(Preferences) && preferencesAccount.isEmpty())
+                    waitingForPreferences = true;
                 continue;
             }
             const auto id = row.value(QStringLiteral("id")).toString();
-            if (state == QStringLiteral("active")
-                && (m_registry->hasCapability(id, Preferences) || m_registry->hasCapability(id, Storage))) {
+            if (state != QStringLiteral("active"))
+                continue;
+            if (m_storage->available(id)) {
                 selectAccount(id);
                 break;
             }
+            if (preferencesAccount.isEmpty() && !waitingForPreferences && m_registry->hasCapability(id, Preferences))
+                preferencesAccount = id;
         }
+        if (m_accountId.isEmpty() && !waitingForStorage && !preferencesAccount.isEmpty())
+            selectAccount(preferencesAccount);
     } else {
         bool found = false;
         for (const auto& item : m_registry->accounts()) {
@@ -711,7 +723,7 @@ void SettingsSyncController::reconcileAccounts()
                 continue;
             found = true;
             const auto state = row.value(QStringLiteral("connectionState")).toString();
-            m_storageAvailable = m_registry->hasCapability(m_accountId, Storage);
+            m_storageAvailable = m_storage->available(m_accountId);
             if (state != m_lastConnectionState) {
                 invalidate();
                 m_lastConnectionState = state;
@@ -1215,8 +1227,7 @@ QCoro::Task<void> SettingsSyncController::deleteAudioFilterSnapshot(Token token)
     const auto key = recovery.value(QStringLiteral("key")).toString();
     if (key.isEmpty())
         co_return;
-    QVariantMap args { { QStringLiteral("key"), key } };
-    co_await m_registry->callSource(account, QStringLiteral("dataDelete"), args, Scope);
+    co_await m_storage->remove(account, key);
     if (!guard || !m_generation.isCurrent(token))
         co_return;
     recovery = m_audioFilterRecovery.value(account).toMap();
@@ -1292,15 +1303,13 @@ QCoro::Task<std::optional<Doc::Entry>> SettingsSyncController::syncAudioFilterSn
         if (snapshotKey.isEmpty())
             co_return std::nullopt;
 
-        QVariantMap readArgs { { QStringLiteral("key"), snapshotKey } };
-        const auto response = co_await m_registry->callSource(m_accountId, QStringLiteral("dataRead"), readArgs, Scope);
+        const auto response = co_await m_storage->read(m_accountId, snapshotKey);
         if (!guard || !current(token) || !allowed())
             co_return std::nullopt;
-        const bool found = response.value(QStringLiteral("found")).toBool();
         m_audioFilterSnapshot.reset();
         m_audioFilterSnapshotObserved = true;
-        if (found) {
-            const auto stored = Doc::decode(response.value(QStringLiteral("value")), {}, maximum);
+        if (response) {
+            const auto stored = Doc::decode(response->payload, {}, maximum);
             if (stored.status != Doc::DecodeStatus::Valid || stored.entries.size() != 1
                 || !stored.entries.contains(AudioFilterKey)
                 || !valueSupported(AudioFilterKey, stored.entries.value(AudioFilterKey).value))
@@ -1312,12 +1321,10 @@ QCoro::Task<std::optional<Doc::Entry>> SettingsSyncController::syncAudioFilterSn
             co_return m_audioFilterSnapshot;
 
         const auto encoded = Doc::encode({ { AudioFilterKey, *desired } }, {}, maximum);
-        QVariantMap args { { QStringLiteral("key"), snapshotKey }, { QStringLiteral("value"), encoded } };
-        if (conditional) {
-            args.insert(QStringLiteral("expectedRevision"),
-                found ? response.value(QStringLiteral("revision")) : QVariant::fromValue(nullptr));
-        }
-        co_await m_registry->callSource(m_accountId, QStringLiteral("dataWrite"), args, Scope);
+        std::optional<QString> revision;
+        if (conditional)
+            revision = response ? response->revision : QString();
+        co_await m_storage->write(m_accountId, snapshotKey, encoded, revision);
         if (!guard || !current(token) || !allowed())
             co_return std::nullopt;
         m_audioFilterSnapshot = std::move(desired);
@@ -1331,24 +1338,23 @@ QCoro::Task<std::optional<Doc::Entry>> SettingsSyncController::syncAudioFilterSn
 QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
 {
     QPointer<SettingsSyncController> guard(this);
-    const auto info = co_await m_registry->callSource(m_accountId, QStringLiteral("dataInfo"), {}, Scope);
+    const auto info = co_await m_storage->limits(m_accountId);
     if (!guard || !current(token))
         co_return;
-    const auto maximum = std::min<qsizetype>(Doc::MaximumBytes, info.value(QStringLiteral("maxBytes")).toInt());
+    const auto maximum = std::min(Doc::MaximumBytes, info.maximumBytes);
     if (maximum <= 0)
         throw std::runtime_error("invalid_storage_limit");
-    const bool conditional = info.value(QStringLiteral("conditionalWrites")).toBool();
+    const bool conditional = info.conditionalWrites;
     QMap<QString, quint64> readGenerations;
     for (const auto& spec : settingSpecs())
         readGenerations.insert(QString::fromLatin1(spec.key), keyGeneration(QString::fromLatin1(spec.key)));
-    auto response = co_await m_registry->callSource(
-        m_accountId, QStringLiteral("dataRead"), { { QStringLiteral("key"), DocumentId } }, Scope);
+    auto response = co_await m_storage->read(m_accountId, DocumentId);
     if (!guard || !current(token))
         co_return;
-    const auto decode = [maximum](const QVariantMap& data) {
-        if (!data.value(QStringLiteral("found")).toBool())
+    const auto decode = [maximum](const std::optional<SettingsStorage::Document>& data) {
+        if (!data)
             return Entries {};
-        const auto document = Doc::decode(data.value(QStringLiteral("value")), retainDocumentKey, maximum);
+        const auto document = Doc::decode(data->payload, retainDocumentKey, maximum);
         if (document.status == Doc::DecodeStatus::UnsupportedFormat)
             throw std::runtime_error("Update Spool to read this settings document.");
         if (document.status != Doc::DecodeStatus::Valid)
@@ -1377,6 +1383,14 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
             m_requested = true;
             co_return;
         }
+        if (const auto profile = m_replica.constFind(AudioFilterKey); profile != m_replica.cend()
+            && !m_editing.contains(AudioFilterKey) && valueSupported(AudioFilterKey, profile->value)) {
+            const auto& spec = *findSettingSpec(AudioFilterKey);
+            const auto migrated = normalizedSettingValue(spec, profile->value);
+            if (keyEnabled(AudioFilterKey, migrated) && migrated != profile->value
+                && migrated == m_settings->value(AudioFilterKey))
+                setIntent(AudioFilterKey, migrated, false);
+        }
         auto desired = documentToWrite(observed);
         if (audioFilterSnapshotAllowed() && recoverySalt(observed).isEmpty())
             desired.insert(RecoverySaltKey, Doc::makeEntry(Doc::randomNonce(), m_counter));
@@ -1389,18 +1403,14 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
                 captured.insert(it.key(), keyGeneration(it.key()));
         bool conflict = false;
         if (needsWrite) {
-            QVariantMap args { { QStringLiteral("key"), DocumentId }, { QStringLiteral("value"), encoded } };
+            std::optional<QString> revision;
             if (conditional) {
-                if (response.value(QStringLiteral("found")).toBool()) {
-                    const auto revision = response.value(QStringLiteral("revision")).toString();
-                    if (revision.isEmpty())
-                        throw std::runtime_error("missing_storage_revision");
-                    args.insert(QStringLiteral("expectedRevision"), revision);
-                } else
-                    args.insert(QStringLiteral("expectedRevision"), QVariant::fromValue(nullptr));
+                if (response && response->revision.isEmpty())
+                    throw std::runtime_error("missing_storage_revision");
+                revision = response ? response->revision : QString();
             }
             try {
-                co_await m_registry->callSource(m_accountId, QStringLiteral("dataWrite"), args, Scope);
+                co_await m_storage->write(m_accountId, DocumentId, encoded, revision);
             } catch (const std::exception& error) {
                 if (!conditional || !QString::fromUtf8(error.what()).contains(QStringLiteral("conflict")))
                     throw;
@@ -1408,8 +1418,7 @@ QCoro::Task<void> SettingsSyncController::storageCycle(Token token)
             }
             if (!guard || !current(token))
                 co_return;
-            response = co_await m_registry->callSource(
-                m_accountId, QStringLiteral("dataRead"), { { QStringLiteral("key"), DocumentId } }, Scope);
+            response = co_await m_storage->read(m_accountId, DocumentId);
             if (!guard || !current(token))
                 co_return;
             observed = decode(response);

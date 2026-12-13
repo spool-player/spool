@@ -156,6 +156,7 @@ if [[ "$phase" != mpv ]]; then
   meson_build libplacebo -Ddemos=false -Dtests=false -Dbench=false -Dfuzz=false -Dvulkan=disabled -Dvk-proc-addr=disabled -Dd3d11=disabled -Dshaderc=disabled -Dglslang=disabled -Dlcms=disabled -Ddovi=disabled -Dlibdovi=disabled -Dxxhash=disabled -Dopengl=enabled -Dgl-proc-addr=enabled
   ffmpeg_build="$BUILD_ROOT/ffmpeg"
   mkdir -p "$ffmpeg_build"
+  python3 "$ROOT/tools/ffmpeg-capabilities.py" audit-source --platform "$target_os" "$SOURCE_ROOT/ffmpeg"
   python3 "$ROOT/tools/ffmpeg-capabilities.py" configure --platform "$target_os" >"$ffmpeg_build/flags"
   feature_flags=()
   while IFS= read -r flag; do feature_flags+=("$flag"); done <"$ffmpeg_build/flags"

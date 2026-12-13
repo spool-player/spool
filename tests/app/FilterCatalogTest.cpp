@@ -132,11 +132,9 @@ QString skippedNote()
 void goldenIndexAndDuplicateSlugs()
 {
     // Built by spool-audio-chains' tools/catalog.py from chains#1's six files.
-    // The catalog pins a later validator; every chain this build accepts must
-    // decode with its published hash.
     QString error;
     const auto chains = FilterCatalog::decode(golden(), error);
-    require(!chains.isEmpty(), "the published index decodes");
+    require(chains.size() == 6 && error.isEmpty(), "every chain in the published index decodes");
     const QString kept = chains.first().toMap().value(QStringLiteral("slug")).toString();
 
     auto root = QJsonDocument::fromJson(golden()).object();

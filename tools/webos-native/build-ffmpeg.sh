@@ -18,6 +18,7 @@ SDK_BIN="$SDK_ROOT/bin"
 SYSROOT="$SDK_ROOT/arm-webos-linux-gnueabi/sysroot"
 TARGET_PREFIX="${WEBOS_TARGET_PREFIX:-/usr/local/webos-native}"
 PREFIX="${WEBOS_NATIVE_PREFIX:-$SYSROOT$TARGET_PREFIX}"
+FFMPEG_DESTDIR="${WEBOS_FFMPEG_DESTDIR:-$SYSROOT}"
 FFMPEG_VERSION="${FFMPEG_VERSION:-$(toolchain_field "$ROOT" ffmpeg.version)}"
 FFMPEG_URL="${FFMPEG_URL:-$(toolchain_field "$ROOT" ffmpeg.url)}"
 FFMPEG_SHA256="${FFMPEG_SHA256:-$(toolchain_field "$ROOT" ffmpeg.sha256)}"
@@ -47,6 +48,8 @@ export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
 cd "$SRC_DIR"
 describe_parallel_jobs "$WEBOS_BUILD_JOBS" "FFmpeg" "$WEBOS_BUILD_MEMORY_PER_JOB_MIB" "$WEBOS_BUILD_MEMORY_RESERVE_MIB"
 python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" validate
+python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
+  audit-source --platform webos "$SRC_DIR"
 mapfile -t FFMPEG_FEATURE_FLAGS < <(
   python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
     configure --platform webos
@@ -77,6 +80,8 @@ mapfile -t FFMPEG_FEATURE_FLAGS < <(
 
 python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
   audit-config --platform webos ffbuild/config.log config_components.h
+python3 "$ROOT/tools/ffmpeg-capabilities.py" --manifest "$FFMPEG_CAPABILITY_MANIFEST" \
+  audit-components --platform webos config_components.h
 cp -f ffbuild/config.log "$BUILD_DIR/config.log"
 
 grep -q "^license='LGPL version 2.1 or later'$" ffbuild/config.log || {
@@ -85,6 +90,6 @@ grep -q "^license='LGPL version 2.1 or later'$" ffbuild/config.log || {
 }
 
 make -j"$WEBOS_BUILD_JOBS"
-make DESTDIR="$SYSROOT" install
+make DESTDIR="$FFMPEG_DESTDIR" install
 
-printf '\nInstalled FFmpeg into %s\n' "$PREFIX"
+printf '\nInstalled FFmpeg into %s\n' "$FFMPEG_DESTDIR$TARGET_PREFIX"

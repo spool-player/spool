@@ -42,6 +42,7 @@ function(spool_configure_macos_targets native_target core_target)
         target_sources(${native_target} PRIVATE "${SPOOL_MACOS_ICON}")
     endif()
     target_link_libraries(${core_target} PUBLIC PkgConfig::MPV "-framework Security" "-framework AppKit" "-framework MediaPlayer")
+    target_link_libraries(${core_target} PRIVATE "-framework CoreAudio")
     target_link_libraries(${native_target} PRIVATE "-framework IOKit")
     set_target_properties(${native_target} PROPERTIES
         MACOSX_BUNDLE TRUE
