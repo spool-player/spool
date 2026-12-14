@@ -148,39 +148,33 @@ void WebOSUpdateInstaller::readStandardError()
     m_process->setReadChannel(QProcess::StandardOutput);
 }
 
-void WebOSUpdateInstaller::handleResponse(const QByteArray& line)
+WebOSUpdateInstaller::Reply WebOSUpdateInstaller::parseResponse(const QByteArray& line)
 {
+    using Kind = Reply::Kind;
     if (line.trimmed().isEmpty())
-        return;
+        return {};
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(line, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        complete(false, tr("The webOS installer returned an invalid JSON response."));
-        return;
-    }
+    if (parseError.error != QJsonParseError::NoError || !document.isObject())
+        return { Kind::Failed, tr("The webOS installer returned an invalid JSON response.") };
 
     const QJsonObject response = document.object();
     const QJsonValue returnValue = response.value(QStringLiteral("returnValue"));
     const QJsonObject details = response.value(QStringLiteral("details")).toObject();
     if (returnValue.isBool() && !returnValue.toBool()) {
         const QString reason = errorDescription(response, QStringLiteral("errorText"));
-        complete(false, reason.isEmpty() ? tr("webOS refused the update installation.") : reason);
-        return;
+        return { Kind::Failed, reason.isEmpty() ? tr("webOS refused the update installation.") : reason };
     }
     if (details.contains(QStringLiteral("errorCode"))) {
         const QString reason = errorDescription(details, QStringLiteral("reason"));
-        complete(false, reason.isEmpty() ? tr("webOS reported an installation error.") : reason);
-        return;
+        return { Kind::Failed, reason.isEmpty() ? tr("webOS reported an installation error.") : reason };
     }
 
     const QJsonValue status = response.value(QStringLiteral("statusValue"));
     if (status.isDouble() && status.toDouble() == 30) {
-        if (details.value(QStringLiteral("packageId")).toString() != QString::fromLatin1(kPackageId)) {
-            complete(false, tr("webOS confirmed installation of an unexpected package."));
-            return;
-        }
-        complete(true, {});
-        return;
+        if (details.value(QStringLiteral("packageId")).toString() != QString::fromLatin1(kPackageId))
+            return { Kind::Failed, tr("webOS confirmed installation of an unexpected package.") };
+        return { Kind::Installed, {} };
     }
 
     QString text = response.value(QStringLiteral("statusText")).toString();
@@ -190,7 +184,25 @@ void WebOSUpdateInstaller::handleResponse(const QByteArray& line)
         text = tr("webOS installation status: %1").arg(status.toDouble(), 0, 'g', 16);
     if (text.isEmpty())
         text = tr("webOS is processing the update…");
-    emit statusChanged(text);
+    return { Kind::Progress, text };
+}
+
+void WebOSUpdateInstaller::handleResponse(const QByteArray& line)
+{
+    const Reply reply = parseResponse(line);
+    switch (reply.kind) {
+    case Reply::Kind::None:
+        return;
+    case Reply::Kind::Progress:
+        emit statusChanged(reply.text);
+        return;
+    case Reply::Kind::Installed:
+        complete(true, {});
+        return;
+    case Reply::Kind::Failed:
+        complete(false, reply.text);
+        return;
+    }
 }
 
 QString WebOSUpdateInstaller::processFailure(const QString& message) const

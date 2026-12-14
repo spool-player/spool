@@ -883,6 +883,20 @@ add_custom_target(spool_qmllint_strict
 )
 add_dependencies(spool_qmllint_strict all_qmltyperegistrations)
 
+# The webOS platform files compile only against LG's SDK, so no host build
+# reads them and a typo waits for the IPK job. Parse every one of them here
+# with the host's flags; declaration-only stand-ins cover the four SDK headers.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SPOOL_WEBOS)
+    file(GLOB_RECURSE spool_webos_sources CONFIGURE_DEPENDS src/platform/webos/*.cpp)
+    add_library(spool_webos_syntax OBJECT EXCLUDE_FROM_ALL ${spool_webos_sources})
+    target_compile_options(spool_webos_syntax PRIVATE -fsyntax-only)
+    target_compile_definitions(spool_webos_syntax PRIVATE
+        SPOOL_WEBOS=1 $<TARGET_PROPERTY:spool-core,COMPILE_DEFINITIONS>)
+    target_include_directories(spool_webos_syntax PRIVATE
+        tools/webos/syntax-stubs src/platform/webos $<TARGET_PROPERTY:spool-core,INCLUDE_DIRECTORIES>)
+    target_link_libraries(spool_webos_syntax PRIVATE spool-core)
+endif()
+
 set_target_properties(spool PROPERTIES
     QT_QMLCACHEGEN_DIRECT_CALLS ON
 )
@@ -1128,6 +1142,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TESTS_platform
             linux-memory-policy tests/platform/LinuxMemoryPolicyTest.cpp
             linux-cpu-topology tests/platform/LinuxCpuTopologyTest.cpp
+            webos-update-installer tests/platform/WebOSUpdateInstallerTest.cpp
             linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp
         )
     endif()
@@ -1187,6 +1202,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_TEST_ENV "QT_PLUGIN_PATH=${qt_test_plugin_paths}")
     endif()
     set(SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSAudioSyncPolicy.cpp tests/e2e/MediaBrowserFixture.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # webOS code that needs no sysroot, compiled here only so it can be tested.
+        list(APPEND SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSUpdateInstaller.cpp)
+    endif()
     foreach(test_group IN LISTS SPOOL_TEST_GROUPS)
         list(LENGTH SPOOL_TESTS_${test_group} group_entry_count)
         math(EXPR group_entry_last "${group_entry_count} - 1")

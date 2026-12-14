@@ -621,6 +621,10 @@ jobs:
         if: ${{ !inputs.cache_only }}
         run: nix develop .#native -c cmake --build build/linux-release/app --target spool_qmllint_strict
 
+      - name: Parse the webOS platform sources
+        if: ${{ !inputs.cache_only }}
+        run: nix develop .#native -c cmake --build build/linux-release/app --target spool_webos_syntax
+
 
       # A page switch is meant to cost one frame. That is a number, so it is
       # measured every commit rather than noticed once it has got bad.
