@@ -17,6 +17,11 @@
 namespace Spool {
 
 namespace {
+    bool repeatModeName(const QString& mode)
+    {
+        return mode == QStringLiteral("RepeatNone") || mode == QStringLiteral("RepeatAll")
+            || mode == QStringLiteral("RepeatOne");
+    }
     constexpr int kGreedyTimeSyncIntervalMs = 1'000;
     constexpr int kSteadyTimeSyncIntervalMs = 60'000;
     // mpv retimes real audio output, so small clock errors stay inaudible and
@@ -99,6 +104,10 @@ GroupPlaybackController::GroupPlaybackController(
     connect(&m_bufferingDebounceTimer, &QTimer::timeout, this, [this] { sendPlayerBufferingState(true); });
     connect(
         m_player, &PlayerController::playbackStateChanged, this, &GroupPlaybackController::handlePlayerStateChanged);
+    connect(m_player, &PlayerController::playbackStopped, this,
+        [this](const QString& itemId, qint64, bool, bool reachedEnd, quint64, bool autoAdvanceAllowed) {
+            handlePlaybackStopped(itemId, reachedEnd, autoAdvanceAllowed);
+        });
     connect(m_hub, &Provider::capabilitiesChanged, this, &GroupPlaybackController::availableChanged);
     connect(m_hub, &SourceHub::capabilitySupportChanged, this, [this](const QString& account) {
         if (account != m_account)
@@ -354,6 +363,50 @@ void GroupPlaybackController::requestQueueItems(const QStringList& itemIds, bool
             QStringLiteral("queue"), { { QStringLiteral("itemIds"), itemIds }, { QStringLiteral("next"), queueNext } });
 }
 
+void GroupPlaybackController::requestRepeatMode(const QString& mode)
+{
+    if (enabled() && repeatModeName(mode))
+        send(QStringLiteral("repeat"), { { QStringLiteral("mode"), mode } }, "Repeat");
+}
+
+void GroupPlaybackController::requestShuffle(bool shuffled)
+{
+    if (enabled())
+        send(QStringLiteral("shuffle"), { { QStringLiteral("value"), shuffled } }, "Shuffle");
+}
+
+void GroupPlaybackController::setIgnoreWait(bool ignore)
+{
+    if (!enabled() || m_account.isEmpty() || ignore == m_ignoreWait)
+        return;
+    m_ignoreWait = ignore;
+    emit groupChanged();
+    const QString groupId = m_groupId;
+    Async::runScoped(
+        this,
+        m_hub->call(m_account, QStringLiteral("groupSend"),
+            { { QStringLiteral("action"), QStringLiteral("ignoreWait") }, { QStringLiteral("value"), ignore } }),
+        [](QVariantMap) {},
+        [this, groupId, ignore](const std::exception_ptr& error) {
+            if (groupId != m_groupId || m_ignoreWait != ignore)
+                return;
+            m_ignoreWait = !ignore;
+            emit groupChanged();
+            emit errorText(QStringLiteral("Don't wait for me: %1").arg(exceptionMessage(error)));
+        },
+        "group ignore wait");
+}
+
+// The server never moves a group's queue on by itself: a member asks when
+// its item ends, as jellyfin-web does, and the server applies the group's
+// repeat mode. Duplicate requests from other members name the item that has
+// already moved on and are ignored by the server.
+void GroupPlaybackController::handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed)
+{
+    if (reachedEnd && autoAdvanceAllowed && !itemId.isEmpty() && itemId == m_entryItemId)
+        requestNextItem();
+}
+
 void GroupPlaybackController::requestPlayItem(const QString& entryId)
 {
     if (enabled() && !entryId.isEmpty())
@@ -380,6 +433,9 @@ void GroupPlaybackController::handleEvent(const QString& accountId, const QVaria
     if (accountId != m_account || (m_groupId.isEmpty() && type != QStringLiteral("joined")))
         return;
     if (type == QStringLiteral("joined") || type == QStringLiteral("update")) {
+        // A member joins with the server's default: the group waits for it.
+        if (type == QStringLiteral("joined"))
+            m_ignoreWait = false;
         applyInfo(event);
         // The server stamps this and then, for a group already playing, sends
         // the command that brings us in line. Compare against the stamp, not a
@@ -469,6 +525,15 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
     if (updatedAt > 0 && updatedAt < m_lastQueueUpdateMs)
         return;
     m_lastQueueUpdateMs = std::max(m_lastQueueUpdateMs, updatedAt);
+    // Every queue update carries the group's policy, even an empty queue.
+    const QString repeatMode = event.value(QStringLiteral("repeatMode")).toString();
+    const bool shuffled = event.value(QStringLiteral("shuffled"), m_shuffled).toBool();
+    if ((repeatModeName(repeatMode) && repeatMode != m_repeatMode) || shuffled != m_shuffled) {
+        if (repeatModeName(repeatMode))
+            m_repeatMode = repeatMode;
+        m_shuffled = shuffled;
+        emit groupChanged();
+    }
     const QVariantList entries = event.value(QStringLiteral("items")).toList();
     const int playingIndex = event.value(QStringLiteral("index"), -1).toInt();
     if (entries.isEmpty() || playingIndex < 0 || playingIndex >= entries.size())
@@ -487,6 +552,7 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
     m_queueHandoff.observeQueueUpdate();
     m_entryId = entryIds.at(playingIndex);
     const QString selectedItemId = itemIds.at(playingIndex);
+    m_entryItemId = selectedItemId;
     const qint64 requestedTicks = event.value(QStringLiteral("positionTicks")).toLongLong();
 
     // A long queue can take seconds to fill in; start the selected item
@@ -596,6 +662,10 @@ void GroupPlaybackController::clearGroup()
     m_groupStateReason.clear();
     m_participants.clear();
     m_entryId.clear();
+    m_entryItemId.clear();
+    m_repeatMode = QStringLiteral("RepeatNone");
+    m_shuffled = false;
+    m_ignoreWait = false;
     m_lastCommandKey.clear();
     m_scheduledCommand.clear();
     m_scheduledEntryId.clear();

@@ -31,6 +31,9 @@ public:
     virtual void requestMoveItem(const QString& playlistItemId, int newIndex) = 0;
     virtual void requestRemoveItems(const QStringList& playlistItemIds) = 0;
     virtual void requestQueueItems(const QStringList& itemIds, bool queueNext) = 0;
+    // The group's repeat policy ("RepeatNone", "RepeatAll" or "RepeatOne"),
+    // which the server applies for every member when the queue moves on.
+    virtual void requestRepeatMode(const QString& mode) = 0;
     // Replaces the group's queue with the local one and asks it to start at
     // `playingIndex`. Arm requestUnpauseWhenReady() before calling: the
     // group's own queue update can land before or after the reply.

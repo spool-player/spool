@@ -1108,7 +1108,10 @@ void AppController::playQueueItem(int index)
 
 void AppController::setRepeatMode(const QString& mode)
 {
-    if (!inGroup())
+    // In a group, repeat is the group's policy, not this client's.
+    if (inGroup())
+        m_group->requestRepeatMode(mode);
+    else
         m_playQueue->setRepeatMode(mode);
 }
 

@@ -94,6 +94,8 @@ FocusScope {
     readonly property var syncPlay: ProviderCapabilities.groupPlayback ? Group : null
     readonly property bool syncPlayActive: syncPlay ? syncPlay.enabled : false
     readonly property bool syncPlayWaiting: syncPlayActive && syncPlay.waitingForPlayback
+    // In a group, repeat is the group's policy.
+    readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
     readonly property bool syncPlayMenuOpen: chrome.syncPlayMenuOpen
     readonly property string episodeContextText: {
         if (!episodeQueue)
@@ -183,8 +185,7 @@ FocusScope {
                         })
         values.push({
                         "action": "repeat",
-                        "label": "Repeat",
-                        "enabled": !syncPlayActive
+                        "label": "Repeat"
                     }, {
                         "action": "sleep",
                         "label": "Sleep timer",
@@ -535,12 +536,11 @@ FocusScope {
         if (action === "nightMode" && player.audioPassthroughEnabled)
             return qsTr("Paused during audio passthrough")
         // Playback speed is the one row a SyncPlay group takes away; repeat
-        // belongs to the group's queue policy as well.
-        if ((action === "speed" || action === "repeat") && syncPlayActive)
+        // there sets the group's own repeat mode.
+        if (action === "speed" && syncPlayActive)
             return "Disabled by SyncPlay"
         if (action === "repeat")
-            return playQueue.repeatMode === "RepeatAll" ? "Queue" : playQueue.repeatMode === "RepeatOne"
-                                                          ? "Current item" : "Off"
+            return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
         if (action === "sleep") {
             if (syncPlayActive)
                 return "Unavailable in SyncPlay"
@@ -557,7 +557,7 @@ FocusScope {
         if (menuKind === "quality")
             return Boolean(qualityOptions[index] && qualityOptions[index].selected)
         if (menuKind === "repeat")
-            return Boolean(menuOptions[index] && menuOptions[index].mode === playQueue.repeatMode)
+            return Boolean(menuOptions[index] && menuOptions[index].mode === repeatMode)
         if (menuKind === "sleep") {
             const minutes = App.sleepTimerMode === "afterCurrent" ? -1 : App.sleepTimerMinutes
             return Boolean(menuOptions[index] && menuOptions[index].minutes === minutes)
@@ -625,7 +625,7 @@ FocusScope {
             player.selectAudio(index)
         else if (kind === "repeat") {
             const option = menuOptions[index]
-            if (option && !syncPlayActive)
+            if (option)
                 App.setRepeatMode(option.mode)
         } else if (kind === "sleep") {
             const option = menuOptions[index]
@@ -650,11 +650,12 @@ FocusScope {
                 openMenu("quality")
                 return
             }
-            if (action === "repeat" || action === "sleep") {
-                if (!syncPlayActive)
-                    openMenu(action)
+            if (action === "repeat" || (action === "sleep" && !syncPlayActive)) {
+                openMenu(action)
                 return
             }
+            if (action === "sleep")
+                return
             if (action === "subtitleSettings") {
                 openSubtitleSettings()
                 return
@@ -1265,7 +1266,7 @@ FocusScope {
         target: syncPlay
 
         function onGroupChanged() {
-            if (syncPlay.enabled && (overlay.menuKind === "repeat" || overlay.menuKind === "sleep"))
+            if (syncPlay.enabled && overlay.menuKind === "sleep")
                 overlay.closeMenu()
         }
     }

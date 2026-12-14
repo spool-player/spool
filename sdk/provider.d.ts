@@ -535,7 +535,12 @@ export type GroupAction =
     | { action: 'move'; entryId: string; index: number }
     | { action: 'remove'; entryIds: string[] }
     | { action: 'buffering'; buffering: boolean; playing: boolean; positionTicks: string; entryId: string; at: number }
-    | { action: 'ping'; ms: number };
+    | { action: 'ping'; ms: number }
+    /** The group's repeat and shuffle policy, for every member. */
+    | { action: 'repeat'; mode: 'RepeatNone' | 'RepeatAll' | 'RepeatOne' }
+    | { action: 'shuffle'; value: boolean }
+    /** This member only: the group stops waiting for it while it buffers. */
+    | { action: 'ignoreWait'; value: boolean };
 
 /** `host.emit(type, payload)`. Times are server ms since the epoch. */
 export interface Events {
@@ -562,7 +567,8 @@ export interface Events {
         | { type: 'participants'; participants: string[] }
         | { type: 'participantJoined' | 'participantLeft'; name: string }
         | { type: 'state'; state: 'Idle' | 'Waiting' | 'Paused' | 'Playing'; reason?: string }
-        | { type: 'queue'; items: { itemId: string; entryId: string }[]; index: number; positionTicks: string; at?: number; reason?: string }
+        | { type: 'queue'; items: { itemId: string; entryId: string }[]; index: number; positionTicks: string; at?: number; reason?: string;
+            repeatMode?: 'RepeatNone' | 'RepeatAll' | 'RepeatOne'; shuffled?: boolean }
         | { type: 'command'; command: 'pause' | 'unpause' | 'seek' | 'stop'; at: number; positionTicks: string; entryId?: string; emittedAt?: number }
         | { type: 'left' }
         | { type: 'error'; code: 'group_missing' | 'access_denied' | 'create_denied' | 'join_denied' | 'disabled' | string };

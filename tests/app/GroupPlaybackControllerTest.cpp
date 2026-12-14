@@ -90,6 +90,7 @@ public:
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 export function createSource(configuration, host) {
     const actions = [];
+    let refusing = false;
     let held = false;
     let pending = [];
     let completed = 0;
@@ -99,7 +100,12 @@ export function createSource(configuration, host) {
         groupJoin() { return {}; },
         groupCreate() { return {}; },
         groupLeave() { actions.push({action: 'leave'}); return {}; },
-        groupSend(args) { actions.push(args); return {}; },
+        groupSend(args) {
+            actions.push(args);
+            if (refusing) throw new Error('http_403');
+            return {};
+        },
+        refuse(args) { refusing = args.value; return {}; },
         clock() { return {received: 0, sent: 0}; },
         stats() { return {actions: actions, pending: pending.length, completed: completed}; },
         holdItems() { held = true; return {}; },
@@ -162,6 +168,14 @@ export function createSource(configuration, host) {
     {
         const auto all = actions();
         return all.isEmpty() ? QVariantMap {} : all.back().toMap();
+    }
+    QVariantMap lastAction(const QString& action)
+    {
+        QVariantMap found;
+        for (const auto& value : actions())
+            if (value.toMap().value(QStringLiteral("action")).toString() == action)
+                found = value.toMap();
+        return found;
     }
     int actionCount(const QString& action)
     {
@@ -345,7 +359,57 @@ void clockDriftAndDisconnect()
         "server disconnect restores user's speed and clears synchronization state");
 }
 
-void appSuppressesLocalRepeatAndSleep()
+void groupPolicyAndEndOfItem()
+{
+    Fixture f;
+    f.join();
+    f.group->requestRepeatMode(QStringLiteral("RepeatAll"));
+    f.group->requestRepeatMode(QStringLiteral("Sideways"));
+    f.group->requestShuffle(true);
+    require(f.actionCount(QStringLiteral("repeat")) == 1
+            && f.lastAction(QStringLiteral("repeat")).value(QStringLiteral("mode")) == QStringLiteral("RepeatAll")
+            && f.lastAction(QStringLiteral("shuffle")).value(QStringLiteral("value")) == true,
+        "repeat and shuffle requests go to the group, and only known repeat modes");
+    require(f.group->repeatMode() == QStringLiteral("RepeatNone") && !f.group->shuffled(),
+        "the group's modes change only when the server reports them");
+    f.event({ { QStringLiteral("type"), QStringLiteral("queue") }, { QStringLiteral("at"), 1500 },
+        { QStringLiteral("index"), -1 }, { QStringLiteral("positionTicks"), QStringLiteral("0") },
+        { QStringLiteral("items"), QVariantList {} }, { QStringLiteral("repeatMode"), QStringLiteral("RepeatAll") },
+        { QStringLiteral("shuffled"), true } });
+    require(f.group->repeatMode() == QStringLiteral("RepeatAll") && f.group->shuffled(),
+        "an idle group's empty queue update still carries its modes");
+    QVariantMap update = f.queueEvent(2000, 1);
+    update.insert(QStringLiteral("repeatMode"), QStringLiteral("RepeatOne"));
+    update.insert(QStringLiteral("shuffled"), false);
+    f.event(update);
+    require(f.group->repeatMode() == QStringLiteral("RepeatOne") && !f.group->shuffled(),
+        "every queue update replaces the group's modes");
+
+    // The server never advances the queue itself: the member whose item
+    // ends asks for the next one, naming the entry it finished.
+    emit f.player->playbackStopped(f.hub->scoped(f.account, QStringLiteral("a")), 0, true, true, 1, true);
+    emit f.player->playbackStopped(f.hub->scoped(f.account, QStringLiteral("b")), 0, true, true, 2, false);
+    emit f.player->playbackStopped(f.hub->scoped(f.account, QStringLiteral("b")), 0, false, false, 3, false);
+    require(f.actionCount(QStringLiteral("next")) == 0,
+        "an item the group has moved past, an end reached while paused or seeking, and a stop do not advance it");
+    emit f.player->playbackStopped(f.hub->scoped(f.account, QStringLiteral("b")), 0, true, true, 4, true);
+    require(f.actionCount(QStringLiteral("next")) == 1
+            && f.lastAction(QStringLiteral("next")).value(QStringLiteral("entryId")) == QStringLiteral("entry-b"),
+        "reaching the end of the group's item asks the group for the next one");
+
+    f.group->setIgnoreWait(true);
+    require(f.group->ignoreWait() && f.lastAction(QStringLiteral("ignoreWait")).value(QStringLiteral("value")) == true,
+        "this member asks the group not to wait for it");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("refuse"), { { QStringLiteral("value"), true } }));
+    f.group->setIgnoreWait(false);
+    waitUntil([&] { return f.group->ignoreWait(); }, "a refused ignore-wait change reverts");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("refuse"), { { QStringLiteral("value"), false } }));
+    f.group->leaveGroup();
+    require(!f.group->ignoreWait() && f.group->repeatMode() == QStringLiteral("RepeatNone") && !f.group->shuffled(),
+        "leaving forgets the group's policy");
+}
+
+void appRoutesRepeatAndSuppressesSleep()
 {
     Fixture f;
     f.group.reset();
@@ -367,6 +431,9 @@ void appSuppressesLocalRepeatAndSleep()
     require(
         app.playQueue()->repeatMode() == QStringLiteral("RepeatNone") && app.sleepTimerMode() == QStringLiteral("off"),
         "group membership suppresses local repeat, timed and after-current stops");
+    require(f.actionCount(QStringLiteral("repeat")) == 1
+            && f.lastAction(QStringLiteral("repeat")).value(QStringLiteral("mode")) == QStringLiteral("RepeatOne"),
+        "repeat chosen in a group sets the group's repeat mode");
     app.group()->leaveGroup();
     app.setRepeatMode(QStringLiteral("RepeatOne"));
     app.setSleepTimerMinutes(5);
@@ -415,8 +482,10 @@ SPOOL_TEST_MAIN("group-playback-controller")
     localRequestsAndServerReconciliation();
     queueBroadcastAndHandoff();
     clockDriftAndDisconnect();
-    appSuppressesLocalRepeatAndSleep();
+    groupPolicyAndEndOfItem();
+    appRoutesRepeatAndSuppressesSleep();
     lateQueueAndDestruction();
-    std::cout << "group-playback-controller: lifecycle, commands, queues, drift and local policy passed\n";
+    std::cout
+        << "group-playback-controller: lifecycle, commands, queues, drift, group policy and local policy passed\n";
     return EXIT_SUCCESS;
 }
