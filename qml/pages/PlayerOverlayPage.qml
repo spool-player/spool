@@ -1225,7 +1225,7 @@ FocusScope {
             showControls(focusZone)
     }
 
-    onVisibleChanged: {
+    function resetForVisibility() {
         if (!visible && desktopControlsAvailable && hasPlayer)
             player.releaseMpvKeys()
         input.reset()
@@ -1247,6 +1247,16 @@ FocusScope {
             restartAutohide()
         if (visible && hasPlayer && player.fileLoaded)
             tooltipSessionHadFile = true
+    }
+
+    onVisibleChanged: resetForVisibility()
+    // Built by the play that needs it, the overlay starts out on screen and
+    // has missed both that and the session starting.
+    Component.onCompleted: {
+        if (visible)
+            resetForVisibility()
+        if (player.sessionActive && audioOnly)
+            showControls("actions")
     }
     onScrubbingChanged: if (!scrubbing)
                             maybeRestartAutohide()

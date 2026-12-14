@@ -10,11 +10,25 @@ FocusScope {
     property bool mediaInfoVisible: false
     property bool diagnosticsVisible: false
     readonly property bool directionRelease: true
-    readonly property bool modalInputActive: playerOverlay.subtitleSettingsVisible || playerOverlay.audioSyncVisible
-                                             || playerOverlay.queuePanelVisible || playerOverlay.browsePanelVisible
-                                             || playerOverlay.chaptersPanelVisible || playerOverlay.isMenuOpen()
-    readonly property bool handlesBackspaceShortcut: playerOverlay.playbackSpeedShortcutsEnabled && !Platform.isTV
-    readonly property bool titlebarVisible: !active || playerOverlay.controlsVisible
+    // The player's chrome is the largest single piece of QML in the app and
+    // none of it is on screen at launch, so the first page does not wait for
+    // it. The shell asks for it once that page is up (preload), and a play
+    // that gets there first builds it on the spot (requireOverlay).
+    readonly property PlayerOverlayPage overlay: overlayLoader.item as PlayerOverlayPage
+    readonly property bool overlayNeeded: active || Player.sessionActive
+    readonly property bool modalInputActive: overlay !== null && (overlay.subtitleSettingsVisible
+                                                                  || overlay.audioSyncVisible
+                                                                  || overlay.queuePanelVisible
+                                                                  || overlay.browsePanelVisible
+                                                                  || overlay.chaptersPanelVisible || overlay.isMenuOpen(
+                                                                      ))
+    readonly property bool handlesBackspaceShortcut: overlay !== null && overlay.playbackSpeedShortcutsEnabled &&
+                                                     !Platform.isTV
+    readonly property bool titlebarVisible: !active || (overlay !== null && overlay.controlsVisible)
+    onOverlayNeededChanged: if (overlayNeeded)
+                                requireOverlay()
+    Component.onCompleted: if (overlayNeeded)
+                               requireOverlay()
     onTitlebarVisibleChanged: {
         if (Qt.platform.os === "osx")
             NativeWindow.setTitlebarVisible(titlebarVisible)
@@ -23,7 +37,7 @@ FocusScope {
     // KeyRouter defers activation to key release for any target that merely
     // owns a longPress member, so this is advertised only while the queue panel
     // wants it. Everywhere else OK-to-pause stays a press-time action.
-    property var longPress: playerOverlay.queuePanelVisible ? root.queuePanelLongPress : undefined
+    property var longPress: overlay !== null && overlay.queuePanelVisible ? root.queuePanelLongPress : undefined
 
     signal playbackBackRequested(var item)
     signal minimizeRequested
@@ -33,60 +47,72 @@ FocusScope {
     enabled: active
     focus: active
 
+    function preload() {
+        overlayLoader.active = true
+    }
+
+    function requireOverlay() {
+        // Turning this off finishes a background build that is under way.
+        overlayLoader.asynchronous = false
+        overlayLoader.active = true
+        return root.overlay
+    }
+
     function focusInput() {
         InputKeys.focus(inputShield)
     }
 
     function back() {
-        return playerOverlay.back()
+        return requireOverlay().back()
     }
 
     function routeKey(key, phase, repeat, modifiers) {
-        return playerOverlay.routeKey(key, phase, repeat, modifiers)
+        return requireOverlay().routeKey(key, phase, repeat, modifiers)
     }
 
     function unhandledKey(key, phase, repeat, modifiers, text) {
-        return playerOverlay.unhandledKey(key, phase, repeat, modifiers, text)
+        return requireOverlay().unhandledKey(key, phase, repeat, modifiers, text)
     }
 
     function activate() {
-        playerOverlay.activate()
+        requireOverlay().activate()
     }
 
     function togglePlayback() {
-        playerOverlay.togglePlayback()
+        requireOverlay().togglePlayback()
     }
 
     function queuePanelLongPress() {
-        return playerOverlay.queuePanelLongPress()
+        return requireOverlay().queuePanelLongPress()
     }
 
     function finishOpeningGesture() {
-        playerOverlay.queuePanelFinishGesture()
+        requireOverlay().queuePanelFinishGesture()
     }
 
     function openPlaybackSettings() {
-        playerOverlay.openMenu("debug")
+        requireOverlay().openMenu("debug")
         focusInput()
     }
 
     function openPlaybackSetting(key) {
-        if (!active || !playerOverlay.openPlaybackSetting(key))
+        if (!active || !requireOverlay().openPlaybackSetting(key))
             return false
         focusInput()
         return true
     }
 
     function toggleOsd() {
-        if (playerOverlay.controlsVisible)
-            playerOverlay.hideControls()
+        const overlay = requireOverlay()
+        if (overlay.controlsVisible)
+            overlay.hideControls()
         else
-            playerOverlay.showControls("timeline")
+            overlay.showControls("timeline")
         focusInput()
     }
 
     function showRemoteSeekPreview(seconds, active) {
-        playerOverlay.showRemoteSeekPreview(seconds, active)
+        requireOverlay().showRemoteSeekPreview(seconds, active)
     }
 
     // Clear letterbox bars for embedded video and the audio stage. Native
@@ -141,27 +167,31 @@ FocusScope {
             active: root.active && Player.mediaKind === "audio"
             z: 0
             sourceComponent: PlayerMusicStage {
-                overlay: playerOverlay
+                overlay: root.overlay
             }
         }
 
-        PlayerOverlayPage {
-            id: playerOverlay
+        Loader {
+            id: overlayLoader
             anchors.fill: parent
-            visible: root.active
-            canMinimize: root.canMinimize
-            onPlaybackBackRequested: item => root.playbackBackRequested(item)
-            onMinimizeRequested: root.minimizeRequested()
-            onGuideRequested: root.guideRequested()
+            active: false
+            asynchronous: true
             z: 2
+            sourceComponent: PlayerOverlayPage {
+                visible: root.active
+                canMinimize: root.canMinimize
+                onPlaybackBackRequested: item => root.playbackBackRequested(item)
+                onMinimizeRequested: root.minimizeRequested()
+                onGuideRequested: root.guideRequested()
+            }
         }
 
         FocusScope {
             id: inputShield
             anchors.fill: parent
             visible: root.active
-            enabled: visible && !playerOverlay.subtitleSettingsVisible && !playerOverlay.queuePanelVisible &&
-                     !playerOverlay.chaptersPanelVisible
+            enabled: visible && root.overlay !== null && !root.overlay.subtitleSettingsVisible &&
+                     !root.overlay.queuePanelVisible && !root.overlay.chaptersPanelVisible
             focus: enabled
             z: 3
 
