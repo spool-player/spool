@@ -47,98 +47,6 @@ qint64 scalar(QSqlDatabase connection, const QString& sql)
     return query.value(0).toLongLong();
 }
 
-void testBatchedAccesses(DatabaseManager& database, const QString& path)
-{
-    const QString ns = QStringLiteral("batch-access");
-    const auto barrier = [&] { QCoro::waitFor(database.schemaVersionAsync()); };
-    const auto changes = [&] {
-        qint64 result = 0;
-        DatabaseManagerTestAccess::inspect(
-            database, [&] { result = scalar(workerConnection(path), QStringLiteral("SELECT total_changes()")); });
-        return result;
-    };
-    const auto load = [&](const QString& key) { return QCoro::waitFor(database.loadCacheEntryAsync(ns, key)); };
-    database.evictCacheEntries(0);
-    database.saveCacheEntry(ns, QStringLiteral("first"), QByteArrayLiteral("first"));
-    database.saveCacheEntry(ns, QStringLiteral("second"), QByteArrayLiteral("second"));
-    barrier();
-    const qint64 before = changes();
-    QElapsedTimer benchmark;
-    benchmark.start();
-    for (int i = 0; i < 100; ++i)
-        require(load(QStringLiteral("first")) == QByteArrayLiteral("first"), "repeated cache hit should load");
-    std::cout << "100 cache hits: " << benchmark.elapsed() << " ms; SQLite writes: " << changes() - before << '\n';
-    require(changes() == before, "100 cache hits must perform zero immediate SQLite writes");
-    DatabaseManagerTestAccess::inspect(database, [&] {
-        QSqlQuery fault(workerConnection(path));
-        require(fault.exec(QStringLiteral("CREATE TRIGGER reject_cache_touch BEFORE UPDATE ON cache_entries "
-                                          "BEGIN SELECT RAISE(ABORT, 'touch fault'); END")),
-            "touch failure trigger should install");
-    });
-    database.evictCacheEntries(1);
-    barrier();
-    require(changes() == before, "failed touch flush must neither commit updates nor evict using stale LRU order");
-    DatabaseManagerTestAccess::inspect(database, [&] {
-        const auto connection = workerConnection(path);
-        require(scalar(connection, QStringLiteral("SELECT COUNT(*) FROM cache_entries")) == 2,
-            "failed touch flush must retain all rows");
-        QSqlQuery fault(connection);
-        require(fault.exec(QStringLiteral("DROP TRIGGER reject_cache_touch")), "touch failure trigger should remove");
-    });
-    database.evictCacheEntries(1);
-    barrier();
-    require(changes() == before + 2, "eviction should coalesce 100 touches to one update plus one deletion");
-    require(load(QStringLiteral("second")).isEmpty(), "untouched newer insertion should be evicted before a read hit");
-    require(load(QStringLiteral("first")) == QByteArrayLiteral("first"), "most recently read row should survive");
-
-    // A later write must supersede a queued read, even within one clock tick.
-    database.saveCacheEntry(ns, QStringLiteral("second"), QByteArrayLiteral("second"));
-    require(!load(QStringLiteral("first")).isEmpty(), "first should receive another queued touch");
-    require(!load(QStringLiteral("second")).isEmpty(), "second should receive a queued touch");
-    database.saveCacheEntry(ns, QStringLiteral("first"), QByteArrayLiteral("rewritten"));
-    database.evictCacheEntries(1);
-    barrier();
-    require(load(QStringLiteral("second")).isEmpty(), "queued touch must not overwrite a more recent write");
-    require(load(QStringLiteral("first")) == QByteArrayLiteral("rewritten"), "most recent write should survive");
-
-    const qint64 beforeTimer = changes();
-    // The worker has its own event loop, so no GUI event processing is needed.
-    QElapsedTimer deadline;
-    deadline.start();
-    while (changes() == beforeTimer && deadline.elapsed() < 10000)
-        QThread::msleep(50);
-    require(changes() == beforeTimer + 1, "periodic flush should persist the pending touch exactly once");
-
-    database.invalidateCacheNamespace(ns);
-    database.saveCacheEntry(ns, QStringLiteral("first"), QByteArrayLiteral("fresh"));
-    database.saveCacheEntry(ns, QStringLiteral("second"), QByteArrayLiteral("second"));
-    require(!load(QStringLiteral("first")).isEmpty(), "shutdown touch should be pending");
-    database.shutdown();
-    require(database.initialize(path), "database should reopen after flushing on shutdown");
-    database.evictCacheEntries(1);
-    barrier();
-    require(load(QStringLiteral("second")).isEmpty(), "shutdown must flush touches before the next eviction");
-    require(load(QStringLiteral("first")) == QByteArrayLiteral("fresh"), "shutdown must preserve most recent access");
-    database.invalidateCacheNamespace(ns);
-    barrier();
-
-    database.saveCacheEntry(ns, QStringLiteral("shared"), QByteArrayLiteral("first namespace"));
-    database.saveCacheEntry(QStringLiteral("other"), QStringLiteral("shared"), QByteArrayLiteral("other namespace"));
-    require(!QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("other"), QStringLiteral("shared"))).isEmpty(),
-        "other namespace should have its own pending access");
-    require(!load(QStringLiteral("shared")).isEmpty(), "same key in first namespace should have a separate access");
-    const qint64 beforeNamespaces = changes();
-    database.evictCacheEntries(1);
-    barrier();
-    require(changes() == beforeNamespaces + 3, "same key in two namespaces must flush two touches plus one deletion");
-    require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("other"), QStringLiteral("shared"))).isEmpty(),
-        "eviction should use each namespace's distinct access order");
-    require(load(QStringLiteral("shared")) == QByteArrayLiteral("first namespace"),
-        "latest namespace access should survive");
-    database.invalidateCacheNamespace(ns);
-    barrier();
-}
-
 // Real damage is set aside as a whole set: the commit that lives only in the
 // WAL must come back when the backup set is opened.
 void testCorruptionPreservesTheWal()
@@ -758,7 +666,7 @@ SPOOL_TEST_MAIN("database-manager")
     QObject::connect(
         &database, &DatabaseManager::recoveryNotice, [&recoveryNotified](const QString&) { recoveryNotified = true; });
     require(database.initialize(databasePath), "database should rebuild an unsupported cache");
-    require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("missing"))).isEmpty(),
+    require(QCoro::waitFor(database.loadHomePayloadAsync(QStringLiteral("missing"), 1)).isEmpty(),
         "recovered cache can be read and contains no stale rows");
     QCoreApplication::processEvents();
     require(recoveryNotified, "cache recovery should produce a user-visible notice");
@@ -780,8 +688,6 @@ SPOOL_TEST_MAIN("database-manager")
                 "worker connection should use temp_store=MEMORY");
         }
     });
-    testBatchedAccesses(database, databasePath);
-
     database.saveSetting(QStringLiteral("batch/first"), QStringLiteral("one"));
     database.saveSetting(QStringLiteral("batch/second"), QStringLiteral("two"));
     const QVariantMap batch = QCoro::waitFor(database.loadValuesAsync(
@@ -930,29 +836,6 @@ SPOOL_TEST_MAIN("database-manager")
     require(QCoro::waitFor(database.loadHomePayloadAsync(QStringLiteral("server/user"), 1)).isEmpty(),
         "malformed home payload should be treated as a cache miss");
 
-    database.saveCacheEntry(QStringLiteral("test"), QStringLiteral("fresh"), QByteArrayLiteral("value"), 5000);
-    require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("fresh")))
-            == QByteArrayLiteral("value"),
-        "fresh cache entry should load");
-
-    database.invalidateCacheNamespace(QStringLiteral("test"));
-    require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("fresh"))).isEmpty(),
-        "namespace invalidation should remove entries");
-
-    database.saveCacheEntry(QStringLiteral("test"), QStringLiteral("expired"), QByteArrayLiteral("value"), 1);
-    QThread::msleep(5);
-    require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("expired"))).isEmpty(),
-        "expired cache entry should not load");
-
-    database.saveCacheEntry(QStringLiteral("test"), QStringLiteral("old"), QByteArrayLiteral("old"));
-    QThread::msleep(2);
-    database.saveCacheEntry(QStringLiteral("test"), QStringLiteral("new"), QByteArrayLiteral("new"));
-    database.evictCacheEntries(1);
-    require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("old"))).isEmpty(),
-        "least recently used entry should be evicted");
-    require(QCoro::waitFor(database.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("new")))
-            == QByteArrayLiteral("new"),
-        "newest cache entry should remain");
     // These two accounts produce the very same eight-character scoped ID.
     const SeriesTrackScope a { QStringLiteral("c0111ded-first"), QStringLiteral("c0111ded:series/opaque:part") };
     const SeriesTrackScope b { QStringLiteral("c0111ded-second"), a.seriesId };
@@ -990,6 +873,9 @@ SPOOL_TEST_MAIN("database-manager")
         "setValues must durably preserve both updated and cleared values");
     require(QCoro::waitFor(persisted.loadDeviceIdAsync()) == QStringLiteral("device"),
         "device identifier should survive reopening");
+    persisted.saveHomePayload(QStringLiteral("old-row"), 1, homePayload);
+    require(QCoro::waitFor(persisted.loadHomePayloadAsync(QStringLiteral("old-row"), 1)) == homePayload,
+        "a disposable row exists before the cache upgrade");
     persisted.shutdown();
 
     {
@@ -1003,7 +889,7 @@ SPOOL_TEST_MAIN("database-manager")
     QSqlDatabase::removeDatabase(QStringLiteral("old-row-seed"));
     DatabaseManager upgraded;
     require(upgraded.initialize(databasePath), "old disposable rows rebuild");
-    require(QCoro::waitFor(upgraded.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("new"))).isEmpty(),
+    require(QCoro::waitFor(upgraded.loadHomePayloadAsync(QStringLiteral("old-row"), 1)).isEmpty(),
         "obsolete disposable rows must not survive a cache upgrade");
     require(QCoro::waitFor(upgraded.loadSettingAsync(QStringLiteral("batch/first"))) == QStringLiteral("one"),
         "discarding old rows preserves durable settings");
@@ -1031,9 +917,9 @@ SPOOL_TEST_MAIN("database-manager")
     requireLegacyAccount(recovered, "cache recovery must preserve legacy sign-ins");
     recovered.shutdown();
 
-    // Damage a table's B-tree while leaving the schema and access index intact.
-    // Startup should avoid scanning it, then the first failing query must rebuild.
-    for (const QString& table : { QStringLiteral("home_payload"), QStringLiteral("cache_entries") }) {
+    // Damage the table's B-tree while leaving the schema intact. Startup
+    // should avoid scanning it, then the first failing query must rebuild.
+    {
         qint64 pageSize = 0;
         qint64 rootPage = 0;
         {
@@ -1041,12 +927,10 @@ SPOOL_TEST_MAIN("database-manager")
             seed.setDatabaseName(databasePath);
             require(seed.open(), "B-tree fault seed should open");
             QSqlQuery row(seed);
-            const QString insert = table == QStringLiteral("home_payload")
-                ? QStringLiteral("INSERT INTO home_payload VALUES ('damaged', 1, '{}', 0)")
-                : QStringLiteral("INSERT INTO cache_entries VALUES ('test', 'damaged', X'01', 0, 0, NULL)");
-            require(row.exec(insert), "corrupt table should have a row reachable through its healthy key index");
+            require(row.exec(QStringLiteral("INSERT INTO home_payload VALUES ('damaged', 1, '{}', 0)")),
+                "corrupt table should have a row reachable through its healthy key index");
             pageSize = scalar(seed, QStringLiteral("PRAGMA page_size"));
-            rootPage = scalar(seed, QStringLiteral("SELECT rootpage FROM sqlite_master WHERE name = '%1'").arg(table));
+            rootPage = scalar(seed, QStringLiteral("SELECT rootpage FROM sqlite_master WHERE name = 'home_payload'"));
             seed.close();
         }
         QSqlDatabase::removeDatabase(QStringLiteral("btree-seed"));
@@ -1070,20 +954,11 @@ SPOOL_TEST_MAIN("database-manager")
         require(QDir(directory.path()).entryList({ QStringLiteral("cache.sqlite.corrupt-*") }, QDir::Files)
                 == backupsBefore,
             "cache startup should defer deep corruption detection until the table is queried");
-        if (table == QStringLiteral("home_payload"))
-            require(QCoro::waitFor(lazyRecovery.loadHomePayloadAsync(QStringLiteral("damaged"), 1)).isEmpty(),
-                "corrupt payload query should return a miss and rebuild");
-        else
-            require(QCoro::waitFor(lazyRecovery.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("damaged")))
-                        .isEmpty(),
-                "corrupt cache entry query should return a miss and rebuild");
+        require(QCoro::waitFor(lazyRecovery.loadHomePayloadAsync(QStringLiteral("damaged"), 1)).isEmpty(),
+            "corrupt payload query should return a miss and rebuild");
         require(QDir(directory.path()).entryList({ QStringLiteral("cache.sqlite.corrupt-*") }, QDir::Files)
                 != backupsBefore,
             "query-detected corruption should preserve a diagnostic backup");
-        lazyRecovery.saveCacheEntry(QStringLiteral("test"), QStringLiteral("rebuilt"), QByteArrayLiteral("healthy"));
-        require(QCoro::waitFor(lazyRecovery.loadCacheEntryAsync(QStringLiteral("test"), QStringLiteral("rebuilt")))
-                == QByteArrayLiteral("healthy"),
-            "cache should accept writes after runtime corruption recovery");
         lazyRecovery.saveHomePayload(QStringLiteral("rebuilt"), 1, homePayload);
         require(QCoro::waitFor(lazyRecovery.loadHomePayloadAsync(QStringLiteral("rebuilt"), 1)) == homePayload,
             "home payload should accept writes after runtime corruption recovery");

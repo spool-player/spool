@@ -78,10 +78,6 @@ public:
     void clearSeriesTrackPreferences(const QString& accountId);
 
     QCoro::Task<int> schemaVersionAsync();
-    QCoro::Task<QByteArray> loadCacheEntryAsync(QString nameSpace, QString key, qint64 maxAgeMs = -1);
-    void saveCacheEntry(const QString& nameSpace, const QString& key, const QByteArray& value, qint64 ttlMs = 0);
-    void invalidateCacheNamespace(const QString& nameSpace);
-    void evictCacheEntries(int maximumEntries);
 
 signals:
     void initializationFailed(QString message);
