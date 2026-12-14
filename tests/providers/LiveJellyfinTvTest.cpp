@@ -1,4 +1,4 @@
-#include "LiveJellyfinSession.h"
+#include "LiveServerSession.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "app/LiveSessionOpener.h"
@@ -24,8 +24,8 @@
 #include <iostream>
 
 using namespace Spool;
-using LiveJellyfin::signIn;
-using LiveJellyfin::waitUntil;
+using LiveServer::signIn;
+using LiveServer::waitUntil;
 using SpoolTests::require;
 
 namespace {
@@ -84,13 +84,10 @@ qint64 readLiveStream(QNetworkAccessManager& network, PlaybackSource *playback, 
 SPOOL_TEST_MAIN("live-jellyfin-tv")
 {
     QCoreApplication app(argc, argv);
-    const QString server = qEnvironmentVariable("SPOOL_LIVE_JELLYFIN");
-    const QString user = qEnvironmentVariable("SPOOL_LIVE_USER");
-    const QString password = qEnvironmentVariable("SPOOL_LIVE_PASSWORD");
+    const auto server = LiveServer::jellyfin();
     const QString statusUrl = qEnvironmentVariable("SPOOL_LIVE_TV_STATUS");
-    if (server.isEmpty() || user.isEmpty() || statusUrl.isEmpty()) {
-        std::cout << "SKIP: live Jellyfin TV requires SPOOL_LIVE_JELLYFIN, SPOOL_LIVE_USER, SPOOL_LIVE_PASSWORD "
-                     "and SPOOL_LIVE_TV_STATUS\n";
+    if (!server || statusUrl.isEmpty()) {
+        std::cout << "SKIP: live Jellyfin TV also requires SPOOL_LIVE_TV_STATUS\n";
         return 77;
     }
     const auto step = [](const char *name) { std::cout << "live-tv step: " << name << std::endl; };
@@ -108,7 +105,7 @@ SPOOL_TEST_MAIN("live-jellyfin-tv")
     registry.loadModules();
     SourceHub hub(&registry);
     QCoro::waitFor(registry.restore());
-    const QString accountId = signIn(registry, hub, server, user, password);
+    const QString accountId = signIn(registry, hub, *server);
     step("signed in");
 
     waitUntil(
