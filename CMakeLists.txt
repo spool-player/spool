@@ -1188,7 +1188,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(JOIN SPOOL_TEST_PLUGIN_DIRS "${qt_runtime_separator}" qt_test_plugin_paths)
         list(APPEND SPOOL_TEST_ENV "QT_PLUGIN_PATH=${qt_test_plugin_paths}")
     endif()
-    set(SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSAudioSyncPolicy.cpp tests/e2e/JellyfinFixture.cpp)
+    set(SPOOL_TRADITIONAL_TEST_SOURCES src/platform/webos/WebOSAudioSyncPolicy.cpp tests/e2e/MediaBrowserFixture.cpp)
     foreach(test_group IN LISTS SPOOL_TEST_GROUPS)
         list(LENGTH SPOOL_TESTS_${test_group} group_entry_count)
         math(EXPR group_entry_last "${group_entry_count} - 1")
@@ -1429,7 +1429,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_E2E_SOURCES tests/TestRunner.cpp tests/CrashReport.cpp tests/QmlTestRunner.cpp
         tests/ExtensionIntegration.h tests/ArtworkIntegration.h tests/HomeSearchFixture.h
         tests/player/MpvVideoItemTest.cpp tests/player/MpvFullscreenTest.cpp tests/player/PlayerControllerTest.cpp
-        tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/JellyfinFixture.cpp)
+        tests/player/PlayerSetupBenchmark.cpp tests/e2e/AppJourneyTest.cpp tests/e2e/AppJourneyEmbyTest.cpp
+        tests/e2e/MediaBrowserFixture.cpp)
     if(APPLE AND NOT SPOOL_APPLE_MOBILE)
         set_source_files_properties(tests/player/MpvFullscreenTest.cpp PROPERTIES LANGUAGE OBJCXX)
         list(APPEND SPOOL_E2E_SOURCES src/platform/macos/MacOSPlatformStartup.cpp)

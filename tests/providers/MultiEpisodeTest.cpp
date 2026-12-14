@@ -1,4 +1,4 @@
-#include "../e2e/JellyfinFixture.h"
+#include "../e2e/MediaBrowserFixture.h"
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -312,7 +312,7 @@ private:
 
 void testJellyfinMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
 {
-    AppJourney::JellyfinFixture fixture(QByteArray(1024, '\0'));
+    AppJourney::MediaBrowserFixture fixture(QByteArray(1024, '\0'));
     require(fixture.listening(), "start Jellyfin multi-episode fixture");
     const QUrl originUrl(fixture.origin(), QUrl::StrictMode);
 
@@ -323,7 +323,7 @@ void testJellyfinMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
         registry.callSource(setup->sourceId(), QStringLiteral("authenticate"),
             { { QStringLiteral("server"), fixture.origin() }, { QStringLiteral("username"), QStringLiteral("journey") },
                 { QStringLiteral("password"), QStringLiteral("journey-password") } }));
-    require(!auth.value(QStringLiteral("account")).toString().isEmpty(), "authenticate against JellyfinFixture");
+    require(!auth.value(QStringLiteral("account")).toString().isEmpty(), "authenticate against MediaBrowserFixture");
 
     // Deliver any queued host.emit('configuration', ...) from authenticate
     // before finishSetup snapshots draft.pendingConfiguration.
