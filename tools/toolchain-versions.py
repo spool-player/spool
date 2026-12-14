@@ -168,8 +168,9 @@ def version_errors(root):
     for name, value in (("apple.aqtinstall", apple["aqtinstall"]), ("android.buildTools", android["buildTools"]),
                         ("android.ndkVersion", android["ndkVersion"]), ("nix.version", nix["version"])):
         require(re.fullmatch(semver, value), f"invalid {name}")
-    require(android["minimumSdk"].isdigit() and android["compileSdk"].isdigit()
-            and int(android["minimumSdk"]) <= int(android["compileSdk"]), "invalid Android SDK bounds")
+    require(all(android[name].isdigit() for name in ("minimumSdk", "targetSdk", "compileSdk"))
+            and int(android["minimumSdk"]) <= int(android["targetSdk"]) <= int(android["compileSdk"]),
+            "invalid Android SDK bounds")
     macos_tools = (manifests / "macos-tools.txt").read_text(encoding="utf-8")
     for tool in ("cmake", "ninja", "meson"):
         require(re.search(rf"(?m)^{tool}=={semver}$", macos_tools),
