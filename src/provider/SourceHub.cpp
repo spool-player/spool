@@ -340,6 +340,10 @@ public:
         m_hub->pushPlaybackContext();
         if (!current())
             throw std::runtime_error("source_changed");
+        // A source learns its media origin from the plays it resolves. Before
+        // the first of a session, the last one it played from stands in.
+        const QUrl known = playback->mediaOrigin();
+        emit mediaOriginWanted(known.isEmpty() ? m_hub->m_registry->lastPlaybackOrigin(account) : known, item.itemType);
         PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode);
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.

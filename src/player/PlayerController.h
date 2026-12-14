@@ -475,6 +475,7 @@ private:
     bool ensureMpv(bool needsVideoSurface, bool embeddedVideo);
     void scheduleIdleMpvPreparation();
     void prepareIdleMpv();
+    void preconnectMedia(const QUrl& origin, const QString& itemType);
     void destroyIdleMpv(const char *reason);
     mpv_handle *takeIdleMpvHandle();
     struct MpvPreparation;
@@ -591,6 +592,8 @@ private:
     quint64 m_mpvEventGeneration = 0;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
+    // Where a play being resolved will fetch from, held while its core is built.
+    QUrl m_wantedMediaOrigin;
     bool m_idleMpvPreparationScheduled = false;
     bool m_idleMpvPreparationEnabled = true;
     bool m_firstFramePresented = false;

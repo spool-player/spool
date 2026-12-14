@@ -30,6 +30,8 @@
 #include <QSemaphore>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -49,6 +51,59 @@ extern "C" {
 }
 
 namespace Spool {
+namespace {
+
+    // A source that only says where its media comes from.
+    class MediaOriginSource final : public PlaybackSource {
+    public:
+        explicit MediaOriginSource(QUrl origin)
+            : m_origin(std::move(origin))
+        {
+        }
+
+        QByteArray mediaRequestHeaders() const override
+        {
+            return {};
+        }
+        QUrl mediaOrigin() const override
+        {
+            return m_origin;
+        }
+        bool signedIn() const override
+        {
+            return true;
+        }
+        QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+        {
+            co_return {};
+        }
+        QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+        {
+            co_return {};
+        }
+        QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString) override
+        {
+            co_return {};
+        }
+        QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+        {
+            co_return;
+        }
+        QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
+        {
+            co_return;
+        }
+        QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
+        {
+            co_return;
+        }
+
+    private:
+        QUrl m_origin;
+    };
+
+} // namespace
+
 struct PlayerControllerTestAccess {
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
@@ -192,6 +247,66 @@ struct PlayerControllerTestAccess {
                     "an on-demand EOF without a duration is still the item finishing");
             }
         }
+    }
+
+    // A play is resolved against a server before its file is known. Told
+    // where media will come from, the prepared core must ask that server for
+    // a connection at once, and must still be the core the play adopts.
+    static void runPreconnectContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        QTcpServer origin;
+        QByteArray request;
+        require(origin.listen(QHostAddress::LocalHost), "the media origin fixture listens");
+        QObject::connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+            QTcpSocket *socket = origin.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [&request, socket] {
+                request += socket->readAll();
+                if (request.endsWith("\r\n\r\n"))
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            });
+        });
+        MediaOriginSource source(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort())));
+        PlayerController player(&window, &source, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        player.prepareMpvAsync(false, false);
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!player.m_idleMpvHandle && deadline.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        mpv_handle *prepared = player.m_idleMpvHandle;
+        require(prepared, "the preconnect fixture prepares an idle core");
+
+        // The fixture's core has no video surface, which is what an audio
+        // play asks for: it is kept, and connects.
+        const auto connected = [&] {
+            deadline.restart();
+            while (!request.endsWith("\r\n\r\n") && deadline.elapsed() < 10000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            return request.startsWith("HEAD / HTTP/1.1\r\n");
+        };
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected(), "the prepared core connects to the origin a play will use");
+        require(player.m_idleMpvHandle == prepared, "the core that connected is the one the play adopts");
+        player.destroyIdleMpv("test");
+
+        // Later plays find no core waiting: the one they need is built when
+        // the origin is named, and connects as soon as it is up.
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected(), "a core built for the coming play connects to its origin");
+        require(player.m_idleMpvHandle && !player.m_idleMpvNeedsVideoSurface,
+            "the core built for an audio play waits for it, without a video surface");
+
+        // A play would discard a waiting core of the wrong kind, and its
+        // connection with it. The right one is built before the play asks.
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Movie"));
+        require(connected(), "a core rebuilt for a play of another kind connects to its origin");
+        require(player.m_idleMpvHandle && player.m_idleMpvNeedsVideoSurface,
+            "a video play finds a core with a video surface waiting");
+        player.destroyIdleMpv("test");
     }
 
     // mpv announces a loaded file before it seeks to the requested start, and
@@ -1489,6 +1604,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runLiveEofContract(window);
+    PlayerControllerTestAccess::runPreconnectContract(window);
     PlayerControllerTestAccess::runUnconfirmedStartContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
