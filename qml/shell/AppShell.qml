@@ -1327,6 +1327,13 @@ KeyRouter {
         }
     }
 
+    // The player is not part of the first screen, so it is built behind it.
+    Timer {
+        interval: 1000
+        running: routeStack.startupSettled
+        onTriggered: videoSurface.preload()
+    }
+
     VideoSurface {
         id: videoSurface
         anchors.fill: parent

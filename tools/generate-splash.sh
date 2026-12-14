@@ -131,7 +131,10 @@ case "$PLATFORM" in
     render_core "$ANDROID_SOURCE_W" "$((ANDROID_SOURCE_W * CORE_H / CORE_W))" "$OUT_DIR/splash-core.png"
     ;;
   webos)
-    render_core "$ANDROID_SOURCE_W" "$((ANDROID_SOURCE_W * CORE_H / CORE_W))" "$OUT_DIR/splash-core.png"
+    # The interface plane is always 1080p here, so Qt draws the core at exactly
+    # the reference size. Anything larger is only more pixels for the slowest
+    # processor we ship on to decode before its first frame.
+    render_core "$CORE_W" "$CORE_H" "$OUT_DIR/splash-core.png"
     # webOS names a full-screen background in appinfo.json, and the panel is
     # always 16:9 1080p, so the whole frame can be rendered exactly.
     reference_core="$tmp_dir/core-reference.png"
