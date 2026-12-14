@@ -19,6 +19,8 @@ export function run() {
         {device: device, capabilities, isLogEnabled: logging.isLogEnabled, log: logging.log});
     const host = {device: device, capabilities, isLogEnabled: logging.isLogEnabled, log: logging.log, http: function(url, options) {
         require(options.headers.Authorization.indexOf('Token="fixture-token"') >= 0, 'token in every request');
+        if (url.indexOf('/System/Info/Public') >= 0)
+            return respond({Id: 'server', Version: '12.4.0'});
         if (url.indexOf('/PlaybackInfo') >= 0) {
             require(JSON.parse(options.body).MediaSourceId === 'chosen', 'the chosen edition is requested');
             return respond({PlaySessionId: 'session', MediaSources: [
@@ -28,7 +30,7 @@ export function run() {
         }
         if (url.indexOf('/MediaSegments/') >= 0)
             return respond({Items: [{Type: 'Intro', StartTicks: 0, EndTicks: 300000000}]});
-        if (url.indexOf('/Users/user/Items/film') >= 0)
+        if (url.indexOf('/Items/film?') >= 0)
             return respond({Id: 'film'});
         require(url.indexOf('StartIndex=1') >= 0 && url.indexOf('Limit=1') >= 0, 'cursor and limit are sent');
         return respond({TotalRecordCount: 2, Items: [

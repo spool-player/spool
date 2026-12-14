@@ -6,7 +6,7 @@
       "appleAppStore": true,
       "version": "0.2.21",
       "archive": "bundled/spool.jellyfin-0.2.21.szo",
-      "sha256": "9ebcafad9b6106e4ce48c12895e668682a3e93d83395b6baf6820e01ca18d53e"
+      "sha256": "db4d0745cfe212cfefb105e6da862c9d2c4391eed538a59f6b730de60212e584"
     },
     {
       "id": "spool.emby",
