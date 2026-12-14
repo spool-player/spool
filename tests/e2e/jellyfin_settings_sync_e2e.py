@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Settings Sync between two installs through the bundled provider and a
-disposable Jellyfin server.
+disposable Jellyfin server, or an Emby one with --emby-bin.
 
-The live-jellyfin-settings-sync selector signs two installs in as the same user
+The live-jellyfin-settings-sync (live-emby-settings-sync) selector signs two installs in as the same user
 with different device ids. A portable setting, the audio chain library and a
 chain deletion must reach the other install, output stacks must stay with
 their device, and no stored document may carry a credential.
@@ -31,35 +31,44 @@ SELECTOR_LINE = re.compile(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--jellyfin-bin', required=True, type=Path)
+    servers = parser.add_mutually_exclusive_group(required=True)
+    servers.add_argument('--jellyfin-bin', type=Path)
+    servers.add_argument('--emby-bin', type=Path)
     parser.add_argument('--spool-tests', required=True, type=Path)
     parser.add_argument('--report', required=True, type=Path)
     parser.add_argument('--time-limit', type=float, default=240.0, help='seconds for the whole run')
     args = parser.parse_args()
     deadline = time.monotonic() + args.time_limit
-    report = {'feature': 'settings-sync', 'passed': False, 'stage': 'prerequisites'}
+    kind = 'emby' if args.emby_bin else 'jellyfin'
+    server_bin = args.emby_bin or args.jellyfin_bin
+    report = {'feature': 'settings-sync', 'server': kind, 'passed': False, 'stage': 'prerequisites'}
     selector_lines = []
     tail = []
     server = None
     try:
         ffmpeg = shutil.which('ffmpeg')
-        if not ffmpeg or not args.jellyfin_bin.is_file() or not args.spool_tests.is_file():
+        if not ffmpeg or not server_bin.is_file() or not args.spool_tests.is_file():
             raise Stage('a required executable is missing')
-        with tempfile.TemporaryDirectory(prefix='spool-jellyfin-settings-sync-') as data:
+        with tempfile.TemporaryDirectory(prefix=f'spool-{kind}-settings-sync-') as data:
             try:
                 root = Path(data)
                 media = root / 'movies'
                 generate_high_bitrate_movie(ffmpeg, media / 'Settings Sync Fixture (2026).mkv', duration_s=2,
                                             video_mbps=1)
                 report['stage'] = 'server-startup'
-                server = JellyfinTestServer(root, str(args.jellyfin_bin.resolve()), media,
-                                            username='spool-fixture', password='spool-fixture-password')
+                if kind == 'emby':
+                    from emby_server import EmbyTestServer
+                    server_type = EmbyTestServer
+                else:
+                    server_type = JellyfinTestServer
+                server = server_type(root, str(server_bin.resolve()), media,
+                                     username='spool-fixture', password='spool-fixture-password')
                 server.start()
                 report['serverVersion'] = server.server_version
 
                 report['stage'] = 'app-settings-sync-contract'
                 env = os.environ | {
-                    'SPOOL_LIVE_JELLYFIN': server.base_url,
+                    f'SPOOL_LIVE_{kind.upper()}': server.base_url,
                     'SPOOL_LIVE_USER': server.username,
                     'SPOOL_LIVE_PASSWORD': server.password,
                     'QT_QPA_PLATFORM': 'offscreen',
@@ -67,7 +76,7 @@ def main():
                     'no_proxy': '127.0.0.1,localhost',
                 }
                 remaining = max(10.0, deadline - time.monotonic())
-                result = subprocess.run([str(args.spool_tests.resolve()), 'live-jellyfin-settings-sync'], env=env,
+                result = subprocess.run([str(args.spool_tests.resolve()), f'live-{kind}-settings-sync'], env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=min(150.0, remaining),
                                         text=True, errors='replace')
                 # Only the selector's own step and require lines; never its logs.
@@ -97,7 +106,7 @@ def main():
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     if report['passed']:
-        print(f"settings sync passed against Jellyfin {report.get('serverVersion', '?')} "
+        print(f"settings sync passed against {kind.capitalize()} {report.get('serverVersion', '?')} "
               f"({report.get('maxDocuments', '?')} documents) in {report['seconds']} s")
         return 0
     print(f"settings sync failed at {report['stage']}: {report.get('error', '')}", file=sys.stderr)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Required CI must fail with a receipt when its real-server tools are absent."""
 import importlib.util
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -15,18 +16,19 @@ spec.loader.exec_module(latency)
 
 class Prerequisites(unittest.TestCase):
     def test_missing_tools_produce_optional_skip_and_required_failure(self):
-        for required, expected in ((False, 77), (True, 1)):
-            with tempfile.TemporaryDirectory() as directory:
+        servers = (("jellyfin", []), ("emby", ["--emby-bin", "/nonexistent/emby-server"]))
+        for (server, server_arguments), (required, expected) in itertools.product(servers, ((False, 77), (True, 1))):
+            with self.subTest(server=server, required=required), tempfile.TemporaryDirectory() as directory:
                 report = Path(directory) / "receipt.json"
                 arguments = ["latency", "--libmpv", "unused", "--transport-helper", "unused",
-                             "--shaper-script", "unused", "--output", str(report)]
+                             "--shaper-script", "unused", "--output", str(report), *server_arguments]
                 if required:
                     arguments.append("--required")
                 with patch.object(sys, "argv", arguments), patch.object(latency.shutil, "which", return_value=None):
                     self.assertEqual(latency.main(), expected)
                 result = json.loads(report.read_text())
                 self.assertEqual(result["status"], "failed" if required else "skipped")
-                self.assertIn("jellyfin", result["missing"])
+                self.assertIn(server, result["missing"])
                 self.assertEqual(result["scenarios"], {})
 
     def test_required_https_and_provider_prerequisites(self):

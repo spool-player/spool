@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify the bundled Emby provider against fake HTTP and an official server image."""
+"""Verify the bundled Emby provider against fake HTTP and a real Emby Server: the
+pinned package from emby-server.nix (--emby-bin), or an official image by digest."""
 
 from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, selector_result, set_phase
 
@@ -17,11 +18,10 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from emby_server import PASSWORD, USER, EmbyTestServer
+
 VERSION = '4.10.2.0'
-DIGEST = 'sha256:1acca0c874c825c3194b2ef298938b1e310af7763e7c16d9d78d4e726de516ef'
 IMAGE = 'docker.io/emby/embyserver'
-USER = 'spool-fixture'
-PASSWORD = 'spool-fixture-password'
 
 
 @contextmanager
@@ -161,7 +161,7 @@ def provision(origin, version):
 
 
 @contextmanager
-def upstream_server(root, version, image_digest, engine):
+def container_server(root, version, image_digest, engine):
     image = f'{IMAGE}@{image_digest}'
     config = root / 'config'
     config.mkdir()
@@ -184,16 +184,35 @@ def upstream_server(root, version, image_digest, engine):
         subprocess.run([engine, 'rm', '--force', container], check=False, timeout=15, **quiet)
 
 
+@contextmanager
+def upstream_server(root, args):
+    if not args.emby_bin:
+        with container_server(root, args.version, args.image_digest, args.container_engine) as fixture:
+            yield fixture
+        return
+    server = EmbyTestServer(root, str(args.emby_bin.resolve()), root / 'movies')
+    try:
+        server.start()
+        if server.server_version != args.version:
+            raise RuntimeError('Emby package reported a different version')
+        yield server.base_url, None
+    finally:
+        server.stop()
+
+
 @compatibility_runner('emby')
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--spool-tests', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--version', default=VERSION)
-    parser.add_argument('--image-digest', default=DIGEST)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--emby-bin', type=Path)
+    source.add_argument('--image-digest')
     parser.add_argument('--container-engine', default='docker')
     args = parser.parse_args()
-    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}', args.version) or not re.fullmatch(r'sha256:[0-9a-f]{64}', args.image_digest):
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}', args.version) or (
+            args.image_digest and not re.fullmatch(r'sha256:[0-9a-f]{64}', args.image_digest)):
         parser.error('configure a four-part stable Emby version and an immutable sha256 digest')
     results = receipt_results()
     set_phase("synthetic-media")
@@ -204,8 +223,7 @@ def main():
         subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
                         '-i', 'testsrc2=size=160x90:rate=12:duration=15', '-c:v', 'libx264', str(media)],
                        check=True, timeout=30)
-        fixtures = {'fake': fake_server(media, args.version),
-                    'upstream': upstream_server(root, args.version, args.image_digest, args.container_engine)}
+        fixtures = {'fake': fake_server(media, args.version), 'upstream': upstream_server(root, args)}
         for name, fixture in fixtures.items():
             try:
                 set_phase("server-startup")
@@ -226,8 +244,9 @@ def main():
             set_phase("cleanup")
     set_phase("cleanup")
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps({'version': args.version, 'imageDigest': args.image_digest,
-                                      'fixtures': results}, indent=2) + '\n', encoding='utf-8')
+    source = {'imageDigest': args.image_digest} if args.image_digest else {'package': 'emby-server.nix'}
+    args.report.write_text(json.dumps({'version': args.version, **source, 'fixtures': results}, indent=2) + '\n',
+                           encoding='utf-8')
     return 0 if all(result['passed'] for result in results.values()) else 1
 
 

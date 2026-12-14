@@ -27,7 +27,9 @@ CLASSIFIER = runpy.run_path(str(ROOT / "tools/ci/infra-failure.py"))["classify"]
 class Receipts(unittest.TestCase):
     def run_main(self, module, directory):
         path = Path(directory) / "receipt.json"
-        with patch.object(sys, "argv", ["runner", "--report", str(path), "--spool-tests", "unused"]):
+        # Emby's real server is either the pinned package or an image digest.
+        source = ["--emby-bin", "unused"] if module.__name__ == "emby_provider_compatibility" else []
+        with patch.object(sys, "argv", ["runner", "--report", str(path), "--spool-tests", "unused", *source]):
             code = module.main()
         result = json.loads(path.read_text())
         self.assertNotIn("SECRET", json.dumps(result))

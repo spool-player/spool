@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""End-to-end Jellyfin + latency/window/slow-start proxy test and benchmark harness.
+"""End-to-end Jellyfin or Emby + latency/window/slow-start proxy test and benchmark harness.
 
-Starts an isolated real Jellyfin server with a freshly generated high-bitrate
+Starts an isolated real Jellyfin server (or Emby, with --emby-bin) with a freshly generated high-bitrate
 DirectPlay media file, fronts it with tools/network-shaper.py (simulating WAN
 RTT, TCP IW10 slow-start, and per-socket window ceilings) and optionally an
 nginx TLS/HTTP2/HTTP3 reverse proxy, and exercises:
-  1. Spool's real bundled Jellyfin provider (`spool-tests live-jellyfin`)
-     through the shaped proxy.
+  1. Spool's real bundled provider (`spool-tests live-jellyfin` or
+     `live-emby`) through the shaped proxy.
   2. Real libmpv playback, mid-stream uncached forward seek, and behind-cache
      backward seek over HTTP and HTTPS (HTTP/1.1 vs HTTP/2 vs auto).
 
-Exits 77 (CTest SKIP) when `jellyfin` is unavailable in PATH or `--jellyfin-bin`.
+Exits 77 (CTest SKIP) when the server is unavailable (`jellyfin` in PATH,
+`--jellyfin-bin` or `--emby-bin`).
 Never prints or serializes tokens, credentials, or authenticated URLs.
 """
 
@@ -49,10 +50,10 @@ def find_jellyfin_binary(explicit: str | None) -> str | None:
     return shutil.which("jellyfin")
 
 
-def prerequisites(jellyfin_bin, ffmpeg_bin, *, required=False, spool_tests=None):
+def prerequisites(server_bin, ffmpeg_bin, *, required=False, spool_tests=None, server="jellyfin"):
     missing = []
-    if not jellyfin_bin:
-        missing.append("jellyfin")
+    if not server_bin:
+        missing.append(server)
     if not ffmpeg_bin:
         missing.append("ffmpeg")
     if required:
@@ -334,9 +335,9 @@ class JellyfinTestServer:
     def direct_stream_path(self) -> str:
         return f"/Videos/{self.item_id}/stream?static=true&mediaSourceId={self.media_source_id}"
 
-    def auth_header_value(self) -> str:
+    def auth_header_field(self) -> str:
         return (
-            'MediaBrowser Client="spool-e2e", Device="harness", '
+            'Authorization: MediaBrowser Client="spool-e2e", Device="harness", '
             f'DeviceId="spool-e2e-harness", Version="1.0", Token="{self.token}"'
         )
 
@@ -550,7 +551,7 @@ def run_libmpv_scenario(
     libmpv_path: str,
     url: str,
     origin: str,
-    auth_header: str,
+    auth_header_field: str,
     media_size_bytes: int,
     media_duration_s: float,
     media_bitrate_bps: int,
@@ -589,7 +590,7 @@ def run_libmpv_scenario(
         "curl-receive-mode": {0: "os-auto", 1: "measured", 2: "fixed"}[receive_mode],
         "curl-buffer-size": str(buffer_size),
         "curl-max-request-size": str(max_request_size),
-        "http-header-fields": f"Authorization: {auth_header}",
+        "http-header-fields": auth_header_field,
         "http-proxy": "",
     }
     if ca_file is not None:
@@ -820,8 +821,9 @@ def main() -> int:
     parser.add_argument("--transport-helper", type=Path, required=True, help="Path to mpv/test/curl_transport.py")
     parser.add_argument("--shaper-script", type=Path, required=True, help="Path to tools/network-shaper.py")
     parser.add_argument("--jellyfin-bin", default=None, help="Path to jellyfin executable")
+    parser.add_argument("--emby-bin", default=None, help="Run against Emby: path to the emby-server launcher")
     parser.add_argument("--ffmpeg-bin", default=None, help="Path to ffmpeg executable")
-    parser.add_argument("--spool-tests", default=None, help="Optional path to spool-tests binary for live-jellyfin")
+    parser.add_argument("--spool-tests", default=None, help="Optional path to spool-tests for live-jellyfin/live-emby")
     parser.add_argument("--duration-s", type=int, default=20, help="Generated movie duration in seconds")
     parser.add_argument("--video-mbps", type=int, default=48, help="Generated movie bitrate in Mbps")
     parser.add_argument("--rtt-ms", type=float, default=150.0, help="Simulated WAN round-trip latency in ms")
@@ -837,9 +839,16 @@ def main() -> int:
     parser.add_argument("--harness-revision")
     args = parser.parse_args()
 
-    jellyfin_bin = find_jellyfin_binary(args.jellyfin_bin)
+    if args.emby_bin and args.jellyfin_bin:
+        parser.error("choose one server: --jellyfin-bin or --emby-bin")
+    kind = "emby" if args.emby_bin else "jellyfin"
+    if kind == "emby":
+        server_bin = args.emby_bin if os.path.isfile(args.emby_bin) else None
+    else:
+        server_bin = find_jellyfin_binary(args.jellyfin_bin)
+    live_scenario = f"live_{kind}_provider"
     ffmpeg_bin = args.ffmpeg_bin or shutil.which("ffmpeg")
-    missing = prerequisites(jellyfin_bin, ffmpeg_bin, required=args.required, spool_tests=args.spool_tests)
+    missing = prerequisites(server_bin, ffmpeg_bin, required=args.required, spool_tests=args.spool_tests, server=kind)
     if missing:
         receipt = {"format": 1, "status": "failed" if args.required else "skipped", "missing": missing, "scenarios": {}}
         if args.output:
@@ -871,7 +880,7 @@ def main() -> int:
     }
     save_report(report, args.output)
 
-    with tempfile.TemporaryDirectory(prefix="spool-jellyfin-e2e-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"spool-{kind}-e2e-") as tmp:
         root = Path(tmp)
         media_dir = root / "movies"
         movie_path = media_dir / "LatencyBenchmark (2026).mkv"
@@ -880,14 +889,22 @@ def main() -> int:
         )
         report["media"] = media_info
 
-        jf = JellyfinTestServer(root, jellyfin_bin, media_dir, username="spooltest", password="spooltestpass")
+        if kind == "emby":
+            from emby_server import EmbyTestServer
+            server_type = EmbyTestServer
+        else:
+            server_type = JellyfinTestServer
+        jf = server_type(root, server_bin, media_dir, username="spooltest", password="spooltestpass")
         try:
-            report["jellyfin"] = jf.start()
+            report[kind] = jf.start()
             effective_bitrate = jf.media_bitrate_bps or media_info["actual_bitrate_bps"]
 
-            # 1. Optional live-jellyfin C++ provider E2E through a 60ms RTT proxy
+            # 1. Optional live-jellyfin/live-emby C++ provider E2E through a 60ms RTT proxy
             if args.spool_tests and os.path.isfile(args.spool_tests):
                 live_summary = root / "live-proxy-summary.json"
+                if kind == "emby":
+                    # The live check adds to a new playlist; see make_first_playlist.
+                    jf.make_first_playlist()
                 live_proxy = NetworkShaperProcess(
                     args.shaper_script,
                     upstream_port=jf.port,
@@ -899,19 +916,19 @@ def main() -> int:
                 try:
                     t0 = time.monotonic()
                     env = dict(os.environ)
-                    env["SPOOL_LIVE_JELLYFIN"] = f"http://127.0.0.1:{live_proxy.port}"
+                    env[f"SPOOL_LIVE_{kind.upper()}"] = f"http://127.0.0.1:{live_proxy.port}"
                     env["SPOOL_LIVE_USER"] = jf.username
                     env["SPOOL_LIVE_PASSWORD"] = jf.password
                     env["no_proxy"] = "127.0.0.1,localhost"
                     env["NO_PROXY"] = "127.0.0.1,localhost"
                     res = subprocess.run(
-                        [args.spool_tests, "live-jellyfin"],
+                        [args.spool_tests, f"live-{kind}"],
                         env=env,
                         capture_output=True,
                         text=True,
                         timeout=90,
                     )
-                    report["scenarios"]["live_jellyfin_provider"] = {
+                    report["scenarios"][live_scenario] = {
                         "passed": res.returncode == 0,
                         "returncode": res.returncode,
                         "seconds": round(time.monotonic() - t0, 3),
@@ -919,8 +936,12 @@ def main() -> int:
                     }
                     save_report(report, args.output)
                     if res.returncode != 0:
-                        print(json.dumps({"scenario": "live_jellyfin_provider", "status": "failed",
-                                          "exitCode": res.returncode}), file=sys.stderr)
+                        # The selector's own verdict, without its other output (account names, URLs).
+                        verdict = [line for line in (res.stdout + res.stderr).splitlines()
+                                   if line.startswith(("spool-test-require:", "spool-test-crash: uncaught",
+                                                       "spool-test-crash: fatal"))][:3]
+                        print(json.dumps({"scenario": live_scenario, "status": "failed",
+                                          "exitCode": res.returncode, "verdict": verdict}), file=sys.stderr)
                 finally:
                     live_proxy.stop()
 
@@ -944,7 +965,7 @@ def main() -> int:
                         libmpv_path=args.libmpv,
                         url=stream_url,
                         origin=f"http://127.0.0.1:{proxy.port}",
-                        auth_header=jf.auth_header_value(),
+                        auth_header_field=jf.auth_header_field(),
                         media_size_bytes=jf.media_size_bytes,
                         media_duration_s=float(args.duration_s),
                         media_bitrate_bps=effective_bitrate,
@@ -1004,7 +1025,7 @@ def main() -> int:
                                 libmpv_path=args.libmpv,
                                 url=stream_url,
                                 origin=f"https://127.0.0.1:{proxy.port}",
-                                auth_header=jf.auth_header_value(),
+                                auth_header_field=jf.auth_header_field(),
                                 media_size_bytes=jf.media_size_bytes,
                                 media_duration_s=float(args.duration_s),
                                 media_bitrate_bps=effective_bitrate,
@@ -1038,12 +1059,12 @@ def main() -> int:
 
     failures: list[str] = []
     if args.required:
-        for name in ("live_jellyfin_provider", "http_auto_adaptive", "https_auto_adaptive"):
+        for name in (live_scenario, "http_auto_adaptive", "https_auto_adaptive"):
             if name not in report["scenarios"]:
                 failures.append(name + " did not execute")
-    live = report["scenarios"].get("live_jellyfin_provider")
+    live = report["scenarios"].get(live_scenario)
     if live is not None and not live.get("passed"):
-        failures.append("live_jellyfin_provider failed")
+        failures.append(live_scenario + " failed")
 
     http_auto = report["scenarios"].get("http_auto_adaptive", {})
     if not http_auto.get("completed"):
