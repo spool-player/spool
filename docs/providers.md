@@ -660,8 +660,10 @@ for an unadvertised backend command.
   selectors settle before the GUI e2e phase begins.
 - `bundled-jellyfin` runs a small contract against the pinned package in this Qt; each provider
   repository carries its full `tests/contract.mjs`.
-- `live-jellyfin` runs sign-in to playback against a real server when `SPOOL_LIVE_JELLYFIN`,
-  `SPOOL_LIVE_USER` and `SPOOL_LIVE_PASSWORD` are set; otherwise it skips.
+- `live-jellyfin` and `live-emby` run sign-in to playback against a real server when
+  `SPOOL_LIVE_JELLYFIN` or `SPOOL_LIVE_EMBY`, `SPOOL_LIVE_USER` and `SPOOL_LIVE_PASSWORD`
+  are set; otherwise they skip. `live-jellyfin-settings-sync` and `live-emby-settings-sync`
+  check Settings Sync the same way.
 
 The top-right playback-device menu consumes `remoteTargets` data and can
 mount provider QML for advanced controls in place. `ProviderSurface.embedded`
