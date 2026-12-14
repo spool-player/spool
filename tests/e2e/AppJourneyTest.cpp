@@ -2431,13 +2431,6 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
 {
     QCoreApplication application(argc, argv);
     const bool emby = flavour == MediaBrowserFixture::Flavour::Emby;
-    // What the bundled Emby provider (0.1.13) cannot do yet. The phases that
-    // need them run on Emby once a fixed release is bundled:
-    // - it opens Emby's event socket without the api_key Emby binds a socket
-    //   by, so the server's library and remote events never reach it;
-    // - its playback reports carry no RepeatMode.
-    const bool eventSocket = !emby;
-    const bool reportsRepeat = !emby;
     const QString artifactBase
         = qEnvironmentVariable("SPOOL_E2E_ARTIFACT_DIR", QDir::current().absoluteFilePath("test-artifacts"));
     QDir().mkpath(artifactBase);
@@ -2693,19 +2686,17 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             "catalog inspection changed the visible browse model");
 
         fixturePhase = QStringLiteral("library-background-refresh");
-        if (eventSocket) {
-            const int browseBeforeRefresh = fixture.authenticatedBrowse;
-            fixture.setLibraryBrowseHeld(true);
-            journey.await([&] { return fixture.sendLibraryChanged(); }, "library event socket did not connect");
-            journey.await([&] { return fixture.authenticatedBrowse > browseBeforeRefresh; },
-                "library change did not request a refreshed listing");
-            require(journey.command({ "items", "browse" })["count"].toInt(-1) == 2,
-                "background refresh cleared the visible catalogue while awaiting the server");
-            require(posterVisible(journey.capture()), "background refresh blanked the existing library posters");
-            fixture.setLibraryBrowseHeld(false);
-            journey.await([&] { return !journey.state()["browseLoading"].toBool(); },
-                "background library refresh did not finish");
-        }
+        const int browseBeforeRefresh = fixture.authenticatedBrowse;
+        fixture.setLibraryBrowseHeld(true);
+        journey.await([&] { return fixture.sendLibraryChanged(); }, "library event socket did not connect");
+        journey.await([&] { return fixture.authenticatedBrowse > browseBeforeRefresh; },
+            "library change did not request a refreshed listing");
+        require(journey.command({ "items", "browse" })["count"].toInt(-1) == 2,
+            "background refresh cleared the visible catalogue while awaiting the server");
+        require(posterVisible(journey.capture()), "background refresh blanked the existing library posters");
+        fixture.setLibraryBrowseHeld(false);
+        journey.await(
+            [&] { return !journey.state()["browseLoading"].toBool(); }, "background library refresh did not finish");
 
         fixturePhase = QStringLiteral("filter-empty-recovery");
         const int filtersBefore = fixture.playedFilterRequests;
@@ -3246,63 +3237,61 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                         .toStdString());
             }
         };
-        if (eventSocket) {
-            const int negotiationsBeforeRemote = fixture.playbackNegotiations;
-            require(fixture.sendRemotePlay(55000000), "real remote event socket was not connected");
-            awaitLoaded("real inbound remote Play did not load the selected episode", negotiationsBeforeRemote);
-            journey.pauseForObservation("inbound remote episode did not pause before observing its requested position");
+        const int negotiationsBeforeRemote = fixture.playbackNegotiations;
+        require(fixture.sendRemotePlay(55000000), "real remote event socket was not connected");
+        awaitLoaded("real inbound remote Play did not load the selected episode", negotiationsBeforeRemote);
+        journey.pauseForObservation("inbound remote episode did not pause before observing its requested position");
+        journey.await(
+            [&] {
+                return std::any_of(fixture.reports.cbegin() + reportsBeforeRemote, fixture.reports.cend(),
+                    [](const QJsonObject& report) {
+                        return report["endpoint"] == "/Sessions/Playing" && report["ItemId"] == "journey-episode"
+                            && report["PositionTicks"].toVariant().toLongLong() == 55000000;
+                    });
+            },
+            "cached local resume progress overrode the explicit inbound remote start position");
+        double remotePosition = -1;
+        bool remotePaused = false;
+        bool remoteRed = false;
+        bool remoteGreen = false;
+        try {
             journey.await(
                 [&] {
-                    return std::any_of(fixture.reports.cbegin() + reportsBeforeRemote, fixture.reports.cend(),
-                        [](const QJsonObject& report) {
-                            return report["endpoint"] == "/Sessions/Playing" && report["ItemId"] == "journey-episode"
-                                && report["PositionTicks"].toVariant().toLongLong() == 55000000;
-                        });
+                    const auto playback = journey.state()["playback"].toObject();
+                    remotePosition = playback["position"].toDouble();
+                    remotePaused = playback["paused"].toBool();
+                    const auto frame = journey.capture(true);
+                    remoteRed = frameHasBands(frame, 0);
+                    remoteGreen = frameHasBands(frame, 1);
+                    // On slow software simulators playback can advance past the 12s
+                    // red-to-lime boundary before pause settles; verify the decoded
+                    // band matches the paused position while staying strictly below
+                    // the ~20s cached resume position.
+                    const bool expectedBand = remotePosition < 11.8
+                        ? remoteRed
+                        : (remotePosition > 12.2 ? remoteGreen : (remoteRed || remoteGreen));
+                    return remotePosition > 5.0 && remotePosition < 18.5 && expectedBand;
                 },
-                "cached local resume progress overrode the explicit inbound remote start position");
-            double remotePosition = -1;
-            bool remotePaused = false;
-            bool remoteRed = false;
-            bool remoteGreen = false;
-            try {
-                journey.await(
-                    [&] {
-                        const auto playback = journey.state()["playback"].toObject();
-                        remotePosition = playback["position"].toDouble();
-                        remotePaused = playback["paused"].toBool();
-                        const auto frame = journey.capture(true);
-                        remoteRed = frameHasBands(frame, 0);
-                        remoteGreen = frameHasBands(frame, 1);
-                        // On slow software simulators playback can advance past the 12s
-                        // red-to-lime boundary before pause settles; verify the decoded
-                        // band matches the paused position while staying strictly below
-                        // the ~20s cached resume position.
-                        const bool expectedBand = remotePosition < 11.8
-                            ? remoteRed
-                            : (remotePosition > 12.2 ? remoteGreen : (remoteRed || remoteGreen));
-                        return remotePosition > 5.0 && remotePosition < 18.5 && expectedBand;
-                    },
-                    "inbound remote start did not decode the explicitly requested position");
-            } catch (const std::exception&) {
-                throw std::runtime_error(
-                    QStringLiteral("inbound remote start did not decode the explicitly requested position "
-                                   "(position=%1, paused=%2, red=%3, green=%4)")
-                        .arg(remotePosition)
-                        .arg(remotePaused)
-                        .arg(remoteRed)
-                        .arg(remoteGreen)
-                        .toStdString());
-            }
-            journey.command({ "stop" });
-            journey.await(
-                [&] {
-                    // A dropped read during handoff is not a stopped player.
-                    // Keep polling for an explicit inactive state within await's deadline.
-                    const auto playback = journey.state(true)["playback"].toObject();
-                    return playback["active"].isBool() && !playback["active"].toBool();
-                },
-                "remote episode did not stop before explicit restart");
+                "inbound remote start did not decode the explicitly requested position");
+        } catch (const std::exception&) {
+            throw std::runtime_error(
+                QStringLiteral("inbound remote start did not decode the explicitly requested position "
+                               "(position=%1, paused=%2, red=%3, green=%4)")
+                    .arg(remotePosition)
+                    .arg(remotePaused)
+                    .arg(remoteRed)
+                    .arg(remoteGreen)
+                    .toStdString());
         }
+        journey.command({ "stop" });
+        journey.await(
+            [&] {
+                // A dropped read during handoff is not a stopped player.
+                // Keep polling for an explicit inactive state within await's deadline.
+                const auto playback = journey.state(true)["playback"].toObject();
+                return playback["active"].isBool() && !playback["active"].toBool();
+            },
+            "remote episode did not stop before explicit restart");
         journey.expect(byLabel("Start from beginning"), true);
         const qsizetype reportsBeforeRestart = fixture.reports.size();
         fixturePhase = QStringLiteral("episode-restart");
@@ -3364,9 +3353,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                 [&] {
                     repeatPlayback = journey.state()["playback"].toObject();
                     repeatStartedAtZero = std::any_of(fixture.reports.cbegin() + reportsBeforeRepeat,
-                        fixture.reports.cend(), [reportsRepeat](const QJsonObject& report) {
+                        fixture.reports.cend(), [](const QJsonObject& report) {
                             return report["endpoint"] == "/Sessions/Playing" && report["ItemId"] == "journey-episode"
-                                && (!reportsRepeat || report["RepeatMode"] == "RepeatOne")
+                                && report["RepeatMode"] == "RepeatOne"
                                 && report["PositionTicks"].toVariant().toLongLong() == 0;
                         });
                     return fixture.playbackNegotiations > negotiationsBeforeRepeat && repeatPlayback["loaded"].toBool()
@@ -3438,6 +3427,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         require(fixture.playedItems.contains("journey-episode"),
             "completed episode never persisted its watched state to the real provider");
         require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
+        // Emby pairs a socket with its session only by api_key; one without it
+        // would open and never carry an event.
+        require(fixture.unboundSockets == 0, "the provider opened an event socket Emby could not pair with a session");
         fixturePhase = QStringLiteral("complete");
         std::cout << (emby ? "app-journey-emby" : "app-journey")
                   << ": real login/filter/retained-details/settings/download/offline/online/repeat/sleep "
