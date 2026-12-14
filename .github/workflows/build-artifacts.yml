@@ -439,6 +439,7 @@ jobs:
       - name: Verify required Emby playback over HTTP and HTTPS
         id: real-server-playback-emby
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix)"
@@ -530,6 +531,7 @@ jobs:
 
       - name: Check the bundled provider against pinned Emby 4.10.2.0
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix)"
