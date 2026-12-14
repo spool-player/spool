@@ -5,12 +5,8 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMutex>
-#include <QMutexLocker>
 #include <QTimer>
 #include <QXmlStreamReader>
-
-#include <atomic>
 
 extern "C" {
 #include <alsa/asoundlib.h>
@@ -94,54 +90,15 @@ namespace {
     }
 } // namespace
 
-struct WebOSAudioRoute::PlatformData {
-    explicit PlatformData(WebOSAudioRoute *route)
-        : owner(route)
-    {
-    }
-
-    WebOSAudioRoute *owner = nullptr;
-    QTimer pollTimer;
-    std::atomic_uint64_t generation { 0 };
-    QMutex mutex;
-    QString pendingOutput;
-    LatencySnapshot pendingLatency;
-    std::uint64_t appliedGeneration = 0;
-};
-
 WebOSAudioRoute::WebOSAudioRoute(QObject *parent)
     : QObject(parent)
-    , m_platform(std::make_unique<PlatformData>(this))
 {
-    m_platform->pollTimer.setInterval(100);
-    connect(&m_platform->pollTimer, &QTimer::timeout, this, [this] {
-        const std::uint64_t generation = m_platform->generation.load();
-        if (generation == m_platform->appliedGeneration)
-            return;
-        QString output;
-        LatencySnapshot latency;
-        {
-            QMutexLocker locker(&m_platform->mutex);
-            output = m_platform->pendingOutput;
-            latency = m_platform->pendingLatency;
-        }
-        m_platform->appliedGeneration = generation;
-        if (output.isEmpty())
-            return;
-        emit routeChanged(output, latency.displayLatencyMs, latency.outputLatencyMs);
-        QTimer::singleShot(250, this, [this, output, generation] {
-            if (m_platform->generation.load() != generation)
-                return;
-            const LatencySnapshot settled = readLatency(output);
-            qInfo() << "webOS audio route settled" << output << settled.displayLatencyMs << settled.outputLatencyMs;
-            emit routeChanged(output, settled.displayLatencyMs, settled.outputLatencyMs);
-        });
-    });
-    m_platform->pollTimer.start();
 }
 
 WebOSAudioRoute::~WebOSAudioRoute() = default;
 
+// Luna delivers this on its own thread. The route is handed to the owner's
+// thread as a queued call, so nothing has to poll for it.
 void WebOSAudioRoute::acceptServicePayload(const QByteArray& payload)
 {
     const QJsonDocument document = QJsonDocument::fromJson(payload);
@@ -152,12 +109,23 @@ void WebOSAudioRoute::acceptServicePayload(const QByteArray& payload)
         return;
     }
     const LatencySnapshot latency = readLatency(output);
-    {
-        QMutexLocker locker(&m_platform->mutex);
-        m_platform->pendingOutput = output;
-        m_platform->pendingLatency = latency;
-    }
-    ++m_platform->generation;
+    const std::uint64_t generation = ++m_generation;
+    QMetaObject::invokeMethod(
+        this,
+        [this, output, latency, generation] {
+            // A newer route has queued its own delivery behind this one.
+            if (m_generation.load() != generation)
+                return;
+            emit routeChanged(output, latency.displayLatencyMs, latency.outputLatencyMs);
+            QTimer::singleShot(250, this, [this, output, generation] {
+                if (m_generation.load() != generation)
+                    return;
+                const LatencySnapshot settled = readLatency(output);
+                qInfo() << "webOS audio route settled" << output << settled.displayLatencyMs << settled.outputLatencyMs;
+                emit routeChanged(output, settled.displayLatencyMs, settled.outputLatencyMs);
+            });
+        },
+        Qt::QueuedConnection);
 }
 
 } // namespace Spool
