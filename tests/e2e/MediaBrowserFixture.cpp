@@ -525,6 +525,13 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
             || path == "/Items/" + episodeId + "/LocalTrailers"
             || path == "/Items/" + episodeId + "/SpecialFeatures")) {
         json(QJsonObject { { "Items", QJsonArray {} }, { "TotalRecordCount", 0 } });
+    } else if (emby() && method == "GET"
+        && (path == "/Users/" + userId + "/Items/" + movieId + "/LocalTrailers"
+            || path == "/Users/" + userId + "/Items/" + movieId + "/SpecialFeatures"
+            || path == "/Users/" + userId + "/Items/" + episodeId + "/LocalTrailers"
+            || path == "/Users/" + userId + "/Items/" + episodeId + "/SpecialFeatures")) {
+        // Emby serves trailers and extras per user, as bare arrays.
+        json(QJsonArray {});
     } else if (method == "GET" && path == "/Items/Filters") {
         json(QJsonObject { { "Genres", QJsonArray {} }, { "Years", QJsonArray {} } });
     } else if (emby() && method == "GET"
