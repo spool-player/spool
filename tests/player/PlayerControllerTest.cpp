@@ -24,6 +24,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaMethod>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
@@ -924,6 +925,38 @@ void transportLoadLifecycle(const QString& directory, NativeAppWindow& window)
     player.teardownMpv();
 }
 
+// The clock ticks four times a second and the length of the item does not, so
+// whatever is bound to the length hears when it changes and not on every tick.
+void durationIsAnnouncedOnChangeOnly(const QString& directory, NativeAppWindow& window)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const QMetaObject *meta = player.metaObject();
+    require(meta->property(meta->indexOfProperty("durationSeconds")).notifySignal()
+            == QMetaMethod::fromSignal(&PlayerController::durationChanged),
+        "the length is bound to its own change signal");
+    int announcements = 0, ticks = 0;
+    double announced = -1.0;
+    QObject::connect(&player, &PlayerController::durationChanged, &player, [&] {
+        ++announcements;
+        announced = player.durationSeconds();
+    });
+    QObject::connect(&player, &PlayerController::positionChanged, &player, [&] { ++ticks; });
+
+    player.play(audioSession(directory, QStringLiteral("announced-length"), 8));
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; }, "the item starts playing");
+    require(announced > 7.0 && announced == player.durationSeconds(), "the length is announced once it is known");
+    const int known = announcements;
+    const int before = ticks;
+    waitUntil([&] { return ticks >= before + 4; }, "the clock keeps ticking");
+    require(announcements == known, "a tick of the clock does not announce the length again");
+
+    player.stop();
+    processFor(100);
+    require(announced == player.durationSeconds(), "the length is announced again when the session changes it");
+    player.teardownMpv();
+}
+
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
 void customCacheBudgetDuringPreparation(const QString& directory, NativeAppWindow& window)
 {
@@ -1527,6 +1560,7 @@ SPOOL_TEST_MAIN("player-controller")
     mediaSegmentsFollowSettledPlayback(directory.path(), window);
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
+    durationIsAnnouncedOnChangeOnly(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
     customCacheBudgetDuringPreparation(directory.path(), window);
 #endif

@@ -547,7 +547,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     connect(&m_uiPositionTimer, &QTimer::timeout, this, [this]() {
         if (positionAdvancing())
-            emit positionChanged();
+            notifyPositionChanged();
     });
     connect(&m_seekWatchdogTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || !(m_seeking || m_positionTracker.seekInFlight()))
@@ -1904,7 +1904,7 @@ void PlayerController::playSession(
         emit visibleChanged();
     if (wasSessionActive != m_sessionActive)
         emit sessionActiveChanged();
-    emit positionChanged();
+    notifyPositionChanged();
     emit playbackStateChanged();
     emit tracksChanged();
     emit segmentsChanged();
@@ -2270,7 +2270,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     emit fileAudioDelayMsChanged();
     emit effectiveAudioDelayMsChanged();
     emit subtitleDelayMsChanged();
-    emit positionChanged();
+    notifyPositionChanged();
     emit tracksChanged();
     emit chaptersChanged();
     emit playbackStateChanged();
@@ -3637,7 +3637,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     resetPlaybackUiState();
     restoreSessionMute();
     m_window->clearOverlay();
-    emit positionChanged();
+    notifyPositionChanged();
     emit playbackStateChanged();
     emit tracksChanged();
     emit segmentsChanged();
@@ -3782,7 +3782,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         m_positionTracker.beginSeek(clampedTarget);
     // The bar follows the gesture at once, and lands back on mpv's own
     // position when the seek settles.
-    emit positionChanged();
+    notifyPositionChanged();
     notifyPlaybackStateChanged();
 
     if (!m_seekDispatchReady) {
@@ -4301,7 +4301,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             postMpvEvent(generation, [this, seconds]() {
                 m_positionTracker.setDuration(m_timeline.sourceDuration(seconds));
                 updateMediaSegment();
-                emit positionChanged();
+                notifyPositionChanged();
             });
         } else if (strcmp(property->name, "volume") == 0 && property->format == MPV_FORMAT_DOUBLE) {
             const auto volume = static_cast<int>(std::round(*static_cast<double *>(property->data)));
@@ -4556,7 +4556,7 @@ void PlayerController::notifyPlaybackStateChanged()
     // A pause or buffering transition freezes the clock at the latest mpv
     // sample. Seek gestures already publish their optimistic target directly.
     if (wasAdvancing && !m_uiPositionTimer.isActive() && !m_positionTracker.seekInFlight())
-        emit positionChanged();
+        notifyPositionChanged();
     updatePlaybackStatusText();
     emit playbackStateChanged();
 }
@@ -4601,6 +4601,16 @@ void PlayerController::requestMpvPositionRefresh(const char *reason)
                    << mpv_error_string(error);
 }
 
+void PlayerController::notifyPositionChanged()
+{
+    // The clock ticks four times a second; the length of the item does not.
+    if (const double duration = m_positionTracker.duration(); duration != m_notifiedDuration) {
+        m_notifiedDuration = duration;
+        emit durationChanged();
+    }
+    emit positionChanged();
+}
+
 void PlayerController::setPositionSeconds(double seconds, bool publishImmediately)
 {
     // Tearing down mpv leaves its last position events queued for the main
@@ -4622,7 +4632,7 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
     // of also invalidating every QML/JNI consumer for each mpv sample. A first
     // sample, explicit refresh, or changed frozen position remains immediate.
     if (publishImmediately || firstSample || (changed && !m_uiPositionTimer.isActive()))
-        emit positionChanged();
+        notifyPositionChanged();
     if (!m_seeking && m_segmentSeekFrom) {
         m_segmentTracker.noteSeek(*m_segmentSeekFrom, m_positionTracker.position());
         m_segmentSeekFrom.reset();

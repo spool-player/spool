@@ -82,7 +82,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
     Q_PROPERTY(double positionSeconds READ positionSeconds NOTIFY positionChanged)
-    Q_PROPERTY(double durationSeconds READ durationSeconds NOTIFY positionChanged)
+    Q_PROPERTY(double durationSeconds READ durationSeconds NOTIFY durationChanged)
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
@@ -377,6 +377,7 @@ signals:
     void visibleChanged();
     void sessionActiveChanged();
     void positionChanged();
+    void durationChanged();
     void hdrPlaybackChanged();
     void playbackStateChanged();
     void performanceStatsChanged();
@@ -542,6 +543,7 @@ private:
     void updatePlaybackStatusText();
     void notifyPlaybackStateChanged();
     void setPositionSeconds(double seconds, bool publishImmediately = false);
+    void notifyPositionChanged();
     void updateMediaSegment();
     void setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt);
     void updateUiPositionTimer();
@@ -771,6 +773,7 @@ private:
     bool m_starfishVideoOutput = false;
     QByteArray m_targetTransfer;
     PlaybackPositionTracker m_positionTracker;
+    double m_notifiedDuration = 0.0;
     PlaybackTimeline m_timeline;
     MediaSegmentTracker m_segmentTracker;
     std::optional<MediaSegmentTracker::Action> m_segmentPrompt;

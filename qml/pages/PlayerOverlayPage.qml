@@ -32,6 +32,7 @@ FocusScope {
 
     property bool tooltipSessionHadFile: false
     property bool controlsVisible: false
+    property double timelineSeconds: 0
     property string focusZone: "timeline"
     property int actionIndex: 1
     property string menuKind: ""
@@ -357,7 +358,7 @@ FocusScope {
     }
 
     function positionSeconds() {
-        return scrubbing || remoteScrubbing ? scrubSeconds : hasPlayer ? player.positionSeconds : 0
+        return scrubbing || remoteScrubbing ? scrubSeconds : hasPlayer ? timelineSeconds : 0
     }
 
     function isMenuOpen() {
@@ -1259,6 +1260,17 @@ FocusScope {
             focusZone = "timeline"
             maybeRestartAutohide()
         }
+    }
+
+    // Everything that shows the playback clock is part of the controls, so the
+    // clock stops following playback while they are hidden rather than laying
+    // out text nobody can see four times a second.
+    Binding {
+        target: overlay
+        property: "timelineSeconds"
+        value: overlay.player.positionSeconds
+        when: overlay.controlsVisible
+        restoreMode: Binding.RestoreNone
     }
 
     Connections {
