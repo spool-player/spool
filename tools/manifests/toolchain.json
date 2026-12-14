@@ -125,7 +125,7 @@
     }
   },
   "apple": {
-    "iosDeploymentTarget": "17.0",
+    "iosDeploymentTarget": "18.0",
     "tvosDeploymentTarget": "16.0",
     "aqtinstall": "3.3.0",
     "qtModules": [

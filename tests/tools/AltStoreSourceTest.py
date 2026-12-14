@@ -33,7 +33,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         info = {"CFBundleIdentifier": "com.sachk.spool", "CFBundleShortVersionString": "0.9.2",
-                "CFBundleVersion": "0.9.2", "CFBundleDisplayName": "Spool", "MinimumOSVersion": "17.0",
+                "CFBundleVersion": "0.9.2", "CFBundleDisplayName": "Spool", "MinimumOSVersion": "18.0",
                 "NSLocalNetworkUsageDescription": "Servers at home."}
         package = ipa(root / "Spool.ipa", info)
         notes = root / "notes.md"
@@ -45,7 +45,7 @@ def main() -> None:
         version = app["versions"][0]
         assert app["bundleIdentifier"] == "com.sachk.spool", "bundle identifier comes from the IPA"
         assert (version["version"], version["buildVersion"]) == ("0.9.2", "0.9.2"), "versions come from the IPA"
-        assert version["minOSVersion"] == "17.0", "minimum iOS comes from the IPA"
+        assert version["minOSVersion"] == "18.0", "minimum iOS comes from the IPA"
         assert version["size"] == package.stat().st_size, "size is the published file's"
         assert version["downloadURL"] == "https://example.org/Spool.ipa"
         assert version["localizedDescription"] == "Faster libraries."

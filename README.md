@@ -854,12 +854,11 @@ builds the patched host QML import scanner before configuring the app.
 The device architecture is `arm64`; the simulator's defaults to the host's, and
 `APPLE_ARCH` overrides it. Qt publishes an `arm64` and an `x86_64` simulator
 kit, and the review workflow builds the `arm64` one on an Apple Silicon runner.
-The deployment baseline is iOS 17 (`apple.iosDeploymentTarget` in
-`tools/manifests/toolchain.json`), one release below the pinned Qt: its
-official iOS kits are built for iOS 18 (`LC_BUILD_VERSION minos 18.0` in every
-library), which is also [the minimum Qt documents](https://doc.qt.io/qt-6/ios.html).
-The app links at 17.0 with a linker warning, and iOS 17 is not tested;
-`tools/build-ios.sh` prints the gap on every build.
+The deployment baseline is iOS 18 (`apple.iosDeploymentTarget` in
+`tools/manifests/toolchain.json`). That is what the pinned Qt's official iOS
+kits are built for (`LC_BUILD_VERSION minos 18.0` in every library) and
+[the minimum Qt documents](https://doc.qt.io/qt-6/ios.html).
+`tools/build-ios.sh` warns when a build is asked to go below the kit's minimum.
 The shared
 `tools/apple/build-dependencies.sh` verifies existing dependency pins and builds
 static FFmpeg, curl/OpenSSL, subtitle libraries, libplacebo, mpv and QCoro for
