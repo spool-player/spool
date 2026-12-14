@@ -55,6 +55,9 @@ def main() -> None:
         # An IPA without its versions, or with an ambiguous payload, is not published.
         broken = ipa(root / "Broken.ipa", {"CFBundleIdentifier": "com.sachk.spool"})
         assert source(script, broken).returncode != 0, "missing versions fail the release"
+        floorless = ipa(root / "Floorless.ipa", {key: value for key, value in info.items() if key != "MinimumOSVersion"})
+        refusal = source(script, floorless)
+        assert refusal.returncode != 0 and "MinimumOSVersion" in refusal.stderr, "an IPA that declares no minimum iOS is not given one"
         ambiguous = root / "Ambiguous.ipa"
         with zipfile.ZipFile(ambiguous, "w") as archive:
             archive.writestr("Payload/A.app/Info.plist", plistlib.dumps(info))
