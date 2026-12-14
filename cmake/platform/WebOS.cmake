@@ -96,6 +96,7 @@ function(spool_configure_webos_targets native_target core_target)
         src/platform/webos/WebOSSettingsPolicy.cpp
         src/platform/webos/WebOSPlaybackSurface.cpp
         src/platform/webos/WebOSSystemProbes.cpp
+        src/platform/common/LinuxCpuTopology.cpp
         src/platform/common/LinuxPerformanceSampler.cpp
     )
     target_sources(${native_target} PRIVATE

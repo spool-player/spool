@@ -524,32 +524,4 @@ Task::~Task()
                 { QStringLiteral("durationMs"), nowMs() - m_startedMs } });
 }
 
-NetworkRequest::NetworkRequest(QString method, QString url)
-    : m_id(QStringLiteral("net-%1-%2").arg(QCoreApplication::applicationPid()).arg(nowMs()))
-    , m_method(std::move(method))
-    , m_url(sanitizedLogMessage(std::move(url), false))
-    , m_startedMs(nowMs())
-{
-    logEvent(QStringLiteral("network"), QStringLiteral("request_begin"),
-        { { QStringLiteral("requestId"), m_id }, { QStringLiteral("method"), m_method },
-            { QStringLiteral("url"), m_url } });
-}
-
-NetworkRequest::~NetworkRequest()
-{
-    if (!m_finished)
-        finish(0, QStringLiteral("unfinished"));
-}
-
-void NetworkRequest::finish(int statusCode, const QString& errorText)
-{
-    if (m_finished)
-        return;
-    m_finished = true;
-    logEvent(QStringLiteral("network"), QStringLiteral("request_end"),
-        { { QStringLiteral("requestId"), m_id }, { QStringLiteral("method"), m_method },
-            { QStringLiteral("url"), m_url }, { QStringLiteral("statusCode"), statusCode },
-            { QStringLiteral("error"), errorText }, { QStringLiteral("durationMs"), nowMs() - m_startedMs } });
-}
-
 } // namespace Spool::Diagnostics

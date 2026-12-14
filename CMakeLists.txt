@@ -1127,11 +1127,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND SPOOL_TESTS_platform
             linux-memory-policy tests/platform/LinuxMemoryPolicyTest.cpp
+            linux-cpu-topology tests/platform/LinuxCpuTopologyTest.cpp
+            linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp
         )
-        if(TARGET Qt6::DBus AND NOT ANDROID)
-            list(APPEND SPOOL_TESTS_platform
-                linux-mpris-media-session tests/platform/LinuxMprisMediaSessionTest.cpp)
-        endif()
     endif()
     if(WIN32)
         list(APPEND SPOOL_TESTS_platform

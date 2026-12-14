@@ -9,7 +9,6 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QSslConfiguration>
-#include <QStandardPaths>
 #include <QThread>
 #include <QWebSocket>
 
@@ -30,43 +29,7 @@ namespace {
         return messages.join(QStringLiteral("\n"));
     }
 
-    // The remembered certificates, read straight from settings rather than
-    // through a controller: the bundle is written before any of the UI exists.
-    QList<QSslCertificate> rememberedCertificates()
-    {
-        QList<QSslCertificate> certificates;
-        QSettings settings;
-        settings.beginGroup(QStringLiteral("tls/trusted"));
-        const QStringList groups = settings.childGroups();
-        for (const QString& group : groups) {
-            settings.beginGroup(group);
-            const QByteArray storedFingerprint = settings.value(QStringLiteral("fingerprint")).toByteArray().toLower();
-            const QByteArray pem = settings.value(QStringLiteral("certificatePem")).toByteArray();
-            settings.endGroup();
-            const QSslCertificate certificate(pem, QSsl::Pem);
-            // Same check the controller makes before trusting one: a settings
-            // file edited by hand must not widen what playback accepts.
-            if (!certificate.isNull() && TlsTrustController::fingerprint(certificate) == storedFingerprint)
-                certificates.push_back(certificate);
-        }
-        settings.endGroup();
-        return certificates;
-    }
-
 } // namespace
-
-QString writeTrustBundle()
-{
-    QList<QByteArray> pems;
-    const QList<QSslCertificate> remembered = rememberedCertificates();
-    pems.reserve(remembered.size());
-    for (const QSslCertificate& certificate : remembered) {
-        const QByteArray pem = certificate.toPem();
-        if (!pem.isEmpty())
-            pems.push_back(pem);
-    }
-    return writeTrustBundle(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation), pems);
-}
 
 QString writeTrustBundle(const QString& directory, const QList<QByteArray>& rememberedCertificatePems)
 {

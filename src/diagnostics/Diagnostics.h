@@ -52,18 +52,4 @@ private:
     bool m_active = false;
 };
 
-class NetworkRequest final {
-public:
-    NetworkRequest(QString method, QString url);
-    ~NetworkRequest();
-    void finish(int statusCode, const QString& errorText = {});
-
-private:
-    QString m_id;
-    QString m_method;
-    QString m_url;
-    qint64 m_startedMs = 0;
-    bool m_finished = false;
-};
-
 } // namespace Spool::Diagnostics

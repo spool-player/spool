@@ -10,7 +10,6 @@ function(spool_configure_ios_targets native_target core_target)
         src/platform/ios/IOSKeyboardInput.h
     )
     set_source_files_properties(src/platform/ios/IOSKeyboardInput.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_compile_definitions(${native_target} PRIVATE TOUCHSCREEN)
     set_target_properties(${native_target} PROPERTIES
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/app/ios/Info.plist.in"
