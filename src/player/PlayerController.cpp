@@ -586,10 +586,6 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     // Queued, so a stop that settles at once still reaches a waiter.
     connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
         Qt::QueuedConnection);
-    if (m_api) {
-        connect(m_api, &PlaybackSource::playbackNetworkProfileChanged, this,
-            [this]() { discardPreparedMpvForOptionChange("network profile change"); });
-    }
     scheduleIdleMpvPreparation();
 }
 

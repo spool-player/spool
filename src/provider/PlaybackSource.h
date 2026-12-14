@@ -75,8 +75,6 @@ signals:
     // The media request headers are no longer valid; the player drops the
     // ones it handed to mpv.
     void credentialsChanged();
-    // The parallel request budget changed; a prepared mpv must be rebuilt.
-    void playbackNetworkProfileChanged();
 };
 
 } // namespace Spool

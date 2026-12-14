@@ -322,9 +322,6 @@ public:
                 disconnect(previous, nullptr, this, nullptr);
             m_account = account;
             connect(playback, &PlaybackSource::credentialsChanged, this, &PlaybackSource::credentialsChanged);
-            connect(playback, &PlaybackSource::playbackNetworkProfileChanged, this,
-                &PlaybackSource::playbackNetworkProfileChanged);
-            emit playbackNetworkProfileChanged();
         }
         if (!current())
             throw std::runtime_error("source_changed");
