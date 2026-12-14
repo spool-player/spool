@@ -13,7 +13,6 @@ are off, and outbound HTTP goes to a closed local port. No Premiere key is set.
 
 from __future__ import annotations
 
-import fcntl
 import ipaddress
 import json
 import os
@@ -34,6 +33,7 @@ IFREQ = struct.Struct('16sH22x')
 
 
 def _interface_flags(control: socket.socket, name: str) -> int:
+    import fcntl  # Linux only, like the server; the socket checks are portable.
     return IFREQ.unpack(fcntl.ioctl(control, SIOCGIFFLAGS, IFREQ.pack(name.encode(), 0)))[1]
 
 
@@ -43,6 +43,7 @@ def confine_to_loopback() -> None:
     spool-tests) inherits them and can reach nothing but each other. Call it
     before the process starts a thread. The process keeps its own uid; the
     processes it starts hold no privileges in the namespace."""
+    import fcntl
     uid, gid = os.getuid(), os.getgid()
     try:
         os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET)
