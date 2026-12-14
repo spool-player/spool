@@ -697,7 +697,11 @@ private:
     bool m_demuxerUsagePending = false;
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
     std::function<int(mpv_handle *, quint64, const char *, qint64, bool)> m_cachePropertyWriter;
+    quint64 m_memorySampleSerial = 0;
+    bool m_memorySamplePending = false;
     void updateStreamingMemoryGrant();
+    void sampleStreamingMemory();
+    void applyStreamingMemory(const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy);
     void applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive);
     int writeDemuxerCacheProperty(mpv_handle *handle, quint64 reply, const char *name, qint64 bytes, bool async);
     bool applyInitialDemuxerCacheTarget(mpv_handle *handle);

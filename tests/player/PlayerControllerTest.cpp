@@ -395,6 +395,55 @@ struct PlayerControllerTestAccess {
         require(!player.m_streamingMemoryTimer.isActive() && !player.m_appliedDemuxerTarget,
             "teardown retires pressure polling and per-core applied state");
     }
+
+    // Reading free memory walks /proc and the cgroup tree. The periodic sample
+    // does that off the interface thread, which lets it land after a change
+    // that had to read in place -- and that change is the newer reading.
+    static void runMemorySampleContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        constexpr qint64 gib = 1024LL * 1024 * 1024;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        player.m_streamingOptions.allowExtraMemory = true;
+        const auto settle = [&] {
+            QElapsedTimer deadline;
+            deadline.start();
+            while (player.m_memorySamplePending && deadline.elapsed() < SpoolTests::kHangGuardMs) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(1);
+            }
+            require(!player.m_memorySamplePending, "a periodic memory sample comes back");
+        };
+        settle();
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "unknown free memory grants nothing extra");
+
+        std::atomic<QThread *> probeThread { nullptr };
+        QSemaphore release;
+        player.m_memoryProbe = [&] {
+            probeThread = QThread::currentThread();
+            release.acquire();
+            return PlatformStreamingMemoryState { 64 * gib, true };
+        };
+        release.release();
+        player.sampleStreamingMemory();
+        settle();
+        require(probeThread.load() && probeThread.load() != QThread::currentThread(),
+            "a periodic sample reads free memory off the interface thread");
+        require(player.m_extraMemoryAllowanceBytes > 0, "a periodic sample still reaches the memory budget");
+
+        player.sampleStreamingMemory();
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "a change that reads in place takes effect at once");
+        release.release();
+        settle();
+        require(player.m_extraMemoryAllowanceBytes == 0,
+            "a sample that was already on its way cannot replace the newer reading");
+    }
 };
 }
 
@@ -1410,6 +1459,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runUnconfirmedStartContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
+    PlayerControllerTestAccess::runMemorySampleContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);

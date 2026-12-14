@@ -1,6 +1,7 @@
 #include "PlayerController.h"
 #include "../app/TrickplayService.h"
 
+#include "../common/AsyncTask.h"
 #include "../common/TlsTrust.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../media/MediaTypes.h"
@@ -477,18 +478,18 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_networkTimer.setInterval(1000);
     connect(&m_networkTimer, &QTimer::timeout, this, &PlayerController::updateNetworkTransport);
     m_streamingMemoryTimer.setInterval(5000);
-    connect(&m_streamingMemoryTimer, &QTimer::timeout, this, &PlayerController::updateStreamingMemoryGrant);
+    connect(&m_streamingMemoryTimer, &QTimer::timeout, this, &PlayerController::sampleStreamingMemory);
     // Measure spare headroom before playback as well: the startup sample can
     // confirm an idle observation before any fixed socket profile connects.
     m_idleStreamingMemoryTimer.setInterval(5000);
     connect(&m_idleStreamingMemoryTimer, &QTimer::timeout, this, [this] {
         if (!m_sessionActive)
-            updateStreamingMemoryGrant();
+            sampleStreamingMemory();
     });
     m_idleStreamingMemoryTimer.start();
     QTimer::singleShot(0, this, [this] {
         if (!m_sessionActive)
-            updateStreamingMemoryGrant();
+            sampleStreamingMemory();
     });
     connect(&m_backgroundTeardownTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive)
@@ -4751,9 +4752,36 @@ void PlayerController::completeDemuxerCacheWrite(quint64 serial, int error)
 
 void PlayerController::updateStreamingMemoryGrant()
 {
+    ++m_memorySampleSerial;
+    applyStreamingMemory(m_memoryProbe(), platformMemoryPolicy());
+}
+
+void PlayerController::sampleStreamingMemory()
+{
+    // Reading free memory means reading /proc and walking the cgroup tree. A
+    // periodic sample is in no hurry, so it does that off the interface thread;
+    // only a change that has to take effect now (updateStreamingMemoryGrant)
+    // reads in place, and it outranks a sample still on its way.
+    if (m_memorySamplePending)
+        return;
+    m_memorySamplePending = true;
+    struct Sample {
+        PlatformStreamingMemoryState memory;
+        PlatformMemoryPolicy policy;
+    };
+    Async::background([probe = m_memoryProbe] {
+        return Sample { probe(), platformMemoryPolicy() };
+    }).then(this, [this, serial = m_memorySampleSerial](const Sample& sample) {
+        m_memorySamplePending = false;
+        if (serial == m_memorySampleSerial)
+            applyStreamingMemory(sample.memory, sample.policy);
+    });
+}
+
+void PlayerController::applyStreamingMemory(
+    const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy)
+{
     constexpr qint64 mib = 1024LL * 1024;
-    const auto memory = m_memoryProbe();
-    const auto policy = platformMemoryPolicy();
     const bool constrained = platformMpvOptionProfile() == MpvOptionProfile::Platform::WebOS
         || (policy.totalBytes > 0 && policy.totalBytes < policy.lowMemoryBytes);
     const auto& options = m_sessionActive ? m_sessionStreamingOptions : m_streamingOptions;
