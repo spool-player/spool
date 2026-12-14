@@ -1,4 +1,4 @@
-#include "../e2e/JellyfinFixture.h"
+#include "../e2e/MediaBrowserFixture.h"
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -310,63 +310,69 @@ private:
     QTcpServer m_server;
 };
 
-void testJellyfinMultiEpisode(ProviderRegistry& registry, SourceHub& hub)
+// The same multi-episode library through the Jellyfin and the Emby provider.
+void testMediaBrowserMultiEpisode(
+    ProviderRegistry& registry, SourceHub& hub, AppJourney::MediaBrowserFixture::Flavour flavour)
 {
-    AppJourney::JellyfinFixture fixture(QByteArray(1024, '\0'));
-    require(fixture.listening(), "start Jellyfin multi-episode fixture");
+    const bool emby = flavour == AppJourney::MediaBrowserFixture::Flavour::Emby;
+    const QString provider = emby ? QStringLiteral("spool.emby") : QStringLiteral("spool.jellyfin");
+    const QString name = emby ? QStringLiteral("Emby") : QStringLiteral("Jellyfin");
+    const auto check = [&name](bool value, const char *message) {
+        require(value, (name + QLatin1Char(' ') + QLatin1String(message)).toUtf8().constData());
+    };
+    AppJourney::MediaBrowserFixture fixture(QByteArray(1024, '\0'), flavour);
+    check(fixture.listening(), "multi-episode fixture starts");
     const QUrl originUrl(fixture.origin(), QUrl::StrictMode);
 
-    auto *setup = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("spool.jellyfin")));
-    require(setup, "open bundled Jellyfin setup context");
-    awaitCall("jf allowSetupOrigin", registry.allowSetupOrigin(setup->sourceId(), originUrl));
-    const auto auth = awaitCall("jf login",
+    auto *setup = qobject_cast<ProviderUiContext *>(registry.beginSetup(provider));
+    check(setup, "setup context opens");
+    awaitCall("allowSetupOrigin", registry.allowSetupOrigin(setup->sourceId(), originUrl));
+    const auto auth = awaitCall("login",
         registry.callSource(setup->sourceId(), QStringLiteral("authenticate"),
             { { QStringLiteral("server"), fixture.origin() }, { QStringLiteral("username"), QStringLiteral("journey") },
                 { QStringLiteral("password"), QStringLiteral("journey-password") } }));
-    require(!auth.value(QStringLiteral("account")).toString().isEmpty(), "authenticate against JellyfinFixture");
+    check(!auth.value(QStringLiteral("account")).toString().isEmpty(), "signs in to the fixture");
 
     // Deliver any queued host.emit('configuration', ...) from authenticate
     // before finishSetup snapshots draft.pendingConfiguration.
     QCoreApplication::processEvents(QEventLoop::AllEvents);
-    const QString accountId = completeSetupAndWaitReady(
-        registry, hub, setup, auth, QStringLiteral("spool.jellyfin"), "Jellyfin source becomes ready");
+    const QString accountId = completeSetupAndWaitReady(registry, hub, setup, auth, provider, "source becomes ready");
 
     const auto episodes = awaitCall(
-        "jf fetchEpisodes(multi)", hub.fetchEpisodes(hub.scoped(accountId, QStringLiteral("journey-multi-series"))));
-    require(episodes.size() == 2, "Jellyfin multi-episode series returns E1-E2 and E3");
+        "fetchEpisodes(multi)", hub.fetchEpisodes(hub.scoped(accountId, QStringLiteral("journey-multi-series"))));
+    check(episodes.size() == 2, "multi-episode series returns E1-E2 and E3");
     const MovieItem& doubleEp = episodes[0];
     const MovieItem& ep3 = episodes[1];
-    require(doubleEp.episodeNumber == 1 && doubleEp.episodeNumberEnd == 2
+    check(doubleEp.episodeNumber == 1 && doubleEp.episodeNumberEnd == 2
             && doubleEp.episodeCode() == QStringLiteral("S01E01\u2013E02")
             && doubleEp.subtitle() == QStringLiteral("S01:E01\u2013E02")
             && doubleEp.title == QStringLiteral("The Doorway")
             && itemDisplaySubtitle(doubleEp) == QStringLiteral("S01:E01\u2013E02 · The Doorway")
             && ep3.episodeNumber == 3 && ep3.episodeNumberEnd == 0,
-        "bundled Jellyfin provider parses IndexNumberEnd into Spool episode range labels");
+        "provider parses IndexNumberEnd into Spool episode range labels");
 
     PlayQueueController queue;
-    require(queue.playNow(episodes, 0) && queue.nextUnplayedEpisode(doubleEp).id == ep3.id,
-        "Jellyfin multi-episode item advances directly to E03");
+    check(queue.playNow(episodes, 0) && queue.nextUnplayedEpisode(doubleEp).id == ep3.id,
+        "multi-episode item advances directly to E03");
     // The player OSD reads "<series> · <episodeCode>" and the title off the
     // current queue entry.
     const QVariantMap playing = queue.currentEntry();
-    require(playing.value(QStringLiteral("episodeCode")).toString() == QStringLiteral("S01E01\u2013E02")
+    check(playing.value(QStringLiteral("episodeCode")).toString() == QStringLiteral("S01E01\u2013E02")
             && playing.value(QStringLiteral("episodeNumberEnd")).toInt() == 2
             && playing.value(QStringLiteral("title")).toString() == QStringLiteral("The Doorway")
             && !playing.value(QStringLiteral("genericEpisodeTitle")).toBool(),
-        "Jellyfin multi-episode queue entry carries the range code and shared title to the player");
+        "multi-episode queue entry carries the range code and shared title to the player");
 
     UserItemStateController itemState(&hub, nullptr, nullptr, nullptr, nullptr);
     itemState.recordPlaybackStopped(doubleEp, doubleEp.id, doubleEp.runtimeTicks, true, ep3, 7);
     itemState.persistPlaybackWatched(doubleEp.id, 7);
     waitFor([&] { return fixture.playedItems.contains(QStringLiteral("journey-multi-episode")); },
-        "finishing Jellyfin multi-episode file marks the ranged item watched");
-    SpoolTests::waitUntil(
-        [&] { return registry.inFlightOperations() == 0; }, "Jellyfin watched write settles before teardown");
+        "finishing the multi-episode file marks the ranged item watched");
+    SpoolTests::waitUntil([&] { return registry.inFlightOperations() == 0; }, "watched write settles before teardown");
     QCoreApplication::processEvents(QEventLoop::AllEvents);
-    require(fixture.unexpected.isEmpty(), "Jellyfin multi-episode flow generated no unexpected server requests");
-    // Stop the Jellyfin source and its websocket before tearing down the fixture
-    // and starting the Plex test.
+    check(fixture.unexpected.isEmpty(), "multi-episode flow generated no unexpected server requests");
+    // Stop the source and its websocket before tearing down the fixture and
+    // starting the next provider's test.
     registry.setAccountEnabled(accountId, false);
 }
 
@@ -494,7 +500,8 @@ SPOOL_TEST_MAIN("multi-episode-providers")
     hub.setPlaybackActive(true);
     awaitCall("restore registry", registry.restore());
 
-    testJellyfinMultiEpisode(registry, hub);
+    testMediaBrowserMultiEpisode(registry, hub, AppJourney::MediaBrowserFixture::Flavour::Jellyfin);
+    testMediaBrowserMultiEpisode(registry, hub, AppJourney::MediaBrowserFixture::Flavour::Emby);
     testPlexMultiEpisode(registry, hub);
     return 0;
 }

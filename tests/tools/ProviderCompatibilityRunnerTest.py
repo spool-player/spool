@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Offline checks: never launch an app, a container or a provider endpoint.
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import io
@@ -27,7 +27,11 @@ CLASSIFIER = runpy.run_path(str(ROOT / "tools/ci/infra-failure.py"))["classify"]
 class Receipts(unittest.TestCase):
     def run_main(self, module, directory):
         path = Path(directory) / "receipt.json"
-        with patch.object(sys, "argv", ["runner", "--report", str(path), "--spool-tests", "unused"]):
+        # Emby's real server is either the pinned package or an image digest.
+        source = ["--emby-bin", "unused"] if module.__name__ == "emby_provider_compatibility" else []
+        # Its real server runs in a private network namespace; these runs stub the servers.
+        isolation = patch.object(module, "confine_to_loopback", lambda: None) if source else nullcontext()
+        with patch.object(sys, "argv", ["runner", "--report", str(path), "--spool-tests", "unused", *source]), isolation:
             code = module.main()
         result = json.loads(path.read_text())
         self.assertNotIn("SECRET", json.dumps(result))

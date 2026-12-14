@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network WebSockets)
 
 include(../../../tools/cmake/Spoolet.cmake)
-add_executable(spool-device-journey ../AppJourneyTest.cpp ../JellyfinFixture.cpp ../../TestRunner.cpp
+add_executable(spool-device-journey ../AppJourneyTest.cpp ../MediaBrowserFixture.cpp ../../TestRunner.cpp
     ../../CrashReport.cpp)
 target_include_directories(spool-device-journey PRIVATE ../..)
 target_compile_definitions(spool-device-journey PRIVATE SPOOL_DEVICE_JOURNEY_ONLY=1 SPOOL_E2E_BINARY=1

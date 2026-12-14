@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Verify the bundled Emby provider against fake HTTP and an official server image."""
+"""Verify the bundled Emby provider against fake HTTP and a real Emby Server: the
+pinned package from emby-server.nix (--emby-bin), or an official image by digest."""
 
 from compatibility_receipt import compatibility_runner, fixture_failure, receipt_results, selector_result, set_phase
 
@@ -17,15 +18,16 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from emby_server import EmbyTestServer, confine_to_loopback
+from jellyfin_latency_e2e import throwaway_credentials
+
 VERSION = '4.10.2.0'
-DIGEST = 'sha256:1acca0c874c825c3194b2ef298938b1e310af7763e7c16d9d78d4e726de516ef'
 IMAGE = 'docker.io/emby/embyserver'
-USER = 'spool-fixture'
-PASSWORD = 'spool-fixture-password'
 
 
 @contextmanager
-def fake_server(media, version):
+def fake_server(media, version, credentials):
+    user, password = credentials
     video = media.read_bytes()
     state = {'favorite': False, 'starts': 0, 'stops': 0, 'mediaReads': 0}
     source = {'Id': 'source', 'Container': 'mkv', 'Size': len(video), 'SupportsDirectPlay': True,
@@ -56,11 +58,11 @@ def fake_server(media, version):
             if path == '/emby/System/Info/Public':
                 return self.reply(200, {'Id': 'fixture', 'ServerName': 'Emby Fixture', 'Version': version, 'ProductName': 'Emby'})
             if path == '/emby/Users/Public':
-                return self.reply(200, [{'Id': 'user', 'Name': USER, 'HasPassword': True}])
+                return self.reply(200, [{'Id': 'user', 'Name': user, 'HasPassword': True}])
             if path == '/emby/Users/AuthenticateByName':
-                if (body.get('Username'), body.get('Pw')) != (USER, PASSWORD):
+                if (body.get('Username'), body.get('Pw')) != credentials:
                     return self.reply(401)
-                return self.reply(200, {'AccessToken': 'fixture-token', 'User': {'Id': 'user', 'Name': USER}, 'ServerId': 'fixture'})
+                return self.reply(200, {'AccessToken': 'fixture-token', 'User': {'Id': 'user', 'Name': user}, 'ServerId': 'fixture'})
             if self.headers.get('X-Emby-Token') != 'fixture-token':
                 return self.reply(401)
             item = {'Id': 'film', 'Name': 'Synthetic Film', 'Type': 'Movie', 'MediaType': 'Video',
@@ -113,7 +115,8 @@ def fake_server(media, version):
             thread.join()
 
 
-def provision(origin, version):
+def provision(origin, version, credentials):
+    user, password = credentials
     token = None
 
     def call(path, payload=None):
@@ -142,10 +145,10 @@ def provision(origin, version):
 
     call('/Startup/Configuration', {'UICulture': 'en-US', 'MetadataCountryCode': 'US', 'PreferredMetadataLanguage': 'en'})
     call('/Startup/User')
-    call('/Startup/User', {'Name': USER, 'Password': PASSWORD})
+    call('/Startup/User', {'Name': user, 'Password': password})
     call('/Startup/RemoteAccess', {'EnableRemoteAccess': False, 'EnableAutomaticPortMapping': False})
     call('/Startup/Complete', {})
-    auth = call('/Users/AuthenticateByName', {'Username': USER, 'Pw': PASSWORD})
+    auth = call('/Users/AuthenticateByName', {'Username': user, 'Pw': password})
     token = auth['AccessToken']
     user = auth['User']['Id']
     call('/Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=true', {
@@ -161,7 +164,7 @@ def provision(origin, version):
 
 
 @contextmanager
-def upstream_server(root, version, image_digest, engine):
+def container_server(root, version, image_digest, engine, credentials):
     image = f'{IMAGE}@{image_digest}'
     config = root / 'config'
     config.mkdir()
@@ -178,10 +181,27 @@ def upstream_server(root, version, image_digest, engine):
         if not re.fullmatch(r'127\.0\.0\.1:[0-9]+', port):
             raise RuntimeError('Emby container did not assign a loopback port')
         origin = f'http://{port}'
-        provision(origin, version)
+        provision(origin, version, credentials)
         yield origin, None
     finally:
         subprocess.run([engine, 'rm', '--force', container], check=False, timeout=15, **quiet)
+
+
+@contextmanager
+def upstream_server(root, args, credentials):
+    if not args.emby_bin:
+        with container_server(root, args.version, args.image_digest, args.container_engine, credentials) as fixture:
+            yield fixture
+        return
+    server = EmbyTestServer(root, str(args.emby_bin.resolve()), root / 'movies', username=credentials[0],
+                            password=credentials[1])
+    try:
+        server.start()
+        if server.server_version != args.version:
+            raise RuntimeError('Emby package reported a different version')
+        yield server.base_url, None
+    finally:
+        server.stop()
 
 
 @compatibility_runner('emby')
@@ -190,10 +210,13 @@ def main():
     parser.add_argument('--spool-tests', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--version', default=VERSION)
-    parser.add_argument('--image-digest', default=DIGEST)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--emby-bin', type=Path)
+    source.add_argument('--image-digest')
     parser.add_argument('--container-engine', default='docker')
     args = parser.parse_args()
-    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}', args.version) or not re.fullmatch(r'sha256:[0-9a-f]{64}', args.image_digest):
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}', args.version) or (
+            args.image_digest and not re.fullmatch(r'sha256:[0-9a-f]{64}', args.image_digest)):
         parser.error('configure a four-part stable Emby version and an immutable sha256 digest')
     results = receipt_results()
     set_phase("synthetic-media")
@@ -204,8 +227,14 @@ def main():
         subprocess.run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
                         '-i', 'testsrc2=size=160x90:rate=12:duration=15', '-c:v', 'libx264', str(media)],
                        check=True, timeout=30)
-        fixtures = {'fake': fake_server(media, args.version),
-                    'upstream': upstream_server(root, args.version, args.image_digest, args.container_engine)}
+        if args.emby_bin:
+            # Before the fake server's thread: both fixtures and the selector
+            # share the pinned server's loopback-only namespace.
+            set_phase("server-startup")
+            confine_to_loopback()
+        credentials = throwaway_credentials()
+        fixtures = {'fake': fake_server(media, args.version, credentials),
+                    'upstream': upstream_server(root, args, credentials)}
         for name, fixture in fixtures.items():
             try:
                 set_phase("server-startup")
@@ -214,6 +243,8 @@ def main():
                     process = subprocess.run([str(args.spool_tests.resolve()), '--child', 'emby-provider-compatibility'], timeout=100,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                              env=os.environ | {'SPOOL_TEST_EMBY_ORIGIN': origin, 'SPOOL_TEST_EMBY_VERSION': args.version,
+                                                               'SPOOL_TEST_EMBY_USERNAME': credentials[0],
+                                                               'SPOOL_TEST_EMBY_PASSWORD': credentials[1],
                                                                'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'})
                     results[name] = selector_result(name, process)
                     passed = results[name]['passed']
@@ -226,8 +257,9 @@ def main():
             set_phase("cleanup")
     set_phase("cleanup")
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps({'version': args.version, 'imageDigest': args.image_digest,
-                                      'fixtures': results}, indent=2) + '\n', encoding='utf-8')
+    source = {'imageDigest': args.image_digest} if args.image_digest else {'package': 'emby-server.nix'}
+    args.report.write_text(json.dumps({'version': args.version, **source, 'fixtures': results}, indent=2) + '\n',
+                           encoding='utf-8')
     return 0 if all(result['passed'] for result in results.values()) else 1
 
 

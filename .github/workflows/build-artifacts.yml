@@ -424,6 +424,43 @@ jobs:
           if-no-files-found: ${{ steps.real-server-playback.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
+      # Emby listens on every address, so its harnesses run it in their own
+      # user and network namespace with loopback alone. Ubuntu's AppArmor
+      # policy denies unprivileged user namespaces the rights to set one up.
+      - name: Allow the Emby harnesses a private network namespace
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      # The same playback evidence through the bundled Emby provider, on the
+      # pinned Emby Server package (official .deb by hash; no Premiere key).
+      - name: Verify required Emby playback over HTTP and HTTPS
+        id: real-server-playback-emby
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          server="$(nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix)"
+          nix develop .#native -c python tests/e2e/jellyfin_latency_e2e.py \
+            --required --emby-bin "$server/bin/emby-server" \
+            --libmpv build/linux-release/mpv-prefix/lib/libmpv.so \
+            --transport-helper mpv/test/curl_transport.py --shaper-script tools/network-shaper.py \
+            --spool-tests build/linux-release/app/spool-tests \
+            --app-revision "$(git rev-parse HEAD)" --mpv-revision "$(git rev-parse HEAD:mpv)" \
+            --harness-revision "$(git rev-parse HEAD)" \
+            --output build/linux-release/app/required-emby-playback.json
+
+      - name: Retain Emby playback receipt
+        if: ${{ !cancelled() && (steps.real-server-playback-emby.outcome == 'success' || steps.real-server-playback-emby.outcome == 'failure') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: internal-required-emby-playback
+          path: build/linux-release/app/required-emby-playback.json
+          if-no-files-found: ${{ steps.real-server-playback-emby.outcome == 'success' && 'error' || 'warn' }}
+          retention-days: 7
+
       - name: Check the bundled provider against pinned Jellyfin 12.4
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
@@ -469,6 +506,20 @@ jobs:
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/jellyfin-settings-sync.json
 
+      # Settings Sync on the pinned Emby Server package, as above. The free
+      # server has no Live TV (Emby Premiere only), so Emby has no Live TV run.
+      - name: Check Settings Sync against pinned Emby 4.10.2.0
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          server="$(nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix)"
+          nix develop .#native -c env PYTHONDONTWRITEBYTECODE=1 \
+            python tests/e2e/jellyfin_settings_sync_e2e.py --time-limit 240 \
+            --emby-bin "$server/bin/emby-server" \
+            --spool-tests build/linux-release/app/spool-tests \
+            --report build/linux-release/app/emby-settings-sync.json
+
       - name: Check the bundled provider against Stremio add-ons
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
         run: |
@@ -480,8 +531,12 @@ jobs:
 
       - name: Check the bundled provider against pinned Emby 4.10.2.0
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 5
         run: |
+          set -euo pipefail
+          server="$(nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix)"
           nix develop .#native -c python tests/e2e/emby_provider_compatibility.py \
+            --emby-bin "$server/bin/emby-server" \
             --spool-tests build/linux-release/app/spool-tests \
             --report build/linux-release/app/emby-compatibility.json
 

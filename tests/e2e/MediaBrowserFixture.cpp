@@ -1,4 +1,4 @@
-#include "JellyfinFixture.h"
+#include "MediaBrowserFixture.h"
 
 #include <QBuffer>
 #include <QByteArrayView>
@@ -37,8 +37,9 @@ namespace {
     }
 }
 
-JellyfinFixture::JellyfinFixture(QByteArray bytes)
-    : webSockets(QStringLiteral("Journey Server"), QWebSocketServer::NonSecureMode)
+MediaBrowserFixture::MediaBrowserFixture(QByteArray bytes, Flavour flavour)
+    : flavour(flavour)
+    , webSockets(QStringLiteral("Journey Server"), QWebSocketServer::NonSecureMode)
     , media(std::move(bytes))
 {
     QImage poster(240, 360, QImage::Format_RGB32);
@@ -61,11 +62,11 @@ JellyfinFixture::JellyfinFixture(QByteArray bytes)
     });
     server.listen(QHostAddress::LocalHost, 0);
 }
-QString JellyfinFixture::origin() const
+QString MediaBrowserFixture::origin() const
 {
     return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
 }
-QJsonObject JellyfinFixture::source() const
+QJsonObject MediaBrowserFixture::source() const
 {
     return { { "Id", "journey-source" }, { "Name", "Original" }, { "Container", "mkv" }, { "Protocol", "File" },
         { "VideoType", "VideoFile" }, { "RunTimeTicks", 900000000 }, { "Size", media.size() }, { "Bitrate", 128000 },
@@ -74,7 +75,7 @@ QJsonObject JellyfinFixture::source() const
             QJsonArray { QJsonObject { { "Index", 0 }, { "Type", "Video" }, { "Codec", "ffv1" }, { "Width", 640 },
                 { "Height", 360 }, { "RealFrameRate", 10 }, { "BitRate", 128000 } } } } };
 }
-QJsonObject JellyfinFixture::movie() const
+QJsonObject MediaBrowserFixture::movie() const
 {
     return QJsonObject { { "Id", movieId }, { "Name", "Journey Film" }, { "SortName", "Journey Film" },
         { "Type", "Movie" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
@@ -84,7 +85,7 @@ QJsonObject JellyfinFixture::movie() const
         { "UserData", QJsonObject { { "PlaybackPositionTicks", 0 }, { "Played", false } } },
         { "MediaSources", QJsonArray { source() } } };
 }
-QJsonObject JellyfinFixture::episode() const
+QJsonObject MediaBrowserFixture::episode() const
 {
     return QJsonObject { { "Id", episodeId }, { "Name", "Journey Episode" }, { "SortName", "Journey Series" },
         { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
@@ -95,7 +96,7 @@ QJsonObject JellyfinFixture::episode() const
         { "SeriesId", "journey-series" }, { "SeriesName", "Journey Series" }, { "SeasonId", "journey-season" },
         { "ParentIndexNumber", 1 }, { "IndexNumber", 1 }, { "MediaSources", QJsonArray { source() } } };
 }
-QJsonObject JellyfinFixture::multiEpisode() const
+QJsonObject MediaBrowserFixture::multiEpisode() const
 {
     return QJsonObject { { "Id", multiEpisodeId }, { "Name", "The Doorway (1) / The Doorway (2)" },
         { "SortName", "Multi Series 01" }, { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false },
@@ -108,7 +109,7 @@ QJsonObject JellyfinFixture::multiEpisode() const
         { "SeasonId", "journey-multi-season" }, { "ParentIndexNumber", 1 }, { "IndexNumber", 1 },
         { "IndexNumberEnd", 2 }, { "MediaSources", QJsonArray { source() } } };
 }
-QJsonObject JellyfinFixture::multiEpisodeNext() const
+QJsonObject MediaBrowserFixture::multiEpisodeNext() const
 {
     return QJsonObject { { "Id", multiEpisodeNextId }, { "Name", "Aftermath" }, { "SortName", "Multi Series 03" },
         { "Type", "Episode" }, { "MediaType", "Video" }, { "IsFolder", false }, { "LocationType", "FileSystem" },
@@ -121,7 +122,7 @@ QJsonObject JellyfinFixture::multiEpisodeNext() const
         { "SeasonId", "journey-multi-season" }, { "ParentIndexNumber", 1 }, { "IndexNumber", 3 },
         { "MediaSources", QJsonArray { source() } } };
 }
-void JellyfinFixture::releaseEpisodeDetails()
+void MediaBrowserFixture::releaseEpisodeDetails()
 {
     episodeDetailsHeld = false;
     if (heldDetailsClock.isValid())
@@ -137,7 +138,7 @@ void JellyfinFixture::releaseEpisodeDetails()
         ++releasedEpisodeDetails;
     }
 }
-void JellyfinFixture::setLibraryBrowseHeld(bool held)
+void MediaBrowserFixture::setLibraryBrowseHeld(bool held)
 {
     libraryBrowseHeld = held;
     if (!held) {
@@ -149,11 +150,11 @@ void JellyfinFixture::setLibraryBrowseHeld(bool held)
         }
     }
 }
-bool JellyfinFixture::sendLibraryChanged()
+bool MediaBrowserFixture::sendLibraryChanged()
 {
     return sendEvent({ { "MessageType", "LibraryChanged" }, { "Data", QJsonObject {} } });
 }
-bool JellyfinFixture::sendRemotePlay(qint64 positionTicks)
+bool MediaBrowserFixture::sendRemotePlay(qint64 positionTicks)
 {
     const QJsonObject message { { "MessageType", "Play" },
         { "Data",
@@ -161,7 +162,7 @@ bool JellyfinFixture::sendRemotePlay(qint64 positionTicks)
                 { "StartPositionTicks", positionTicks }, { "PlayCommand", "PlayNow" } } } };
     return sendEvent(message);
 }
-bool JellyfinFixture::sendEvent(const QJsonObject& message)
+bool MediaBrowserFixture::sendEvent(const QJsonObject& message)
 {
     const QString encoded = QString::fromUtf8(QJsonDocument(message).toJson(QJsonDocument::Compact));
     bool sent = false;
@@ -172,7 +173,7 @@ bool JellyfinFixture::sendEvent(const QJsonObject& message)
     }
     return sent;
 }
-void JellyfinFixture::accept()
+void MediaBrowserFixture::accept()
 {
     while (auto *socket = server.nextPendingConnection()) {
         // A refused request on a connection accepted before the cutoff was in
@@ -219,12 +220,14 @@ void JellyfinFixture::accept()
         });
     }
 }
-bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
+bool MediaBrowserFixture::upgradeWebSocket(QTcpSocket *socket)
 {
-    const QByteArray prefix = socket->peek(11);
-    if (prefix.size() < 11 && QByteArrayView("GET /socket").startsWith(prefix))
+    const QByteArray socketPath = emby() ? "/embywebsocket" : "/socket";
+    const QByteArray start = "GET " + socketPath;
+    const QByteArray prefix = socket->peek(start.size());
+    if (prefix.size() < start.size() && QByteArrayView(start).startsWith(prefix))
         return true; // Preserve fragmented upgrade bytes for Qt's parser.
-    if (!prefix.startsWith("GET /socket"))
+    if (!prefix.startsWith(start))
         return false;
     const QByteArray bytes = socket->peek(64 * 1024 + 1);
     const qsizetype end = bytes.indexOf("\r\n\r\n");
@@ -237,14 +240,22 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
         return true;
     }
     const auto request = bytes.left(bytes.indexOf("\r\n")).split(' ');
-    if (request.size() != 3 || QUrl::fromEncoded(request[1]).path() != "/socket")
+    if (request.size() != 3 || QUrl::fromEncoded(request[1]).path() != QLatin1String(socketPath))
         return false;
     socket->setProperty("handled", true);
     bool authenticated
         = QUrlQuery(QUrl::fromEncoded(request[1])).queryItemValue("api_key") == QString::fromLatin1(token);
+    // Emby finds a socket's session from its URL only; headers do not count.
     for (const auto& line : bytes.left(end).split('\n'))
-        if (line.toLower().startsWith("authorization:"))
+        if (!emby() && line.toLower().startsWith("authorization:"))
             authenticated = authenticated || line.contains(authorizationToken);
+    if (!authenticated && emby()) {
+        // Emby cannot pair such a socket with a session, so it would never
+        // carry an event; refusing it tells the provider the same, sooner.
+        ++unboundSockets;
+        respond(socket, 401, "{}");
+        return true;
+    }
     if (!authenticated) {
         unexpected.append("missing authenticated websocket handshake");
         respond(socket, 401, "{}");
@@ -262,7 +273,7 @@ bool JellyfinFixture::upgradeWebSocket(QTcpSocket *socket)
     webSockets.handleConnection(socket);
     return true;
 }
-QString JellyfinFixture::redactedOfflineTarget(const QUrl& url)
+QString MediaBrowserFixture::redactedOfflineTarget(const QUrl& url)
 {
     QString path = url.path();
     if (path.startsWith(QLatin1String("/Users/"))) {
@@ -298,7 +309,7 @@ QString JellyfinFixture::redactedOfflineTarget(const QUrl& url)
     }
     return path + QLatin1Char('?') + parts.join(QLatin1Char('&'));
 }
-void JellyfinFixture::refuseOffline(QTcpSocket *socket, const QByteArray& method, const QUrl& url)
+void MediaBrowserFixture::refuseOffline(QTcpSocket *socket, const QByteArray& method, const QUrl& url)
 {
     offlineRequests.append(QStringLiteral("%1 %2 at +%3 ms%4")
             .arg(QString::fromLatin1(method), redactedOfflineTarget(url))
@@ -307,7 +318,7 @@ void JellyfinFixture::refuseOffline(QTcpSocket *socket, const QByteArray& method
                                                               : QString()));
     respond(socket, 503, "{}");
 }
-void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body)
+void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body)
 {
     const auto request = header.left(header.indexOf("\r\n")).split(' ');
     if (request.size() != 3) {
@@ -317,7 +328,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
     }
     const QByteArray method = request[0];
     const QUrl url = QUrl::fromEncoded(request[1]);
-    const QString path = url.path();
+    QString path = url.path();
+    // Emby serves the same API under /emby.
+    if (emby() && path.startsWith(QLatin1String("/emby/")))
+        path = path.mid(5);
     const QUrlQuery query(url);
     const auto json = [&](const QJsonValue& value, int status = 200) {
         const QByteArray encoded = value.isObject() ? QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact)
@@ -331,7 +345,12 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         return;
     }
     if (method == "GET" && path == "/System/Info/Public") {
-        json(QJsonObject { { "Id", "journey-server" }, { "ServerName", "Journey Server" }, { "Version", "10.10.0" } });
+        if (emby())
+            json(QJsonObject { { "Id", "journey-server" }, { "ServerName", "Journey Server" },
+                { "Version", "4.10.2.0" }, { "ProductName", "Emby Server" } });
+        else
+            json(QJsonObject {
+                { "Id", "journey-server" }, { "ServerName", "Journey Server" }, { "Version", "10.10.0" } });
         return;
     }
     if (method == "GET" && path == "/Users/Public") {
@@ -365,7 +384,9 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
     bool authenticated = false;
     QByteArray range;
     for (const auto& line : header.split('\n')) {
-        if (line.toLower().startsWith("authorization:"))
+        if (emby() && line.toLower().startsWith("x-emby-token:"))
+            authenticated = line.mid(line.indexOf(':') + 1).trimmed() == token;
+        if (!emby() && line.toLower().startsWith("authorization:"))
             authenticated = line.contains(authorizationToken);
         if (line.toLower().startsWith("range:"))
             range = line.mid(line.indexOf(':') + 1).trimmed();
@@ -390,7 +411,7 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         refuseOffline(socket, method, url);
         return;
     }
-    if (path == "/socket") {
+    if (path == "/socket" || path == "/embywebsocket") {
         respond(socket, 400, "{}"); // A socket request must be a real RFC6455 upgrade.
         return;
     }
@@ -506,6 +527,10 @@ void JellyfinFixture::handle(QTcpSocket *socket, const QByteArray& header, const
         json(QJsonObject { { "Items", QJsonArray {} }, { "TotalRecordCount", 0 } });
     } else if (method == "GET" && path == "/Items/Filters") {
         json(QJsonObject { { "Genres", QJsonArray {} }, { "Years", QJsonArray {} } });
+    } else if (emby() && method == "GET"
+        && (path == "/Genres" || path == "/OfficialRatings" || path == "/Tags" || path == "/Years")) {
+        // Emby has no /Items/Filters; its filter choices come from these lists.
+        json(QJsonObject { { "Items", QJsonArray {} }, { "TotalRecordCount", 0 } });
     } else if (method == "GET" && path == "/LiveTv/Channels") {
         // A server without a tuner, as Jellyfin answers it: the provider
         // offers Live TV only when the user can see a channel.

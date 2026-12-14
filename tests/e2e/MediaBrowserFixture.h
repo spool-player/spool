@@ -14,12 +14,16 @@
 
 #include <utility>
 
-// A protocol fixture, not a substitute provider. The shipped Jellyfin package
-// performs all login, mapping, playback negotiation and download operations.
+// A protocol fixture, not a substitute provider. The shipped Jellyfin or Emby
+// package performs all login, mapping, playback negotiation and download
+// operations. The two servers share the MediaBrowser API; the Emby flavour
+// serves it under /emby, takes X-Emby-Token, and binds its event socket by the
+// api_key in the socket URL alone, as Emby 4.10 does.
 namespace AppJourney {
-class JellyfinFixture final {
+class MediaBrowserFixture final {
 public:
-    explicit JellyfinFixture(QByteArray media);
+    enum class Flavour { Jellyfin, Emby };
+    explicit MediaBrowserFixture(QByteArray media, Flavour flavour = Flavour::Jellyfin);
     QString origin() const;
     bool listening() const
     {
@@ -32,6 +36,8 @@ public:
     int playedFilterRequests = 0;
     int authenticatedRequests = 0;
     int offlineSocketRequests = 0;
+    // Emby socket handshakes without an api_key: Emby cannot pair them with a session.
+    int unboundSockets = 0;
     int offlineProgressRequests = 0;
     int offlinePreferenceRequests = 0;
     // Each authenticated request refused while new requests are unavailable:
@@ -91,6 +97,11 @@ private:
     bool upgradeWebSocket(QTcpSocket *socket);
     void handle(QTcpSocket *socket, const QByteArray& header, const QByteArray& body);
     void refuseOffline(QTcpSocket *socket, const QByteArray& method, const QUrl& url);
+    bool emby() const
+    {
+        return flavour == Flavour::Emby;
+    }
+    Flavour flavour;
     QTcpServer server;
     QWebSocketServer webSockets;
     QByteArray media;
