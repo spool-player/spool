@@ -4,7 +4,9 @@ Spool is not on the App Store. Each release publishes an unsigned iOS app
 (`Spool-<version>-iOS-arm64.ipa`) that SideStore or AltStore installs by signing
 it with your own Apple ID. A free Apple ID is enough.
 
-Spool needs iOS 17 or later.
+Spool is built for iOS 17 or later, and iOS 18 or later is the supported
+configuration: the Qt libraries inside Spool are built for iOS 18, so iOS 17 is
+untested. If Spool does not open on iOS 17, update the device.
 
 ## With SideStore or AltStore
 
