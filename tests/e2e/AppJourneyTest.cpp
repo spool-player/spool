@@ -2505,6 +2505,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                 { "authenticatedBrowse", fixture.authenticatedBrowse },
                 { "playedFilterRequests", fixture.playedFilterRequests },
                 { "authenticatedRequests", fixture.authenticatedRequests },
+                { "connectionsAhead", fixture.connectionsAhead },
                 { "playbackNegotiations", fixture.playbackNegotiations }, { "mediaRequests", fixture.mediaRequests },
                 { "mediaBytes", fixture.mediaBytes }, { "detailRequests", fixture.detailRequests },
                 { "detailResponses", fixture.detailResponses }, { "episodeRequests", fixture.episodeRequests },
@@ -2675,6 +2676,8 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
             journey.command({ "key", "back" });
             journey.awaitRoute("libraryGrid", "Back from details did not return to the library");
             require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
+            require(fixture.connectionsAhead <= fixture.playbackNegotiations,
+                "the player connected to the server ahead of a play that was never resolved");
             fixturePhase = QStringLiteral("complete");
             std::cout << "app-journey: smoke launch/sign-in/details/playback/back journey completed on "
                       << (deviceKind.isEmpty() ? std::string("desktop") : deviceKind.toStdString()) << '\n';
@@ -3438,6 +3441,8 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         require(fixture.playedItems.contains("journey-episode"),
             "completed episode never persisted its watched state to the real provider");
         require(fixture.unexpected.isEmpty(), "fixture observed unexpected or unauthorized production traffic");
+        require(fixture.connectionsAhead <= fixture.playbackNegotiations,
+            "the player connected to the server ahead of a play that was never resolved");
         fixturePhase = QStringLiteral("complete");
         std::cout << (emby ? "app-journey-emby" : "app-journey")
                   << ": real login/filter/retained-details/settings/download/offline/online/repeat/sleep "

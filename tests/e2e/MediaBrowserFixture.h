@@ -35,6 +35,9 @@ public:
     int authenticatedBrowse = 0;
     int playedFilterRequests = 0;
     int authenticatedRequests = 0;
+    // Requests for nothing, without credentials: the player connecting to
+    // the server while a play is being resolved. One play makes one at most.
+    int connectionsAhead = 0;
     int offlineSocketRequests = 0;
     // Emby socket handshakes without an api_key: Emby cannot pair them with a session.
     int unboundSockets = 0;
