@@ -884,8 +884,10 @@ add_custom_target(spool_qmllint_strict
 add_dependencies(spool_qmllint_strict all_qmltyperegistrations)
 
 # The webOS platform files compile only against LG's SDK, so no host build
-# reads them and a typo waits for the IPK job. Parse every one of them here
-# with the host's flags; declaration-only stand-ins cover the four SDK headers.
+# reads them and a typo waits for the IPK job. Parse every one of them here;
+# stand-ins copied from the four SDK headers cover those. The parse has
+# spool-core's host definitions and none of the app target's, so a mistake
+# behind a macro only the webOS build defines still waits for the IPK job.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SPOOL_WEBOS)
     file(GLOB_RECURSE spool_webos_sources CONFIGURE_DEPENDS src/platform/webos/*.cpp)
     add_library(spool_webos_syntax OBJECT EXCLUDE_FROM_ALL ${spool_webos_sources})
@@ -895,6 +897,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SPOOL_WEBOS)
     target_include_directories(spool_webos_syntax PRIVATE
         tools/webos/syntax-stubs src/platform/webos $<TARGET_PROPERTY:spool-core,INCLUDE_DIRECTORIES>)
     target_link_libraries(spool_webos_syntax PRIVATE spool-core)
+elseif(SPOOL_WEBOS)
+    # Here the SDK is at hand: hold each stand-in to the header it stands for.
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/webos/check-syntax-stubs.py"
+            "${CMAKE_SYSROOT}/usr/include"
+        RESULT_VARIABLE spool_webos_stand_in_check)
+    if(NOT spool_webos_stand_in_check EQUAL 0)
+        message(FATAL_ERROR "tools/webos/syntax-stubs differs from the webOS SDK headers")
+    endif()
 endif()
 
 set_target_properties(spool PROPERTIES
