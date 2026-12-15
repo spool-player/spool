@@ -491,8 +491,8 @@ SPOOL_TEST_MAIN("multi-episode-providers")
         }
         return QString();
     };
-    require(moduleVersion(QStringLiteral("spool.jellyfin")) == QStringLiteral("0.2.19")
-            && moduleVersion(QStringLiteral("spool.emby")) == QStringLiteral("0.1.13")
+    require(moduleVersion(QStringLiteral("spool.jellyfin")) == QStringLiteral("0.2.20")
+            && moduleVersion(QStringLiteral("spool.emby")) == QStringLiteral("0.1.14")
             && moduleVersion(QStringLiteral("spool.plex")) == QStringLiteral("0.2.4"),
         "bundled Jellyfin, Emby and Plex providers expose their bumped versions");
     SourceHub hub(&registry);

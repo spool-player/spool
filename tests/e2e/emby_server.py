@@ -3,12 +3,15 @@ jellyfin_latency_e2e.JellyfinTestServer so the shared harnesses take either.
 
 The server is the pinned package from tests/e2e/emby-server.nix. No setting
 tells Emby where to listen: it serves HTTP on every interface, answers server
-discovery on UDP 7359 and listens for SSDP on UDP 1900. So it runs only inside
-confine_to_loopback()'s network namespace, whose one interface is loopback;
-start() refuses any other, and checks Emby's sockets once it is up. There it gets a private program-data directory, an
-administrator with credentials made for this run, and one movies library with
-every metadata and image fetcher off. Auto-update, UPnP port mapping and DLNA
-are off, and outbound HTTP goes to a closed local port. No Premiere key is set.
+discovery on UDP 7359 and, on any interface that takes multicast, listens for
+SSDP on UDP 1900 even with DLNA off. So it runs only inside
+confine_to_loopback()'s network namespace, whose one interface is loopback.
+Loopback takes no multicast, so there Emby binds only its HTTP port and UDP
+7359. start() refuses any other interface, and checks Emby's sockets once it
+is up. Emby gets a private program-data directory, an administrator with
+credentials made for this run, and one movies library with every metadata and
+image fetcher off. Auto-update, UPnP port mapping and DLNA are off, and
+outbound HTTP goes to a closed local port. No Premiere key is set.
 """
 
 from __future__ import annotations
@@ -209,8 +212,9 @@ class EmbyTestServer:
         self.token = str(auth['AccessToken'])
         self.user_id = str(auth['User']['Id'])
         # Emby keeps these in its database, so a seeded dlna.xml does nothing.
-        # This stops its SSDP search for DLNA renderers; its SSDP listener and
-        # UDP discovery stay up, inside the namespace.
+        # This stops its SSDP search for DLNA renderers. Its SSDP listener
+        # still opens on any interface that takes multicast, which loopback
+        # does not; discovery on UDP 7359 stays up inside the namespace.
         self._request('POST', '/System/Configuration/dlna',
                       {'EnablePlayTo': False, 'EnableServer': False, 'EnableDebugLog': False}, use_token=True)
 

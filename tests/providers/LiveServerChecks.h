@@ -80,10 +80,7 @@ inline int checkProvider(const Server& live)
     QCoro::waitFor(playback->reportPlaybackStopped(session, 20'000'000, false, 1.0));
 
     // Remote control and change events arrive over the provider's websocket.
-    // The bundled Emby provider (0.1.13) opens Emby's socket without the
-    // api_key Emby binds a socket to its session by, so the server never
-    // pairs them; these checks cover Emby once a fixed release is bundled.
-    if (!live.emby()) {
+    {
         Admin admin(live);
         const QJsonArray sessions
             = QJsonDocument::fromJson(admin.call("GET", QStringLiteral("/Sessions?deviceId=spool-live-test"))).array();
@@ -105,6 +102,15 @@ inline int checkProvider(const Server& live)
                 });
             },
             "a message sent to the session arrives as a remote command");
+
+        // Another client of this user marks the item a favourite: the server's
+        // UserDataChanged reaches Spool as a change to that item.
+        QStringList changed;
+        const auto watch = QObject::connect(
+            &hub, &SourceHub::contentChanged, [&changed](const QString& itemId) { changed.append(itemId); });
+        admin.call("POST", "/Users/" + admin.userId + "/FavoriteItems/" + SourceHub::rawId(details.id));
+        waitUntil([&] { return changed.contains(details.id); }, "a favourite set by another client refreshes the item");
+        QObject::disconnect(watch);
     }
 
     // Group playback is Jellyfin's SyncPlay; Emby has none and must not offer it.

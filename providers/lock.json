@@ -4,16 +4,16 @@
     {
       "id": "spool.jellyfin",
       "appleAppStore": true,
-      "version": "0.2.19",
-      "archive": "bundled/spool.jellyfin-0.2.19.szo",
-      "sha256": "45009fadf06024b699c0ac3be5bbc849ff8d5f8e172edaaa0d23f79ee8e29aa6"
+      "version": "0.2.20",
+      "archive": "bundled/spool.jellyfin-0.2.20.szo",
+      "sha256": "c76a966b3caebc51acfae10c59b273adb20ea380e91d68251377f50264eaf8a5"
     },
     {
       "id": "spool.emby",
       "appleAppStore": true,
-      "version": "0.1.13",
-      "archive": "bundled/spool.emby-0.1.13.szo",
-      "sha256": "625a4a4e978182d5800f5eb71453956caeeabbf814f39c731678378e515ab2ab"
+      "version": "0.1.14",
+      "archive": "bundled/spool.emby-0.1.14.szo",
+      "sha256": "95a3b8529cb20b503c3c9081c7685f5e61339ab3983d179c7804d076169727db"
     },
     {
       "id": "spool.plex",
