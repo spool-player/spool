@@ -262,6 +262,58 @@ class WebosToolingTest(unittest.TestCase):
         self.assert_success(result := self.run_script('bin/spool', root=app, env={'SPOOL_BENCH_MARKER': str(marker)}))
         self.assertNotIn('SPOOL_BENCH', json.loads(result.stdout))
 
+    def test_stand_in_headers_are_held_to_the_sdk_declarations(self):
+        # The host parses the webOS sources against stand-ins for four SDK
+        # headers. A stand-in that differs from its header lets the host accept
+        # code the IPK build rejects, so the webOS build runs this check.
+        sdk = textwrap.dedent('''
+            /* A comment with { braces; } in it. */
+            #ifdef __cplusplus
+            extern "C" {
+            #endif
+            typedef struct Context {
+                void *callback; // per call
+                int multiple;
+                int pub;
+            } Context;
+            enum state { STATE_DEFAULT = 0, STATE_FULL = 3, };
+            int Call(const char *uri, Context *context);
+            static inline void
+            set_state(struct surface *surface, uint32_t state)
+            {
+                marshal(surface, 1, state);
+            }
+            #ifdef __cplusplus
+            }
+            #endif
+            ''')
+        excerpt = '''
+            typedef struct Context { void *callback; int multiple; int pub; } Context;
+            enum state { STATE_DEFAULT = 0, STATE_FULL = 3, };
+            void set_state(struct surface *surface, uint32_t state);
+            '''
+        cases = {
+            'an excerpt': (excerpt, None),
+            'members in another order': ('typedef struct Context { int pub; int multiple; void *callback; } Context;', 'Context'),
+            'another value': ('enum state { STATE_DEFAULT = 0, STATE_FULL = 1, };', 'STATE_FULL'),
+            'another return type': ('bool Call(const char *uri, Context *context);', 'Call'),
+            'another parameter': ('void set_state(struct surface *surface, int32_t state);', 'set_state'),
+        }
+        for name, (stand_in, rejected) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                for tree, text in (('sdk', sdk), ('stand-ins', stand_in)):
+                    (root / tree / 'vendor').mkdir(parents=True)
+                    (root / tree / 'vendor/api.h').write_text(text)
+                result = subprocess.run([sys.executable, ROOT / 'tools/webos/check-syntax-stubs.py', root / 'sdk',
+                                         root / 'stand-ins'], text=True, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 1 if rejected else 0, result.stderr)
+                self.assertIn(rejected or '', result.stderr)
+                (root / 'sdk/vendor/api.h').unlink()
+                result = subprocess.run([sys.executable, ROOT / 'tools/webos/check-syntax-stubs.py', root / 'sdk',
+                                         root / 'stand-ins'], text=True, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 1, 'a stand-in for a header the SDK lacks')
+
 
 if __name__ == '__main__':
     unittest.main()

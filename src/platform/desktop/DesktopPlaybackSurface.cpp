@@ -18,11 +18,7 @@ bool platformIdleMpvPreparationEnabled()
 }
 MpvOptionProfile::Platform platformMpvOptionProfile()
 {
-#if defined(Q_OS_ANDROID)
-    return MpvOptionProfile::Platform::Android;
-#else
     return MpvOptionProfile::Platform::Desktop;
-#endif
 }
 bool platformUsesEmbeddedVideo(const PlaybackSession&, bool)
 {

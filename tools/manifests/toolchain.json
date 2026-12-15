@@ -151,6 +151,7 @@
   },
   "android": {
     "compileSdk": "36",
+    "targetSdk": "36",
     "buildTools": "36.0.0",
     "ndkVersion": "27.2.12479018",
     "minimumSdk": "28"

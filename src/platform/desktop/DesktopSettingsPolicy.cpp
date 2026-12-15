@@ -6,7 +6,12 @@
 
 namespace Spool {
 namespace {
+    // macOS and Windows share every policy but the name of the native audio API.
+#if defined(Q_OS_MACOS)
     constexpr SettingChoice kChoices[] = { { "auto", "Automatic" }, { "coreaudio", "CoreAudio" } };
+#else
+    constexpr SettingChoice kChoices[] = { { "auto", "Automatic" }, { "wasapi", "WASAPI" } };
+#endif
 }
 
 const PlatformAudioOutputPolicy& platformAudioOutputPolicy()
@@ -17,7 +22,7 @@ const PlatformAudioOutputPolicy& platformAudioOutputPolicy()
 
 QString normalizedPlatformAudioOutputMode(const QString& mode)
 {
-    return mode == QStringLiteral("coreaudio") ? mode : QStringLiteral("auto");
+    return mode == QLatin1StringView(kChoices[1].value) ? mode : QStringLiteral("auto");
 }
 
 QStringList platformSystemSubtitleFonts()
