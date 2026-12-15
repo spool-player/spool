@@ -300,6 +300,8 @@ struct PlayerControllerTestAccess {
                 && qstrcmp(static_cast<const mpv_event_property *>(event->data)->name, "audio-device-list") == 0;
         }
         require(listed, "the waiting core lists its audio devices before a play adopts it");
+        require(!player.m_unclaimedCoreTimer.isActive(),
+            "a core that was waiting before the play was named is not given up with the play");
         player.destroyIdleMpv("test");
 
         // Later plays find no core waiting: the one they need is built when
@@ -318,6 +320,41 @@ struct PlayerControllerTestAccess {
         require(player.m_idleMpvHandle && player.m_idleMpvNeedsVideoSurface,
             "a video play finds a core with a video surface waiting");
         player.destroyIdleMpv("test");
+
+        // Only a web server can be connected to ahead, and nothing is built
+        // for a play from anywhere else.
+        request.clear();
+        emit source.mediaOriginWanted(QUrl(QStringLiteral("file:///media")), QStringLiteral("Audio"));
+        require(!player.m_mpvPreparation && !player.m_idleMpvHandle,
+            "a play that will not fetch over HTTP builds no core ahead");
+
+        // A play that arrives while its core is still being built loads the
+        // moment the core is up. A connection opened then would only stand in
+        // the load's way.
+        bool loading = false;
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(player.m_mpvPreparation && !player.m_idleMpvHandle, "the core for the coming play is being built");
+        player.m_mpvPreparationContinuation = [&loading] { loading = true; };
+        deadline.restart();
+        while (!loading && deadline.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(loading, "the waiting play gets its core");
+        deadline.restart();
+        while (request.isEmpty() && deadline.elapsed() < 500)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(request.isEmpty(), "a play already waiting for its core is not connected ahead of");
+        player.destroyIdleMpv("test");
+
+        // The play may never start: its source can fail to resolve it, and
+        // the viewer can leave. Between plays the player holds no core, so
+        // the one built for that play is given up.
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected() && player.m_idleMpvHandle, "a core is built for the play and waits");
+        deadline.restart();
+        while (player.m_idleMpvHandle && deadline.elapsed() < 20000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        require(!player.m_idleMpvHandle && !player.m_mpvPreparation,
+            "a core built for a play that never starts is given up");
     }
 
     // mpv announces a loaded file before it seeks to the requested start, and
