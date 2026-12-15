@@ -883,7 +883,14 @@ SPOOL_TEST_MAIN("database-manager")
         old.setDatabaseName(databasePath);
         require(old.open(), "old row cache opens");
         QSqlQuery query(old);
-        require(query.exec(QStringLiteral("PRAGMA user_version = 2")), "seed pre-preference cache");
+        // What 0.11 and 0.12 leave behind: schema 3, its entry table filled.
+        require(query.exec(QStringLiteral("CREATE TABLE cache_entries (namespace TEXT NOT NULL, key TEXT NOT NULL,"
+                                          " value BLOB NOT NULL, updated_at INTEGER NOT NULL,"
+                                          " accessed_at INTEGER NOT NULL, expires_at INTEGER,"
+                                          " PRIMARY KEY(namespace, key))"))
+                && query.exec(QStringLiteral("INSERT INTO cache_entries VALUES ('items', 'old', x'00', 1, 1, NULL)"))
+                && query.exec(QStringLiteral("PRAGMA user_version = 3")),
+            "seed the last release's cache");
         old.close();
     }
     QSqlDatabase::removeDatabase(QStringLiteral("old-row-seed"));
@@ -904,6 +911,17 @@ SPOOL_TEST_MAIN("database-manager")
             && QCoro::waitFor(upgraded.loadSeriesTrackPreferences(b)).subtitle == off,
         "account removal must erase all of that account's series and only that account's series");
     upgraded.shutdown();
+    {
+        QSqlDatabase rebuilt = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("rebuilt-cache"));
+        rebuilt.setDatabaseName(databasePath);
+        require(rebuilt.open(), "rebuilt cache opens");
+        QSqlQuery query(rebuilt);
+        require(query.exec(QStringLiteral("SELECT count(*) FROM sqlite_master WHERE name = 'cache_entries'"))
+                && query.next() && query.value(0).toInt() == 0,
+            "the entry table nothing reads goes with the cache upgrade");
+        rebuilt.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("rebuilt-cache"));
 
     QFile corruptCache(databasePath);
     require(corruptCache.open(QIODevice::WriteOnly | QIODevice::Truncate), "cache should be writable for corruption");
