@@ -4,7 +4,8 @@
 #include <QObject>
 #include <QString>
 
-#include <memory>
+#include <atomic>
+#include <cstdint>
 
 namespace Spool {
 
@@ -21,8 +22,8 @@ signals:
     void routeChanged(const QString& output, int displayLatencyMs, int outputLatencyMs);
 
 private:
-    struct PlatformData;
-    std::unique_ptr<PlatformData> m_platform;
+    // Counts routes as Luna reports them, so a superseded one is not applied.
+    std::atomic_uint64_t m_generation { 0 };
 };
 
 } // namespace Spool

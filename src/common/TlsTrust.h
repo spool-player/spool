@@ -39,7 +39,6 @@ namespace Spool {
 // nothing on a current phone even though Qt, which asks Java, is fine. Reading
 // the answer out of Qt keeps one trust store for the whole app, and is what
 // lets a remembered self-signed certificate reach playback at all.
-QString writeTrustBundle();
 QString writeTrustBundle(const QString& directory, const QList<QByteArray>& rememberedCertificatePems);
 
 class TlsTrustController final : public QObject {

@@ -32,6 +32,9 @@ struct PlatformStreamingMemoryState {
 };
 PlatformStreamingMemoryState platformStreamingMemoryState();
 PlatformCpuProbe platformCpuProbe(int logicalCpus);
+// Linux and webOS: the probe, from the kernel's cpulists for the CPUs present
+// and for the threads sharing the first core.
+PlatformCpuProbe linuxCpuProbe(int logicalCpus, const QByteArray& presentCpus, const QByteArray& threadSiblings);
 PlatformMemoryPolicy platformMemoryPolicy();
 qint64 effectiveLinuxMemoryBytes(
     const QByteArray& meminfo, const QByteArray& cgroupV2Limit, const QByteArray& cgroupV1Limit);

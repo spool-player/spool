@@ -13,6 +13,12 @@ else
   export APPLE_ARCH="${APPLE_ARCH:-arm64}"
 fi
 export APPLE_DEPLOYMENT_TARGET="${APPLE_DEPLOYMENT_TARGET:-$(toolchain_field "$ROOT" apple.iosDeploymentTarget)}"
+# The Qt kit is built for a minimum of its own; building Spool below it links
+# with a warning and runs on a system Qt does not support.
+qt_minimum="$(sed -n 's/^ *set(QT_SUPPORTED_MIN_IOS_VERSION "\(.*\)")$/\1/p' "$QT_TARGET_PREFIX/lib/cmake/Qt6/Qt6ConfigExtras.cmake" 2>/dev/null | head -1 || true)"
+if [[ -n "$qt_minimum" && "${APPLE_DEPLOYMENT_TARGET%%.*}" -lt "${qt_minimum%%.*}" ]]; then
+  echo "warning: building for iOS $APPLE_DEPLOYMENT_TARGET, below the Qt kit's minimum of iOS $qt_minimum" >&2
+fi
 case "$APPLE_SDK:$APPLE_ARCH" in
   iphoneos:arm64|iphonesimulator:arm64|iphonesimulator:x86_64) ;;
   *) echo "error: unsupported iOS SDK/architecture: $APPLE_SDK/$APPLE_ARCH" >&2; exit 1 ;;

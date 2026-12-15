@@ -81,6 +81,7 @@ function(spool_configure_android_targets native_target core_target)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${toolchain_manifest}")
     file(READ "${toolchain_manifest}" toolchain_pins)
     string(JSON android_min_sdk GET "${toolchain_pins}" android minimumSdk)
+    string(JSON android_target_sdk GET "${toolchain_pins}" android targetSdk)
 
     # Android rejects versioned sonames, so bundle only plain .so files, and only
     # from the Android dependency prefix.
@@ -94,7 +95,7 @@ function(spool_configure_android_targets native_target core_target)
     set_property(TARGET ${native_target} PROPERTY QT_ANDROID_PACKAGE_NAME "${android_package_name}")
     set_property(TARGET ${native_target} PROPERTY QT_ANDROID_APP_NAME "Spool")
     set_property(TARGET ${native_target} PROPERTY QT_ANDROID_MIN_SDK_VERSION "${android_min_sdk}")
-    set_property(TARGET ${native_target} PROPERTY QT_ANDROID_TARGET_SDK_VERSION 36)
+    set_property(TARGET ${native_target} PROPERTY QT_ANDROID_TARGET_SDK_VERSION "${android_target_sdk}")
     set_property(TARGET ${native_target} PROPERTY QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}")
     set_property(TARGET ${native_target} PROPERTY QT_ANDROID_VERSION_CODE "${android_version_code}")
 endfunction()

@@ -1,7 +1,7 @@
 #include "platform/PlatformSystemProbes.h"
 
 #include <QFile>
-#include <QStringList>
+#include <QList>
 
 #include <algorithm>
 #include <cstdio>
@@ -14,42 +14,6 @@
 namespace Spool {
 namespace {
     constexpr qint64 kMiB = 1024LL * 1024LL;
-
-    int cpuListSize(const QString& text)
-    {
-        int count = 0;
-        for (const QString& range : text.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-            const QStringList bounds = range.split(QLatin1Char('-'));
-            bool firstOk = false;
-            bool lastOk = false;
-            const int first = bounds.first().toInt(&firstOk);
-            const int last = bounds.size() > 1 ? bounds.last().toInt(&lastOk) : first;
-            if (firstOk && (bounds.size() == 1 || lastOk) && last >= first)
-                count += last - first + 1;
-        }
-        return count;
-    }
-
-    // Cores the kernel has, not the ones awake right now. A webOS TV parks
-    // cores when idle, so `hardware_concurrency()` -- which reports what is
-    // online at that instant -- can read 2 on a 4-core set. The probe runs
-    // once at startup, so believing it would size the decode pool for the
-    // quietest moment of the boot.
-    int installedCpuCount()
-    {
-        QFile present(QStringLiteral("/sys/devices/system/cpu/present"));
-        if (!present.open(QIODevice::ReadOnly | QIODevice::Text))
-            return 0;
-        return cpuListSize(QString::fromUtf8(present.readAll()).trimmed());
-    }
-
-    int threadsPerCore()
-    {
-        QFile siblings(QStringLiteral("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list"));
-        if (!siblings.open(QIODevice::ReadOnly | QIODevice::Text))
-            return 1;
-        return std::max(1, cpuListSize(QString::fromUtf8(siblings.readAll()).trimmed()));
-    }
 
     QByteArray readFile(const QString& path)
     {
@@ -104,14 +68,6 @@ qint64 effectiveLinuxMemoryBytes(
             effective = effective > 0 ? std::min(effective, limit) : limit;
     }
     return effective;
-}
-
-PlatformCpuProbe platformCpuProbe(int logicalCpus)
-{
-    const int siblings = threadsPerCore();
-    const int installed = std::max(logicalCpus, installedCpuCount());
-    return { std::max(1, (installed + siblings - 1) / siblings), installed,
-        siblings > 1 ? QStringLiteral("cpu_present+thread_siblings") : QStringLiteral("cpu_present") };
 }
 
 PlatformMemoryPolicy platformMemoryPolicy()

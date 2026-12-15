@@ -148,6 +148,7 @@ public:
     QVariantMap activationConfiguration(const QString& accountId) const;
     QVariantMap playbackNetworkProfile(const QString& accountId, const QUrl& origin = {}) const;
     void rememberPlaybackOrigin(const QString& accountId, const QUrl& origin);
+    QUrl lastPlaybackOrigin(const QString& accountId) const;
     bool updatePlaybackNetworkProfile(const QString& accountId, const QUrl& origin, const QVariantMap& metrics);
     bool recordSpeedTest(const QString& accountId, const QVariantMap& result);
 

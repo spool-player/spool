@@ -17,6 +17,15 @@ public:
     bool isRunning() const;
     void install(const QString& packagePath);
 
+    // What one line of the installer's subscription says. Only Installed and
+    // Failed end the installation.
+    struct Reply {
+        enum class Kind { None, Progress, Installed, Failed };
+        Kind kind = Kind::None;
+        QString text;
+    };
+    static Reply parseResponse(const QByteArray& line);
+
 signals:
     void finished();
     void failed(const QString& message);

@@ -322,9 +322,6 @@ public:
                 disconnect(previous, nullptr, this, nullptr);
             m_account = account;
             connect(playback, &PlaybackSource::credentialsChanged, this, &PlaybackSource::credentialsChanged);
-            connect(playback, &PlaybackSource::playbackNetworkProfileChanged, this,
-                &PlaybackSource::playbackNetworkProfileChanged);
-            emit playbackNetworkProfileChanged();
         }
         if (!current())
             throw std::runtime_error("source_changed");
@@ -343,6 +340,16 @@ public:
         m_hub->pushPlaybackContext();
         if (!current())
             throw std::runtime_error("source_changed");
+        // A source learns its media origin from the plays it resolves. Before
+        // the first of a session, the last one it played from stands in. Either
+        // is named only if it is an origin the account was approved to reach:
+        // the last file may have come from a host the next one will not.
+        QUrl wanted = playback->mediaOrigin();
+        if (wanted.isEmpty())
+            wanted = m_hub->m_registry->lastPlaybackOrigin(account);
+        else if (!m_hub->m_registry->accountOriginAllowed(account, wanted))
+            wanted.clear();
+        emit mediaOriginWanted(wanted, item.itemType);
         PlaybackSession session = co_await playback->resolvePlayback(std::move(item), forceTranscode);
         if (!current() || hub->m_playbackAccount != account) {
             // A newer play, perhaps on another account, superseded this one.
