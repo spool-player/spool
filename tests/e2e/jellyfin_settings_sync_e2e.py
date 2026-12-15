@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 
-from jellyfin_latency_e2e import JellyfinTestServer, generate_high_bitrate_movie
+from jellyfin_latency_e2e import JellyfinTestServer, generate_high_bitrate_movie, throwaway_credentials
 from jellyfin_live_tv_e2e import Stage, log_tail, redact
 
 SELECTOR_LINE = re.compile(
@@ -49,6 +49,13 @@ def main():
         ffmpeg = shutil.which('ffmpeg')
         if not ffmpeg or not server_bin.is_file() or not args.spool_tests.is_file():
             raise Stage('a required executable is missing')
+        if kind == 'emby':
+            # Everything from here on shares Emby's loopback-only namespace.
+            from emby_server import confine_to_loopback
+            try:
+                confine_to_loopback()
+            except RuntimeError as error:
+                raise Stage(str(error)) from None
         with tempfile.TemporaryDirectory(prefix=f'spool-{kind}-settings-sync-') as data:
             try:
                 root = Path(data)
@@ -61,8 +68,8 @@ def main():
                     server_type = EmbyTestServer
                 else:
                     server_type = JellyfinTestServer
-                server = server_type(root, str(server_bin.resolve()), media,
-                                     username='spool-fixture', password='spool-fixture-password')
+                username, password = throwaway_credentials()
+                server = server_type(root, str(server_bin.resolve()), media, username=username, password=password)
                 server.start()
                 report['serverVersion'] = server.server_version
 
@@ -95,7 +102,8 @@ def main():
                 # The log and the server go before their directory does.
                 if server is not None:
                     if not report['passed']:
-                        tail = log_tail(server.log_path)
+                        tail = [line.replace(server.password, '<redacted>').replace(server.username, '<user>')
+                                for line in log_tail(server.log_path)]
                     try:
                         server.stop()
                     except Exception:

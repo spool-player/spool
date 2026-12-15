@@ -1,6 +1,7 @@
 #include "PlayerController.h"
 #include "../app/TrickplayService.h"
 
+#include "../common/AsyncTask.h"
 #include "../common/TlsTrust.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../media/MediaTypes.h"
@@ -477,18 +478,18 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_networkTimer.setInterval(1000);
     connect(&m_networkTimer, &QTimer::timeout, this, &PlayerController::updateNetworkTransport);
     m_streamingMemoryTimer.setInterval(5000);
-    connect(&m_streamingMemoryTimer, &QTimer::timeout, this, &PlayerController::updateStreamingMemoryGrant);
+    connect(&m_streamingMemoryTimer, &QTimer::timeout, this, &PlayerController::sampleStreamingMemory);
     // Measure spare headroom before playback as well: the startup sample can
     // confirm an idle observation before any fixed socket profile connects.
     m_idleStreamingMemoryTimer.setInterval(5000);
     connect(&m_idleStreamingMemoryTimer, &QTimer::timeout, this, [this] {
         if (!m_sessionActive)
-            updateStreamingMemoryGrant();
+            sampleStreamingMemory();
     });
     m_idleStreamingMemoryTimer.start();
     QTimer::singleShot(0, this, [this] {
         if (!m_sessionActive)
-            updateStreamingMemoryGrant();
+            sampleStreamingMemory();
     });
     connect(&m_backgroundTeardownTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive)
@@ -546,7 +547,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     });
     connect(&m_uiPositionTimer, &QTimer::timeout, this, [this]() {
         if (positionAdvancing())
-            emit positionChanged();
+            notifyPositionChanged();
     });
     connect(&m_seekWatchdogTimer, &QTimer::timeout, this, [this]() {
         if (!m_sessionActive || !(m_seeking || m_positionTracker.seekInFlight()))
@@ -1903,7 +1904,7 @@ void PlayerController::playSession(
         emit visibleChanged();
     if (wasSessionActive != m_sessionActive)
         emit sessionActiveChanged();
-    emit positionChanged();
+    notifyPositionChanged();
     emit playbackStateChanged();
     emit tracksChanged();
     emit segmentsChanged();
@@ -2269,7 +2270,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     emit fileAudioDelayMsChanged();
     emit effectiveAudioDelayMsChanged();
     emit subtitleDelayMsChanged();
-    emit positionChanged();
+    notifyPositionChanged();
     emit tracksChanged();
     emit chaptersChanged();
     emit playbackStateChanged();
@@ -3636,7 +3637,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
     resetPlaybackUiState();
     restoreSessionMute();
     m_window->clearOverlay();
-    emit positionChanged();
+    notifyPositionChanged();
     emit playbackStateChanged();
     emit tracksChanged();
     emit segmentsChanged();
@@ -3781,7 +3782,7 @@ bool PlayerController::beginSeekCommand(double targetSeconds, const QByteArray& 
         m_positionTracker.beginSeek(clampedTarget);
     // The bar follows the gesture at once, and lands back on mpv's own
     // position when the seek settles.
-    emit positionChanged();
+    notifyPositionChanged();
     notifyPlaybackStateChanged();
 
     if (!m_seekDispatchReady) {
@@ -4300,7 +4301,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             postMpvEvent(generation, [this, seconds]() {
                 m_positionTracker.setDuration(m_timeline.sourceDuration(seconds));
                 updateMediaSegment();
-                emit positionChanged();
+                notifyPositionChanged();
             });
         } else if (strcmp(property->name, "volume") == 0 && property->format == MPV_FORMAT_DOUBLE) {
             const auto volume = static_cast<int>(std::round(*static_cast<double *>(property->data)));
@@ -4555,7 +4556,7 @@ void PlayerController::notifyPlaybackStateChanged()
     // A pause or buffering transition freezes the clock at the latest mpv
     // sample. Seek gestures already publish their optimistic target directly.
     if (wasAdvancing && !m_uiPositionTimer.isActive() && !m_positionTracker.seekInFlight())
-        emit positionChanged();
+        notifyPositionChanged();
     updatePlaybackStatusText();
     emit playbackStateChanged();
 }
@@ -4600,6 +4601,16 @@ void PlayerController::requestMpvPositionRefresh(const char *reason)
                    << mpv_error_string(error);
 }
 
+void PlayerController::notifyPositionChanged()
+{
+    // The clock ticks four times a second; the length of the item does not.
+    if (const double duration = m_positionTracker.duration(); duration != m_notifiedDuration) {
+        m_notifiedDuration = duration;
+        emit durationChanged();
+    }
+    emit positionChanged();
+}
+
 void PlayerController::setPositionSeconds(double seconds, bool publishImmediately)
 {
     // Tearing down mpv leaves its last position events queued for the main
@@ -4621,7 +4632,7 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
     // of also invalidating every QML/JNI consumer for each mpv sample. A first
     // sample, explicit refresh, or changed frozen position remains immediate.
     if (publishImmediately || firstSample || (changed && !m_uiPositionTimer.isActive()))
-        emit positionChanged();
+        notifyPositionChanged();
     if (!m_seeking && m_segmentSeekFrom) {
         m_segmentTracker.noteSeek(*m_segmentSeekFrom, m_positionTracker.position());
         m_segmentSeekFrom.reset();
@@ -4751,9 +4762,36 @@ void PlayerController::completeDemuxerCacheWrite(quint64 serial, int error)
 
 void PlayerController::updateStreamingMemoryGrant()
 {
+    ++m_memorySampleSerial;
+    applyStreamingMemory(m_memoryProbe(), platformMemoryPolicy());
+}
+
+void PlayerController::sampleStreamingMemory()
+{
+    // Reading free memory means reading /proc and walking the cgroup tree. A
+    // periodic sample is in no hurry, so it does that off the interface thread;
+    // only a change that has to take effect now (updateStreamingMemoryGrant)
+    // reads in place, and it outranks a sample still on its way.
+    if (m_memorySamplePending)
+        return;
+    m_memorySamplePending = true;
+    struct Sample {
+        PlatformStreamingMemoryState memory;
+        PlatformMemoryPolicy policy;
+    };
+    Async::background([probe = m_memoryProbe] {
+        return Sample { probe(), platformMemoryPolicy() };
+    }).then(this, [this, serial = m_memorySampleSerial](const Sample& sample) {
+        m_memorySamplePending = false;
+        if (serial == m_memorySampleSerial)
+            applyStreamingMemory(sample.memory, sample.policy);
+    });
+}
+
+void PlayerController::applyStreamingMemory(
+    const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy)
+{
     constexpr qint64 mib = 1024LL * 1024;
-    const auto memory = m_memoryProbe();
-    const auto policy = platformMemoryPolicy();
     const bool constrained = platformMpvOptionProfile() == MpvOptionProfile::Platform::WebOS
         || (policy.totalBytes > 0 && policy.totalBytes < policy.lowMemoryBytes);
     const auto& options = m_sessionActive ? m_sessionStreamingOptions : m_streamingOptions;

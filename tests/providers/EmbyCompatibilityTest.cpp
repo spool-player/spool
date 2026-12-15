@@ -26,6 +26,11 @@ SPOOL_TEST_MAIN("emby-provider-compatibility")
             && url.port() > 0 && url.path().isEmpty() && !url.hasQuery() && !url.hasFragment(),
         "Emby compatibility requires a private loopback server");
 
+    // A throwaway account the harness made for this run.
+    const QString username = qEnvironmentVariable("SPOOL_TEST_EMBY_USERNAME");
+    const QString password = qEnvironmentVariable("SPOOL_TEST_EMBY_PASSWORD");
+    require(!username.isEmpty() && !password.isEmpty(), "Emby compatibility requires the run's credentials");
+
     QTemporaryDir directory;
     require(directory.isValid(), "create a private Emby profile");
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -51,8 +56,8 @@ SPOOL_TEST_MAIN("emby-provider-compatibility")
         "discover the fixture server and verify its reported version");
     const auto authenticate = [&](bool valid) {
         return QCoro::waitFor(registry.callSource(setup->sourceId(), QStringLiteral("authenticate"),
-            { { "server", origin }, { "username", "spool-fixture" },
-                { "password", valid ? "spool-fixture-password" : "invalid-test-password" } }));
+            { { "server", origin }, { "username", username },
+                { "password", valid ? password : QStringLiteral("invalid-test-password") } }));
     };
     bool rejected = false;
     try {

@@ -24,6 +24,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaMethod>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
@@ -394,6 +395,55 @@ struct PlayerControllerTestAccess {
         player.teardownMpv();
         require(!player.m_streamingMemoryTimer.isActive() && !player.m_appliedDemuxerTarget,
             "teardown retires pressure polling and per-core applied state");
+    }
+
+    // Reading free memory walks /proc and the cgroup tree. The periodic sample
+    // does that off the interface thread, which lets it land after a change
+    // that had to read in place -- and that change is the newer reading.
+    static void runMemorySampleContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        constexpr qint64 gib = 1024LL * 1024 * 1024;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        player.m_streamingOptions.allowExtraMemory = true;
+        const auto settle = [&] {
+            QElapsedTimer deadline;
+            deadline.start();
+            while (player.m_memorySamplePending && deadline.elapsed() < SpoolTests::kHangGuardMs) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(1);
+            }
+            require(!player.m_memorySamplePending, "a periodic memory sample comes back");
+        };
+        settle();
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "unknown free memory grants nothing extra");
+
+        std::atomic<QThread *> probeThread { nullptr };
+        QSemaphore release;
+        player.m_memoryProbe = [&] {
+            probeThread = QThread::currentThread();
+            release.acquire();
+            return PlatformStreamingMemoryState { 64 * gib, true };
+        };
+        release.release();
+        player.sampleStreamingMemory();
+        settle();
+        require(probeThread.load() && probeThread.load() != QThread::currentThread(),
+            "a periodic sample reads free memory off the interface thread");
+        require(player.m_extraMemoryAllowanceBytes > 0, "a periodic sample still reaches the memory budget");
+
+        player.sampleStreamingMemory();
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "a change that reads in place takes effect at once");
+        release.release();
+        settle();
+        require(player.m_extraMemoryAllowanceBytes == 0,
+            "a sample that was already on its way cannot replace the newer reading");
     }
 };
 }
@@ -872,6 +922,38 @@ void transportLoadLifecycle(const QString& directory, NativeAppWindow& window)
     processFor(500);
     require(!player.sessionActive() && !player.fileLoaded(),
         "stopping a pending configure cannot be undone by its acknowledgement");
+    player.teardownMpv();
+}
+
+// The clock ticks four times a second and the length of the item does not, so
+// whatever is bound to the length hears when it changes and not on every tick.
+void durationIsAnnouncedOnChangeOnly(const QString& directory, NativeAppWindow& window)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const QMetaObject *meta = player.metaObject();
+    require(meta->property(meta->indexOfProperty("durationSeconds")).notifySignal()
+            == QMetaMethod::fromSignal(&PlayerController::durationChanged),
+        "the length is bound to its own change signal");
+    int announcements = 0, ticks = 0;
+    double announced = -1.0;
+    QObject::connect(&player, &PlayerController::durationChanged, &player, [&] {
+        ++announcements;
+        announced = player.durationSeconds();
+    });
+    QObject::connect(&player, &PlayerController::positionChanged, &player, [&] { ++ticks; });
+
+    player.play(audioSession(directory, QStringLiteral("announced-length"), 8));
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; }, "the item starts playing");
+    require(announced > 7.0 && announced == player.durationSeconds(), "the length is announced once it is known");
+    const int known = announcements;
+    const int before = ticks;
+    waitUntil([&] { return ticks >= before + 4; }, "the clock keeps ticking");
+    require(announcements == known, "a tick of the clock does not announce the length again");
+
+    player.stop();
+    processFor(100);
+    require(announced == player.durationSeconds(), "the length is announced again when the session changes it");
     player.teardownMpv();
 }
 
@@ -1410,6 +1492,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runUnconfirmedStartContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
+    PlayerControllerTestAccess::runMemorySampleContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);
@@ -1477,6 +1560,7 @@ SPOOL_TEST_MAIN("player-controller")
     mediaSegmentsFollowSettledPlayback(directory.path(), window);
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
+    durationIsAnnouncedOnChangeOnly(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
     customCacheBudgetDuringPreparation(directory.path(), window);
 #endif
