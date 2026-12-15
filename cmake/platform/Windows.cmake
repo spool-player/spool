@@ -40,7 +40,7 @@ function(spool_configure_windows_targets native_target core_target)
     target_sources(${core_target} PRIVATE
         src/platform/windows/WindowsDisplayOutput.cpp
         src/platform/windows/WindowsDisplayOutput.h
-        src/platform/windows/WindowsSettingsPolicy.cpp
+        src/platform/desktop/DesktopSettingsPolicy.cpp
         src/platform/windows/WindowsCredentialStore.cpp
         src/platform/windows/WindowsSystemProbes.cpp
         src/platform/windows/WindowsPlatformPaths.cpp

@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 import os
+import secrets
 import shutil
 import signal
 import socket
@@ -39,6 +40,12 @@ def free_port(host: str = "127.0.0.1") -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((host, 0))
         return sock.getsockname()[1]
+
+
+def throwaway_credentials() -> tuple[str, str]:
+    """A user name and password made for one run of a disposable server.
+    Harnesses pass them to their selectors only, and never print them."""
+    return f"spool-{secrets.token_hex(4)}", secrets.token_urlsafe(18)
 
 
 def find_jellyfin_binary(explicit: str | None) -> str | None:
@@ -849,6 +856,14 @@ def main() -> int:
     live_scenario = f"live_{kind}_provider"
     ffmpeg_bin = args.ffmpeg_bin or shutil.which("ffmpeg")
     missing = prerequisites(server_bin, ffmpeg_bin, required=args.required, spool_tests=args.spool_tests, server=kind)
+    if kind == "emby" and not missing:
+        # Before any thread: everything from here on shares Emby's namespace.
+        from emby_server import confine_to_loopback
+        try:
+            confine_to_loopback()
+        except RuntimeError as error:
+            print(error, file=sys.stderr)
+            missing = ["network-namespace"]
     if missing:
         receipt = {"format": 1, "status": "failed" if args.required else "skipped", "missing": missing, "scenarios": {}}
         if args.output:
@@ -894,7 +909,8 @@ def main() -> int:
             server_type = EmbyTestServer
         else:
             server_type = JellyfinTestServer
-        jf = server_type(root, server_bin, media_dir, username="spooltest", password="spooltestpass")
+        username, password = throwaway_credentials()
+        jf = server_type(root, server_bin, media_dir, username=username, password=password)
         try:
             report[kind] = jf.start()
             effective_bitrate = jf.media_bitrate_bps or media_info["actual_bitrate_bps"]

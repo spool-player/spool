@@ -951,6 +951,65 @@ SPOOL_TEST_MAIN("source-hub")
         homeHub.removeSource(QStringLiteral("spool-downloads"));
     }
 
+    // Launch order. The offline library joins the hub before the saved accounts
+    // are restored. Home loads once per announcement and reads its warm cache
+    // by the sources announced, so one session has to carry all of them.
+    {
+        DatabaseManager launchDatabase;
+        require(launchDatabase.initialize(directory.filePath(QStringLiteral("launch/cache.sqlite"))),
+            "isolated launch database opens");
+        QString saved;
+        {
+            ProviderRegistry previousRun(&launchDatabase);
+            previousRun.setInstallDirectory(installs);
+            previousRun.loadModules();
+            QCoro::waitFor(previousRun.restore());
+            saved = previousRun.finishSetup({},
+                { { QStringLiteral("module"), QStringLiteral("fixture.test") },
+                    { QStringLiteral("account"), QStringLiteral("launch") },
+                    { QStringLiteral("label"), QStringLiteral("Launch") },
+                    { QStringLiteral("configuration"),
+                        QVariantMap { { QStringLiteral("label"), QStringLiteral("Launch") } } } });
+            previousRun.useAccount(saved);
+            waitUntil([&] { return previousRun.sourceRunning(saved); }, "an account is saved for the next launch");
+        }
+        ProviderRegistry launchRegistry(&launchDatabase);
+        launchRegistry.setInstallDirectory(installs);
+        launchRegistry.loadModules();
+        SourceHub launchHub(&launchRegistry);
+        int sessions = 0;
+        int reloads = 0;
+        qsizetype sourcesAtSession = 0;
+        QObject::connect(&launchHub, &Provider::sessionStarted, [&] {
+            ++sessions;
+            sourcesAtSession = launchHub.sources().size();
+        });
+        LocalProvider offlineLibrary(QStringLiteral("spool-downloads"), QStringList {}, nullptr, {},
+            directory.filePath(QStringLiteral("launch/offline-state")));
+        // A local source reports its first scan as a change of its own; only
+        // what the hub asks for after that is counted here.
+        bool scanned = false;
+        QObject::connect(&offlineLibrary, &Provider::contentChanged, [&scanned] { scanned = true; });
+        launchHub.replaceSource(QStringLiteral("spool-downloads"), [&]() -> Provider * { return &offlineLibrary; });
+        waitUntil([&] { return scanned; }, "the offline library finishes its first scan");
+        QObject::connect(
+            &launchHub, &Provider::contentChanged, [&](const QString& item) { reloads += item.isEmpty() ? 1 : 0; });
+        // The shell spends longer than the hub's settle window loading before
+        // it restores accounts. Nothing may be announced in that time.
+        require(!SpoolTests::waitForEvent([&] { return sessions > 0; }, 250),
+            "a source that joins before the saved accounts are known announces no session alone");
+        require(launchHub.inFlightRequests() > 0, "a hub that still owes its announcement is not idle");
+        QCoro::waitFor(launchRegistry.restore());
+        // The registry has said its saved accounts are started, so the
+        // announcement is already due: one turn of the loop, no settle wait.
+        QCoreApplication::processEvents();
+        require(sessions == 1 && sourcesAtSession == 2 && launchRegistry.sourceRunning(saved),
+            "the session is announced as soon as the saved accounts have started, with every source in it");
+        waitUntil([&] { return launchHub.inFlightRequests() == 0; }, "the launch burst settles");
+        require(sessions == 1 && reloads == 0, "launch announces once and asks for no second Home load");
+        launchHub.removeSource(QStringLiteral("spool-downloads"));
+    }
+
     // inFlightRequests tracks live script operations and returns to zero once settled.
     {
         waitUntil([&] { return hub.inFlightRequests() == 0; }, "idle hub settles to zero in-flight requests");

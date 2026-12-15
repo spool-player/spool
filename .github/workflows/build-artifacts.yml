@@ -424,11 +424,22 @@ jobs:
           if-no-files-found: ${{ steps.real-server-playback.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
+      # Emby listens on every address, so its harnesses run it in their own
+      # user and network namespace with loopback alone. Ubuntu's AppArmor
+      # policy denies unprivileged user namespaces the rights to set one up.
+      - name: Allow the Emby harnesses a private network namespace
+        if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       # The same playback evidence through the bundled Emby provider, on the
       # pinned Emby Server package (official .deb by hash; no Premiere key).
       - name: Verify required Emby playback over HTTP and HTTPS
         id: real-server-playback-emby
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix)"
@@ -520,6 +531,7 @@ jobs:
 
       - name: Check the bundled provider against pinned Emby 4.10.2.0
         if: ${{ !inputs.cache_only && !cancelled() && steps.host-build.outcome == 'success' }}
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           server="$(nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix)"
@@ -608,6 +620,10 @@ jobs:
       - name: Lint compiled QML
         if: ${{ !inputs.cache_only }}
         run: nix develop .#native -c cmake --build build/linux-release/app --target spool_qmllint_strict
+
+      - name: Parse the webOS platform sources
+        if: ${{ !inputs.cache_only }}
+        run: nix develop .#native -c cmake --build build/linux-release/app --target spool_webos_syntax
 
 
       # A page switch is meant to cost one frame. That is a number, so it is

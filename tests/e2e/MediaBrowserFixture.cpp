@@ -382,14 +382,25 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         return;
     }
     bool authenticated = false;
+    bool credentials = false;
     QByteArray range;
     for (const auto& line : header.split('\n')) {
+        if (line.toLower().startsWith("x-emby-token:") || line.toLower().startsWith("authorization:"))
+            credentials = true;
         if (emby() && line.toLower().startsWith("x-emby-token:"))
             authenticated = line.mid(line.indexOf(':') + 1).trimmed() == token;
         if (!emby() && line.toLower().startsWith("authorization:"))
             authenticated = line.contains(authorizationToken);
         if (line.toLower().startsWith("range:"))
             range = line.mid(line.indexOf(':') + 1).trimmed();
+    }
+    // The player's connection ahead of a play: a server answers this for
+    // anyone. With the account's credentials on it, it stays a request the
+    // journey did not expect.
+    if (method == "HEAD" && path == "/" && !credentials && !url.hasQuery()) {
+        ++connectionsAhead;
+        respond(socket, newRequestsAvailable ? 200 : 503, {}, "text/html", {}, true);
+        return;
     }
     if (!authenticated) {
         unexpected.append("missing authenticated request at " + path);

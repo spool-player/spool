@@ -82,7 +82,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
     Q_PROPERTY(double positionSeconds READ positionSeconds NOTIFY positionChanged)
-    Q_PROPERTY(double durationSeconds READ durationSeconds NOTIFY positionChanged)
+    Q_PROPERTY(double durationSeconds READ durationSeconds NOTIFY durationChanged)
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY chaptersChanged)
     Q_PROPERTY(bool hasChapters READ hasChapters NOTIFY chaptersChanged)
     Q_PROPERTY(int currentChapter READ currentChapter NOTIFY chaptersChanged)
@@ -377,6 +377,7 @@ signals:
     void visibleChanged();
     void sessionActiveChanged();
     void positionChanged();
+    void durationChanged();
     void hdrPlaybackChanged();
     void playbackStateChanged();
     void performanceStatsChanged();
@@ -474,6 +475,7 @@ private:
     bool ensureMpv(bool needsVideoSurface, bool embeddedVideo);
     void scheduleIdleMpvPreparation();
     void prepareIdleMpv();
+    void preconnectMedia(const QUrl& origin, const QString& itemType);
     void destroyIdleMpv(const char *reason);
     mpv_handle *takeIdleMpvHandle();
     struct MpvPreparation;
@@ -497,7 +499,8 @@ private:
         bool userConfig = false;
         QVariantMap transportCapabilities;
     };
-    void prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
+    // False when a core of this kind is already being built, and is kept.
+    bool prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
     static bool configureAndInitializeMpv(mpv_handle *handle, MpvPreparation& preparation);
     static QVariantMap parseTransportCapabilities(mpv_handle *handle);
     void observeMpvProperties(mpv_handle *handle);
@@ -542,6 +545,7 @@ private:
     void updatePlaybackStatusText();
     void notifyPlaybackStateChanged();
     void setPositionSeconds(double seconds, bool publishImmediately = false);
+    void notifyPositionChanged();
     void updateMediaSegment();
     void setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt);
     void updateUiPositionTimer();
@@ -589,6 +593,10 @@ private:
     quint64 m_mpvEventGeneration = 0;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
+    // Where a play being resolved will fetch from, held while its core is built.
+    QUrl m_wantedMediaOrigin;
+    // Retires a core built for a play that then never started.
+    QTimer m_unclaimedCoreTimer;
     bool m_idleMpvPreparationScheduled = false;
     bool m_idleMpvPreparationEnabled = true;
     bool m_firstFramePresented = false;
@@ -697,7 +705,11 @@ private:
     bool m_demuxerUsagePending = false;
     std::function<PlatformStreamingMemoryState()> m_memoryProbe = platformStreamingMemoryState;
     std::function<int(mpv_handle *, quint64, const char *, qint64, bool)> m_cachePropertyWriter;
+    quint64 m_memorySampleSerial = 0;
+    bool m_memorySamplePending = false;
     void updateStreamingMemoryGrant();
+    void sampleStreamingMemory();
+    void applyStreamingMemory(const PlatformStreamingMemoryState& memory, const PlatformMemoryPolicy& policy);
     void applyDemuxerCacheTarget(const StreamingCacheTarget& target, bool applyLive);
     int writeDemuxerCacheProperty(mpv_handle *handle, quint64 reply, const char *name, qint64 bytes, bool async);
     bool applyInitialDemuxerCacheTarget(mpv_handle *handle);
@@ -767,6 +779,7 @@ private:
     bool m_starfishVideoOutput = false;
     QByteArray m_targetTransfer;
     PlaybackPositionTracker m_positionTracker;
+    double m_notifiedDuration = 0.0;
     PlaybackTimeline m_timeline;
     MediaSegmentTracker m_segmentTracker;
     std::optional<MediaSegmentTracker::Action> m_segmentPrompt;

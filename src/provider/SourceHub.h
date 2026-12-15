@@ -327,6 +327,7 @@ private:
     Capabilities m_capabilities;
     Playback *m_playback = nullptr;
     QTimer m_settled;
+    bool m_settlePending = false; // a change waiting for the registry to restore its accounts
     bool m_announced = false;
     qint64 m_bitrate = 0;
     int m_height = 0;

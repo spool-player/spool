@@ -25,8 +25,12 @@ namespace {
 
 bool platformIdleMpvPreparationEnabled()
 {
-    const bool enabled = qEnvironmentVariable("SPOOL_DISABLE_IDLE_MPV") != QLatin1String("1");
-    qInfo() << "player: idle mpv preparation" << (enabled ? "enabled" : "disabled");
+    // Asked before every play, answered and logged once.
+    static const bool enabled = [] {
+        const bool value = qEnvironmentVariable("SPOOL_DISABLE_IDLE_MPV") != QLatin1String("1");
+        qInfo() << "player: idle mpv preparation" << (value ? "enabled" : "disabled");
+        return value;
+    }();
     return enabled;
 }
 

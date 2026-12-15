@@ -16,7 +16,7 @@ function(spool_configure_macos_targets native_target core_target)
 
     target_sources(${core_target} PRIVATE
         src/platform/apple/AppleSystemMediaControls.mm
-        src/platform/macos/MacOSSettingsPolicy.cpp
+        src/platform/desktop/DesktopSettingsPolicy.cpp
         src/platform/macos/MacOSPlatformPaths.cpp
         src/platform/macos/MacOSCredentialStore.cpp
         src/platform/macos/MacOSApplicationServices.mm

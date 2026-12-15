@@ -5,8 +5,9 @@
 #
 #   nix build --no-link --print-out-paths --file tests/e2e/emby-server.nix
 #
-# The suites take "$out/bin/emby-server" as --emby-bin and pass it
-# -programdata; nothing reaches the network at test time.
+# The suites take "$out/bin/emby-server" as --emby-bin, pass it
+# -programdata and run it in a network namespace whose only interface is
+# loopback (tests/e2e/emby_server.py).
 { pkgs ? (builtins.getFlake "github:NixOS/nixpkgs/0bb8272318b4ca41bf0edc6224df3e3e3046b70d").legacyPackages.x86_64-linux }:
 
 pkgs.stdenvNoCC.mkDerivation rec {

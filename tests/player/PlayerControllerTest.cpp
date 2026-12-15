@@ -24,11 +24,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaMethod>
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -48,6 +51,59 @@ extern "C" {
 }
 
 namespace Spool {
+namespace {
+
+    // A source that only says where its media comes from.
+    class MediaOriginSource final : public PlaybackSource {
+    public:
+        explicit MediaOriginSource(QUrl origin)
+            : m_origin(std::move(origin))
+        {
+        }
+
+        QByteArray mediaRequestHeaders() const override
+        {
+            return {};
+        }
+        QUrl mediaOrigin() const override
+        {
+            return m_origin;
+        }
+        bool signedIn() const override
+        {
+            return true;
+        }
+        QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+        {
+            co_return {};
+        }
+        QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+        {
+            co_return {};
+        }
+        QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString) override
+        {
+            co_return {};
+        }
+        QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+        {
+            co_return;
+        }
+        QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64, bool, double, int, bool) override
+        {
+            co_return;
+        }
+        QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
+        {
+            co_return;
+        }
+
+    private:
+        QUrl m_origin;
+    };
+
+} // namespace
+
 struct PlayerControllerTestAccess {
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
@@ -191,6 +247,114 @@ struct PlayerControllerTestAccess {
                     "an on-demand EOF without a duration is still the item finishing");
             }
         }
+    }
+
+    // A play is resolved against a server before its file is known. Told
+    // where media will come from, the prepared core must ask that server for
+    // a connection at once, and must still be the core the play adopts.
+    static void runPreconnectContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        QTcpServer origin;
+        QByteArray request;
+        require(origin.listen(QHostAddress::LocalHost), "the media origin fixture listens");
+        QObject::connect(&origin, &QTcpServer::newConnection, &origin, [&] {
+            QTcpSocket *socket = origin.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [&request, socket] {
+                request += socket->readAll();
+                if (request.endsWith("\r\n\r\n"))
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            });
+        });
+        MediaOriginSource source(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(origin.serverPort())));
+        PlayerController player(&window, &source, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        player.prepareMpvAsync(false, false);
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!player.m_idleMpvHandle && deadline.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        mpv_handle *prepared = player.m_idleMpvHandle;
+        require(prepared, "the preconnect fixture prepares an idle core");
+
+        // The fixture's core has no video surface, which is what an audio
+        // play asks for: it is kept, and connects.
+        const auto connected = [&] {
+            deadline.restart();
+            while (!request.endsWith("\r\n\r\n") && deadline.elapsed() < 10000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            return request.startsWith("HEAD / HTTP/1.1\r\n");
+        };
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected(), "the prepared core connects to the origin a play will use");
+        require(player.m_idleMpvHandle == prepared, "the core that connected is the one the play adopts");
+        // The player asks an adopted core for its audio devices ahead of the
+        // load, and mpv starts its audio backends' device watchers to answer.
+        // A waiting core has been asked once already.
+        bool listed = false;
+        deadline.restart();
+        while (!listed && deadline.elapsed() < 10000) {
+            const mpv_event *event = mpv_wait_event(prepared, 0.01);
+            listed = event->event_id == MPV_EVENT_GET_PROPERTY_REPLY
+                && qstrcmp(static_cast<const mpv_event_property *>(event->data)->name, "audio-device-list") == 0;
+        }
+        require(listed, "the waiting core lists its audio devices before a play adopts it");
+        require(!player.m_unclaimedCoreTimer.isActive(),
+            "a core that was waiting before the play was named is not given up with the play");
+        player.destroyIdleMpv("test");
+
+        // Later plays find no core waiting: the one they need is built when
+        // the origin is named, and connects as soon as it is up.
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected(), "a core built for the coming play connects to its origin");
+        require(player.m_idleMpvHandle && !player.m_idleMpvNeedsVideoSurface,
+            "the core built for an audio play waits for it, without a video surface");
+
+        // A play would discard a waiting core of the wrong kind, and its
+        // connection with it. The right one is built before the play asks.
+        request.clear();
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Movie"));
+        require(connected(), "a core rebuilt for a play of another kind connects to its origin");
+        require(player.m_idleMpvHandle && player.m_idleMpvNeedsVideoSurface,
+            "a video play finds a core with a video surface waiting");
+        player.destroyIdleMpv("test");
+
+        // Only a web server can be connected to ahead, and nothing is built
+        // for a play from anywhere else.
+        request.clear();
+        emit source.mediaOriginWanted(QUrl(QStringLiteral("file:///media")), QStringLiteral("Audio"));
+        require(!player.m_mpvPreparation && !player.m_idleMpvHandle,
+            "a play that will not fetch over HTTP builds no core ahead");
+
+        // A play that arrives while its core is still being built loads the
+        // moment the core is up. A connection opened then would only stand in
+        // the load's way.
+        bool loading = false;
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(player.m_mpvPreparation && !player.m_idleMpvHandle, "the core for the coming play is being built");
+        player.m_mpvPreparationContinuation = [&loading] { loading = true; };
+        deadline.restart();
+        while (!loading && deadline.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(loading, "the waiting play gets its core");
+        deadline.restart();
+        while (request.isEmpty() && deadline.elapsed() < 500)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(request.isEmpty(), "a play already waiting for its core is not connected ahead of");
+        player.destroyIdleMpv("test");
+
+        // The play may never start: its source can fail to resolve it, and
+        // the viewer can leave. Between plays the player holds no core, so
+        // the one built for that play is given up.
+        emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
+        require(connected() && player.m_idleMpvHandle, "a core is built for the play and waits");
+        deadline.restart();
+        while (player.m_idleMpvHandle && deadline.elapsed() < 20000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        require(!player.m_idleMpvHandle && !player.m_mpvPreparation,
+            "a core built for a play that never starts is given up");
     }
 
     // mpv announces a loaded file before it seeks to the requested start, and
@@ -394,6 +558,55 @@ struct PlayerControllerTestAccess {
         player.teardownMpv();
         require(!player.m_streamingMemoryTimer.isActive() && !player.m_appliedDemuxerTarget,
             "teardown retires pressure polling and per-core applied state");
+    }
+
+    // Reading free memory walks /proc and the cgroup tree. The periodic sample
+    // does that off the interface thread, which lets it land after a change
+    // that had to read in place -- and that change is the newer reading.
+    static void runMemorySampleContract(NativeAppWindow& window)
+    {
+        using SpoolTests::require;
+        constexpr qint64 gib = 1024LL * 1024 * 1024;
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        player.m_streamingOptions.allowExtraMemory = true;
+        const auto settle = [&] {
+            QElapsedTimer deadline;
+            deadline.start();
+            while (player.m_memorySamplePending && deadline.elapsed() < SpoolTests::kHangGuardMs) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(1);
+            }
+            require(!player.m_memorySamplePending, "a periodic memory sample comes back");
+        };
+        settle();
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "unknown free memory grants nothing extra");
+
+        std::atomic<QThread *> probeThread { nullptr };
+        QSemaphore release;
+        player.m_memoryProbe = [&] {
+            probeThread = QThread::currentThread();
+            release.acquire();
+            return PlatformStreamingMemoryState { 64 * gib, true };
+        };
+        release.release();
+        player.sampleStreamingMemory();
+        settle();
+        require(probeThread.load() && probeThread.load() != QThread::currentThread(),
+            "a periodic sample reads free memory off the interface thread");
+        require(player.m_extraMemoryAllowanceBytes > 0, "a periodic sample still reaches the memory budget");
+
+        player.sampleStreamingMemory();
+        player.m_memoryProbe = [] { return PlatformStreamingMemoryState {}; };
+        player.updateStreamingMemoryGrant();
+        require(player.m_extraMemoryAllowanceBytes == 0, "a change that reads in place takes effect at once");
+        release.release();
+        settle();
+        require(player.m_extraMemoryAllowanceBytes == 0,
+            "a sample that was already on its way cannot replace the newer reading");
     }
 };
 }
@@ -872,6 +1085,38 @@ void transportLoadLifecycle(const QString& directory, NativeAppWindow& window)
     processFor(500);
     require(!player.sessionActive() && !player.fileLoaded(),
         "stopping a pending configure cannot be undone by its acknowledgement");
+    player.teardownMpv();
+}
+
+// The clock ticks four times a second and the length of the item does not, so
+// whatever is bound to the length hears when it changes and not on every tick.
+void durationIsAnnouncedOnChangeOnly(const QString& directory, NativeAppWindow& window)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const QMetaObject *meta = player.metaObject();
+    require(meta->property(meta->indexOfProperty("durationSeconds")).notifySignal()
+            == QMetaMethod::fromSignal(&PlayerController::durationChanged),
+        "the length is bound to its own change signal");
+    int announcements = 0, ticks = 0;
+    double announced = -1.0;
+    QObject::connect(&player, &PlayerController::durationChanged, &player, [&] {
+        ++announcements;
+        announced = player.durationSeconds();
+    });
+    QObject::connect(&player, &PlayerController::positionChanged, &player, [&] { ++ticks; });
+
+    player.play(audioSession(directory, QStringLiteral("announced-length"), 8));
+    waitUntil([&] { return player.fileLoaded() && player.positionSeconds() > 0.1; }, "the item starts playing");
+    require(announced > 7.0 && announced == player.durationSeconds(), "the length is announced once it is known");
+    const int known = announcements;
+    const int before = ticks;
+    waitUntil([&] { return ticks >= before + 4; }, "the clock keeps ticking");
+    require(announcements == known, "a tick of the clock does not announce the length again");
+
+    player.stop();
+    processFor(100);
+    require(announced == player.durationSeconds(), "the length is announced again when the session changes it");
     player.teardownMpv();
 }
 
@@ -1407,9 +1652,11 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runResumeEofContract(window);
     PlayerControllerTestAccess::runLiveEofContract(window);
+    PlayerControllerTestAccess::runPreconnectContract(window);
     PlayerControllerTestAccess::runUnconfirmedStartContract(
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
+    PlayerControllerTestAccess::runMemorySampleContract(window);
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);
@@ -1477,6 +1724,7 @@ SPOOL_TEST_MAIN("player-controller")
     mediaSegmentsFollowSettledPlayback(directory.path(), window);
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
+    durationIsAnnouncedOnChangeOnly(directory.path(), window);
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
     customCacheBudgetDuringPreparation(directory.path(), window);
 #endif

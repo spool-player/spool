@@ -851,11 +851,14 @@ host/iOS Qt kits at the version in `tools/manifests/toolchain.json`.
 Set `QT_HOST_PATH` and `QT_TARGET_PREFIX`, then run `tools/build-ios.sh`; it
 builds the patched host QML import scanner before configuring the app.
 `APPLE_SDK=iphonesimulator` selects the simulator; the default is `iphoneos`.
-The device architecture defaults to `arm64`, the official Qt simulator kit to
-`x86_64`. Apple Silicon Macs require Rosetta for this simulator kit; the review
-workflow uses an Intel macOS runner. A custom source-built Qt kit can select
-`APPLE_ARCH=arm64` for the simulator. The deployment baseline is iOS 17,
-matching [Qt 6.11's supported configuration](https://doc.qt.io/qt-6.11/ios.html).
+The device architecture is `arm64`; the simulator's defaults to the host's, and
+`APPLE_ARCH` overrides it. Qt publishes an `arm64` and an `x86_64` simulator
+kit, and the review workflow builds the `arm64` one on an Apple Silicon runner.
+The deployment baseline is iOS 18 (`apple.iosDeploymentTarget` in
+`tools/manifests/toolchain.json`). That is what the pinned Qt's official iOS
+kits are built for (`LC_BUILD_VERSION minos 18.0` in every library) and
+[the minimum Qt documents](https://doc.qt.io/qt-6/ios.html).
+`tools/build-ios.sh` warns when a build is asked to go below the kit's minimum.
 The shared
 `tools/apple/build-dependencies.sh` verifies existing dependency pins and builds
 static FFmpeg, curl/OpenSSL, subtitle libraries, libplacebo, mpv and QCoro for

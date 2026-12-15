@@ -1262,6 +1262,21 @@ void ProviderRegistry::rememberPlaybackOrigin(const QString& accountId, const QU
     }
 }
 
+// Only a digest of the origin is kept, so it is found again among the origins
+// the account may reach: a play could only have come from one of those.
+QUrl ProviderRegistry::lastPlaybackOrigin(const QString& accountId) const
+{
+    const QString key = m_networkEndpoints.value(accountId).toString();
+    const auto running = m_running.constFind(accountId);
+    if (key.isEmpty() || running == m_running.cend() || running->draft || !running->provider)
+        return {};
+    for (const QUrl& approved : running->origins) {
+        if (endpointKey(approved) == key)
+            return originOf(approved);
+    }
+    return {};
+}
+
 void ProviderRegistry::storeNetworkProfile(const QString& key, QVariantMap profile)
 {
     m_networkProfiles.insert(key, std::move(profile));

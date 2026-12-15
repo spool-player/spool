@@ -28,8 +28,8 @@ spool_configure_android_targets(spool spool-core)
 spool_add_mobile_test_bundles()
 set_property(TARGET spool-mobile-test-fixtures PROPERTY EXCLUDE_FROM_ALL TRUE)
 
-# androiddeployqt reads this field to set the APK's Gradle minSdkVersion.
+# androiddeployqt reads these fields to set the APK's Gradle SDK versions.
 foreach(target IN ITEMS spool spool-tests spool-e2e-tests)
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/android-${target}-deployment-settings.json"
-        CONTENT "{\"android-min-sdk-version\": \"$<TARGET_PROPERTY:${target},QT_ANDROID_MIN_SDK_VERSION>\"}\n")
+        CONTENT "{\"android-min-sdk-version\": \"$<TARGET_PROPERTY:${target},QT_ANDROID_MIN_SDK_VERSION>\", \"android-target-sdk-version\": \"$<TARGET_PROPERTY:${target},QT_ANDROID_TARGET_SDK_VERSION>\"}\n")
 endforeach()

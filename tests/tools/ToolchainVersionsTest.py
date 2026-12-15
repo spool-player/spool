@@ -96,7 +96,7 @@ class ToolchainVersionsTest(unittest.TestCase):
             self.assertNotEqual(before[key], after[key], key)
         self.assertEqual(before["key_tvos_qt"], after["key_tvos_qt"])
 
-    def test_android_min_sdk_pin_updates_all_apk_deployment_settings(self):
+    def test_android_sdk_pins_update_all_apk_deployment_settings(self):
         directory = tempfile.TemporaryDirectory(prefix="spool-toolchain-android-")
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -115,6 +115,7 @@ class ToolchainVersionsTest(unittest.TestCase):
             for target in ("spool", "spool-tests", "spool-e2e-tests"):
                 settings = toolchain.load(build / f"android-{target}-deployment-settings.json")
                 self.assertEqual(settings["android-min-sdk-version"], pins["android"]["minimumSdk"], target)
+                self.assertEqual(settings["android-target-sdk-version"], pins["android"]["targetSdk"], target)
 
         generator = ["-G", "Ninja"] if shutil.which("ninja") else []
         subprocess.run(["cmake", *generator, "-S", str(root), "-B", str(build)], check=True, stdout=subprocess.PIPE)
@@ -123,6 +124,7 @@ class ToolchainVersionsTest(unittest.TestCase):
         minimum_sdk = int(pins["android"]["minimumSdk"])
         compile_sdk = int(pins["android"]["compileSdk"])
         pins["android"]["minimumSdk"] = str(minimum_sdk + 1 if minimum_sdk < compile_sdk else minimum_sdk - 1)
+        pins["android"]["targetSdk"] = str(int(pins["android"]["targetSdk"]) - 1)
         manifest.write_text(json.dumps(pins), encoding="utf-8")
         subprocess.run(["cmake", "--build", str(build), "--parallel", "1"], check=True, stdout=subprocess.PIPE)
         check_deployment_settings()

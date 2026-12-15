@@ -85,7 +85,9 @@ export function createSource(configuration) {
                 bitrate: args.preferredMaxBitrate, height: args.preferredMaxHeight,
                 local: args.unlimitedLocalNetwork, remux: args.preferRemux
             });
-            return {url:configuration.origin + '/movie?token=private-token', variantId:'v'};
+            // One file is served from a host the account was never approved for.
+            return {url:(args.itemId === 'elsewhere' ? 'https://elsewhere.invalid' : configuration.origin)
+                + '/movie?token=private-token', variantId:'v'};
         }
     };
 }
@@ -359,7 +361,32 @@ export function createSource(configuration) {
         waitUntil([&] { return hub.sources().size() == 3; }, "accounts restore after process lifetime");
         MovieItem item;
         item.id = hub.scoped(melbourne, "movie");
+        item.itemType = QStringLiteral("Audio");
+        QList<QUrl> wanted;
+        QStringList wantedTypes;
+        QObject::connect(
+            hub.playback(), &PlaybackSource::mediaOriginWanted, &hub, [&](const QUrl& origin, const QString& type) {
+                wanted.append(origin);
+                wantedTypes.append(type);
+            });
         QCoro::waitFor(hub.playback()->resolvePlayback(item, false));
+        require(wanted.size() == 1 && !wanted.first().isEmpty() && wanted.first() == hub.playback()->mediaOrigin(),
+            "a restarted app names the origin of an account's last play before its first play resolves");
+        require(wantedTypes == QStringList { QStringLiteral("Audio") },
+            "the player is told what kind of item the play is for");
+        const auto wantedFor = [&](const QString& account, const char *id) {
+            MovieItem next;
+            next.id = hub.scoped(account, QString::fromLatin1(id));
+            wanted.clear();
+            QCoro::waitFor(hub.playback()->resolvePlayback(next, false));
+            require(wanted.size() == 1, "every play names its origin once, known or not");
+            return wanted.first();
+        };
+        require(wantedFor(local, "movie").isEmpty(), "an account that has played from no approved origin names none");
+        require(wantedFor(melbourne, "elsewhere") == QUrl(QStringLiteral("https://melbourne.invalid")),
+            "an account names the origin its last play came from");
+        require(wantedFor(melbourne, "movie").isEmpty(),
+            "a host the account was not approved for is not named, though the last file came from it");
         require(hub.playback()->playbackNetworkProfile() == learnedMelbourne,
             "actual playback learning survives registry and database restart");
         auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())
