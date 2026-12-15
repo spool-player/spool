@@ -393,6 +393,19 @@ namespace {
             qInfo().noquote() << "player: memstats" << diagnostics;
     }
 
+    // What a waiting core can do for a play before it has the URL. It opens
+    // the connection a load from this origin will find made. Then it lists
+    // the audio devices: that starts each audio backend's device watcher and
+    // blocks the core meanwhile, and the player asks for the list as soon as
+    // it adopts the core, ahead of the load.
+    void warmForPlay(mpv_handle *core, const QUrl& origin)
+    {
+        const QByteArray url = origin.toEncoded();
+        const char *command[] = { "curl-preconnect", url.constData(), nullptr };
+        mpv_command_async(core, 0, command);
+        mpv_get_property_async(core, 0, "audio-device-list", MPV_FORMAT_NODE);
+    }
+
 } // namespace
 // This is a value snapshot, not a worker-side view of the controller. The
 // worker and its queued completion own it until initialization finishes.
@@ -475,6 +488,14 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     m_seekWatchdogTimer.setInterval(2500);
     m_backgroundTeardownTimer.setSingleShot(true);
     m_backgroundTeardownTimer.setInterval(750);
+    // A source that takes longer than this to resolve a play has more to
+    // wait for than a core.
+    m_unclaimedCoreTimer.setSingleShot(true);
+    m_unclaimedCoreTimer.setInterval(10000);
+    connect(&m_unclaimedCoreTimer, &QTimer::timeout, this, [this] {
+        if (!m_mpvPreparationContinuation)
+            destroyIdleMpv("the play it was built for did not start");
+    });
     m_networkTimer.setInterval(1000);
     connect(&m_networkTimer, &QTimer::timeout, this, &PlayerController::updateNetworkTransport);
     m_streamingMemoryTimer.setInterval(5000);
@@ -586,10 +607,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     // Queued, so a stop that settles at once still reaches a waiter.
     connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
         Qt::QueuedConnection);
-    if (m_api) {
-        connect(m_api, &PlaybackSource::playbackNetworkProfileChanged, this,
-            [this]() { discardPreparedMpvForOptionChange("network profile change"); });
-    }
+    if (m_api)
+        connect(m_api, &PlaybackSource::mediaOriginWanted, this, &PlayerController::preconnectMedia);
     scheduleIdleMpvPreparation();
 }
 
@@ -708,11 +727,11 @@ void PlayerController::prepareIdleMpv()
     prepareMpvAsync(true, platformUsesEmbeddedVideo(video, m_directVideoOutput));
 }
 
-void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo)
+bool PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo)
 {
     if (m_mpvPreparation && m_mpvPreparation->needsVideoSurface == needsVideoSurface
         && m_mpvPreparation->embeddedVideo == embeddedVideo)
-        return;
+        return false;
     destroyIdleMpv("output profile change");
     auto preparation = std::make_shared<MpvPreparation>();
     preparation->platform = m_mpvOptionPlatform;
@@ -833,6 +852,7 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             m_mpvPreparation.reset();
             if (!preparation->handle) {
                 qWarning() << "player: background mpv initialization failed";
+                m_wantedMediaOrigin.clear();
                 if (m_mpvPreparationContinuation) {
                     m_mpvPreparationContinuation = {};
                     m_errorText = QStringLiteral("Failed to initialize libmpv.");
@@ -852,11 +872,17 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             qInfo() << "player: idle-prepared mpv initialized in" << preparation->elapsedMs << "ms";
             auto continuation = std::move(m_mpvPreparationContinuation);
             m_mpvPreparationContinuation = {};
+            // A play that is already waiting loads at once; a connection
+            // opened now would only stand in its way.
+            const QUrl wanted = std::exchange(m_wantedMediaOrigin, {});
             if (continuation)
                 continuation();
+            else if (!wanted.isEmpty())
+                warmForPlay(m_idleMpvHandle, wanted);
         },
         Qt::QueuedConnection);
     worker->start(QThread::LowPriority);
+    return true;
 }
 
 QVariantMap PlayerController::parseTransportCapabilities(mpv_handle *handle)
@@ -899,6 +925,8 @@ void PlayerController::refreshTransportCapabilities(mpv_handle *handle)
 void PlayerController::destroyIdleMpv(const char *reason)
 {
     m_mpvPreparation.reset();
+    m_wantedMediaOrigin.clear();
+    m_unclaimedCoreTimer.stop();
     m_idleMpvMetadata.reset();
     if (auto *handle = std::exchange(m_idleMpvHandle, nullptr)) {
         qInfo() << "player: destroying idle-prepared mpv" << (reason ? reason : "unspecified");
@@ -906,10 +934,53 @@ void PlayerController::destroyIdleMpv(const char *reason)
     }
 }
 
+void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemType)
+{
+    // The play adopts the waiting core together with its connections, so the
+    // name lookup and handshakes run while the source resolves the file. A
+    // server with a remembered certificate is verified against a file only
+    // the load installs: a connection made before it is not reused.
+    const QString scheme = origin.scheme();
+    if ((scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+        || (m_tlsTrust && !m_tlsTrust->trustedCertificate(origin).isNull()))
+        return;
+    // The play keeps a waiting core only if it is the kind it will ask for.
+    // The item's type is all there is to tell that by before the play is
+    // resolved, and the file can ask for another kind: a codec the TV decodes
+    // in software, say. That play builds its own core, as it always did, next
+    // to the one built here.
+    PlaybackSession coming;
+    coming.itemType = itemType;
+    const bool surface = MpvOptionProfile::needsVideoSurface(coming);
+    const bool embedded = surface && platformUsesEmbeddedVideo(coming, m_directVideoOutput);
+    // A core this timer would retire is wanted again.
+    if (m_unclaimedCoreTimer.isActive())
+        m_unclaimedCoreTimer.start();
+    if (m_idleMpvHandle && m_idleMpvNeedsVideoSurface == surface && m_idleMpvEmbeddedVideo == embedded) {
+        warmForPlay(m_idleMpvHandle, origin);
+        return;
+    }
+    // Only the first play of a launch finds a core waiting: idle preparation
+    // ends with the first teardown. Build the one this play is about to ask
+    // for, and connect from it when it is up. A play already waiting for its
+    // core loads the moment it has one.
+    if (m_mpvPreparationContinuation || m_mpvLifecycle.handle() || m_sessionActive || usesUserMpvConfig()
+        || !platformIdleMpvPreparationEnabled())
+        return;
+    // The play may never start: its source can fail to resolve it, and the
+    // viewer can leave. Between plays the player holds no core, so one built
+    // here is given up if no play claims it. One that was being built anyway
+    // stays, as the launch's waiting core does.
+    if (prepareMpvAsync(surface, embedded))
+        m_unclaimedCoreTimer.start();
+    m_wantedMediaOrigin = origin;
+}
+
 mpv_handle *PlayerController::takeIdleMpvHandle()
 {
     mpv_handle *handle = m_idleMpvHandle;
     m_idleMpvHandle = nullptr;
+    m_unclaimedCoreTimer.stop();
     m_adoptedMpvMetadata = std::exchange(m_idleMpvMetadata, std::nullopt);
     if (handle)
         qInfo() << "player: adopting idle-prepared mpv handle";

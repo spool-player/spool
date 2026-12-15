@@ -475,6 +475,7 @@ private:
     bool ensureMpv(bool needsVideoSurface, bool embeddedVideo);
     void scheduleIdleMpvPreparation();
     void prepareIdleMpv();
+    void preconnectMedia(const QUrl& origin, const QString& itemType);
     void destroyIdleMpv(const char *reason);
     mpv_handle *takeIdleMpvHandle();
     struct MpvPreparation;
@@ -498,7 +499,8 @@ private:
         bool userConfig = false;
         QVariantMap transportCapabilities;
     };
-    void prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
+    // False when a core of this kind is already being built, and is kept.
+    bool prepareMpvAsync(bool needsVideoSurface, bool embeddedVideo);
     static bool configureAndInitializeMpv(mpv_handle *handle, MpvPreparation& preparation);
     static QVariantMap parseTransportCapabilities(mpv_handle *handle);
     void observeMpvProperties(mpv_handle *handle);
@@ -591,6 +593,10 @@ private:
     quint64 m_mpvEventGeneration = 0;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
+    // Where a play being resolved will fetch from, held while its core is built.
+    QUrl m_wantedMediaOrigin;
+    // Retires a core built for a play that then never started.
+    QTimer m_unclaimedCoreTimer;
     bool m_idleMpvPreparationScheduled = false;
     bool m_idleMpvPreparationEnabled = true;
     bool m_firstFramePresented = false;
