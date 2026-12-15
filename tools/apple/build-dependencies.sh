@@ -121,7 +121,13 @@ if [[ "$phase" != mpv ]]; then
   esac
   # Only the TLS libraries belong in the application closure. OpenSSL's command
   # line HTTP server uses fork(), which tvOS explicitly prohibits.
-  (cd "$openssl_build"; "$SOURCE_ROOT/openssl/Configure" "$openssl_target" no-apps no-docs no-shared no-tests no-comp no-dtls no-srp no-ssl3 no-weak-ssl-ciphers no-asm --prefix="$PREFIX"; make -j"$JOBS" build_libs; make install_dev)
+  (cd "$openssl_build"; "$SOURCE_ROOT/openssl/Configure" "$openssl_target" no-apps no-docs no-shared no-tests no-comp no-dtls no-srp no-ssl3 no-weak-ssl-ciphers --prefix="$PREFIX"; make -j"$JOBS" build_libs; make install_dev)
+  # Media bytes are decrypted here, so the arm64 build must carry OpenSSL's
+  # ARMv8 AES and SHA code. The x86_64 simulator target has no assembly.
+  if [[ "$APPLE_ARCH" == arm64 ]]; then
+    ar t "$PREFIX/lib/libcrypto.a" | grep -c aesv8-armx >/dev/null || {
+      echo 'OpenSSL was built without its arm64 assembly.' >&2; exit 1; }
+  fi
   source "$ROOT/tools/lib/streaming-build.sh"
   build_streaming_http "$SOURCE_ROOT" "$BUILD_ROOT/streaming" "$PREFIX" OFF "${cmake_cross[@]}" \
     -DUSE_APPLE_SECTRUST=ON -DOPENSSL_ROOT_DIR="$PREFIX" -DOPENSSL_USE_STATIC_LIBS=ON \

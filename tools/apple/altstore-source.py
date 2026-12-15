@@ -43,7 +43,7 @@ def main():
     args = parser.parse_args()
 
     info = bundle_info(args.ipa)
-    for key in ("CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion"):
+    for key in ("CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion"):
         if not info.get(key):
             raise SystemExit(f"{args.ipa}: Info.plist has no {key}")
     notes = open(args.notes, encoding="utf-8").read().strip() if args.notes else ""
@@ -53,7 +53,7 @@ def main():
         "date": args.date,
         "downloadURL": args.download_url,
         "size": os.path.getsize(args.ipa),
-        "minOSVersion": info.get("MinimumOSVersion", "17.0"),
+        "minOSVersion": info["MinimumOSVersion"],
     }
     if notes:
         version["localizedDescription"] = notes
