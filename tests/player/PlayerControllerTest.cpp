@@ -289,6 +289,17 @@ struct PlayerControllerTestAccess {
         emit source.mediaOriginWanted(source.mediaOrigin(), QStringLiteral("Audio"));
         require(connected(), "the prepared core connects to the origin a play will use");
         require(player.m_idleMpvHandle == prepared, "the core that connected is the one the play adopts");
+        // The player asks an adopted core for its audio devices ahead of the
+        // load, and mpv starts its audio backends' device watchers to answer.
+        // A waiting core has been asked once already.
+        bool listed = false;
+        deadline.restart();
+        while (!listed && deadline.elapsed() < 10000) {
+            const mpv_event *event = mpv_wait_event(prepared, 0.01);
+            listed = event->event_id == MPV_EVENT_GET_PROPERTY_REPLY
+                && qstrcmp(static_cast<const mpv_event_property *>(event->data)->name, "audio-device-list") == 0;
+        }
+        require(listed, "the waiting core lists its audio devices before a play adopts it");
         player.destroyIdleMpv("test");
 
         // Later plays find no core waiting: the one they need is built when

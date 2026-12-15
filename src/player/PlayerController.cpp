@@ -393,12 +393,17 @@ namespace {
             qInfo().noquote() << "player: memstats" << diagnostics;
     }
 
-    // Opens the connection a load from this origin will then find made.
-    void preconnect(mpv_handle *core, const QUrl& origin)
+    // What a waiting core can do for a play before it has the URL. It opens
+    // the connection a load from this origin will find made. Then it lists
+    // the audio devices: that starts each audio backend's device watcher and
+    // blocks the core meanwhile, and the player asks for the list as soon as
+    // it adopts the core, ahead of the load.
+    void warmForPlay(mpv_handle *core, const QUrl& origin)
     {
         const QByteArray url = origin.toEncoded();
         const char *command[] = { "curl-preconnect", url.constData(), nullptr };
         mpv_command_async(core, 0, command);
+        mpv_get_property_async(core, 0, "audio-device-list", MPV_FORMAT_NODE);
     }
 
 } // namespace
@@ -865,7 +870,7 @@ void PlayerController::prepareMpvAsync(bool needsVideoSurface, bool embeddedVide
             if (continuation)
                 continuation();
             else if (!wanted.isEmpty())
-                preconnect(m_idleMpvHandle, wanted);
+                warmForPlay(m_idleMpvHandle, wanted);
         },
         Qt::QueuedConnection);
     worker->start(QThread::LowPriority);
@@ -935,7 +940,7 @@ void PlayerController::preconnectMedia(const QUrl& origin, const QString& itemTy
     const bool surface = MpvOptionProfile::needsVideoSurface(coming);
     const bool embedded = surface && platformUsesEmbeddedVideo(coming, m_directVideoOutput);
     if (m_idleMpvHandle && m_idleMpvNeedsVideoSurface == surface && m_idleMpvEmbeddedVideo == embedded) {
-        preconnect(m_idleMpvHandle, origin);
+        warmForPlay(m_idleMpvHandle, origin);
         return;
     }
     // Only the first play of a launch finds a core waiting: idle preparation
