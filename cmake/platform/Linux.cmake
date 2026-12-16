@@ -33,7 +33,7 @@ function(spool_configure_linux_targets native_target core_target)
     set_source_files_properties("${color_management_header}" "${color_management_code}"
         PROPERTIES SKIP_AUTOGEN ON)
     target_sources(${core_target} PRIVATE
-        src/platform/linux/LinuxSettingsPolicy.cpp
+        src/platform/desktop/DesktopSettingsPolicy.cpp
         src/platform/desktop/DesktopPlatformPaths.cpp
         src/platform/linux/LinuxCredentialStore.cpp
         src/platform/linux/LinuxSystemProbes.cpp
@@ -44,7 +44,7 @@ function(spool_configure_linux_targets native_target core_target)
         src/platform/common/LinuxPerformanceSampler.cpp
     )
     target_sources(${native_target} PRIVATE
-        src/platform/linux/LinuxPlatformCapabilities.cpp
+        src/platform/desktop/DesktopPlatformCapabilities.cpp
         src/platform/linux/LinuxScreenSaverInhibitor.cpp
         src/platform/linux/LinuxPlatformStartup.cpp
         src/platform/common/UnixProcessIntegration.cpp

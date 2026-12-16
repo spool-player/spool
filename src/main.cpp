@@ -1008,8 +1008,7 @@ int main(int argc, char **argv)
     if (Spool::StorageSpace::isLow(Spool::persistentDataRoot()) || Spool::StorageSpace::isLow(cachePath)) {
         QStringList logs;
         for (const QString& directory : Spool::appLogDirectories(appRootPath))
-            logs << QDir(directory).filePath(QStringLiteral("spool-mpv.log"))
-                 << QDir(directory).filePath(Spool::appLogFileName());
+            logs << QDir(directory).filePath(Spool::appLogFileName());
         const qint64 freed
             = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
                                                          QDir(cachePath).filePath(QStringLiteral("network-cache")) },
@@ -1465,11 +1464,8 @@ int main(int argc, char **argv)
     platformInfo->insert(QStringLiteral("hasSystemFonts"), capabilities.hasSystemFonts);
     platformInfo->insert(QStringLiteral("hasDesktopPointer"), capabilities.hasDesktopPointer);
     platformInfo->insert(QStringLiteral("hasPointer"), capabilities.hasPointer);
-    platformInfo->insert(QStringLiteral("supportsMpvConfig"), capabilities.supportsMpvConfig);
-    platformInfo->insert(QStringLiteral("usesPerOutputAudioDelay"), capabilities.usesPerOutputAudioDelay);
     platformInfo->insert(QStringLiteral("deviceName"), capabilities.deviceName);
     platformInfo->insert(QStringLiteral("updateController"), QVariant::fromValue(platformUpdateController));
-    platformInfo->insert(QStringLiteral("rendererName"), capabilities.rendererName);
     // The launch screen's geometry, alongside the context properties the
     // pre-shell frame reads. The shell reaches it through this singleton
     // instead, because that is what reliably resolves from a component the
