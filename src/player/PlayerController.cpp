@@ -1578,6 +1578,17 @@ void PlayerController::discardPreparedMpvForOptionChange(const char *reason)
     }
 }
 
+void PlayerController::discardPreparedMpvForRuntimeOptionChange(const char *reason)
+{
+    // Adoption compares these options with the prepared core's snapshot and
+    // re-applies any that changed before it loads (completePlaySessionLoad),
+    // so the prepared core stays. A user's mpv.conf is parsed after options
+    // set before initialization and adoption leaves them to it: that core is
+    // built again with the new value.
+    if (usesUserMpvConfig())
+        discardPreparedMpvForOptionChange(reason);
+}
+
 bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection,
     const SubtitlePreferences *previousPreferences)
 {
@@ -3130,7 +3141,7 @@ void PlayerController::setToneMappingVisualizationEnabled(bool enabled)
     if (auto *handle = m_mpvLifecycle.handle()) {
         applyMpvRuntimeOption(MpvRuntimeOption::ToneMappingVisualization, MpvOptionApplyMode::Runtime, handle);
     } else {
-        discardPreparedMpvForOptionChange("tone mapping visualization change");
+        discardPreparedMpvForRuntimeOptionChange("tone mapping visualization change");
     }
 
     emit toneMappingVisualizationEnabledChanged();
@@ -3151,7 +3162,7 @@ void PlayerController::setAudioDelayMs(int delayMs)
         applyMpvRuntimeOption(MpvRuntimeOption::AudioDelay, MpvOptionApplyMode::Runtime, handle);
     } else {
         qInfo() << "player: audio delay stored without active mpv";
-        discardPreparedMpvForOptionChange("audio delay change");
+        discardPreparedMpvForRuntimeOptionChange("audio delay change");
     }
 
     emit audioDelayMsChanged();
@@ -3166,7 +3177,7 @@ void PlayerController::setFileAudioDelayMs(int delayMs)
     if (auto *handle = m_mpvLifecycle.handle())
         applyMpvRuntimeOption(MpvRuntimeOption::AudioDelay, MpvOptionApplyMode::Runtime, handle);
     else
-        discardPreparedMpvForOptionChange("file audio delay change");
+        discardPreparedMpvForRuntimeOptionChange("file audio delay change");
     emit fileAudioDelayMsChanged();
     emit effectiveAudioDelayMsChanged();
 }
@@ -3179,7 +3190,7 @@ void PlayerController::setSubtitleDelayMs(int delayMs)
     if (auto *handle = m_mpvLifecycle.handle())
         applyMpvRuntimeOption(MpvRuntimeOption::SubtitleDelay, MpvOptionApplyMode::Runtime, handle);
     else
-        discardPreparedMpvForOptionChange("subtitle delay change");
+        discardPreparedMpvForRuntimeOptionChange("subtitle delay change");
     emit subtitleDelayMsChanged();
 }
 
@@ -3326,7 +3337,7 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
         if (auto *handle = m_mpvLifecycle.handle()) {
             applyMpvRuntimeOption(MpvRuntimeOption::PlaybackSpeed, MpvOptionApplyMode::Runtime, handle);
         } else {
-            discardPreparedMpvForOptionChange("playback speed change");
+            discardPreparedMpvForRuntimeOptionChange("playback speed change");
         }
         emit effectivePlaybackSpeedChanged();
     }
@@ -3360,7 +3371,7 @@ void PlayerController::setSubtitlePreferences(const SubtitlePreferences& prefere
         applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, preserveTrackSelection,
             preserveTrackSelection || usesUserMpvConfig() ? &previousPreferences : nullptr);
     } else {
-        discardPreparedMpvForOptionChange("subtitle preferences change");
+        discardPreparedMpvForRuntimeOptionChange("subtitle preferences change");
     }
 }
 

@@ -37,6 +37,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <clocale>
 #include <cmath>
@@ -113,6 +114,8 @@ struct PlayerControllerTestAccess {
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
+    static void runRuntimeOptionsKeepPreparedCoreContract(NativeAppWindow& window, const QString& configDirectory);
+    static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
 
@@ -1485,6 +1488,89 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         "changing to a valid filter graph clears the rejection state");
 }
 
+// Adoption re-applies tone mapping, both delays, speed and the subtitle
+// options before anything loads, so a change made while no core is active
+// keeps the one prepared. A user's mpv.conf is parsed after them and adoption
+// leaves them to it, so with one the core is built again.
+void Spool::PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(
+    NativeAppWindow& window, const QString& configDirectory)
+{
+    for (const bool userConfig : { false, true }) {
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        if (userConfig)
+            player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+        SubtitlePreferences subtitles = player.m_subtitlePreferences;
+        subtitles.scalePercent += 10;
+        const std::pair<const char *, std::function<void()>> changes[] {
+            { "audio delay", [&] { player.setAudioDelayMs(120); } },
+            { "file audio delay", [&] { player.setFileAudioDelayMs(40); } },
+            { "subtitle delay", [&] { player.setSubtitleDelayMs(80); } },
+            { "playback speed", [&] { player.setPlaybackSpeed(1.25); } },
+            { "tone mapping", [&] { player.setToneMappingVisualizationEnabled(true); } },
+            { "subtitle preferences", [&] { player.setSubtitlePreferences(subtitles); } },
+        };
+        for (const auto& [option, change] : changes) {
+            if (!player.m_idleMpvHandle)
+                player.prepareMpvAsync(false, false);
+            waitUntil([&] { return player.m_idleMpvHandle != nullptr; }, "the fixture prepares an idle core");
+            mpv_handle *prepared = player.m_idleMpvHandle;
+            change();
+            const bool kept = player.m_idleMpvHandle == prepared;
+            if (kept == userConfig)
+                std::cerr << "a " << option << " change "
+                          << (userConfig ? "kept a core built with a user config" : "discarded the prepared core")
+                          << '\n';
+            require(kept != userConfig,
+                userConfig ? "with a user mpv config a runtime option change builds the core again"
+                           : "a runtime option reconciled at adoption keeps the prepared core");
+        }
+        player.destroyIdleMpv("test");
+    }
+}
+
+// A quality or track change restarts the item, and the app restores the
+// file's audio and subtitle delays straight after (AppController's
+// startPlayback), while the restart still waits for its core. That core is the
+// only one built, and the item plays on it with both delays.
+void Spool::PlayerControllerTestAccess::runRestartDelaysContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleStreamingMemoryTimer.stop();
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+    const PlaybackSession session = audioSession(directory, QStringLiteral("restart-delays"), 8);
+    player.play(session);
+    waitUntil([&] { return player.fileLoaded(); }, "the item plays before its restart");
+    player.setFileAudioDelayMs(250);
+    player.setSubtitleDelayMs(-300);
+
+    std::vector<decltype(player.m_mpvPreparation)> builds;
+    const auto noteBuild = [&] {
+        if (player.m_mpvPreparation && std::find(builds.begin(), builds.end(), player.m_mpvPreparation) == builds.end())
+            builds.push_back(player.m_mpvPreparation);
+    };
+    player.play(session, false, true);
+    noteBuild();
+    player.setFileAudioDelayMs(250);
+    noteBuild();
+    player.setSubtitleDelayMs(-300);
+    noteBuild();
+    waitUntil([&] { return player.fileLoaded(); }, "the restarted item loads");
+    if (builds.size() != 1)
+        std::cerr << "the restart built " << builds.size() << " cores\n";
+    require(builds.size() == 1, "restoring the file's delays keeps the core the restart waits for");
+    const auto delayIs = [&](const char *name, double seconds) {
+        return std::abs(mpvProperty(player, name).toDouble() - seconds) < 0.0005;
+    };
+    waitUntil([&] { return delayIs("audio-delay", 0.25) && delayIs("sub-delay", -0.3); },
+        "the restarted item plays with both of the file's delays");
+    builds.clear();
+    player.stop();
+    player.teardownMpv();
+}
+
 // The audio driver decides how the filter graph folds its channels. The
 // player hears each change of it once, so the filter refresh runs once, and
 // it logs the driver when it changes.
@@ -1803,6 +1889,8 @@ SPOOL_TEST_MAIN("player-controller")
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
+    PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());
+    PlayerControllerTestAccess::runRestartDelaysContract(window, directory.path());
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);

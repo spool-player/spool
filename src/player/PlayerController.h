@@ -563,6 +563,7 @@ private:
         const SubtitlePreferences *previousPreferences = nullptr);
     bool applyMpvRuntimeOptions(MpvOptionApplyMode mode, mpv_handle *handle);
     void discardPreparedMpvForOptionChange(const char *reason);
+    void discardPreparedMpvForRuntimeOptionChange(const char *reason);
     void handleVideoRenderError(const QString& message);
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
