@@ -276,6 +276,16 @@ FocusScope {
                                  enabled: false
                              })
         }
+        // Entries the row adds for its own place, such as a Home-only row's
+        // See all and Hide: a remote or touch screen reaches them here.
+        const rowActions = context && context.rowActions ? context.rowActions : []
+        for (let index = 0; index < rowActions.length; ++index)
+            options.push({
+                             action: "row:" + index,
+                             icon: String(rowActions[index].icon || "more_horiz"),
+                             label: String(rowActions[index].label || ""),
+                             checked: false
+                         })
         if (itemType !== "Series" && itemType !== "Season" && item && (item.movieId || item.id || item.title || item.displayTitle
                                                                        || item.seriesName))
             options.push({
@@ -431,6 +441,12 @@ FocusScope {
             Sources.runItemAction(action.slice(9), itemId, itemType, containerId, entryId)
         } else if (action === "info") {
             shell.openMediaInfo(item)
+        } else if (action.startsWith("row:")) {
+            const rowAction = (context.rowActions || [])[Number(action.slice(4))]
+            closeMenu()
+            if (rowAction && typeof rowAction.run === "function")
+                rowAction.run()
+            return
         }
         closeMenu()
     }

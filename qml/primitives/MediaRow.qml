@@ -41,8 +41,8 @@ FocusScope {
     property string headerActionText: ""
     property string headerActionIcon: "visibility"
     readonly property bool hasHeaderAction: typeof headerAction === "function"
-    // Optional: hold or right-click on the header action opens this instead.
-    property var headerContextMenu: null
+    // Extra entries for each card's item menu: [{ icon, label, run }].
+    property var itemContextActions: null
     property var contextMenu: null
     property bool moveMode: false
     property bool publishingMove: false
@@ -304,7 +304,7 @@ FocusScope {
 
     function longPress() {
         if (hasHeaderAction && (count <= 0 || headerButton.activeFocus))
-            return Boolean(typeof headerContextMenu === "function" ? headerContextMenu(headerButton) : headerAction())
+            return Boolean(headerAction())
         if (cardKind === "person" || currentIndex < 0 || !shell)
             return false
         return openItemContext(currentIndex, currentCard(), true)
@@ -325,6 +325,7 @@ FocusScope {
                                               "index": index,
                                               "source": itemContextSource,
                                               "returnRoute": itemContextReturnRoute,
+                                              "rowActions": itemContextActions || [],
                                               "deferBackdropDismissal": Boolean(deferBackdropDismissal)
                                           }))
     }
@@ -534,15 +535,6 @@ FocusScope {
         onClicked: {
             root.pointerSelected()
             root.headerAction()
-        }
-
-        TapHandler {
-            acceptedButtons: Qt.RightButton
-            enabled: typeof root.headerContextMenu === "function"
-            onTapped: {
-                root.pointerSelected()
-                root.headerContextMenu(headerButton)
-            }
         }
     }
 

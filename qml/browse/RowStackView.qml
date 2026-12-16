@@ -18,7 +18,7 @@ import "../primitives/ModelAccess.js" as ModelAccess
 // Sections are plain descriptors, so a caller can build them from anything:
 //   { key, title, model, kind, useSeriesPoster, preferEpisodeTitle,
 //     contextSource, moveItem, contextMenu, headerAction, headerActionText,
-//     headerActionIcon, headerContextMenu, reserveWhenEmpty, reserveWhileLoading }
+//     headerActionIcon, itemContextActions, reserveWhenEmpty, reserveWhileLoading }
 FocusScope {
     id: root
 
@@ -434,7 +434,7 @@ FocusScope {
                 headerAction: section.headerAction || null
                 headerActionText: String(section.headerActionText || "")
                 headerActionIcon: String(section.headerActionIcon || "visibility")
-                headerContextMenu: section.headerContextMenu || null
+                itemContextActions: section.itemContextActions || null
                 onCountChanged: Qt.callLater(root.repair)
                 onHasHeaderActionChanged: Qt.callLater(root.repair)
                 // This view is already inset by its host; use its usable width.

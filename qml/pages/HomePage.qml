@@ -111,11 +111,11 @@ FocusScope {
                               "useSeriesPoster": true,
                               "preferEpisodeTitle": true,
                               // A Home-only library has no card in Libraries:
-                              // its header browses it and holds its menu.
+                              // its header and every card's menu open or hide it.
                               "headerAction": row.homeOnly ? (() => root.openLibrary(String(row.libraryId))) : null,
                               "headerActionText": qsTr("See all"),
                               "headerActionIcon": "chevron_right",
-                              "headerContextMenu": row.homeOnly ? (anchor => root.openRowMenu(row, anchor)) : null,
+                              "itemContextActions": row.homeOnly ? root.homeOnlyRowActions(row) : null,
                               // The row's position is part of its identity for
                               // route restoration, so it rides in the context.
                               "contextSource": "latestLibrary:" + row.rowIndex
@@ -124,11 +124,20 @@ FocusScope {
         return sections
     }
 
-    function openRowMenu(row, anchor) {
-        return root.shell ? root.shell.openLibraryMenu({
-                                                           "libraryId": String(row.libraryId),
-                                                           "name": String(row.libraryName || "")
-                                                       }, anchor, {}) : false
+    function homeOnlyRowActions(row) {
+        const libraryId = String(row.libraryId)
+        return [
+                    {
+                        "icon": "chevron_right",
+                        "label": qsTr("See all"),
+                        "run": () => root.openLibrary(libraryId)
+                    },
+                    {
+                        "icon": "visibility_off",
+                        "label": qsTr("Hide row"),
+                        "run": () => Libraries.hideLibrary(libraryId)
+                    }
+                ]
     }
 
     function openLibrary(libraryId) {
