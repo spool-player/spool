@@ -9,8 +9,11 @@ import "../../qml/theme" as ThemeModule
 TestCase {
     id: testCase
     name: "AccountsPage"
-    width: 768
-    height: 884
+    // The window never resizes: a CI desktop may be smaller than a profile,
+    // and resizing past it warns. The page host takes the profile's size and
+    // is scaled to fit, so taps stay inside the window and grabs stay full size.
+    width: 640
+    height: 700
     visible: true
     when: windowShown
 
@@ -28,7 +31,10 @@ TestCase {
         activeTarget: testCase.page
         Item {
             id: host
-            anchors.fill: parent
+            width: 768
+            height: 884
+            transformOrigin: Item.TopLeft
+            scale: Math.min(1, testCase.width / width, testCase.height / height)
         }
     }
     Component {
@@ -56,8 +62,8 @@ TestCase {
         metrics.pointerActive = false
         metrics.viewportWidth = size[0]
         metrics.viewportHeight = size[1]
-        testCase.width = size[0]
-        testCase.height = size[1]
+        host.width = size[0]
+        host.height = size[1]
     }
 
     function init() {
@@ -606,9 +612,9 @@ TestCase {
         mixedSources()
         open()
         verify(control("sourceCard:set-a3").visible)
-        screenshot.capture(testCase, testCase, "list-" + data.tag)
+        screenshot.capture(testCase, host, "list-" + data.tag)
         twoPeople()
         wait(50)
-        screenshot.capture(testCase, testCase, "list-strip-" + data.tag)
+        screenshot.capture(testCase, host, "list-strip-" + data.tag)
     }
 }

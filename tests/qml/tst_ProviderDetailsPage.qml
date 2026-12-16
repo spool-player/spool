@@ -9,8 +9,11 @@ import "../../qml/theme" as ThemeModule
 TestCase {
     id: testCase
     name: "ProviderDetailsPage"
-    width: 768
-    height: 884
+    // The window never resizes: a CI desktop may be smaller than a profile,
+    // and resizing past it warns. The page host takes the profile's size and
+    // is scaled to fit, so taps stay inside the window and grabs stay full size.
+    width: 640
+    height: 700
     visible: true
     when: windowShown
 
@@ -28,7 +31,10 @@ TestCase {
         activeTarget: testCase.page
         Item {
             id: host
-            anchors.fill: parent
+            width: 768
+            height: 884
+            transformOrigin: Item.TopLeft
+            scale: Math.min(1, testCase.width / width, testCase.height / height)
         }
     }
     Component {
@@ -54,8 +60,8 @@ TestCase {
         metrics.pointerActive = false
         metrics.viewportWidth = size[0]
         metrics.viewportHeight = size[1]
-        testCase.width = size[0]
-        testCase.height = size[1]
+        host.width = size[0]
+        host.height = size[1]
     }
     function init() {
         failOnWarning(/.*/)
@@ -174,6 +180,11 @@ TestCase {
         const item = page.controls().find(item => item.activeFocus)
         return item ? item.focusKey : ""
     }
+    function fullyInView(name) {
+        const list = control("detailsList")
+        const bounds = control(name).mapToItem(list, 0, 0, control(name).width, control(name).height)
+        return bounds.y >= 0 && bounds.y + bounds.height <= list.height
+    }
     function yOf(name) {
         return control(name).mapToItem(page, 0, 0).y
     }
@@ -237,6 +248,7 @@ TestCase {
             seen.push(focusedKey())
         }
         compare(seen, expected, "Down walks the column in order")
+        tryVerify(() => fullyInView("removeProviderRow"), 2000, "focus brings the last row fully into view")
         keyClick(Qt.Key_Down)
         compare(focusedKey(), "removeProvider")
         keyClick(Qt.Key_Left)
@@ -288,6 +300,19 @@ TestCase {
         compare(control("issueText:addons_unused").text, "1 add-on isn't used by Spool")
         compare(control("removePersonRow:s1").title, "Remove alex@example.com from this device…",
                 "a person named for the provider goes by the account instead")
+        tap("removePersonRow:s1")
+        tryVerify(confirmationOpen)
+        compare(control("removeConfirmation").message,
+                "Remove alex@example.com from Spool on this device? Your Stremio account itself is not deleted.")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => findChild(page, "removeConfirmation") === null)
+        tap("removeProviderRow")
+        tryVerify(confirmationOpen)
+        compare(control("removeConfirmation").message,
+                "Remove Stremio from Spool on this device? This signs out 1 account. Your Stremio account itself is not deleted.")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => findChild(page, "removeConfirmation") === null)
+        page.focusControl(control("issueAction:addons_blocked"))
         keyClick(Qt.Key_Return)
         compare(fixture.called("openSettings"), ["s1"], "Review add-ons opens the account's settings")
         mouseClick(control("detailsBack"))
@@ -354,13 +379,16 @@ TestCase {
                  moduleId: "example.addons",
                  set: "set-addons"
              })
-        screenshot.capture(testCase, testCase, "details-" + data.tag)
+        screenshot.capture(testCase, host, "details-" + data.tag)
         serverSource()
         fixture.routeArgs = {
             moduleId: "example.server",
             set: "set-media"
         }
         tryCompare(control("detailsTitle"), "text", "media")
-        screenshot.capture(testCase, testCase, "details-server-" + data.tag)
+        page.focusFirst()
+        compare(focusedKey(), "issue:libraries_failing")
+        verify(fullyInView("issueAction:libraries_failing"), "the shot shows the focused row whole")
+        screenshot.capture(testCase, host, "details-server-" + data.tag)
     }
 }

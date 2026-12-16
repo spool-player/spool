@@ -738,13 +738,13 @@ FocusScope {
             readonly property bool syncAccount: typeof SettingsSync !== "undefined" && rows.some(account => account.id
                                                                                                             === SettingsSync.accountId)
             title: "Remove from this device?"
-            message: (root.removingSource ? SourceActions.removeSourceMessage(root.removingSource) : "Remove " + (
-                                                root.removingPerson ? SourceActions.personName(root.sourceByKey(
-                                                                                                   root.removingPerson.set),
-                                                                                               root.removingPerson) :
-                                                                      "") + " from Spool on this device? Nothing is deleted from the server.")
-                     + (syncAccount
-                        ? " This is your settings sync account. Sync will pause until you choose another account." : "")
+            message: (root.removingSource ? SourceActions.removeSourceMessage(root.removingSource) :
+                                            root.removingPerson ? SourceActions.removePersonMessage(root.sourceByKey(
+                                                                                                        root.removingPerson.set),
+                                                                                                    root.removingPerson) :
+                                                                  "") + (syncAccount
+                                                                         ? " This is your settings sync account. Sync will pause until you choose another account." :
+                                                                           "")
             confirmText: "Remove"
             destructive: true
             onAccepted: {

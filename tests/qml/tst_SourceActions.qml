@@ -198,6 +198,10 @@ TestCase {
                                     })])
         compare(account.title, "Stremio")
         compare(account.subtitle, "alex@example.com")
+        compare(SourceActions.removeSourceMessage(account),
+                "Remove Stremio from Spool on this device? Your Stremio account itself is not deleted.")
+        compare(SourceActions.removeSourceMessage(server),
+                "Remove media from Spool on this device? Nothing is deleted from the server.")
         compare(SourceActions.statusOf(account).text, "Connected", "a name that adds nothing is not repeated")
         compare(SourceActions.addLabel(account), "Add another account")
     }
@@ -220,5 +224,11 @@ TestCase {
                                                                }
                                                            ]
                                                        })], [], "auto"), "an info note is not a reason to look")
+        const dismissed = Object.assign({}, update, {
+                                            dismissed: true
+                                        })
+        verify(!SourceActions.needsAttention([watching()], [dismissed], "ask"),
+               "an update put off with Not now no longer lights the dot")
+        verify(SourceActions.updateNeedsViewer(dismissed, "ask"), "the card still offers it")
     }
 }

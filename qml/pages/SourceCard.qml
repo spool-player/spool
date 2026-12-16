@@ -139,10 +139,13 @@ ColumnLayout {
                             maximumLineCount: 1
                             Accessible.ignored: true
                         }
+                        // Ends against the primary button's fixed slot, so every
+                        // card's status ends at the same x.
                         StatusLabel {
                             visible: !root.compact
                             status: root.status
                             textName: visible ? "sourceStatus:" + root.source.key : ""
+                            Layout.fillWidth: false
                             Layout.maximumWidth: Math.max(Metrics.scaled(120), cardLayout.width * 0.4)
                         }
                     }
@@ -151,6 +154,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         visible: text.length > 0
                         text: root.source.subtitle
+                        font.pixelSize: Metrics.metaSizePx
                         elide: Text.ElideRight
                         maximumLineCount: 1
                         Accessible.ignored: true
@@ -177,6 +181,7 @@ ColumnLayout {
                     visible: !root.compact
                     objectName: visible ? "primaryButton:" + root.source.key : ""
                     Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Metrics.scaled(184)
                     // The card is the focus stop; the button says what it does.
                     focusPolicy: Qt.NoFocus
                     kind: root.primary.action === "manage" ? "secondary" : "primary"
@@ -243,7 +248,7 @@ ColumnLayout {
             color: label.status.tone === "accent" ? Theme.accent : label.status.tone === "error" ? Theme.errorText :
                                                                                                    Theme.textMuted
 
-            font.pixelSize: Metrics.metaSizePx
+            font.pixelSize: Metrics.bodySizePx
             elide: Text.ElideRight
             maximumLineCount: 1
             Accessible.ignored: true

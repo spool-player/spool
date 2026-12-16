@@ -362,11 +362,37 @@ function personName(source, person) {
                                                                                                     person.label
 }
 
+// What removing from this device leaves alone: the server's data, or the
+// account at the provider.
+function keptNote(kind, providerName) {
+    return kind === "account" ? "Your " + providerName + " account itself is not deleted." :
+                                "Nothing is deleted from the server."
+}
+
 function removeSourceMessage(source) {
     const count = source.people.length
     const noun = source.kind === "server" ? "profiles" : "accounts"
-    return "Remove " + source.title + (count > 1 ? " and its " + count + " " + noun : "")
-            + " from Spool on this device? Nothing is deleted from the server."
+    return "Remove " + source.title + (count > 1 ? " and its " + count + " " + noun : "") + " from Spool on this device? "
+            + keptNote(source.kind, source.providerName)
+}
+
+function removePersonMessage(source, person) {
+    const kind = source ? source.kind : person && person.kind
+    const provider = source ? source.providerName : person && person.providerName
+    return "Remove " + personName(source, person) + " from Spool on this device? " + keptNote(kind, provider)
+}
+
+// Removing a provider signs out every account it has; account-type
+// providers keep the account itself, server-type ones the server's data.
+function removeProviderMessage(providerName, accounts) {
+    const count = (accounts || []).length
+    const accountType = count > 0 && accounts.every(account => account.kind === "account")
+    return "Remove " + providerName + " from Spool on this device?" + (count > 0 ? " This signs out " + (count === 1
+                                                                                                          ? "1 account" :
+                                                                                                            count
+                                                                                                            + " accounts")
+                                                                                   + "." : "") + " " + keptNote(
+                accountType ? "account" : "server", providerName)
 }
 
 // Whether the nav bar's Accounts item wears its dot.
@@ -377,5 +403,7 @@ function needsAttention(accounts, updates, policy) {
         if ((account.issues || []).some(issue => issue.severity === "error" || issue.severity === "warning"))
             return true
     }
-    return (updates || []).some(entry => updateNeedsViewer(entry, policy))
+    // An update the viewer put off ("Not now") stops calling for attention,
+    // though its card still offers it.
+    return (updates || []).some(entry => entry.dismissed !== true && updateNeedsViewer(entry, policy))
 }

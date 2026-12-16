@@ -41,7 +41,7 @@ RowLayout {
             Layout.fillWidth: true
             text: root.text
             color: root.severity === "info" ? Theme.textMuted : root.tone
-            font.pixelSize: Metrics.metaSizePx + (root.inline ? 0 : Metrics.scaled(1))
+            font.pixelSize: Metrics.bodySizePx
             wrapMode: Text.Wrap
             maximumLineCount: root.inline ? 2 : 4
             elide: Text.ElideRight

@@ -79,17 +79,17 @@ FocusScope {
         const visible = candidate(items)
         if (!visible)
             return false
-        items[visible.index].forceActiveFocus()
-        lastFocus = items[visible.index].focusKey
+        focusControl(items[visible.index])
         return true
     }
+    // Focus always brings the whole row into view, with room around it.
     function focusControl(item) {
         if (!item)
             return
         item.forceActiveFocus()
         lastFocus = item.focusKey
         const bounds = item.mapToItem(flick.contentItem, 0, 0, item.width, item.height)
-        const margin = Metrics.scaled(12)
+        const margin = Metrics.scaled(24)
         if (bounds.y < flick.contentY + margin)
             flick.contentY = Math.max(0, bounds.y - margin)
         else if (bounds.y + bounds.height > flick.contentY + flick.height - margin)
@@ -101,7 +101,7 @@ FocusScope {
             return
         const item = controls().find(item => item.focusKey === lastFocus)
         if (usable(item))
-            item.forceActiveFocus()
+            focusControl(item)
         else
             recover()
     }
@@ -313,6 +313,7 @@ FocusScope {
                         text: root.source ? root.source.subtitle : root.installedModule ? String(
                                                                                               root.installedModule.summary
                                                                                               || "") : ""
+                        font.pixelSize: Metrics.metaSizePx
                         wrapMode: Text.Wrap
                     }
                 }
@@ -595,23 +596,16 @@ FocusScope {
         active: root.removingModule || root.removingPerson !== null
         sourceComponent: ConfirmationDialog {
             objectName: "removeConfirmation"
-            readonly property int accountCount: root.moduleAccounts.length
             readonly property bool syncAccount: typeof SettingsSync !== "undefined" && root.removingPerson
                                                 && root.removingPerson.accounts.some(account => account.id
                                                                                                 === SettingsSync.accountId)
             title: "Remove from this device?"
-            message: root.removingModule ? "Remove " + root.providerName + " from Spool on this device?" + (
-                                               accountCount > 0 ? " This signs out " + (accountCount === 1
-                                                                                        ? "1 account" : accountCount
-                                                                                          + " accounts") + "." : "")
-                                           + " Nothing is deleted from the server." : root.removingPerson ? "Remove "
-                                                                                                            + SourceActions.personName(
-                                                                                                                root.source,
-                                                                                                                root.removingPerson)
-                                                                                                            + " from Spool on this device? Nothing is deleted from the server."
-                                                                                                            + (syncAccount
-                                                                                                               ? " This is your settings sync account. Sync will pause until you choose another account." :
-                                                                                                                 "") : ""
+            message: root.removingModule ? SourceActions.removeProviderMessage(root.providerName, root.moduleAccounts) :
+                                           root.removingPerson ? SourceActions.removePersonMessage(root.source,
+                                                                                                   root.removingPerson)
+                                                                 + (syncAccount
+                                                                    ? " This is your settings sync account. Sync will pause until you choose another account." :
+                                                                      "") : ""
             confirmText: "Remove"
             destructive: true
             onAccepted: {
