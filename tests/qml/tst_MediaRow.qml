@@ -176,6 +176,7 @@ TestCase {
         libraryRow.keyboardFocusActive = true
         libraryRow.currentIndex = 0
         libraryRow.headerAction = null
+        libraryRow.headerContextMenu = null
         openedContext = null
         moves = []
         headerActivations = 0
@@ -235,6 +236,29 @@ TestCase {
         libraryRow.model = original
         libraryRow.reserveWhenEmpty = false
     }
+    function test_headerMenuIsHeldWhileHeaderActionIsActivated() {
+        let menuAnchor = null
+        libraryRow.headerAction = () => {
+            ++testCase.headerActivations
+            return true
+        }
+        libraryRow.headerContextMenu = anchor => {
+            menuAnchor = anchor
+            return true
+        }
+        libraryRow.reserveWhenEmpty = true
+        const original = libraryRow.model
+        libraryRow.model = []
+        verify(libraryRow.focusList())
+        libraryRow.activate()
+        compare(headerActivations, 1, "activating the header runs its action")
+        verify(libraryRow.longPress())
+        compare(headerActivations, 1, "holding the header opens its menu instead")
+        verify(menuAnchor !== null && menuAnchor.objectName === "showHiddenLibrariesButton")
+        libraryRow.model = original
+        libraryRow.reserveWhenEmpty = false
+    }
+
     function test_libraryCardOmitsCollectionTypeSubtitle() {
         tryCompare(libraryRow, "count", 2)
         tryVerify(function () {

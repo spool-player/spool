@@ -110,12 +110,36 @@ FocusScope {
                               "headerBadge": multiple ? root.sourceBadge(row.libraryId, false) : null,
                               "useSeriesPoster": true,
                               "preferEpisodeTitle": true,
+                              // A Home-only library has no card in Libraries:
+                              // its header browses it and holds its menu.
+                              "headerAction": row.homeOnly ? (() => root.openLibrary(String(row.libraryId))) : null,
+                              "headerActionText": qsTr("See all"),
+                              "headerActionIcon": "chevron_right",
+                              "headerContextMenu": row.homeOnly ? (anchor => root.openRowMenu(row, anchor)) : null,
                               // The row's position is part of its identity for
                               // route restoration, so it rides in the context.
                               "contextSource": "latestLibrary:" + row.rowIndex
                           })
         }
         return sections
+    }
+
+    function openRowMenu(row, anchor) {
+        return root.shell ? root.shell.openLibraryMenu({
+                                                           "libraryId": String(row.libraryId),
+                                                           "name": String(row.libraryName || "")
+                                                       }, anchor, {}) : false
+    }
+
+    function openLibrary(libraryId) {
+        if (!App.openLibraryById(libraryId))
+            return false
+        if (shell)
+            shell.replaceRoute("libraryGrid", {
+                                   "libraryId": libraryId,
+                                   "focusIndex": 0
+                               })
+        return true
     }
 
     // The two rows that are not simply "open this item": resuming plays
@@ -137,13 +161,7 @@ FocusScope {
             return
         }
         if (key === "libraries") {
-            if (!App.openLibraryById(String(item.libraryId || "")))
-                return
-            if (shell)
-                shell.replaceRoute("libraryGrid", {
-                                       "libraryId": String(item.libraryId || ""),
-                                       "focusIndex": 0
-                                   })
+            openLibrary(String(item.libraryId || ""))
             return
         }
         ItemActivation.open(item, {
