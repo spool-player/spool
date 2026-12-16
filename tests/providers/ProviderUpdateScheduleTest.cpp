@@ -30,7 +30,7 @@ SPOOL_TEST_MAIN("provider-update-schedule")
     (void)argv;
     const auto middle = [] { return 0.5; };
     const auto untouched = [] {
-        require(false, "only the periodic check draws jitter");
+        require(false, "only a check armed for later draws jitter");
         return 0.0;
     };
 
@@ -48,6 +48,14 @@ SPOOL_TEST_MAIN("provider-update-schedule")
             "a return before the launch check has finished leaves it to the launch check");
         require(decide(Trigger::Periodic, kNow, kNow, name, middle) == hours(6), "the periodic check is 6 h away");
         require(decide(Trigger::Manual, kNow, kNow, name, untouched) == milliseconds(0), "the button checks now");
+        // Leaving "Only when I check" is a return to the foreground that
+        // also covers a device that never checked.
+        require(decide(Trigger::Resume, kNow, 0, name, untouched) == milliseconds(5000),
+            "leaving manual on a device that never checked checks 5 s later");
+        require(decide(Trigger::Resume, kNow, kNow - 61 * kMinute, name, untouched) == milliseconds(5000),
+            "leaving manual more than an hour after the last check checks 5 s later");
+        require(decide(Trigger::Resume, kNow, kNow - 5 * kMinute, name, middle) == hours(6),
+            "leaving manual soon after a check arms the periodic check");
     }
 
     // "Only when I check": nothing in the background; the button still works.

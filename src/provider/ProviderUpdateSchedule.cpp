@@ -25,6 +25,10 @@ std::optional<std::chrono::milliseconds> decide(Trigger trigger, qint64 now, qin
         if (lastFinished <= 0 || now - lastFinished <= timings.staleAfter.count())
             return std::nullopt;
         return timings.foregroundDelay;
+    case Trigger::Resume:
+        if (lastFinished <= 0 || now - lastFinished > timings.staleAfter.count())
+            return timings.foregroundDelay;
+        [[fallthrough]];
     case Trigger::Periodic: {
         // Spread across [-jitter, +jitter] so devices do not check in step.
         const double unit = std::clamp(random ? random() : 0.5, 0.0, 1.0);

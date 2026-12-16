@@ -1367,8 +1367,10 @@ SPOOL_TEST_MAIN("provider-store")
             watch(store);
             store.setUpdatePolicy(QStringLiteral("auto"));
             store.startUpdateSchedule();
-            waitUntil([&] { return store.lastCheckedAt() > 0 && !store.checking(); }, "the launch check finishes");
-            require(store.updates().isEmpty() && store.lastCheckError().isEmpty(), "nothing is new at launch");
+            waitUntil([&] { return info(store, cadence).value("checkedAt").toLongLong() > 0 && !store.checking(); },
+                "the launch check finishes");
+            require(store.updates().isEmpty() && info(store, cadence).value("checkError").toString().isEmpty(),
+                "nothing is new at launch");
             const qint64 beforeInstall = QDateTime::currentMSecsSinceEpoch();
             publish(
                 "official.json", { release(cadence, QStringLiteral("1.1.0"), {}, QStringLiteral("Fixes skipping.")) });
@@ -1400,11 +1402,12 @@ SPOOL_TEST_MAIN("provider-store")
                     && info(store, cadence).value("version") == "1.2.0",
                 "ask first offers the release without installing it");
             const int before = notModified;
-            const qint64 checkedBefore = store.lastCheckedAt();
+            const qint64 checkedBefore = info(store, cadence).value("checkedAt").toLongLong();
             settle(std::chrono::milliseconds(5));
             checkOnce(store);
             require(notModified > before, "the second check is answered 304");
-            require(store.lastCheckError().isEmpty() && store.lastCheckedAt() > checkedBefore
+            require(info(store, cadence).value("checkError").toString().isEmpty()
+                    && info(store, cadence).value("checkedAt").toLongLong() > checkedBefore
                     && store.updates().size() == 1
                     && store.updates().first().toMap().value("version") == QStringLiteral("1.2.0"),
                 "a 304 is a successful check that reuses what the catalogue said");
@@ -1439,10 +1442,47 @@ SPOOL_TEST_MAIN("provider-store")
             store.setForeground(false);
             store.setForeground(true);
             settle(std::chrono::milliseconds(150));
-            require(requested.isEmpty() && store.lastCheckedAt() == 0, "only when I check makes no background request");
+            require(requested.isEmpty() && info(store, cadence).value("checkedAt").toLongLong() == 0,
+                "only when I check makes no background request");
             checkOnce(store);
             require(requested.contains("/cadence.test/official.json") && store.updates().size() == 1,
                 "the button still checks");
+        }
+
+        // Leaving "Only when I check" on a device that never checked checks soon.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            ProviderUpdateSchedule::Timings timings;
+            timings.launchDelay = std::chrono::milliseconds(10);
+            timings.foregroundDelay = std::chrono::milliseconds(10);
+            store.setUpdateTimings(timings);
+            store.setUpdatePolicy(QStringLiteral("manual"));
+            store.startUpdateSchedule();
+            settle(std::chrono::milliseconds(50));
+            requested.clear();
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            waitUntil([&] { return requested.contains("/cadence.test/official.json") && !store.checking(); },
+                "switching to ask first checks like a return to the foreground");
+        }
+
+        // A catalogue that does not answer fails only what updates from it.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            const QByteArray index = "/cadence.test/index.json";
+            const QByteArray catalogue = routes.take(index);
+            const QByteArray tag = etags.take(index);
+            checkOnce(store);
+            routes.insert(index, catalogue);
+            etags.insert(index, tag);
+            const QVariantMap failed = info(store, gate);
+            const QVariantMap answered = info(store, cadence);
+            require(failed.value("checkError") == QStringLiteral("Couldn't reach the provider store")
+                    && failed.value("checkedAt").toLongLong() == 0,
+                "the community provider says its store did not answer");
+            require(answered.value("checkError").toString().isEmpty() && answered.value("checkedAt").toLongLong() > 0
+                    && answered.value("state") == "available",
+                "the official provider was checked and still offers its release");
         }
 
         // An automatic install waits while something plays.
@@ -1461,6 +1501,30 @@ SPOOL_TEST_MAIN("provider-store")
             waitUntil([&] { return !updates.isEmpty(); }, "the install runs once playback stops");
             require(updates.first().background && version(cadence) == QStringLiteral("1.3.0"),
                 "and installs the waiting release in the background");
+        }
+
+        // An update the viewer asks for while something plays waits too, and
+        // says so once.
+        publish("official.json", { release(cadence, QStringLiteral("1.3.5")) });
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            watch(store);
+            updates.clear();
+            QStringList waits;
+            QObject::connect(
+                &store, &ProviderStore::updateWaiting, [&](const QString& id, const QString&) { waits.append(id); });
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            checkOnce(store);
+            store.setPlaybackActive(true);
+            store.update(cadence);
+            store.update(cadence);
+            settle(std::chrono::milliseconds(100));
+            require(info(store, cadence).value("state") == "waiting" && version(cadence) == QStringLiteral("1.3.0")
+                    && store.busy().isEmpty() && waits == QStringList { cadence },
+                "an update pressed during playback installs nothing and says once that it waits");
+            store.setPlaybackActive(false);
+            waitUntil([&] { return version(cadence) == QStringLiteral("1.3.5"); }, "it installs when playback ends");
+            require(updates.size() == 1 && !updates.first().background, "as the viewer's own update");
         }
 
         // A community update that adds an origin waits for the viewer in every

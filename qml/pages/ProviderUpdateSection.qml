@@ -3,7 +3,6 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
-import "../shell" as Shell
 
 // One provider's version, update state, update policy and provenance, for the
 // source page. The page owns focus: it moves between controls(), and while a
@@ -48,9 +47,12 @@ ColumnLayout {
             "label": "Only when I check"
         }
     ]
-    readonly property bool modalVisible: pickerDialog !== null || reviewDialog !== null
+    // Why the latest check of this provider failed. An update on offer says
+    // so first; the failure only shows while the provider looks current.
+    readonly property string checkError: info ? String(info.checkError || "") : ""
+    readonly property bool checkFailed: checkError.length > 0 && !store.checking && updateState === "current"
+    readonly property bool modalVisible: pickerDialog !== null
     property Item pickerDialog: null
-    property Item reviewDialog: null
     property Item returnFocus: null
 
     spacing: Metrics.scaled(10)
@@ -60,18 +62,18 @@ ColumnLayout {
     }
 
     function routeKey(key, phase, repeat) {
-        const dialog = reviewDialog || pickerDialog
+        const dialog = pickerDialog
         return Boolean(dialog && dialog.routeKey(key, phase, repeat))
     }
 
     function activate() {
-        const dialog = reviewDialog || pickerDialog
+        const dialog = pickerDialog
         if (dialog)
             dialog.activate()
     }
 
     function back() {
-        const dialog = reviewDialog || pickerDialog
+        const dialog = pickerDialog
         return Boolean(dialog && dialog.back())
     }
 
@@ -116,15 +118,15 @@ ColumnLayout {
             return "Couldn't install " + offered
         if (store.checking)
             return "Checking…"
-        if (store.lastCheckError)
-            return String(store.lastCheckError)
         if (updateState === "available")
             return "Update to " + offered + " available"
+        if (checkFailed)
+            return checkError
         const parts = []
         if (info && Number(info.installedAt) > 0 && info.previousVersion)
             parts.push(updatedText(Number(info.installedAt)))
-        if (Number(store.lastCheckedAt) > 0)
-            parts.push("Up to date, checked " + ago(Number(store.lastCheckedAt)))
+        if (info && Number(info.checkedAt) > 0)
+            parts.push("Up to date, checked " + ago(Number(info.checkedAt)))
         return parts.join(" · ")
     }
 
@@ -147,25 +149,6 @@ ColumnLayout {
         restoreFocus()
     }
 
-    function openReview() {
-        if (reviewDialog || !info)
-            return
-        returnFocus = primaryButton
-        reviewDialog = reviewComponent.createObject(overlayParent || root, {
-                                                        "providerName": module ? module.name : "",
-                                                        "version": offered,
-                                                        "changes": info.changes || [],
-                                                        "notes": String(info.notes || "")
-                                                    })
-    }
-
-    function closeReview() {
-        if (reviewDialog)
-            reviewDialog.destroy()
-        reviewDialog = null
-        restoreFocus()
-    }
-
     function restoreFocus() {
         const target = returnFocus && returnFocus.visible && returnFocus.enabled ? returnFocus : controls()[0]
         returnFocus = null
@@ -173,18 +156,9 @@ ColumnLayout {
             InputKeys.focus(target)
     }
 
-    function runPrimary() {
-        if (updateState === "review")
-            openReview()
-        else
-            store.update(moduleId)
-    }
-
     Component.onDestruction: {
         if (pickerDialog)
             pickerDialog.destroy()
-        if (reviewDialog)
-            reviewDialog.destroy()
     }
 
     Timer {
@@ -226,9 +200,7 @@ ColumnLayout {
             objectName: "updateStatus"
             Layout.fillWidth: true
             text: root.statusText()
-            color: root.updateState === "failed" || (root.store.lastCheckError && !root.store.checking && ["current",
-                                                                                                           "available"].indexOf(
-                                                         root.updateState) >= 0) ? Theme.errorText : Theme.textSecondary
+            color: root.updateState === "failed" || root.checkFailed ? Theme.errorText : Theme.textSecondary
             wrapMode: Text.Wrap
         }
     }
@@ -267,14 +239,16 @@ ColumnLayout {
             iconName: "system_update"
             text: root.updateState === "review" ? "Review update" : root.updateState === "failed" ? "Try again" : "Update to "
                                                                                                     + root.offered
-            onClicked: root.runPrimary()
+            // A release that waits for review makes the store ask for it;
+            // the shell opens the review dialog.
+            onClicked: root.store.update(root.moduleId)
         }
         ActionButton {
             id: checkButton
             objectName: "updateCheck"
             readonly property string focusKey: "update:check"
             visible: root.updatable
-            text: root.store.lastCheckError && !root.store.checking ? "Check again" : "Check for updates"
+            text: root.checkError && !root.store.checking ? "Check again" : "Check for updates"
             onClicked: root.store.checkNow()
         }
     }
@@ -323,17 +297,6 @@ ColumnLayout {
                 root.settings.setValue("providers/updates", root.policies[index].key)
                 root.closePicker()
             }
-        }
-    }
-
-    Component {
-        id: reviewComponent
-        Shell.ProviderReviewDialog {
-            onAccepted: {
-                root.store.approveUpdate(root.moduleId)
-                root.closeReview()
-            }
-            onDismissed: root.closeReview()
         }
     }
 }

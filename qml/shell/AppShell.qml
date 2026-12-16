@@ -446,6 +446,9 @@ KeyRouter {
         function onReviewRequested(id) {
             root.providerReviewId = id
         }
+        function onUpdateWaiting(id, name) {
+            toast.show(name + " will update when playback ends.")
+        }
     }
 
     ProviderUpdateNotices {

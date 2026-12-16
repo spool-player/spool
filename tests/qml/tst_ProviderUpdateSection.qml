@@ -23,8 +23,6 @@ TestCase {
         id: fakeStore
         property bool storeAvailable: true
         property bool checking: false
-        property double lastCheckedAt: 0
-        property string lastCheckError: ""
         property var updateInfo: ({})
         property var installedProviders: [
             {
@@ -38,9 +36,6 @@ TestCase {
         }
         function update(id) {
             calls = calls.concat(["update:" + id])
-        }
-        function approveUpdate(id) {
-            calls = calls.concat(["approve:" + id])
         }
     }
 
@@ -122,9 +117,8 @@ TestCase {
         Screenshots.resetMetrics(Metrics, testCase)
         fakeStore.storeAvailable = true
         fakeStore.checking = false
-        fakeStore.lastCheckedAt = 0
-        fakeStore.lastCheckError = ""
         fakeStore.updateInfo = ({})
+        fakeProviders.modules = [fakeProviders.modules[0]]
         fakeStore.installedProviders = [
                     {
                         "id": "example.addon",
@@ -149,7 +143,9 @@ TestCase {
                                  "notes": "",
                                  "changes": [],
                                  "installedAt": 0,
-                                 "previousVersion": ""
+                                 "previousVersion": "",
+                                 "checkedAt": 0,
+                                 "checkError": ""
                              }, fields)
     }
 
@@ -183,9 +179,9 @@ TestCase {
                         "info": {
                             "installedAt": today - 2 * hour,
                             "previousVersion": "0.2.0",
-                            "notes": "Fixes add-on skipping."
+                            "notes": "Fixes add-on skipping.",
+                            "checkedAt": today - 2 * hour
                         },
-                        "checkedAt": today - 2 * hour,
                         "status": "Updated today · Up to date, checked 2 h ago",
                         "notes": "What's new: Fixes add-on skipping.",
                         "keys": ["update:check", "update:policy"]
@@ -270,20 +266,31 @@ TestCase {
                     },
                     {
                         "tag": "check failed",
-                        "info": {},
-                        "error": "Couldn't reach the provider store",
+                        "info": {
+                            "checkError": "Couldn't reach the provider store"
+                        },
                         "status": "Couldn't reach the provider store",
                         "check": "Check again",
                         "keys": ["update:check", "update:policy"]
+                    },
+                    {
+                        "tag": "an update on offer outranks a failed check",
+                        "info": {
+                            "state": "available",
+                            "version": "0.2.2",
+                            "checkError": "Couldn't reach the provider store"
+                        },
+                        "status": "Update to 0.2.2 available",
+                        "primary": "Update to 0.2.2",
+                        "check": "Check again",
+                        "keys": ["update:primary", "update:check", "update:policy"]
                     }
                 ]
     }
 
     function test_states(data) {
         setInfo(data.info)
-        fakeStore.lastCheckedAt = data.checkedAt || 0
         fakeStore.checking = Boolean(data.checking)
-        fakeStore.lastCheckError = data.error || ""
         const page = createPage()
         compare(findChild(page, "updateSectionHeader").title, "Example Add-on provider")
         compare(text(page, "updateVersion"), "Version 0.2.1")
@@ -359,7 +366,7 @@ TestCase {
         compare(fakeStore.calls, ["update:example.addon", "check"])
     }
 
-    function test_reviewAsksBeforeApproving() {
+    function test_reviewGoesThroughTheStore() {
         setInfo({
                     "state": "review",
                     "version": "0.2.2",
@@ -368,20 +375,46 @@ TestCase {
         const page = createPage()
         page.key(Qt.Key_Up)
         page.activate()
-        verify(page.section.modalVisible, "Review update opens a dialog")
-        compare(fakeStore.calls, [], "reviewing installs nothing yet")
-        verify(page.section.reviewDialog.message.indexOf("• Can now connect to api.example.com") >= 0,
-               "the dialog lists the access the update adds")
-        // Cancel has focus first; Back closes without approving.
-        verify(page.section.back())
+        compare(fakeStore.calls, ["update:example.addon"], "the store asks for review; the shell opens the one dialog")
         verify(!page.section.modalVisible)
-        compare(fakeStore.calls, [])
-        page.activate()
-        tryVerify(() => page.section.reviewDialog && page.section.reviewDialog.buttons[0].activeFocus)
-        page.key(Qt.Key_Right)
-        page.activate()
-        compare(fakeStore.calls, ["approve:example.addon"])
-        verify(!page.section.modalVisible)
+    }
+
+    // One provider's feed failing says nothing about another's.
+    function test_aFailedCheckBelongsToItsProvider() {
+        fakeProviders.modules = fakeProviders.modules.concat([
+                                                                 {
+                                                                     "id": "sample.source",
+                                                                     "name": "Sample Source",
+                                                                     "version": "1.4.0",
+                                                                     "publisher": "Sample"
+                                                                 }
+                                                             ])
+        fakeStore.installedProviders = [
+                    {
+                        "id": "example.addon",
+                        "provenance": "url"
+                    },
+                    {
+                        "id": "sample.source",
+                        "provenance": "official"
+                    }
+                ]
+        fakeStore.updateInfo = ({
+                                    "example.addon": info({
+                                                              "checkError":
+                                                              "Couldn't reach where Example Add-on is published"
+                                                          }),
+                                    "sample.source": info({
+                                                              "installedVersion": "1.4.0",
+                                                              "checkedAt": today
+                                                          })
+                                })
+        const failing = createPage()
+        compare(text(failing, "updateStatus"), "Couldn't reach where Example Add-on is published")
+        const other = createPage()
+        other.section.moduleId = "sample.source"
+        compare(text(other, "updateStatus"), "Up to date, checked just now")
+        compare(text(other, "updateCheck"), "Check for updates")
     }
 
     function test_policyPickerByRemote() {
@@ -443,9 +476,9 @@ TestCase {
                       "info": {
                           "installedAt": today - 2 * hour,
                           "previousVersion": "0.2.0",
-                          "notes": "Fixes add-on skipping."
-                      },
-                      "checkedAt": today - 2 * hour
+                          "notes": "Fixes add-on skipping.",
+                          "checkedAt": today - 2 * hour
+                      }
                   },
                   {
                       "name": "available",
@@ -471,17 +504,16 @@ TestCase {
                   },
                   {
                       "name": "failed",
-                      "info": {},
-                      "error": "Couldn't reach the provider store"
+                      "info": {
+                          "checkError": "Couldn't reach the provider store"
+                      }
                   }
               ]
         for (const size of Screenshots.sizes) {
             Screenshots.applySize(Metrics, size, testCase)
             for (const state of states) {
                 setInfo(state.info)
-                fakeStore.lastCheckedAt = state.checkedAt || 0
                 fakeStore.checking = Boolean(state.checking)
-                fakeStore.lastCheckError = state.error || ""
                 const page = createPage()
                 page.width = size.width
                 page.height = Math.min(size.height, page.section.y + page.section.implicitHeight + Metrics.scaled(24))

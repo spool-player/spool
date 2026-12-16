@@ -30,6 +30,11 @@ FocusScope {
     readonly property string offeredKey: offered.map(entry => entry.id + "@" + entry.version).join(",")
     readonly property bool visibleNow: shown && offered.length > 0 && offeredKey !== setAside
     readonly property var buttons: [notNowButton, updateButton]
+    // The prompt can appear under a remote press already on its way. For a
+    // moment after it takes focus on its own, OK does nothing; direction
+    // keys and Back work at once. The key router only activates on a fresh
+    // press, so a repeat or the release of an earlier press never counts.
+    readonly property bool acceptHeld: acceptGuard.running
 
     // The shell gives the prompt focus, or takes it back.
     signal focusRequested
@@ -39,9 +44,17 @@ FocusScope {
     visible: visibleNow
 
     onVisibleNowChanged: if (visibleNow)
-                             Qt.callLater(root.focusRequested)
+                             Qt.callLater(root.askForFocus)
     onActiveFocusChanged: if (activeFocus && !notNowButton.activeFocus && !updateButton.activeFocus)
                               InputKeys.focus(updateButton)
+
+    function askForFocus() {
+        if (!visibleNow)
+            return
+        focusRequested()
+        if (activeFocus)
+            acceptGuard.restart()
+    }
 
     function names(entries) {
         const list = entries.map(entry => String(entry.name || entry.id))
@@ -95,6 +108,8 @@ FocusScope {
     }
 
     function activate() {
+        if (acceptHeld)
+            return
         if (notNowButton.activeFocus)
             dismiss()
         else
@@ -105,6 +120,11 @@ FocusScope {
         setAside = offeredKey
         leaveRequested()
         return true
+    }
+
+    Timer {
+        id: acceptGuard
+        interval: 700
     }
 
     Surface {

@@ -53,6 +53,10 @@ class ProviderStore final : public QObject {
     Q_PROPERTY(QVariantList community READ community NOTIFY catalogChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY catalogChanged)
     Q_PROPERTY(QString error READ error NOTIFY catalogChanged)
+    // Releases on offer, one per provider: { id, name, version, notes,
+    // changes, review, dismissed, ... }. An update the viewer said "Not now"
+    // to (dismissed) stays in this list, so the provider's own card still
+    // offers it; only the Home prompt and the navigation dot leave it alone.
     Q_PROPERTY(QVariantList updates READ updates NOTIFY updatesChanged)
     Q_PROPERTY(QVariantMap busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QVariantList transfers READ transfers NOTIFY busyChanged)
@@ -61,16 +65,16 @@ class ProviderStore final : public QObject {
     Q_PROPERTY(QVariantMap inspectedPackage READ inspectedPackage NOTIFY inspectedPackageChanged)
     Q_PROPERTY(QVariantList installedProviders READ installedProviders NOTIFY catalogChanged)
     // Installed provider id to { state, installedVersion, version, notes,
-    // changes, installedAt, previousVersion }. state is one of current,
-    // available, review, waiting, installing, failed; version is the offered
-    // release, empty when current; changes are plain sentences; installedAt
-    // is when this device last installed it (ms since the epoch, 0 unknown).
+    // changes, installedAt, previousVersion, checkedAt, checkError }. state is
+    // one of current, available, review, waiting, installing, failed; version
+    // is the offered release, empty when current; changes are plain
+    // sentences; installedAt is when this device last installed it and
+    // checkedAt when where it comes from last answered (ms since the epoch,
+    // 0 unknown); checkError says, for the viewer, why the latest check of
+    // this provider failed, or is empty. A check fails only the providers
+    // that update from what did not answer.
     Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY updatesChanged)
     Q_PROPERTY(bool checking READ checking NOTIFY checkStateChanged)
-    // When the last check succeeded, ms since the epoch; 0 before one has.
-    Q_PROPERTY(qint64 lastCheckedAt READ lastCheckedAt NOTIFY checkStateChanged)
-    // Why the last check failed, as a sentence for the viewer, or empty.
-    Q_PROPERTY(QString lastCheckError READ lastCheckError NOTIFY checkStateChanged)
 
 public:
     ProviderStore(ProviderRegistry *registry, DatabaseManager *database, QNetworkAccessManager *network,
@@ -108,14 +112,6 @@ public:
     bool checking() const
     {
         return m_checking;
-    }
-    qint64 lastCheckedAt() const
-    {
-        return m_lastCheckedAt;
-    }
-    QString lastCheckError() const
-    {
-        return m_lastCheckError;
     }
     Q_INVOKABLE bool isPackageCandidate(const QUrl& url) const;
     Q_INVOKABLE QString classifyFiles(const QVariantList& urls);
@@ -177,6 +173,9 @@ signals:
     void updated(const QString& id, const QString& name, const QString& version, bool background);
     // update() met a release that waits for the viewer's review.
     void reviewRequested(const QString& id);
+    // An update the viewer asked for waits until nothing is playing, since
+    // installing restarts the provider's accounts. Said once per request.
+    void updateWaiting(const QString& id, const QString& name);
     void checkStateChanged();
     void setupReady(const QString& id);
     void problem(const QString& message, bool background = false);
@@ -227,8 +226,10 @@ private:
     QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {}, std::shared_ptr<bool> cancelled = {},
         bool conditional = false);
     QCoro::Task<QVariantList> fetchCatalog(QString name);
-    QCoro::Task<void> installEntry(
-        QVariantMap entry, Origin origin, quint64 updateRevision = 0, bool background = false);
+    // waitsForPlayback: an update that, when something is playing, waits
+    // for it to end instead of installing (see holdForPlayback).
+    QCoro::Task<void> installEntry(QVariantMap entry, Origin origin, quint64 updateRevision = 0,
+        bool background = false, bool waitsForPlayback = false);
     QHash<QString, quint64> installedRevisions() const;
     Origin updateOrigin(const QString& id) const;
     bool canUpdate(const Update& candidate) const;
@@ -243,6 +244,9 @@ private:
     void armPeriodicCheck();
     // Starts automatic installs, or marks them waiting while playing.
     void installAutomatically();
+    // Marks an update waiting for playback to end; requested is the viewer's
+    // own, which installs then whatever the policy and is announced once.
+    void holdForPlayback(const QString& id, const QString& name, bool requested);
     bool awaitsReview(const Update& candidate) const;
     bool dismissed(const Update& candidate) const;
     QVariantMap describeUpdate(const Update& candidate) const;
@@ -267,6 +271,10 @@ private:
         QString version;
         QString notes;
         QStringList changes;
+    };
+    struct CheckOutcome {
+        qint64 checkedAt = 0;
+        QString error;
     };
     struct CachedAnswer {
         QByteArray etag;
@@ -295,6 +303,9 @@ private:
     // This process's installs, so the page can say what changed.
     QHash<QString, Installed> m_lastInstalls;
     QSet<QString> m_waiting;
+    // The part of m_waiting the viewer asked for; installed whatever the
+    // policy once playback ends.
+    QSet<QString> m_requested;
     QSet<QString> m_failed;
     QHash<QUrl, CachedAnswer> m_answers;
     QString m_policy = QStringLiteral("auto");
@@ -304,9 +315,9 @@ private:
     bool m_foreground = true;
     bool m_playbackActive = false;
     bool m_checking = false;
-    qint64 m_lastCheckedAt = 0;
+    // When the last check finished, answered or not: the schedule's clock.
     qint64 m_lastFinishedAt = 0;
-    QString m_lastCheckError;
+    QHash<QString, CheckOutcome> m_checks;
     QString m_error;
     int m_loading = 0;
     bool m_originsLoaded = false;

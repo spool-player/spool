@@ -97,6 +97,14 @@ TestCase {
         return home
     }
 
+    // The card lays itself out once it is shown: click where it has settled.
+    function tap(home, name) {
+        waitForRendering(home)
+        const button = findChild(home, name)
+        verify(button.visible && button.enabled)
+        mouseClick(button)
+    }
+
     function title(home) {
         return findChild(home, "providerUpdatePromptTitle").text
     }
@@ -131,8 +139,8 @@ TestCase {
         const home = createHome()
         fakeStore.updates = [entry("example.addon", "Example Add-on"), entry("sample.source", "Sample Source")]
         compare(title(home), "Updates for Example Add-on and Sample Source")
-        mouseClick(findChild(home, "providerUpdateAccept"))
-        compare(fakeStore.calls, ["update:example.addon", "update:sample.source"])
+        tap(home, "providerUpdateAccept")
+        tryCompare(fakeStore, "calls", ["update:example.addon", "update:sample.source"])
     }
 
     function test_notNowIsRememberedByTouch() {
@@ -141,8 +149,8 @@ TestCase {
         fakeStore.updates = [entry("example.addon", "Example Add-on")]
         const notNow = findChild(home, "providerUpdateNotNow")
         verify(notNow.height >= Metrics.touchTargetPx)
-        mouseClick(notNow)
-        compare(fakeStore.calls, ["dismiss:example.addon"])
+        tap(home, "providerUpdateNotNow")
+        tryCompare(fakeStore, "calls", ["dismiss:example.addon"])
     }
 
     function test_remoteReachesAndOperatesThePrompt() {
@@ -156,6 +164,7 @@ TestCase {
         verify(findChild(home, "providerUpdateNotNow").activeFocus)
         verify(home.prompt.routeKey(Qt.Key_Right, "press", false))
         verify(findChild(home, "providerUpdateAccept").activeFocus)
+        waitOutAcceptGuard(home)
         home.prompt.activate()
         compare(fakeStore.calls, ["update:example.addon"], "Review asks the store, which opens the review dialog")
         compare(home.leaves, 1, "and hands focus back")
@@ -174,11 +183,61 @@ TestCase {
         verify(home.prompt.visible, "something new to ask about brings it back")
     }
 
+    function waitOutAcceptGuard(home) {
+        tryVerify(() => !home.prompt.acceptHeld, 2000, "the prompt accepts OK a moment after it took focus")
+    }
+
+    // The prompt can appear just as an OK press meant for Home arrives.
+    function test_anOkPressOnItsWayDoesNotAnswer() {
+        const home = createHome()
+        fakeStore.updates = [entry("example.addon", "Example Add-on")]
+        tryVerify(() => findChild(home, "providerUpdateAccept").activeFocus)
+        verify(home.prompt.acceptHeld)
+        home.prompt.activate()
+        compare(fakeStore.calls, [], "OK right after the prompt took focus does nothing")
+        verify(home.prompt.routeKey(Qt.Key_Left, "press", false))
+        verify(findChild(home, "providerUpdateNotNow").activeFocus, "direction keys work at once")
+        verify(home.prompt.routeKey(Qt.Key_Right, "press", false))
+        waitOutAcceptGuard(home)
+        home.prompt.activate()
+        compare(fakeStore.calls, ["update:example.addon"], "a fresh press after the pause answers")
+    }
+
+    function test_backWorksAtOnce() {
+        const home = createHome()
+        fakeStore.updates = [entry("example.addon", "Example Add-on")]
+        tryVerify(() => home.prompt.activeFocus)
+        verify(home.prompt.acceptHeld)
+        verify(home.prompt.back())
+        verify(!home.prompt.visible)
+        compare(fakeStore.calls, [])
+    }
+
+    Component {
+        id: reviewDialogComponent
+        Shell.ProviderReviewDialog {
+            providerName: "Example Add-on"
+            version: "0.2.2"
+            changes: ["Can now connect to api.example.com", "Can now search your local network"]
+            notes: "Adds live TV."
+        }
+    }
+
+    function test_reviewDialogNamesWhatTheUpdateAdds() {
+        const dialog = createTemporaryObject(reviewDialogComponent, testCase)
+        compare(dialog.title, "Update Example Add-on to 0.2.2?")
+        compare(dialog.message, "This update can do more than the version you have:\n"
+                + "• Can now connect to api.example.com\n• Can now search your local network\n\nWhat's new: Adds live TV.")
+        compare(dialog.confirmText, "Update")
+        compare(dialog.cancelText, "Cancel")
+    }
+
     function test_remoteNotNow() {
         const home = createHome()
         fakeStore.updates = [entry("example.addon", "Example Add-on")]
         tryVerify(() => home.prompt.activeFocus)
         home.prompt.routeKey(Qt.Key_Left, "press", false)
+        waitOutAcceptGuard(home)
         home.prompt.activate()
         compare(fakeStore.calls, ["dismiss:example.addon"])
         compare(home.leaves, 1)
