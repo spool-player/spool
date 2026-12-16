@@ -305,8 +305,9 @@ private:
     void handleStatus(const Running& state, const QVariantMap& payload);
     // Remembers or forgets the failure of one catalogue operation of a
     // published account; `error` null means it succeeded.
-    void recordOperation(
-        const QString& sourceId, quint64 generation, const QString& operation, const std::exception *error);
+    void recordOperation(const QString& sourceId, quint64 generation, const QString& operation,
+        const QVariantMap& arguments, const std::exception *error);
+    QStringList failingOperations(const QString& accountId) const;
 
     QPointer<DatabaseManager> m_database;
     QString m_installDirectory;
@@ -366,7 +367,14 @@ private:
     };
     QHash<QString, ReportedIssues> m_reportedIssues;
     // The last failure code of each catalogue operation, by account.
-    QHash<QString, QHash<QString, QString>> m_operationFailures;
+    // Catalogue reads that keep failing, per account, least recent first.
+    struct OperationFailure {
+        QString operation;
+        QString parentId;
+        QString code;
+    };
+    static constexpr int kMaxOperationFailures = 16;
+    QHash<QString, QList<OperationFailure>> m_operationFailures;
     QThreadPool m_credentialPool;
 };
 

@@ -385,6 +385,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ProviderIssue.cpp
+    src/provider/ProviderIssue.h
     src/provider/ProviderMediaPage.cpp
     src/provider/ProviderMediaPage.h
     src/provider/ProviderPackage.cpp
@@ -1103,6 +1105,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         script-bridge tests/providers/ScriptBridgeTest.cpp
         portable-provider tests/providers/PortableProviderTest.cpp
         provider-media-page tests/providers/ProviderMediaPageTest.cpp
+        provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp

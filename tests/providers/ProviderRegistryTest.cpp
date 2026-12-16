@@ -625,47 +625,23 @@ export function createSource(config, sourceHost) {
     require(row(registry, alice).value(QStringLiteral("kind")) == QStringLiteral("account"),
         "an account without a server address is account-type");
 
-    stage("account health: validation and bounds");
-    const QVariantList details { QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("see https://x.invalid"),
-        QString(81, QLatin1Char('d')), QStringLiteral("Three\nlines"), QStringLiteral("Four"), QStringLiteral("Five"),
-        QStringLiteral("Six"), QStringLiteral("Seven"), QStringLiteral("Eight"), QStringLiteral("Nine") };
+    stage("account health: reports are decoded");
+    // ProviderIssueTest owns the bounds; this checks the event goes through them.
     const QVariantList reported {
         issue(QStringLiteral("Bad-Code"), QStringLiteral("warning"), QStringLiteral("Bad code.")),
         issue(QStringLiteral("addons_blocked"), QStringLiteral("warning"), QStringLiteral("2 add-ons can't be used."),
-            { { QStringLiteral("details"), details }, { QStringLiteral("action"), QStringLiteral("settings") },
+            { { QStringLiteral("details"), QVariantList { QStringLiteral("Example Add-on") } },
+                { QStringLiteral("action"), QStringLiteral("settings") },
                 { QStringLiteral("actionLabel"), QStringLiteral("Review add-ons") } }),
-        issue(QStringLiteral("fatal_one"), QStringLiteral("fatal"), QStringLiteral("Unknown severity.")),
-        issue(QStringLiteral("odd_action"), QStringLiteral("error"), QStringLiteral("Unknown action."),
-            { { QStringLiteral("action"), QStringLiteral("open") } }),
-        issue(QStringLiteral("has_url"), QStringLiteral("error"), QStringLiteral("Go to http://x.invalid now.")),
-        issue(QStringLiteral("too_long"), QStringLiteral("error"), QString(121, QLatin1Char('s'))),
-        issue(QStringLiteral("two_lines"), QStringLiteral("error"), QStringLiteral("One\nTwo")),
-        issue(QStringLiteral("addons_blocked"), QStringLiteral("info"), QStringLiteral("Duplicate code.")),
-        issue(QStringLiteral("no_action"), QStringLiteral("error"), QStringLiteral("Cannot be used."),
-            { { QStringLiteral("actionLabel"), QStringLiteral("Ignored") } }),
-        issue(QStringLiteral("long_label"), QStringLiteral("warning"), QStringLiteral("Try later."),
-            { { QStringLiteral("action"), QStringLiteral("retry") },
-                { QStringLiteral("actionLabel"), QString(25, QLatin1Char('l')) } }),
-        issue(QStringLiteral("fourth_one"), QStringLiteral("info"), QStringLiteral("A note.")),
-        issue(QStringLiteral("fifth_one"), QStringLiteral("info"), QStringLiteral("Over the limit.")),
     };
     QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"),
         { { QStringLiteral("payload"), QVariantMap { { "issues", reported } } } }));
-    const QStringList kept { QStringLiteral("addons_blocked"), QStringLiteral("no_action"),
-        QStringLiteral("long_label"), QStringLiteral("fourth_one") };
-    waitUntil([&] { return issueCodes(registry, alice) == kept; },
-        "invalid issues are dropped one by one and at most four are kept");
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("addons_blocked") }; },
+        "an invalid issue is dropped and a valid one is kept");
     const QVariantMap blocked = issueOf(registry, alice, QStringLiteral("addons_blocked"));
-    require(blocked.value(QStringLiteral("details")).toStringList()
-                == QStringList { "One", "Two", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
-            && blocked.value(QStringLiteral("actionLabel")) == QStringLiteral("Review add-ons")
-            && blocked.value(QStringLiteral("action")) == QStringLiteral("settings"),
-        "detail lines with addresses, breaks or over 80 characters are dropped, and eight are kept");
-    require(
-        issueOf(registry, alice, QStringLiteral("no_action")).value(QStringLiteral("actionLabel")).toString().isEmpty()
-            && issueOf(registry, alice, QStringLiteral("long_label")).value(QStringLiteral("actionLabel"))
-                == QStringLiteral("Try again"),
-        "a label without an action is dropped, and a label over 24 characters falls back to Spool's own");
+    require(blocked.value(QStringLiteral("details")).toStringList() == QStringList { QStringLiteral("Example Add-on") }
+            && blocked.value(QStringLiteral("actionLabel")) == QStringLiteral("Review add-ons"),
+        "a reported issue reaches the account row whole");
 
     stage("account health: unchanged reports are quiet");
     const QVariantMap one { { QStringLiteral("issues"),
@@ -722,6 +698,58 @@ export function createSource(config, sourceHost) {
         "an operation's next success forgets its failure");
     QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10));
     require(issueCodes(registry, bob).isEmpty(), "the issue goes once every operation succeeds");
+
+    // latest and browse run once per library: one library's success must not
+    // hide another's failure, nor flip the issue on and off.
+    const QVariantMap libraryA { { QStringLiteral("parentId"), QStringLiteral("library-a") } };
+    const QVariantMap libraryB { { QStringLiteral("parentId"), QStringLiteral("library-b") } };
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("request_timeout") } }));
+    require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryA, 10)).isEmpty(),
+        "library A's latest fails");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    int quiet = changes;
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryB, 10));
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") } && changes == quiet,
+        "library B's success keeps library A's failure and emits nothing");
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryA, 10));
+    require(issueCodes(registry, bob).isEmpty(), "library A's own success clears it");
+
+    // The memory is bounded: the least recently failing library is forgotten.
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("item_not_found") } }));
+    for (int i = 0; i < 17; ++i) {
+        const QVariantMap library { { QStringLiteral("parentId"), QStringLiteral("library-%1").arg(i) } };
+        require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), library, 10)).isEmpty(),
+            "a library's latest fails");
+    }
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    quiet = changes;
+    QCoro::waitFor(registry.callSourceMediaPage(
+        bob, QStringLiteral("latest"), { { QStringLiteral("parentId"), QStringLiteral("library-0") } }, 10));
+    require(changes == quiet, "the oldest of 17 failures was already forgotten");
+    for (int i = 1; i < 16; ++i)
+        QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"),
+            { { QStringLiteral("parentId"), QStringLiteral("library-%1").arg(i) } }, 10));
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") },
+        "the newest failure is still remembered");
+    QCoro::waitFor(registry.callSourceMediaPage(
+        bob, QStringLiteral("latest"), { { QStringLiteral("parentId"), QStringLiteral("library-16") } }, 10));
+    require(issueCodes(registry, bob).isEmpty(), "and goes on its own success");
+
+    // Spool's own queue limit says nothing about the account.
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("operation_limit") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries are turned away");
+    require(issueCodes(registry, bob).isEmpty(), "Spool's own queue limit is not the account's health");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("rate_window_limit") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries hit a limit");
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Libraries: the provider reported an error.") },
+        "a limit Spool does not know is not called unreadable");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
 
     QCoro::waitFor(registry.callSource(
         bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("network_error") } }));
