@@ -71,6 +71,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QLoggingCategory>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
@@ -1209,6 +1210,19 @@ int main(int argc, char **argv)
     updateApplicationIcon();
 #endif
     auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    // The support report's provider sections, read when the viewer opens the
+    // export; cleared before the registry, store and settings go away.
+    Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
+        return Spool::Diagnostics::Report::providers(
+            providers.modules(), providers.accounts(), store.installedProviders());
+    });
+    Spool::Diagnostics::Report::setSection(QStringLiteral("updates"), [&store, settings = controller->settings()] {
+        return Spool::Diagnostics::Report::updates(
+            settings->value(QStringLiteral("providers/updates")).toString(), int(store.updates().size()));
+    });
+    Spool::Diagnostics::Report::setSection(QStringLiteral("accountIssues"),
+        [&providers] { return Spool::Diagnostics::Report::accountIssues(providers.accounts()); });
+    const auto clearReportSections = qScopeGuard([] { Spool::Diagnostics::Report::clearSections(); });
     QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller.get(),
         [&providers, offlineAccountId, history = controller->watchHistory()] {
             if (!providers.restored())

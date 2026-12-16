@@ -743,6 +743,7 @@ qt_add_qml_module(spool
         qml/shell/KeyRouter.qml
         qml/shell/BusyOverlay.qml
         qml/shell/DiagnosticsOverlay.qml
+        qml/shell/DiagnosticsExportDialog.qml
         qml/shell/GroupMenu.qml
         qml/shell/InputLatencyWarning.qml
         qml/shell/ItemContextMenu.qml
@@ -1068,6 +1069,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         input-latency-monitor tests/diagnostics/InputLatencyMonitorTest.cpp
         route-transition-timing tests/diagnostics/RouteTransitionTimingTest.cpp
         system-performance-monitor tests/diagnostics/SystemPerformanceMonitorTest.cpp
+        support-report tests/diagnostics/SupportReportTest.cpp
     )
     set(SPOOL_TESTS_media
         media-types tests/media/MediaTypesTest.cpp
@@ -1547,6 +1549,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         )
         list(APPEND SPOOL_QML_TESTS
             subtitle-settings-panel tests/qml/tst_SubtitleSettingsPanel.qml
+        )
+        list(APPEND SPOOL_QML_TESTS
+            diagnostics-export-dialog tests/qml/tst_DiagnosticsExportDialog.qml
         )
 
         # Register component and integration selectors inside the GUI binary.
