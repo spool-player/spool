@@ -56,12 +56,18 @@ Item {
             overlay.showControlsFromPointer()
     }
 
+    // The row a deferred resetMenu() is about to highlight. Until it lands,
+    // that row is the menu's current one, not whatever the list shows.
+    property int pendingMenuIndex: -1
+
     function menuCurrentIndex() {
-        return menuList.currentIndex
+        return pendingMenuIndex >= 0 ? pendingMenuIndex : menuList.currentIndex
     }
 
     function resetMenu(index) {
+        pendingMenuIndex = Math.max(0, index)
         Qt.callLater(function () {
+            pendingMenuIndex = -1
             menuList.currentIndex = menuList.count > 0 ? Math.min(index, menuList.count - 1) : -1
             menuList.clampEnabled()
             if (menuList.currentIndex >= 0)
