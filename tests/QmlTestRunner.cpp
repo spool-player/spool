@@ -338,6 +338,10 @@ public slots:
             m_homeSearch = std::make_unique<HomeSearchFixture>();
             m_homeSearch->expose(engine);
         }
+        // Offscreen captures for review (TestScreenshot.qml); unset in CI, so
+        // nothing is written there.
+        engine->rootContext()->setContextProperty(
+            QStringLiteral("spoolTestScreenshotDir"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
     }
 
     void applicationAvailable()
