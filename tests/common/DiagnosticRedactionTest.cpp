@@ -54,6 +54,27 @@ SPOOL_TEST_MAIN("diagnostic-redaction")
     require(!json.contains(QStringLiteral("json-token")), "mixed-case JSON token should be removed");
     require(!json.contains(QStringLiteral("123456")), "Quick Connect code should be removed");
 
+    // Error codes from the snake_case vocabulary name a failure; any other code value stays private.
+    const QString failure = sanitizedLogMessage(
+        QStringLiteral(R"({"addon":"Films","code":"http_404","operation":"browse"} code=redirect_origin_not_allowed)"));
+    require(failure.contains(QStringLiteral(R"("code":"http_404")"))
+            && failure.contains(QStringLiteral("code=redirect_origin_not_allowed")),
+        "provider error codes survive log redaction");
+    require(sanitizedLogMessage(failure) == failure, "an error code survives both log boundaries");
+    for (const QString& secret : { QStringLiteral("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"), QStringLiteral("7KQ2"),
+             QStringLiteral("abc-def"), QStringLiteral("http_404_deadbeef0042"), QStringLiteral("x").repeated(42) }) {
+        require(!sanitizedLogMessage(QStringLiteral(R"({"code":"%1"})").arg(secret)).contains(secret)
+                && !sanitizedLogMessage(QStringLiteral("code=%1 status=200").arg(secret)).contains(secret),
+            "a code value outside the error vocabulary is still redacted");
+    }
+    require(!sanitizedLogMessage(QStringLiteral(R"({"pin":"http_404","otp":"network_error"})")).contains("http_404")
+            && !sanitizedLogMessage(QStringLiteral(R"({"pin":"http_404","otp":"network_error"})")).contains("network"),
+        "other credential names never let a value through");
+    require(Spool::isDiagnosticErrorCode(u"reason", u"network_error")
+            && Spool::isDiagnosticErrorCode(u"error", u"http_404") && !Spool::isDiagnosticErrorCode(u"pin", u"http_404")
+            && !Spool::isDiagnosticErrorCode(u"code", u"Http_404"),
+        "only code, reason and error fields with a lowercase snake_case value are error codes");
+
     const QString personal = sanitizedLogMessage(QStringLiteral(
         R"(serverUrl=https://media.example:8096 userName=Alice title="Recognisable Show" itemId=0123456789abcdef0123456789abcdef address=192.168.1.25)"));
     require(!personal.contains(QStringLiteral("media.example")), "server URL should be removed");
@@ -125,7 +146,8 @@ SPOOL_TEST_MAIN("diagnostic-redaction")
         previous.close();
         Spool::Diagnostics::initialize("org.spool.redaction-test", root.path());
         Spool::Diagnostics::logEvent("test", "error",
-            { { "status", 401 }, { "error", "opaque-exception-private" }, { "message", rawUrl },
+            { { "status", 401 }, { "error", "opaque-exception-private" }, { "message", rawUrl }, { "code", "http_404" },
+                { "reason", "a1b2c3d4e5f6a7b8c9d0" },
                 { "items",
                     QJsonArray { QJsonObject { { "RefreshToken", "diagnostic-refresh-private" },
                         { "Set-Cookie", "diagnostic-cookie-private" },
@@ -138,6 +160,8 @@ SPOOL_TEST_MAIN("diagnostic-redaction")
                 && !contents.contains("diagnostic-cookie-private") && !contents.contains("diagnostic-query-private")
                 && !contents.contains("url-secret") && !contents.contains("opaque-exception-private"),
             "structured diagnostics redact nested credentials and URLs even with local URL opt-in");
+        require(contents.contains("\"code\":\"http_404\"") && !contents.contains("a1b2c3d4e5f6a7b8c9d0"),
+            "structured diagnostics keep error codes and redact other code-shaped values");
         QFile stale(root.filePath("stale-processes.json"));
         require(stale.open(QIODevice::ReadOnly) && !stale.readAll().contains("legacy-"),
             "previous instance diagnostics are sanitized before copying");
