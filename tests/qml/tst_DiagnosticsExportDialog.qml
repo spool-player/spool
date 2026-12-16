@@ -130,6 +130,15 @@ TestCase {
             touch: false
         }
     ]
+    // Pointer tests need their targets inside the real window, and a CI
+    // display can be as small as 1024x768 (Windows clamps larger windows),
+    // so taps and drags use a small phone that fits.
+    readonly property var smallPhone: ({
+                                           "tag": "small-phone",
+                                           "width": 360,
+                                           "height": 640,
+                                           "touch": true
+                                       })
 
     TestScreenshot {
         id: screenshot
@@ -236,7 +245,7 @@ TestCase {
     }
 
     function test_scrollsByTouch() {
-        const view = openDialog(profiles[0])
+        const view = openDialog(smallPhone)
         const x = view.width / 2
         const touch = touchEvent(view)
         touch.press(0, view, x, view.height - 10).commit()
@@ -275,7 +284,7 @@ TestCase {
     }
 
     function test_touchReachesBothButtons() {
-        openDialog(profiles[0])
+        openDialog(smallPhone)
         const cancel = findChild(dialogLoader.item, "diagnosticsExportCancel")
         const confirm = findChild(dialogLoader.item, "diagnosticsExportConfirm")
         // A phone taps with a finger, so the buttons are tapped by touch.
