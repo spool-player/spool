@@ -27,6 +27,8 @@ namespace {
     constexpr int kRetryDelayMs = 1000;
     // Guesses a type-to-seek makes before settling on the nearest row.
     constexpr int kMaxSeekSteps = 10;
+    // How long the grid gathers item changes before refreshing once.
+    constexpr int kContentRefreshDelayMs = 500;
 
     bool supportsSparse(BrowseKind kind)
     {
@@ -73,6 +75,54 @@ BrowseSessionController::BrowseSessionController(LibraryPrefetchController *pref
         if (m_indexRetryKey == m_cacheKey && alphabetical() && !m_index.exact())
             emit indexRequested();
     });
+    m_refreshTimer.setSingleShot(true);
+    connect(&m_refreshTimer, &QTimer::timeout, this, [this] {
+        if (!m_descriptor.isValid())
+            return;
+        if (m_showing)
+            emit refreshRequested();
+        else
+            markStale();
+    });
+}
+
+void BrowseSessionController::setShowing(bool showing)
+{
+    if (m_showing == showing)
+        return;
+    m_showing = showing;
+    emit showingChanged();
+    // On the next turn: a grid shown for a library being opened has already
+    // started that load, which clears the mark, by then.
+    if (m_showing && m_stale)
+        m_refreshTimer.start(0);
+}
+
+void BrowseSessionController::noteContentChanged()
+{
+    if (!m_descriptor.isValid())
+        return;
+    if (!m_showing) {
+        markStale();
+        return;
+    }
+    // A server reports a change once per item; one refresh covers a burst.
+    if (!m_refreshTimer.isActive())
+        m_refreshTimer.start(kContentRefreshDelayMs);
+}
+
+void BrowseSessionController::markStale()
+{
+    m_stale = true;
+    // Opening this listing again from its cache must not skip the fetch.
+    if (m_prefetch)
+        m_prefetch->expirePage(m_cacheKey);
+}
+
+void BrowseSessionController::clearStale()
+{
+    m_stale = false;
+    m_refreshTimer.stop();
 }
 
 bool BrowseSessionController::alphabetical() const
@@ -174,6 +224,7 @@ void BrowseSessionController::reset()
 
 void BrowseSessionController::resetPaging(const QString& cacheKey)
 {
+    clearStale();
     m_cacheKey = cacheKey;
     m_loadingMore = false;
     m_hasMore = false;
@@ -191,6 +242,7 @@ void BrowseSessionController::beginRefresh()
 {
     // The caller retires in-flight fetches, not the rows already on screen.
     // Keep loaded blocks and the index, but free slots owned by those fetches.
+    clearStale();
     m_blockTimer.stop();
     cancelPendingRetries();
     m_pendingBlocks.clear();

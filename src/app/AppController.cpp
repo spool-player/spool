@@ -29,6 +29,7 @@
 #include <QDebug>
 #include <QPixmapCache>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
@@ -346,16 +347,20 @@ AppController::AppController(
             goHome();
             return;
         }
+        // One item changed: a watched mark or favourite, here or elsewhere,
+        // or an edit. Servers send one per item, so the grid refreshes once a
+        // burst while it is on screen and once on its return otherwise.
+        if (!changedItemId.isEmpty()) {
+            m_browse->noteContentChanged();
+            return;
+        }
         // No item: an account came or went, or a whole library changed, so
         // the library list and home rows are rebuilt too.
-        if (changedItemId.isEmpty()) {
-            m_home->invalidate();
-            loadLibraries();
-        }
-        const QString libraryId = m_browse->libraryId();
-        const bool availableLibrary = !libraryId.isEmpty() && !m_libraries.libraryById(libraryId).id.isEmpty();
-        beginBrowse(availableLibrary ? BrowseLoad::Refresh : BrowseLoad::Reset);
+        m_home->invalidate();
+        loadLibraries();
+        refreshBrowse();
     });
+    connect(m_browse, &BrowseSessionController::refreshRequested, this, &AppController::refreshBrowse);
     connect(m_provider, &Provider::sessionStarted, this, [this]() {
         m_home->loadCachedPayload();
         loadLibraries();
@@ -629,6 +634,7 @@ void AppController::resetApplicationState()
     m_playQueue->discardPersistedQueue();
     cancelSleepTimer();
     m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+    m_remoteQueueGeneration.invalidate();
     cancelPendingPlaybackRequests(true);
     resetVisibleModels();
     m_playQueue->clear();
@@ -1433,6 +1439,16 @@ void AppController::playQueuedItems(const std::vector<MovieItem>& items, int sta
     startQueuedPlayback(fromStart, explicitPositionTicks, muted);
 }
 
+int AppController::randomPlayableIndex(const std::vector<MovieItem>& items)
+{
+    std::vector<int> rows;
+    for (int row = 0; row < static_cast<int>(items.size()); ++row) {
+        if (!items[size_t(row)].id.isEmpty() && isPlayableItem(items[size_t(row)]))
+            rows.push_back(row);
+    }
+    return rows.empty() ? -1 : rows[size_t(QRandomGenerator::global()->bounded(static_cast<int>(rows.size())))];
+}
+
 void AppController::playModel(MovieGridModel *model, bool shuffled)
 {
     if (!model)
@@ -1445,13 +1461,24 @@ void AppController::playModel(MovieGridModel *model, bool shuffled)
         return;
     }
     const auto destination = userPlayDestination();
-    const int startIndex = static_cast<int>(std::distance(items.begin(), firstPlayable));
+    // The shuffled order keeps its current item first, so the start is the
+    // random part.
+    const int startIndex
+        = shuffled ? randomPlayableIndex(items) : static_cast<int>(std::distance(items.begin(), firstPlayable));
     if (dispatchRemotePlay(
             destination, items, startIndex, false, shuffled ? QStringLiteral("shuffle") : QStringLiteral("now")))
         return;
-    playQueuedItems(items, startIndex, false, destination);
+    cancelPendingPlaybackRequests();
+    if (!m_playQueue->playNow(items, startIndex)) {
+        showErrorToast(QStringLiteral("This item cannot be queued."));
+        return;
+    }
+    // Shuffled once this list is the queue, so a play that goes no further
+    // leaves the old queue's order alone, and before playback starts, so the
+    // session and a group's queue are shuffled from the first request.
     if (shuffled)
         m_playQueue->setShuffled(true);
+    startQueuedPlayback(false);
 }
 
 void AppController::queueEpisodicContainer(const QString& seriesId, const QString& seasonId, bool next)
@@ -1471,15 +1498,7 @@ void AppController::queueEpisodicContainer(const QString& seriesId, const QStrin
             if (dispatchRemotePlay(
                     destination, episodes, 0, true, next ? QStringLiteral("next") : QStringLiteral("last")))
                 return;
-            if (inGroup()) {
-                QStringList ids;
-                for (const auto& episode : episodes)
-                    if (!episode.id.isEmpty() && isPlayableItem(episode))
-                        ids.append(episode.id);
-                m_group->requestQueueItems(ids, next);
-                return;
-            }
-            if (!m_playQueue->addToQueue(episodes, next))
+            if (!enqueueItems(episodes, next))
                 setErrorText(QStringLiteral("This item cannot be queued."));
         },
         [this, destination](const std::exception_ptr&) {
@@ -2187,6 +2206,13 @@ void AppController::beginBrowse(BrowseLoad mode)
             m_browse->setLoadingMore(false);
             showFailure(exceptionMessage(error));
         });
+}
+
+void AppController::refreshBrowse()
+{
+    const QString libraryId = m_browse->libraryId();
+    const bool availableLibrary = !libraryId.isEmpty() && !m_libraries.libraryById(libraryId).id.isEmpty();
+    beginBrowse(availableLibrary ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
 
 void AppController::openNamedCollection(const QString& kind, const QString& value, const QString& collectionType)

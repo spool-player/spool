@@ -289,6 +289,7 @@ private:
     QCoro::Task<BrowsePageResult> fetchCurrentBrowsePage(BrowseDescriptor descriptor, LibraryQueryPlan plan,
         int startIndex, int sourceOffset, std::optional<QString> cursor, RequestGeneration::Token generation);
     void beginBrowse(BrowseLoad mode = BrowseLoad::Reset);
+    void refreshBrowse();
     // Lets the playing live channel go and waits for its stream to close.
     QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
@@ -324,6 +325,10 @@ private:
     void setPlaybackTransition(bool transition);
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
+    // Into the group's queue while in a group, otherwise the local one.
+    bool enqueueItems(const std::vector<MovieItem>& items, bool next);
+    // A uniformly random playable row, or -1 when there is none.
+    static int randomPlayableIndex(const std::vector<MovieItem>& items);
     void playQueuedItem(const MovieItem& item, bool fromStart, PlayDestination destination,
         std::optional<qint64> explicitPositionTicks = {}, bool muted = false);
     void playEpisodeWithContext(const MovieItem& episode, int direction, bool fromStart, PlayDestination destination,
@@ -336,6 +341,7 @@ private:
     // AppControllerRemote.cpp: commands another client sent through a source.
     void handleRemoteCommand(const QString& accountId, const QVariantMap& command);
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
+    void queueRemoteItems(const QStringList& itemIds, bool next);
     // Folder-like containers open their child listing; everything else plays directly.
     void playOrOpen(const MovieItem& item, bool fromStart = false);
     void handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
@@ -422,6 +428,8 @@ private:
     RequestGeneration m_playbackLoadGeneration;
     RequestGeneration m_syncPlayQueueRequestGeneration;
     RequestGeneration m_remotePlaybackRequestGeneration;
+    // Remote appends; only a new session retires them.
+    RequestGeneration m_remoteQueueGeneration;
     bool m_shuttingDown = false;
     bool m_codecFallbackAttempted = false;
     // The ceiling a quality change moved away from, kept only until that
