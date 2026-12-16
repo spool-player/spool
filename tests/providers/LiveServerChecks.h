@@ -73,9 +73,8 @@ inline bool offers(SourceHub& hub, const QString& accountId, const QString& item
 // Jellyfin lets playlist owners rename their playlists, and only
 // administrators rename collections. A viewer who is no administrator, but
 // may manage collections, checks both.
-inline void checkViewerRenames(const Server& live, const QString& movieId, const QString& collectionId)
+inline void checkViewerRenames(const Server& live, Admin& admin, const QString& movieId, const QString& collectionId)
 {
-    Admin admin(live);
     const QJsonObject viewer
         = QJsonDocument::fromJson(admin.call("POST", QStringLiteral("/Users/New"),
                                       R"({"Name":"spool-viewer","Password":"spool-viewer-password"})"))
@@ -86,6 +85,22 @@ inline void checkViewerRenames(const Server& live, const QString& movieId, const
         "the administrator adds a viewer who is not an administrator");
     policy.insert(QStringLiteral("EnableCollectionManagement"), true);
     admin.call("POST", "/Users/" + viewerId + "/Policy", QJsonDocument(policy).toJson(QJsonDocument::Compact));
+
+    // The rename has stuck: no library scan is left running that could undo
+    // it, and the server names the collection the new way for both users.
+    admin.waitForLibraryTasks("library tasks finish before the viewer reads the collection");
+    for (const QString& user : { admin.userId, viewerId }) {
+        const QString title
+            = QJsonDocument::fromJson(admin.call("GET", "/Items/" + SourceHub::rawId(collectionId) + "?userId=" + user))
+                  .object()
+                  .value(QStringLiteral("Name"))
+                  .toString();
+        std::cout << "collection for " << (user == viewerId ? "the viewer" : "the administrator") << ": "
+                  << title.toStdString() << '\n';
+        require(title == QStringLiteral("Live saga"),
+            "the server keeps the collection's new name (Jellyfin puts the old one back when a library scan ran over "
+            "the rename)");
+    }
 
     Client client("spool-live-viewer");
     SourceHub& hub = client.hub();
@@ -317,10 +332,17 @@ inline int checkProvider(const Server& live)
     require(!targets.value(QStringLiteral("items")).toList().isEmpty(), "the new playlist is a target");
 
     if (!live.emby()) {
-        // An administrator renames a collection; a viewer may not.
+        // An administrator renames a collection; a viewer may not. Jellyfin
+        // adds a Collections library for a server's first collection, and a new
+        // library starts a scan, which must be over before the rename.
+        Admin admin(live);
+        const bool firstCollection = !admin.hasLibrary(QStringLiteral("boxsets"));
+        const QString scanBefore = admin.libraryTasks().lastScan;
         QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
             { { "action", "collection" }, { "itemId", SourceHub::rawId(details.id) }, { "itemType", "Movie" },
                 { "newName", "Live box" } }));
+        admin.waitForLibraryTasks("the scan the first collection starts finishes",
+            firstCollection ? std::optional<QString>(scanBefore) : std::nullopt);
         const QString collection = targetNamed(hub, accountId, "collection", QStringLiteral("Live box"));
         require(!collection.isEmpty() && offers(hub, accountId, collection, QStringLiteral("rename")),
             "an administrator may rename a collection");
@@ -329,7 +351,7 @@ inline int checkProvider(const Server& live)
                 { "newName", "Live saga" } }));
         require(targetNamed(hub, accountId, "collection", QStringLiteral("Live saga")) == collection,
             "the server renames the collection");
-        checkViewerRenames(live, SourceHub::rawId(details.id), collection);
+        checkViewerRenames(live, admin, SourceHub::rawId(details.id), collection);
     }
 
     std::cout << "events:";
