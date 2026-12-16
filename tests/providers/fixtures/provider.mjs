@@ -150,7 +150,8 @@ export function createSource(config, sourceHost) {
             const result = {item: item(args.itemId)};
             if (config.variants && config.variants[args.itemId])
                 result.item.variants = config.variants[args.itemId];
-            return config.delayedReads ? host.delay(20).then(function() { return result; }) : result;
+            const delay = config.delayedReads ? 20 : (config.detailsDelays || {})[args.itemId];
+            return delay ? host.delay(delay).then(function() { return result; }) : result;
         },
         items: function(args, host) {
             failing();
