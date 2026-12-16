@@ -106,11 +106,15 @@ def main():
                     'no_proxy': '127.0.0.1,localhost',
                 }
                 # The selector and the server may log authenticated traffic. Publish
-                # only the phase and exit status, with no raw process output.
+                # only the phase, the exit status and the failed check's own fixed
+                # text, never raw process output.
                 result = subprocess.run([str(args.spool_tests.resolve()), 'live-jellyfin'], env=env,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
                 report['selectorExitCode'] = result.returncode
                 report['passed'] = result.returncode == 0
+                failed = re.findall(rb'^spool-test-require: ([ -~]{1,200})$', result.stdout, re.MULTILINE)
+                if failed:
+                    report['failedCheck'] = failed[-1].decode('ascii')
             finally:
                 server.stop()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
@@ -118,6 +122,8 @@ def main():
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print('Jellyfin provider compatibility:', 'passed' if report['passed'] else f"failed in {report['phase']}")
+    if report.get('failedCheck'):
+        print('Failed check:', report['failedCheck'])
     return 0 if report['passed'] else 1
 
 
