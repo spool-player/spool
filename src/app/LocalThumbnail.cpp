@@ -15,7 +15,24 @@
 #include <memory>
 
 namespace Spool {
-QByteArray localThumbnail(const QUrl& url, const QString& cacheDirectory, QString& error)
+namespace {
+    // About a thousand thumbnails.
+    constexpr qint64 kThumbnailCacheBytes = 32LL * 1024 * 1024;
+}
+
+void pruneLocalThumbnails(const QString& directory, qint64 maximumBytes)
+{
+    qint64 kept = 0;
+    const QFileInfoList files
+        = QDir(directory).entryInfoList({ QStringLiteral("*.jpg") }, QDir::Files, QDir::Time); // newest first
+    for (const QFileInfo& file : files) {
+        kept += file.size();
+        if (kept > maximumBytes)
+            QFile::remove(file.absoluteFilePath());
+    }
+}
+
+QByteArray localThumbnail(const QUrl& url, const QString& directory, QString& error)
 {
     QUrl fileUrl(url);
     fileUrl.setScheme(QStringLiteral("file"));
@@ -27,13 +44,12 @@ QByteArray localThumbnail(const QUrl& url, const QString& cacheDirectory, QStrin
     }
     const QByteArray identity = source.canonicalFilePath().toUtf8() + '\n' + QByteArray::number(source.size()) + '\n'
         + QByteArray::number(source.lastModified().toMSecsSinceEpoch());
-    const QString directory = QDir(cacheDirectory).filePath(QStringLiteral("local-thumbnails-v1"));
-    QDir().mkpath(directory);
-    const QString destination = QDir(directory).filePath(
-        QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex())
-        + QStringLiteral(".jpg"));
-    QFile cached(destination);
-    if (cached.open(QIODevice::ReadOnly))
+    const QString destination = directory.isEmpty()
+        ? QString()
+        : QDir(directory).filePath(
+              QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex())
+              + QStringLiteral(".jpg"));
+    if (QFile cached(destination); !destination.isEmpty() && cached.open(QIODevice::ReadOnly))
         return cached.readAll();
 
     std::unique_ptr<mpv_handle, decltype(&mpv_terminate_destroy)> decoder(mpv_create(), &mpv_terminate_destroy);
@@ -110,9 +126,12 @@ QByteArray localThumbnail(const QUrl& url, const QString& cacheDirectory, QStrin
         error = QStringLiteral("Could not encode the local thumbnail");
         return {};
     }
+    if (destination.isEmpty())
+        return bytes;
+    QDir().mkpath(directory);
     QSaveFile saved(destination);
-    if (saved.open(QIODevice::WriteOnly) && saved.write(bytes) == bytes.size())
-        saved.commit();
+    if (saved.open(QIODevice::WriteOnly) && saved.write(bytes) == bytes.size() && saved.commit())
+        pruneLocalThumbnails(directory, kThumbnailCacheBytes);
     return bytes;
 }
 }

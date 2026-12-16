@@ -1173,9 +1173,9 @@ int main(int argc, char **argv)
     logLine("artwork: cpu logical=%d physical=%d smt=%s source=%s decodeThreads=%d", cpuTopology.logicalCpus,
         cpuTopology.physicalCores, cpuTopology.smtDetected ? "true" : "false", qPrintable(cpuTopology.source),
         cpuTopology.artworkDecodeThreads);
-    auto artworkService = std::make_unique<Spool::ArtworkService>(qmlImageCachePath + QStringLiteral("/artwork"),
-        memoryBudget.qmlImageDiskCacheBytes, memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads,
-        &tlsTrust);
+    auto artworkService
+        = std::make_unique<Spool::ArtworkService>(qmlImageCachePath, memoryBudget.qmlImageDiskCacheBytes,
+            memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
     Spool::TrickplayService trickplay(hub.artwork(), &tlsTrust);

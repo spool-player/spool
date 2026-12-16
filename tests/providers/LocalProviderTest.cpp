@@ -15,6 +15,7 @@
 #include <QCoroTask>
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -499,8 +500,24 @@ SPOOL_TEST_MAIN("local-provider")
     const QColor center = image.pixelColor(image.width() / 2, image.height() / 2);
     require(center.red() > 180 && center.green() < 40 && center.blue() < 40,
         "thumbnail contains the decoded red video frame, not an initial black render");
-    require(localThumbnail(thumbnail, thumbnails.path(), thumbnailError) == bytes,
-        "repeated thumbnail requests reuse the persisted frame");
+    require(localThumbnail(thumbnail, thumbnails.path(), thumbnailError) == bytes
+            && QDir(thumbnails.path()).entryList({ QStringLiteral("*.jpg") }, QDir::Files).size() == 1,
+        "repeated thumbnail requests reuse the frame persisted in the given directory");
+    // Thumbnails have a directory of their own, bounded in size: beyond the
+    // bound the oldest go.
+    const QDir bounded(thumbnails.filePath(QStringLiteral("bounded")));
+    require(QDir().mkpath(bounded.path()), "bounded thumbnail directory");
+    const QDateTime now = QDateTime::currentDateTime();
+    for (int age = 0; age < 4; ++age) {
+        QFile file(bounded.filePath(QStringLiteral("%1.jpg").arg(age)));
+        require(file.open(QIODevice::WriteOnly) && file.write(QByteArray(100, 'x')) == 100 && file.flush()
+                && file.setFileTime(now.addSecs(-60 * age), QFileDevice::FileModificationTime),
+            "aged thumbnail fixture");
+    }
+    pruneLocalThumbnails(bounded.path(), 250);
+    require(bounded.entryList({ QStringLiteral("*.jpg") }, QDir::Files, QDir::Name)
+            == QStringList { QStringLiteral("0.jpg"), QStringLiteral("1.jpg") },
+        "thumbnails beyond the bound are removed oldest first");
 
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", combined.filePath("credentials").toUtf8());
     DatabaseManager database;

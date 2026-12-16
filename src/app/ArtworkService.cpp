@@ -21,7 +21,6 @@
 #include <QQuickTextureFactory>
 #include <QRunnable>
 #include <QScopeGuard>
-#include <QSet>
 #include <QUrlQuery>
 
 #include <chrono>
@@ -117,33 +116,56 @@ namespace {
 
 class ArtworkFetchWorker final : public QObject {
 public:
-    ArtworkFetchWorker(
-        QString cacheDirectory, qint64 networkCacheBytes, ArtworkService *service, TlsTrustController *tlsTrust)
+    ArtworkFetchWorker(QString cacheDirectory, qint64 networkCacheBytes, std::shared_ptr<ArtworkByteCache> byteCache,
+        ArtworkService *service, TlsTrustController *tlsTrust)
         : m_cacheDirectory(std::move(cacheDirectory))
         , m_networkCacheBytes(networkCacheBytes)
+        , m_byteCache(std::move(byteCache))
         , m_service(service)
         , m_tlsTrust(tlsTrust)
     {
     }
 
+    // A render whose image is already on its way, for another tile or as a
+    // prefetch, waits for that response rather than asking a second time.
     void fetchRender(int requestId, QUrl url, QString key, QByteArray headers)
     {
         ensureNetwork();
         if (!m_network || !validArtworkUrl(url)) {
-            deliverRender(requestId, key, {}, QStringLiteral("Invalid artwork URL"), false);
+            deliverRender(requestId, {}, QStringLiteral("Invalid artwork URL"), false);
             return;
         }
-        m_renderQueue.enqueue({ requestId, std::move(url), monotonicNs(), std::move(key), std::move(headers) });
+        // Arrived since the GUI thread looked.
+        if (QByteArray cached = m_byteCache->get(key); !cached.isEmpty()) {
+            deliverRender(requestId, std::move(cached), {}, true);
+            return;
+        }
+        const qint64 queuedNs = monotonicNs();
+        auto fetch = m_fetches.find(key);
+        if (fetch == m_fetches.end()) {
+            fetch = m_fetches.insert(key, Fetch {});
+            fetch->queueId = requestId;
+            m_renderQueue.enqueue({ requestId, std::move(url), queuedNs, key, std::move(headers) });
+        } else if (fetch->reply && !fetch->token) {
+            // A prefetch the screen now waits for takes a download slot.
+            holdSlot(*fetch);
+        }
+        fetch->waiters.push_back({ requestId, queuedNs });
+        m_waiting.insert(requestId, key);
         drainRender();
     }
 
     void cancelRender(int requestId)
     {
-        m_renderQueue.cancel(requestId);
-
-        QNetworkReply *reply = m_renderReplies.take(requestId);
-        if (reply)
-            reply->abort();
+        const auto fetch = m_fetches.find(m_waiting.take(requestId));
+        if (fetch != m_fetches.end()) {
+            fetch->waiters.removeIf([requestId](const Waiter& waiter) { return waiter.requestId == requestId; });
+            // Other tiles still wait for it, or it is a prefetch, which the
+            // byte cache wants either way.
+            if (fetch->waiters.isEmpty() && !fetch->prefetch)
+                abandon(fetch);
+        }
+        drainRender();
         drainPrefetch();
     }
 
@@ -160,14 +182,18 @@ public:
         drainPrefetch();
     }
 
+    // A prefetch a visible tile waits for has become that tile's fetch.
     void cancelPrefetches()
     {
         m_prefetchQueue.retarget();
-        const auto replies = m_prefetchReplies;
-        for (QNetworkReply *reply : replies) {
-            if (reply)
-                reply->abort();
+        QStringList idle;
+        for (auto fetch = m_fetches.cbegin(); fetch != m_fetches.cend(); ++fetch) {
+            if (fetch->prefetch && fetch->waiters.isEmpty())
+                idle.push_back(fetch.key());
         }
+        for (const QString& key : std::as_const(idle))
+            abandon(m_fetches.find(key));
+        drainRender();
     }
 
     // Zero adapts to each server; anything else is the user's fixed number.
@@ -199,15 +225,37 @@ public:
     void cancelAll()
     {
         m_renderQueue.clear();
-        cancelPrefetches();
-        const auto renderReplies = m_renderReplies;
-        for (QNetworkReply *reply : renderReplies) {
-            if (reply)
-                reply->abort();
+        m_prefetchQueue.retarget();
+        m_waiting.clear();
+        const QStringList keys = m_fetches.keys();
+        for (const QString& key : keys) {
+            const auto fetch = m_fetches.find(key);
+            fetch->waiters.clear();
+            if (fetch->reply)
+                abandon(fetch);
+            else
+                m_fetches.erase(fetch);
         }
     }
 
 private:
+    struct Waiter {
+        int requestId = 0;
+        qint64 queuedNs = 0;
+    };
+    // One image on its way, or queued to be, and every render waiting for it.
+    struct Fetch {
+        QUrl url;
+        QNetworkReply *reply = nullptr;
+        QList<Waiter> waiters;
+        // The render queue entry, while queued.
+        int queueId = 0;
+        // Its entry in the origin's peakOpen, while it holds a download slot.
+        int token = 0;
+        qint64 startedNs = 0;
+        bool prefetch = false;
+    };
+
     struct Origin {
         ArtworkConcurrency control;
         int inFlight = 0;
@@ -329,6 +377,103 @@ private:
         return reply;
     }
 
+    void start(QHash<QString, Fetch>::iterator fetch, const QUrl& url, const QByteArray& headers, bool prefetch)
+    {
+        const QString key = fetch.key();
+        fetch->url = url;
+        fetch->prefetch = prefetch;
+        fetch->startedNs = monotonicNs();
+        QNetworkReply *reply = get(url, headers);
+        fetch->reply = reply;
+        if (!prefetch)
+            holdSlot(*fetch);
+        auto firstByteNs = std::make_shared<qint64>(-1);
+        connect(reply, &QNetworkReply::metaDataChanged, this, [firstByteNs, startedNs = fetch->startedNs] {
+            if (*firstByteNs < 0)
+                *firstByteNs = monotonicNs() - startedNs;
+        });
+        connect(reply, &QNetworkReply::finished, this,
+            [this, key, reply, firstByteNs] { finishFetch(key, reply, *firstByteNs); });
+    }
+
+    // The adaptive limit counts renders, and prefetches a render joined.
+    void holdSlot(Fetch& fetch)
+    {
+        Origin& origin = originFor(artworkOrigin(fetch.url));
+        fetch.token = ++m_lastToken;
+        ++origin.inFlight;
+        origin.peakOpen.insert(fetch.token, 0);
+        for (int& peak : origin.peakOpen)
+            peak = std::max(peak, origin.inFlight);
+    }
+
+    // Returns the most fetches open to the server while this one held a slot.
+    int releaseSlot(Fetch& fetch)
+    {
+        if (!fetch.token)
+            return 0;
+        Origin& origin = originFor(artworkOrigin(fetch.url));
+        const int sharedWith = origin.peakOpen.take(fetch.token);
+        origin.inFlight = std::max(0, origin.inFlight - 1);
+        fetch.token = 0;
+        return sharedWith;
+    }
+
+    // Stops a fetch nobody waits for any more; its reply finishes unheard.
+    void abandon(QHash<QString, Fetch>::iterator fetch)
+    {
+        QNetworkReply *reply = fetch->reply;
+        releaseSlot(*fetch);
+        if (fetch->prefetch)
+            m_prefetchQueue.complete(fetch->url);
+        else if (!reply)
+            m_renderQueue.cancel(fetch->queueId);
+        m_fetches.erase(fetch);
+        if (reply)
+            reply->abort();
+    }
+
+    void finishFetch(const QString& key, QNetworkReply *reply, qint64 firstByteNs)
+    {
+        const auto found = m_fetches.find(key);
+        if (found == m_fetches.end() || found->reply != reply) {
+            reply->deleteLater();
+            return;
+        }
+        Fetch fetch = std::move(*found);
+        m_fetches.erase(found);
+        const bool diskCache = reply->attribute(QNetworkRequest::SourceIsFromCacheAttribute).toBool();
+        const qint64 finishedNs = monotonicNs();
+        // A prefetch a render joined ran for a while uncounted.
+        const bool sampled = fetch.token && !fetch.prefetch;
+        const int sharedWith = releaseSlot(fetch);
+        // Cache hits and failures say nothing about the network.
+        if (sampled && !diskCache && reply->error() == QNetworkReply::NoError) {
+            Origin& origin = originFor(artworkOrigin(fetch.url));
+            if (origin.control.automatic())
+                noteFirstByte(origin, static_cast<double>(firstByteNs) / 1e6);
+            origin.control.record(static_cast<double>(finishedNs - fetch.startedNs) / 1e6, sharedWith);
+            noteLimit(origin);
+        }
+        if (fetch.prefetch)
+            m_prefetchQueue.complete(fetch.url);
+        for (const Waiter& waiter : std::as_const(fetch.waiters))
+            m_waiting.remove(waiter.requestId);
+        finishReply(reply, [&](QByteArray bytes, QString error) {
+            // Cached here, before anything can ask for it again, and whether
+            // or not the tiles that asked are still there.
+            if (error.isEmpty() && !bytes.isEmpty())
+                m_byteCache->insert(key, bytes);
+            for (const Waiter& waiter : std::as_const(fetch.waiters)) {
+                const qint64 since = std::max(fetch.startedNs, waiter.queuedNs);
+                deliverRender(waiter.requestId, bytes, error, diskCache,
+                    std::max<qint64>(0, fetch.startedNs - waiter.queuedNs), std::max<qint64>(0, finishedNs - since));
+            }
+        });
+        drainRender();
+        drainPrefetch();
+    }
+
     void drainRender()
     {
         ensureNetwork();
@@ -338,76 +483,36 @@ private:
             Origin& origin = originFor(key);
             return origin.inFlight < origin.control.limit();
         })) {
-            const ArtworkRenderRequest request = std::move(*next);
-            const QString originKey = artworkOrigin(request.url);
-            Origin& origin = m_origins[originKey];
-            ++origin.inFlight;
-            origin.peakOpen.insert(request.requestId, 0);
-            for (int& peak : origin.peakOpen)
-                peak = std::max(peak, origin.inFlight);
-            const qint64 fetchStartedNs = monotonicNs();
-            QNetworkReply *reply = get(request.url, request.headers);
-            m_renderReplies.insert(request.requestId, reply);
-            const QString key = request.key;
-            auto firstByteNs = std::make_shared<qint64>(-1);
-            connect(reply, &QNetworkReply::metaDataChanged, this, [firstByteNs, fetchStartedNs] {
-                if (*firstByteNs < 0)
-                    *firstByteNs = monotonicNs() - fetchStartedNs;
-            });
-            connect(reply, &QNetworkReply::finished, this,
-                [this, reply, requestId = request.requestId, key, queuedNs = request.queuedNs, fetchStartedNs,
-                    originKey, firstByteNs]() {
-                    m_renderReplies.remove(requestId);
-                    const bool diskCache = reply->attribute(QNetworkRequest::SourceIsFromCacheAttribute).toBool();
-                    const qint64 finishedNs = monotonicNs();
-                    if (const auto origin = m_origins.find(originKey); origin != m_origins.end()) {
-                        const int sharedWith = origin->peakOpen.take(requestId);
-                        origin->inFlight = std::max(0, origin->inFlight - 1);
-                        // Cache hits and failures say nothing about the network.
-                        if (!diskCache && reply->error() == QNetworkReply::NoError) {
-                            if (origin->control.automatic())
-                                noteFirstByte(*origin, static_cast<double>(*firstByteNs) / 1e6);
-                            origin->control.record(static_cast<double>(finishedNs - fetchStartedNs) / 1e6, sharedWith);
-                            noteLimit(*origin);
-                        }
-                    }
-                    finishReply(reply,
-                        [this, requestId, key, diskCache, queuedNs, fetchStartedNs, finishedNs](
-                            QByteArray bytes, QString error) {
-                            deliverRender(requestId, key, std::move(bytes), std::move(error), diskCache,
-                                std::max<qint64>(0, fetchStartedNs - queuedNs),
-                                std::max<qint64>(0, finishedNs - fetchStartedNs));
-                        });
-                    drainRender();
-                    drainPrefetch();
-                });
+            const auto fetch = m_fetches.find(next->key);
+            if (fetch != m_fetches.end() && !fetch->reply)
+                start(fetch, next->url, next->headers, false);
         }
     }
 
     void drainPrefetch()
     {
         ensureNetwork();
-        if (!m_network || !m_renderQueue.empty() || !m_renderReplies.isEmpty())
+        if (!m_network || !m_renderQueue.empty() || m_prefetchQueue.empty())
             return;
         // Speculative fetches get half of what the screen would, and only
         // while it is not waiting on anything.
-        const int prefetchLimit = m_prefetchQueue.empty()
-            ? 0
-            : std::max(2, m_origins.value(artworkOrigin(m_prefetchQueue.head())).control.limit() / 2);
-        while (m_prefetchReplies.size() < prefetchLimit && !m_prefetchQueue.empty()) {
+        int open = 0;
+        for (const Fetch& fetch : std::as_const(m_fetches)) {
+            if (!fetch.waiters.isEmpty())
+                return;
+            ++open;
+        }
+        const int limit = std::max(2, m_origins.value(artworkOrigin(m_prefetchQueue.head())).control.limit() / 2);
+        while (open < limit && !m_prefetchQueue.empty()) {
             const QUrl url = m_prefetchQueue.takeNext();
             const QString key = cacheKeyForUrl(url);
-            QNetworkReply *reply = get(url);
-            m_prefetchReplies.insert(reply);
-            connect(reply, &QNetworkReply::finished, this, [this, reply, key, url]() {
-                m_prefetchReplies.remove(reply);
+            // Already on its way, or already here.
+            if (m_fetches.contains(key) || m_byteCache->contains(key)) {
                 m_prefetchQueue.complete(url);
-                finishReply(reply, [this, key](QByteArray bytes, QString error) {
-                    if (error.isEmpty() && !bytes.isEmpty())
-                        deliverPrefetch(key, std::move(bytes));
-                });
-                drainPrefetch();
-            });
+                continue;
+            }
+            start(m_fetches.insert(key, Fetch {}), url, {}, true);
+            ++open;
         }
     }
 
@@ -429,45 +534,37 @@ private:
             callback(std::move(bytes), error);
     }
 
-    void deliverRender(int requestId, QString key, QByteArray bytes, QString error, bool diskCache, qint64 queueNs = 0,
-        qint64 fetchNs = 0)
+    void deliverRender(
+        int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs = 0, qint64 fetchNs = 0)
     {
         QPointer<ArtworkService> service = m_service;
         QMetaObject::invokeMethod(
             m_service,
-            [service, requestId, key = std::move(key), bytes = std::move(bytes), error = std::move(error), diskCache,
-                queueNs, fetchNs]() mutable {
+            [service, requestId, bytes = std::move(bytes), error = std::move(error), diskCache, queueNs,
+                fetchNs]() mutable {
                 if (service)
                     service->handleRenderFetched(
-                        requestId, std::move(key), std::move(bytes), std::move(error), diskCache, queueNs, fetchNs);
-            },
-            Qt::QueuedConnection);
-    }
-
-    void deliverPrefetch(QString key, QByteArray bytes)
-    {
-        QPointer<ArtworkService> service = m_service;
-        QMetaObject::invokeMethod(
-            m_service,
-            [service, key = std::move(key), bytes = std::move(bytes)]() mutable {
-                if (service)
-                    service->handlePrefetched(std::move(key), std::move(bytes));
+                        requestId, std::move(bytes), std::move(error), diskCache, queueNs, fetchNs);
             },
             Qt::QueuedConnection);
     }
 
     QString m_cacheDirectory;
     qint64 m_networkCacheBytes = 0;
+    std::shared_ptr<ArtworkByteCache> m_byteCache;
     QPointer<ArtworkService> m_service;
     TlsTrustController *m_tlsTrust = nullptr;
     QNetworkAccessManager *m_network = nullptr;
     ArtworkRenderQueue m_renderQueue;
-    QHash<int, QNetworkReply *> m_renderReplies;
     ArtworkPrefetchQueue m_prefetchQueue;
-    QSet<QNetworkReply *> m_prefetchReplies;
+    // By cache key: everything queued to render or on its way.
+    QHash<QString, Fetch> m_fetches;
+    // By request: the fetch it waits for.
+    QHash<int, QString> m_waiting;
     QHash<QString, Origin> m_origins;
     int m_fixedLimit = 0;
     int m_networkReplies = 0;
+    int m_lastToken = 0;
 };
 
 class ArtworkImageResponse final : public QQuickImageResponse {
@@ -582,6 +679,12 @@ QByteArray ArtworkByteCache::get(const QString& key)
     return bytes ? *bytes : QByteArray();
 }
 
+bool ArtworkByteCache::contains(const QString& key)
+{
+    QMutexLocker locker(&m_mutex);
+    return m_cache.contains(key);
+}
+
 void ArtworkByteCache::insert(const QString& key, QByteArray bytes)
 {
     if (bytes.isEmpty())
@@ -598,11 +701,11 @@ void ArtworkByteCache::clear()
     m_cache.clear();
 }
 
-ArtworkService::ArtworkService(QString cacheDirectory, qint64 networkCacheBytes, int byteCacheBytes, int decodeThreads,
+ArtworkService::ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int byteCacheBytes, int decodeThreads,
     TlsTrustController *tlsTrust, QObject *parent)
     : QObject(parent)
-    , m_cacheDirectory(std::move(cacheDirectory))
-    , m_networkCacheBytes(networkCacheBytes)
+    , m_thumbnailDirectory(
+          cacheRoot.isEmpty() ? QString() : QDir(cacheRoot).filePath(QStringLiteral("local-thumbnails")))
     , m_byteCache(std::make_shared<ArtworkByteCache>(byteCacheBytes))
 {
     m_decodePool.setMaxThreadCount(std::max(1, decodeThreads));
@@ -623,7 +726,11 @@ ArtworkService::ArtworkService(QString cacheDirectory, qint64 networkCacheBytes,
             m_deliveryTimer.stop();
     });
 
-    m_worker = new ArtworkFetchWorker(m_cacheDirectory, m_networkCacheBytes, this, tlsTrust);
+    // QNetworkDiskCache sizes and expires only its own entries, so local
+    // thumbnails keep a directory of their own beside it.
+    m_worker
+        = new ArtworkFetchWorker(cacheRoot.isEmpty() ? QString() : QDir(cacheRoot).filePath(QStringLiteral("artwork")),
+            networkCacheBytes, m_byteCache, this, tlsTrust);
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_workerThread.start();
@@ -938,14 +1045,15 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
                 return;
             const qint64 started = monotonicNs();
             QString error;
-            QByteArray bytes = localThumbnail(url, m_cacheDirectory, error);
+            QByteArray bytes = localThumbnail(url, m_thumbnailDirectory, error);
             const qint64 fetched = monotonicNs() - started;
+            if (error.isEmpty())
+                m_byteCache->insert(key, bytes);
             QMetaObject::invokeMethod(
                 this,
-                [this, requestId, key, bytes = std::move(bytes), error = std::move(error), queued, started,
+                [this, requestId, bytes = std::move(bytes), error = std::move(error), queued, started,
                     fetched]() mutable {
-                    handleRenderFetched(
-                        requestId, key, std::move(bytes), std::move(error), true, started - queued, fetched);
+                    handleRenderFetched(requestId, std::move(bytes), std::move(error), true, started - queued, fetched);
                 },
                 Qt::QueuedConnection);
         }));
@@ -971,8 +1079,10 @@ void ArtworkService::cancelRequest(int requestId)
     invokeWorker([requestId](ArtworkFetchWorker *worker) { worker->cancelRender(requestId); });
 }
 
+// The bytes are in the byte cache already, put there where they arrived, so
+// a response cancelled meanwhile loses nothing.
 void ArtworkService::handleRenderFetched(
-    int requestId, QString key, QByteArray bytes, QString error, bool diskCache, qint64 queueNs, qint64 fetchNs)
+    int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs, qint64 fetchNs)
 {
     const qint64 startedNs = m_requestStarts.take(requestId);
     const QPointer<ArtworkImageResponse> response = m_responses.take(requestId);
@@ -991,15 +1101,7 @@ void ArtworkService::handleRenderFetched(
         response->finish({}, std::move(error));
         return;
     }
-    if (m_byteCache)
-        m_byteCache->insert(key, bytes);
     startDecode(response, std::move(bytes), timing);
-}
-
-void ArtworkService::handlePrefetched(QString key, QByteArray bytes)
-{
-    if (m_byteCache)
-        m_byteCache->insert(key, std::move(bytes));
 }
 
 void ArtworkService::startDecode(ArtworkImageResponse *response, QByteArray bytes, Timing timing)
