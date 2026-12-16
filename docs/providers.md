@@ -179,9 +179,8 @@ dropped), cleared when the account stops. An `info` issue never asks for
 anything; `error` and `warning` issues with an action become the card's action
 and light the Accounts dot in the nav bar.
 
-**Profiles & servers** shows each set with its server(s), its startup choice and
-Add profile, then one tile per person. Tiles carry one short state (Watching,
-Opening…, PIN required, Connection issue, Sign in again, Removing…). Activation
+A card's status names one short state (Watching as …, Opening…, PIN needed,
+Can't connect, Sign in needed, Removing…), and so does each person's tile. Activation
 failures appear beside their profile as an accessible alert. A failed operation
 on a running account also warns on Home and emits a notification: a live provider
 runtime does not establish server reachability or valid credentials. A successful
