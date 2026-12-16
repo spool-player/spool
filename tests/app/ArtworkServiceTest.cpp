@@ -256,7 +256,8 @@ void credentialPolicy()
 constexpr int kLatencyMs = 100;
 
 // A slow image server: it answers each GET after a delay, or holds it until
-// released, and counts the GETs per image. "missing-*" images are 404s.
+// released, and counts the GETs per image. "missing-*" images are 404s that
+// still carry an image, as servers sending a placeholder do.
 class ImageServer final : public QObject {
 public:
     explicit ImageServer(bool cacheable = false)
@@ -319,15 +320,12 @@ private:
     }
     void respond(QTcpSocket *socket, const QString& name)
     {
-        QByteArray response;
-        if (name.startsWith(QLatin1String("missing"))) {
-            response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
-        } else {
-            response
-                = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(m_png.size())
-                + "\r\n" + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n")
-                + "\r\n" + m_png;
-        }
+        const QByteArray status
+            = name.startsWith(QLatin1String("missing")) ? "404 Not Found" : QByteArrayLiteral("200 OK");
+        const QByteArray response = "HTTP/1.1 " + status
+            + "\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(m_png.size()) + "\r\n"
+            + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n") + "\r\n"
+            + m_png;
         socket->write(response);
         socket->flush();
     }
@@ -462,7 +460,7 @@ int getsAfterLateCancel(const QString& name)
     server.release();
     // The GUI thread does not run meanwhile, so the cancellation stays queued
     // while the worker receives the response.
-    QThread::msleep(500);
+    QThread::msleep(1000);
     finish(responses);
     finish(request(service, { url }));
     return server.gets(name);

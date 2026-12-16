@@ -503,21 +503,26 @@ SPOOL_TEST_MAIN("local-provider")
     require(localThumbnail(thumbnail, thumbnails.path(), thumbnailError) == bytes
             && QDir(thumbnails.path()).entryList({ QStringLiteral("*.jpg") }, QDir::Files).size() == 1,
         "repeated thumbnail requests reuse the frame persisted in the given directory");
-    // Thumbnails have a directory of their own, bounded in size: beyond the
-    // bound the oldest go.
+    // The thumbnail directory holds at most 32 MiB: a new thumbnail pushes
+    // out the oldest ones.
     const QDir bounded(thumbnails.filePath(QStringLiteral("bounded")));
     require(QDir().mkpath(bounded.path()), "bounded thumbnail directory");
     const QDateTime now = QDateTime::currentDateTime();
-    for (int age = 0; age < 4; ++age) {
-        QFile file(bounded.filePath(QStringLiteral("%1.jpg").arg(age)));
-        require(file.open(QIODevice::WriteOnly) && file.write(QByteArray(100, 'x')) == 100 && file.flush()
+    const QByteArray mebibyte(1024 * 1024, 'x');
+    for (int age = 1; age <= 33; ++age) {
+        QFile file(bounded.filePath(QStringLiteral("old-%1.jpg").arg(age)));
+        require(file.open(QIODevice::WriteOnly) && file.write(mebibyte) == mebibyte.size() && file.flush()
                 && file.setFileTime(now.addSecs(-60 * age), QFileDevice::FileModificationTime),
             "aged thumbnail fixture");
     }
-    pruneLocalThumbnails(bounded.path(), 250);
-    require(bounded.entryList({ QStringLiteral("*.jpg") }, QDir::Files, QDir::Name)
-            == QStringList { QStringLiteral("0.jpg"), QStringLiteral("1.jpg") },
-        "thumbnails beyond the bound are removed oldest first");
+    require(!localThumbnail(thumbnail, bounded.path(), thumbnailError).isEmpty(), "the thumbnail is generated again");
+    qint64 keptBytes = 0;
+    const QFileInfoList kept = bounded.entryInfoList({ QStringLiteral("*.jpg") }, QDir::Files);
+    for (const QFileInfo& file : kept)
+        keptBytes += file.size();
+    require(keptBytes <= 32 * 1024 * 1024 && kept.size() == 32 && bounded.exists(QStringLiteral("old-1.jpg"))
+            && !bounded.exists(QStringLiteral("old-32.jpg")) && !bounded.exists(QStringLiteral("old-33.jpg")),
+        "a new thumbnail keeps the directory within its bound by removing the oldest");
 
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", combined.filePath("credentials").toUtf8());
     DatabaseManager database;

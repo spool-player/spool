@@ -18,17 +18,17 @@ namespace Spool {
 namespace {
     // About a thousand thumbnails.
     constexpr qint64 kThumbnailCacheBytes = 32LL * 1024 * 1024;
-}
 
-void pruneLocalThumbnails(const QString& directory, qint64 maximumBytes)
-{
-    qint64 kept = 0;
-    const QFileInfoList files
-        = QDir(directory).entryInfoList({ QStringLiteral("*.jpg") }, QDir::Files, QDir::Time); // newest first
-    for (const QFileInfo& file : files) {
-        kept += file.size();
-        if (kept > maximumBytes)
-            QFile::remove(file.absoluteFilePath());
+    void pruneThumbnails(const QString& directory)
+    {
+        qint64 kept = 0;
+        const QFileInfoList files
+            = QDir(directory).entryInfoList({ QStringLiteral("*.jpg") }, QDir::Files, QDir::Time); // newest first
+        for (const QFileInfo& file : files) {
+            kept += file.size();
+            if (kept > kThumbnailCacheBytes)
+                QFile::remove(file.absoluteFilePath());
+        }
     }
 }
 
@@ -131,7 +131,7 @@ QByteArray localThumbnail(const QUrl& url, const QString& directory, QString& er
     QDir().mkpath(directory);
     QSaveFile saved(destination);
     if (saved.open(QIODevice::WriteOnly) && saved.write(bytes) == bytes.size() && saved.commit())
-        pruneLocalThumbnails(directory, kThumbnailCacheBytes);
+        pruneThumbnails(directory);
     return bytes;
 }
 }
