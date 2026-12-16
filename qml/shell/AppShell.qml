@@ -148,6 +148,15 @@ KeyRouter {
         restoreMode: Binding.RestoreNone
     }
 
+    // Changed items refresh the library grid only while it is on screen; one
+    // out of sight, behind the player included, refreshes once it shows again.
+    Binding {
+        target: Browse
+        property: "showing"
+        value: root.route === "libraryGrid" && !root.playerHoldsScreen
+        restoreMode: Binding.RestoreNone
+    }
+
     HoverHandler {
         // Android can synthesize mouse hover around a touch sequence. It must
         // not re-enable keyboard focus or resize controls between swipes.

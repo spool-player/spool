@@ -35,6 +35,8 @@ public:
     void storePage(const QString& cacheKey, const PagedMovieItems& page);
     // Milliseconds since the cached page was stored, or -1 when absent.
     qint64 pageAgeMs(const QString& cacheKey) const;
+    // Keeps the page to show at once but no longer counts it as fresh.
+    void expirePage(const QString& cacheKey);
     // `retarget`: these are around where the view now is, in place of any
     // still waiting for where it was.
     void prefetchPosters(const std::vector<MovieItem>& items, int firstIndex = 0, int visibleCount = 12,

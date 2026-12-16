@@ -1028,6 +1028,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         home-model-controller tests/app/HomeModelControllerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
+        app-controller tests/app/AppControllerTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp

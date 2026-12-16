@@ -45,6 +45,9 @@ class BrowseSessionController final : public QObject {
     // Bumps whenever letter positions may have moved; cheap to bind to.
     Q_PROPERTY(int alphabetRevision READ alphabetRevision NOTIFY alphabetChanged)
     Q_PROPERTY(bool seeking READ seeking NOTIFY seekingChanged)
+    // The grid is on screen: the shell sets this, and an unseen grid fetches
+    // nothing when its items change.
+    Q_PROPERTY(bool showing READ showing WRITE setShowing NOTIFY showingChanged)
 
 public:
     explicit BrowseSessionController(LibraryPrefetchController *prefetch, QObject *parent = nullptr);
@@ -134,6 +137,14 @@ public:
     {
         return m_alphabetRevision;
     }
+    bool showing() const
+    {
+        return m_showing;
+    }
+    void setShowing(bool showing);
+    // An item changed somewhere: refresh once a burst while on screen,
+    // otherwise once when the grid next shows (see refreshRequested).
+    void noteContentChanged();
     bool seeking() const
     {
         return !m_seekKey.isEmpty();
@@ -207,6 +218,9 @@ signals:
     void indexRequested();
     void alphabetChanged();
     void seekingChanged();
+    void showingChanged();
+    // Changed items want the rows on screen fetched again.
+    void refreshRequested();
     // A seek moved to `row`; `settled` once it is the answer, not a guess.
     void seekMoved(int row, bool settled);
 
@@ -223,8 +237,14 @@ private:
     void stepSeek();
     bool sortDescending() const;
     void noteAlphabetChanged();
+    void markStale();
+    void clearStale();
 
     LibraryPrefetchController *m_prefetch = nullptr;
+    bool m_showing = false;
+    // Items changed while the grid was out of sight.
+    bool m_stale = false;
+    QTimer m_refreshTimer;
     MovieGridModel m_items;
     QString m_cacheKey;
     bool m_loadingMore = false;
