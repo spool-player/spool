@@ -225,6 +225,7 @@ void migratesLegacyNightMode(DatabaseManager& database)
                 .contains(QStringLiteral("catalog")),
         "a chain from the catalog is not offered back to it");
     cache.removeRecursively();
+    qunsetenv("SPOOL_CACHE_HOME");
 }
 
 void subtitleAppearancePersistsAndPreviews(DatabaseManager& database)

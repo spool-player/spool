@@ -1391,6 +1391,7 @@ void Spool::PlayerControllerTestAccess::runAudioFilterTrialContract(NativeAppWin
     require(settings.audioFilterTrial().isEmpty() && reasons.last().contains(QStringLiteral("30 dB"))
             && player.m_audioFilterChain == AudioFilters::composeStack(*stored, routeB),
         "switching to an output where the trial breaks the budget ends it and plays that output's own stack");
+    qunsetenv("SPOOL_CACHE_HOME");
     QStandardPaths::setTestModeEnabled(false);
 }
 
