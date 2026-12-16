@@ -408,6 +408,25 @@ void MediaBrowserFixture::handle(QTcpSocket *socket, const QByteArray& header, c
         return;
     }
     ++authenticatedRequests;
+    // Jellyfin's current routes name the user with userId. Its hidden
+    // /Users/{id}/... aliases are refused, as a later server may drop them;
+    // Emby has only that form. Both reach the one table below.
+    if (!emby()) {
+        const QString user = "/Users/" + userId;
+        if (path.startsWith(user + '/')) {
+            unexpected.append("hidden Jellyfin alias " + QString::fromLatin1(method) + path.mid(user.size()));
+            json(QJsonObject {}, 404);
+            return;
+        }
+        if (path == "/UserViews")
+            path = user + "/Views";
+        else if (path == "/UserItems/Resume" || path == "/Items/Latest")
+            path = user + "/Items/" + path.section('/', -1);
+        else if (path.startsWith("/UserPlayedItems/") || path.startsWith("/UserFavoriteItems/"))
+            path = user + '/' + path.section('/', 1, 1).mid(4) + '/' + path.section('/', 2);
+        else if (method == "GET" && path.startsWith("/Items/") && path.count('/') == 2 && path != "/Items/Filters")
+            path = user + path;
+    }
     if (method == "POST"
         && (path == "/Items/" + movieId + "/PlaybackInfo" || path == "/Items/" + episodeId + "/PlaybackInfo"))
         ++playbackNegotiations;

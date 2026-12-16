@@ -5,7 +5,8 @@ import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 
-// The top bar's watch-together menu. In a group it shows who is in it and a
+// The top bar's watch-together menu. In a group it shows who is in it, the
+// group's repeat and shuffle, whether the group waits for this device, and a
 // way out; otherwise the groups every account can see, and a way to start one.
 FocusScope {
     id: menu
@@ -21,8 +22,16 @@ FocusScope {
     implicitHeight: panel.implicitHeight
     height: maximumHeight > 0 ? Math.min(implicitHeight, maximumHeight) : implicitHeight
 
+    readonly property var groupSettings: ["repeat", "shuffle", "ignoreWait"]
+    readonly property var nextRepeatMode: ({
+                                               "RepeatNone": "RepeatAll",
+                                               "RepeatAll": "RepeatOne",
+                                               "RepeatOne": "RepeatNone"
+                                           })
+
     function isActionable(entry) {
-        return entry && (entry.kind === "join" || entry.kind === "create" || entry.kind === "leave")
+        return entry && (entry.kind === "join" || entry.kind === "create" || entry.kind === "leave" || groupSettings.indexOf(
+                             entry.kind) >= 0)
     }
 
     function firstActionable(list) {
@@ -58,6 +67,26 @@ FocusScope {
                              sub: "",
                              icon: "person"
                          })
+            out.push({
+                         kind: "repeat",
+                         label: "Repeat",
+                         sub: Group.repeatMode === "RepeatAll" ? "Queue" : Group.repeatMode === "RepeatOne"
+                                                                 ? "Current item" : "Off",
+                         icon: Group.repeatMode === "RepeatOne" ? "repeat_one" : "repeat"
+                     }, {
+                         kind: "shuffle",
+                         label: "Shuffle",
+                         sub: "",
+                         icon: "shuffle",
+                         checked: Group.shuffled
+                     }, {
+                         kind: "ignoreWait",
+                         label: "Don't wait for me",
+                         sub: Group.ignoreWait ? "The group keeps playing while this device buffers" :
+                                                 "The group pauses while this device buffers",
+                         icon: "hourglass_empty",
+                         checked: Group.ignoreWait
+                     })
             out.push({
                          kind: "leave",
                          label: "Leave",
@@ -120,6 +149,19 @@ FocusScope {
         const entry = entries[index]
         if (!entry)
             return
+        // Group settings change in place; the menu stays open to show them.
+        if (entry.kind === "repeat") {
+            Group.requestRepeatMode(nextRepeatMode[Group.repeatMode] || "RepeatAll")
+            return
+        }
+        if (entry.kind === "shuffle") {
+            Group.requestShuffle(!Group.shuffled)
+            return
+        }
+        if (entry.kind === "ignoreWait") {
+            Group.setIgnoreWait(!Group.ignoreWait)
+            return
+        }
         if (entry.kind === "join")
             Group.joinGroup(entry.groupId)
         else if (entry.kind === "create")
@@ -152,8 +194,12 @@ FocusScope {
             menu.currentIndex = Math.min(menu.currentIndex, Math.max(0, menu.entries.length - 1))
         }
         function onGroupChanged() {
+            // Keep the row a group setting was just changed on.
+            const kind = (menu.entries[menu.currentIndex] || {}).kind
             menu.entries = menu.buildEntries()
-            menu.currentIndex = menu.firstActionable(menu.entries)
+            const same = menu.entries[menu.currentIndex]
+            if (!same || same.kind !== kind || !menu.isActionable(same))
+                menu.currentIndex = menu.firstActionable(menu.entries)
         }
     }
 
@@ -207,7 +253,8 @@ FocusScope {
                     iconName: modelData.icon || ""
                     actionable: menu.isActionable(modelData)
                     highlighted: ListView.isCurrentItem && list.activeFocus
-                    checkIconName: ""
+                    checked: modelData.checked === true
+                    checkIconName: modelData.checked === undefined ? "" : "done"
                     onHovered: list.currentIndex = index
                     onActivated: menu.activateEntry(index)
                 }

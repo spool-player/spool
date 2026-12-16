@@ -105,6 +105,13 @@ class GroupPlaybackController final : public GroupPlayback {
     Q_PROPERTY(int participantCount READ participantCount NOTIFY groupChanged)
     Q_PROPERTY(QString groupState READ groupState NOTIFY groupChanged)
     Q_PROPERTY(QString groupStateReason READ groupStateReason NOTIFY groupChanged)
+    // The group's own repeat and shuffle policy, as its last queue update
+    // reported it. The local queue is never shuffled while in a group: the
+    // server sends the shuffled order.
+    Q_PROPERTY(QString repeatMode READ repeatMode NOTIFY groupChanged)
+    Q_PROPERTY(bool shuffled READ shuffled NOTIFY groupChanged)
+    // This member asked the group not to wait for it while it buffers.
+    Q_PROPERTY(bool ignoreWait READ ignoreWait NOTIFY groupChanged)
     Q_PROPERTY(double clockOffsetMs READ clockOffsetMs NOTIFY clockChanged)
     Q_PROPERTY(double pingMs READ pingMs NOTIFY clockChanged)
     Q_PROPERTY(bool waitingForPlayback READ waitingForPlayback NOTIFY syncStatusChanged)
@@ -153,6 +160,18 @@ public:
     {
         return m_groupStateReason;
     }
+    QString repeatMode() const
+    {
+        return m_repeatMode;
+    }
+    bool shuffled() const
+    {
+        return m_shuffled;
+    }
+    bool ignoreWait() const
+    {
+        return m_ignoreWait;
+    }
     double clockOffsetMs() const
     {
         return m_clock.offsetMs();
@@ -192,6 +211,11 @@ public:
     void requestMoveItem(const QString& entryId, int newIndex) override;
     void requestRemoveItems(const QStringList& entryIds) override;
     void requestQueueItems(const QStringList& itemIds, bool queueNext) override;
+    Q_INVOKABLE void requestRepeatMode(const QString& mode) override;
+    Q_INVOKABLE void requestShuffle(bool shuffled);
+    // The server does not echo this; the property follows the request and
+    // reverts if the server refuses it.
+    Q_INVOKABLE void setIgnoreWait(bool ignore);
     void requestPlayItem(const QString& entryId) override;
     void requestUnpauseWhenReady() override;
     void cancelPendingUnpause() override;
@@ -220,6 +244,7 @@ private:
     void correctPlaybackDrift(qint64 nowMs);
     void finishSpeedCorrection();
     void handlePlayerStateChanged();
+    void handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed);
     void sendPlayerBufferingState(bool force = false);
     void sendPendingUnpause();
     void requestGroupUnpause();
@@ -248,6 +273,8 @@ private:
     QTimer m_speedCorrectionTimer;
     QTimer m_bufferingDebounceTimer;
     QString m_entryId;
+    QString m_entryItemId;
+    QString m_repeatMode = QStringLiteral("RepeatNone");
     QString m_scheduledEntryId;
     QString m_lastCommandKey;
     QString m_scheduledCommand;
@@ -276,6 +303,8 @@ private:
     bool m_playbackDiffValid = false;
     bool m_unpauseRequestPending = false;
     bool m_speedCorrectionActive = false;
+    bool m_shuffled = false;
+    bool m_ignoreWait = false;
     QString m_syncMethod = QStringLiteral("None");
 };
 

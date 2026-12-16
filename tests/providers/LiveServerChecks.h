@@ -8,30 +8,130 @@
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <memory>
 
 namespace LiveServer {
 
+// One Spool installation: its own database, providers and device ID. Two
+// clients must not share a device ID, or the server signs the first one out.
+struct Client {
+    explicit Client(const char *deviceId)
+    {
+        qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+        require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
+        registryOwner = std::make_unique<ProviderRegistry>(&database);
+        registryOwner->setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+        registryOwner->setRuntimeEnvironment({ { "id", deviceId }, { "name", "Spool live test" }, { "app", "Spool" },
+                                                 { "version", "0.0.0" }, { "platform", "linux" }, { "locale", "en" } },
+            {});
+        registryOwner->loadModules();
+        hubOwner = std::make_unique<SourceHub>(registryOwner.get());
+        QObject::connect(hubOwner.get(), &SourceHub::accountEvent,
+            [this](const QString&, const QString& type, const QVariantMap& p) { events.append({ type, p }); });
+        QCoro::waitFor(registryOwner->restore());
+    }
+
+    QTemporaryDir directory;
+    DatabaseManager database;
+    std::unique_ptr<ProviderRegistry> registryOwner;
+    std::unique_ptr<SourceHub> hubOwner;
+    QList<QPair<QString, QVariantMap>> events;
+    ProviderRegistry& registry()
+    {
+        return *registryOwner;
+    }
+    SourceHub& hub()
+    {
+        return *hubOwner;
+    }
+};
+
+// The ID of the playlist or collection titled `title`, as the add-to picker lists them.
+inline QString targetNamed(SourceHub& hub, const QString& accountId, const char *kind, const QString& title)
+{
+    const QVariantMap targets = QCoro::waitFor(hub.call(accountId, QStringLiteral("targets"), { { "kind", kind } }));
+    for (const QVariant& value : targets.value(QStringLiteral("items")).toList())
+        if (value.toMap().value(QStringLiteral("title")).toString() == title)
+            return value.toMap().value(QStringLiteral("id")).toString();
+    return {};
+}
+
+inline bool offers(SourceHub& hub, const QString& accountId, const QString& itemId, const QString& action)
+{
+    const QVariantMap menu
+        = QCoro::waitFor(hub.call(accountId, QStringLiteral("itemActions"), { { "itemId", itemId } }));
+    const QVariantList actions = menu.value(QStringLiteral("actions")).toList();
+    return std::any_of(actions.begin(), actions.end(),
+        [&](const QVariant& value) { return value.toMap().value(QStringLiteral("id")).toString() == action; });
+}
+
+// Jellyfin lets playlist owners rename their playlists, and only
+// administrators rename collections. A viewer who is no administrator, but
+// may manage collections, checks both.
+inline void checkViewerRenames(const Server& live, const QString& movieId, const QString& collectionId)
+{
+    Admin admin(live);
+    const QJsonObject viewer
+        = QJsonDocument::fromJson(admin.call("POST", QStringLiteral("/Users/New"),
+                                      R"({"Name":"spool-viewer","Password":"spool-viewer-password"})"))
+              .object();
+    const QString viewerId = viewer.value(QStringLiteral("Id")).toString();
+    QJsonObject policy = viewer.value(QStringLiteral("Policy")).toObject();
+    require(!viewerId.isEmpty() && policy.value(QStringLiteral("IsAdministrator")) == false,
+        "the administrator adds a viewer who is not an administrator");
+    policy.insert(QStringLiteral("EnableCollectionManagement"), true);
+    admin.call("POST", "/Users/" + viewerId + "/Policy", QJsonDocument(policy).toJson(QJsonDocument::Compact));
+
+    Client client("spool-live-viewer");
+    SourceHub& hub = client.hub();
+    const QString accountId = signIn(client.registry(), hub,
+        { live.provider, live.name, live.origin, QStringLiteral("spool-viewer"),
+            QStringLiteral("spool-viewer-password") });
+    // The socket's arrival re-reads the user's permissions; menus opened
+    // before it would be refused as permissions_changed.
+    waitUntil(
+        [&] {
+            return std::any_of(client.events.begin(), client.events.end(), [](const auto& e) {
+                return e.first == QStringLiteral("group")
+                    && e.second.value(QStringLiteral("type")) == QStringLiteral("connected");
+            });
+        },
+        "the viewer's event socket connects");
+    QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
+        { { "action", "playlist" }, { "itemId", movieId }, { "itemType", "Movie" }, { "newName", "Viewer list" } }));
+    const QString playlist = targetNamed(hub, accountId, "playlist", QStringLiteral("Viewer list"));
+    require(!playlist.isEmpty() && offers(hub, accountId, playlist, QStringLiteral("rename")),
+        "a viewer may rename a playlist they made");
+    QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
+        { { "action", "rename" }, { "itemId", playlist }, { "itemType", "Playlist" }, { "newName", "Viewer picks" } }));
+    require(targetNamed(hub, accountId, "playlist", QStringLiteral("Viewer picks")) == playlist,
+        "the server renames a playlist for its owner who is not an administrator");
+
+    require(!targetNamed(hub, accountId, "collection", QStringLiteral("Live saga")).isEmpty()
+            && !offers(hub, accountId, collectionId, QStringLiteral("rename")),
+        "a viewer sees the collection but is not offered to rename it");
+    bool refused = false;
+    try {
+        QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
+            { { "action", "rename" }, { "itemId", collectionId }, { "itemType", "BoxSet" }, { "newName", "Mine" } }));
+    } catch (const std::exception& error) {
+        refused = QString::fromUtf8(error.what()).contains(QStringLiteral("permission_denied"));
+    }
+    require(refused && targetNamed(hub, accountId, "collection", QStringLiteral("Live saga")) == collectionId,
+        "a viewer's collection rename is refused before it reaches the server");
+}
+
 inline int checkProvider(const Server& live)
 {
-    QTemporaryDir directory;
-    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
-    DatabaseManager database;
-    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "database opens");
-    ProviderRegistry registry(&database);
-    registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
-    registry.setRuntimeEnvironment({ { "id", "spool-live-test" }, { "name", "Spool live test" }, { "app", "Spool" },
-                                       { "version", "0.0.0" }, { "platform", "linux" }, { "locale", "en" } },
-        {});
-    registry.loadModules();
-    SourceHub hub(&registry);
-    QList<QPair<QString, QVariantMap>> events;
-    QObject::connect(&hub, &SourceHub::accountEvent,
-        [&events](const QString&, const QString& type, const QVariantMap& p) { events.append({ type, p }); });
-    QCoro::waitFor(registry.restore());
+    Client client("spool-live-test");
+    ProviderRegistry& registry = client.registry();
+    SourceHub& hub = client.hub();
+    QList<QPair<QString, QVariantMap>>& events = client.events;
 
     const QString accountId = signIn(registry, hub, live);
 
@@ -54,6 +154,10 @@ inline int checkProvider(const Server& live)
     QCoro::waitFor(hub.setItemFavorite(details.id, true));
     require(QCoro::waitFor(hub.fetchItemDetails(details.id)).favorite, "favourite is saved on the server");
     QCoro::waitFor(hub.setItemFavorite(details.id, false));
+    QCoro::waitFor(hub.setItemPlayed(details.id, true));
+    require(QCoro::waitFor(hub.fetchItemDetails(details.id)).played, "played state is saved on the server");
+    QCoro::waitFor(hub.setItemPlayed(details.id, false));
+    require(!QCoro::waitFor(hub.fetchItemDetails(details.id)).played, "and cleared");
     QCoro::waitFor(hub.setItemPlaybackPosition(details.id, 10'000'000));
     require(QCoro::waitFor(hub.fetchItemDetails(details.id)).resumeTicks == 10'000'000, "resume point is saved");
     require(!QCoro::waitFor(hub.fetchResumeItems()).empty(), "and the item is resumable");
@@ -131,6 +235,75 @@ inline int checkProvider(const Server& live)
         require(!groups.value(QStringLiteral("items")).toList().isEmpty(), "the group is listed");
         const QVariantMap clock = QCoro::waitFor(hub.call(accountId, QStringLiteral("clock")));
         require(clock.value(QStringLiteral("sent")).toLongLong() > 0, "the server clock answers");
+
+        const auto send = [&](const QVariantMap& action) {
+            QCoro::waitFor(hub.call(accountId, QStringLiteral("groupSend"), action));
+        };
+        // Whether a group event matching `match` arrived after `from`.
+        const auto since = [&](qsizetype from, const std::function<bool(const QVariantMap&)>& match) {
+            for (qsizetype i = from; i < events.size(); ++i)
+                if (events.at(i).first == QStringLiteral("group") && match(events.at(i).second))
+                    return true;
+            return false;
+        };
+        const auto state = [](const char *name) {
+            return [name](const QVariantMap& e) {
+                return e.value(QStringLiteral("type")) == QStringLiteral("state")
+                    && e.value(QStringLiteral("state")) == QLatin1String(name);
+            };
+        };
+
+        // The group's repeat and shuffle modes come back to every member with its queue.
+        qsizetype mark = events.size();
+        send({ { "action", "repeat" }, { "mode", "RepeatAll" } });
+        waitUntil(
+            [&] {
+                return since(mark, [](const QVariantMap& e) {
+                    return e.value(QStringLiteral("type")) == QStringLiteral("queue")
+                        && e.value(QStringLiteral("repeatMode")) == QStringLiteral("RepeatAll");
+                });
+            },
+            "the group's repeat mode is set");
+        mark = events.size();
+        send({ { "action", "shuffle" }, { "value", true } });
+        waitUntil(
+            [&] {
+                return since(mark, [](const QVariantMap& e) {
+                    return e.value(QStringLiteral("type")) == QStringLiteral("queue")
+                        && e.value(QStringLiteral("shuffled")).toBool();
+                });
+            },
+            "the group's queue is shuffled");
+
+        // Don't wait for me: a member that buffers stops holding the group up.
+        mark = events.size();
+        send({ { "action", "setQueue" }, { "itemIds", QStringList { details.id } }, { "index", 0 },
+            { "positionTicks", "0" } });
+        QString entry;
+        waitUntil(
+            [&] {
+                for (qsizetype i = mark; i < events.size() && entry.isEmpty(); ++i) {
+                    const QVariantList items = events.at(i).second.value(QStringLiteral("items")).toList();
+                    if (events.at(i).first == QStringLiteral("group") && !items.isEmpty())
+                        entry = items.first().toMap().value(QStringLiteral("entryId")).toString();
+                }
+                return !entry.isEmpty();
+            },
+            "the group's new queue arrives");
+        const auto report = [&](bool buffering) {
+            send({ { "action", "buffering" }, { "buffering", buffering }, { "playing", buffering },
+                { "positionTicks", "0" }, { "entryId", entry }, { "at", QDateTime::currentMSecsSinceEpoch() } });
+        };
+        mark = events.size();
+        report(false);
+        waitUntil([&] { return since(mark, state("Playing")); }, "the group plays once its only member is ready");
+        mark = events.size();
+        report(true);
+        waitUntil([&] { return since(mark, state("Waiting")); }, "a buffering member makes the group wait");
+        mark = events.size();
+        send({ { "action", "ignoreWait" }, { "value", true } });
+        waitUntil(
+            [&] { return since(mark, state("Playing")); }, "told not to wait for that member, the group plays on");
         QCoro::waitFor(hub.call(accountId, QStringLiteral("groupLeave")));
     }
 
@@ -142,6 +315,22 @@ inline int checkProvider(const Server& live)
     const QVariantMap targets
         = QCoro::waitFor(hub.call(accountId, QStringLiteral("targets"), { { "kind", "playlist" } }));
     require(!targets.value(QStringLiteral("items")).toList().isEmpty(), "the new playlist is a target");
+
+    if (!live.emby()) {
+        // An administrator renames a collection; a viewer may not.
+        QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
+            { { "action", "collection" }, { "itemId", SourceHub::rawId(details.id) }, { "itemType", "Movie" },
+                { "newName", "Live box" } }));
+        const QString collection = targetNamed(hub, accountId, "collection", QStringLiteral("Live box"));
+        require(!collection.isEmpty() && offers(hub, accountId, collection, QStringLiteral("rename")),
+            "an administrator may rename a collection");
+        QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
+            { { "action", "rename" }, { "itemId", collection }, { "itemType", "BoxSet" },
+                { "newName", "Live saga" } }));
+        require(targetNamed(hub, accountId, "collection", QStringLiteral("Live saga")) == collection,
+            "the server renames the collection");
+        checkViewerRenames(live, SourceHub::rawId(details.id), collection);
+    }
 
     std::cout << "events:";
     for (const auto& event : events)
