@@ -491,8 +491,8 @@ QCoro::Task<void> PortableProvider::releaseDownload(QVariantMap cleanup)
         co_await call(QStringLiteral("downloadRelease"), { { QStringLiteral("cleanup"), cleanup } });
 }
 
-QCoro::Task<ProviderMediaPage> PortableProvider::listPage(
-    QString operation, QVariantMap arguments, int limit, std::optional<QString> cursor, QString scope)
+QCoro::Task<ProviderMediaPage> PortableProvider::listPage(QString operation, QVariantMap arguments, int limit,
+    std::optional<QString> cursor, QString scope, bool *unsupported)
 {
     arguments.insert(QStringLiteral("limit"), limit);
     if (cursor)
@@ -506,11 +506,13 @@ QCoro::Task<ProviderMediaPage> PortableProvider::listPage(
         if (QByteArray(error.what()) != "unsupported_operation")
             throw;
     }
+    if (unsupported)
+        *unsupported = true;
     co_return ProviderMediaPage { {}, {}, {}, true };
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::list(
-    QString operation, QVariantMap arguments, std::optional<int> limit, QString scope)
+    QString operation, QVariantMap arguments, std::optional<int> limit, QString scope, bool *unsupported)
 {
     std::vector<MovieItem> items;
     const QPointer<PortableProvider> guard(this);
@@ -531,7 +533,8 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::list(
         if (!guard)
             throw std::runtime_error("source_unavailable");
         const int remaining = limit ? *limit - static_cast<int>(items.size()) : 10000 - static_cast<int>(items.size());
-        ProviderMediaPage page = co_await listPage(operation, arguments, std::min(remaining, 100), cursor, scope);
+        ProviderMediaPage page
+            = co_await listPage(operation, arguments, std::min(remaining, 100), cursor, scope, unsupported);
         if (cancelled)
             throw std::runtime_error("action_cancelled");
         if (!page.exhausted) {
@@ -772,7 +775,18 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchNextUpEpisodes(int li
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchLatestItems(QString parentId, int limit)
 {
-    return list(QStringLiteral("latest"), { { QStringLiteral("parentId"), parentId } }, limit);
+    const QPointer<PortableProvider> guard(this);
+    bool unsupported = false;
+    auto items = co_await list(
+        QStringLiteral("latest"), { { QStringLiteral("parentId"), parentId } }, limit, {}, &unsupported);
+    // A Home-only library is only ever seen as this row, so a source without
+    // `latest` fills it from the library's own listing, in the source's order.
+    if (!unsupported || !guard || !m_homeOnlyLibraries.contains(parentId))
+        co_return items;
+    co_return co_await list(QStringLiteral("browse"),
+        { { QStringLiteral("parentId"), parentId },
+            { QStringLiteral("collectionType"), m_homeOnlyLibraries.value(parentId) } },
+        limit);
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSimilarItems(QString itemId, int limit, QString scope)
@@ -808,14 +822,23 @@ QCoro::Task<PersonCredits> PortableProvider::fetchItemsByPerson(QString personId
 
 QCoro::Task<std::vector<LibraryItem>> PortableProvider::fetchLibraries()
 {
+    const QPointer<PortableProvider> guard(this);
     const QVariantMap result = co_await call(QStringLiteral("libraries"));
     std::vector<LibraryItem> libraries;
+    QHash<QString, QString> homeOnly;
     for (const QVariant& value : result.value(QStringLiteral("items")).toList()) {
         const QVariantMap row = value.toMap();
-        libraries.push_back({ row.value(QStringLiteral("id")).toString(), row.value(QStringLiteral("title")).toString(),
-            row.value(QStringLiteral("collectionType")).toString(),
-            row.value(QStringLiteral("posterTag")).toString() });
+        const QVariant placement = row.value(QStringLiteral("placement"));
+        // Anything but the string "home", including a missing or unknown value, is a library.
+        LibraryItem library { row.value(QStringLiteral("id")).toString(), row.value(QStringLiteral("title")).toString(),
+            row.value(QStringLiteral("collectionType")).toString(), row.value(QStringLiteral("posterTag")).toString(),
+            placement.typeId() == QMetaType::QString && placement.toString() == QLatin1String("home") };
+        if (library.homeOnly)
+            homeOnly.insert(library.id, library.collectionType);
+        libraries.push_back(std::move(library));
     }
+    if (guard)
+        m_homeOnlyLibraries = std::move(homeOnly);
     co_return libraries;
 }
 

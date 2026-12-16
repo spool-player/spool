@@ -25,12 +25,15 @@ struct LibraryItem {
     Q_PROPERTY(QString name MEMBER name)
     Q_PROPERTY(QString collectionType MEMBER collectionType)
     Q_PROPERTY(QString imageTag MEMBER imageTag)
+    Q_PROPERTY(bool homeOnly MEMBER homeOnly)
 
 public:
     QString id;
     QString name;
     QString collectionType;
     QString imageTag;
+    // A provider's placement "home": only a Home row, never a navigable library.
+    bool homeOnly = false;
 
     friend bool operator==(const LibraryItem&, const LibraryItem&) = default;
 };

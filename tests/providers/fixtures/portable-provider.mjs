@@ -7,6 +7,8 @@ export function createSource(config) {
     const source = {
         describe() { return {capabilities: config.capabilities || {}}; },
         configure(args) { rules = args; return {}; },
+        // Drops operations so the host sees a source that never had them.
+        remove(args) { for (const name of args.operations) delete source[name]; return {}; },
         state() { return {calls, pending: pending.length}; },
         release() {
             for (const finish of pending.splice(0)) finish();
