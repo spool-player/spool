@@ -143,6 +143,10 @@ append_colon_path() {
   export "$variable"
 }
 
+# One ccache for every worktree. Paths under the worktree are hashed relative
+# to it, and the prerequisite store's paths stay absolute, so both hit from any
+# checkout. Keep these in step with ccacheShellHook in flake.nix; the size limit
+# is left to the cache's own ccache.conf.
 setup_native_ccache() {
   local root="$1"
   local default_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ccache"
@@ -153,7 +157,7 @@ setup_native_ccache() {
   append_colon_path CCACHE_BASEDIR "$root"
   export CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
   export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
-  export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-time_macros,file_macro}"
+  export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-include_file_ctime,include_file_mtime,pch_defines,time_macros,file_macro}"
   mkdir -p "$CCACHE_DIR"
 }
 
@@ -397,6 +401,53 @@ prune_stale_mpv_libraries() {
     [[ -e "$build/$name" ]] && continue
     rm -f "$installed"
   done
+}
+
+# store_native_mpv SRC BUILD_DIR PLATFORM DEST
+#
+# Builds libmpv into DEST for the prerequisite store. The configured prefix
+# is a fixed path that never exists, so nothing compiled in depends on where
+# the entry lands (mpv bakes the prefix only into MPV_CONFDIR, which libmpv
+# reads only when asked to load config files). Meson installs through
+# DESTDIR, and mpv.pc finds its prefix from its own location.
+store_native_mpv() {
+  local src="$1" build="$2" platform="$3" dest="$4"
+  local prefix=/spool-prereq/mpv
+  native_mpv_args "$prefix" release "$platform"
+  DESTDIR="$dest/.install" mpv_meson_build "$src" "$build" "${MPV_NATIVE_ARGS[@]}"
+  mv "$dest/.install$prefix"/* "$dest/"
+  rm -rf "$dest/.install"
+  # shellcheck disable=SC2016 # pkg-config expands ${pcfiledir} itself
+  sed -i.orig 's|^prefix=.*|prefix=${pcfiledir}/../..|' "$dest/lib/pkgconfig/mpv.pc"
+  rm "$dest/lib/pkgconfig/mpv.pc.orig"
+  [[ -f "$dest/lib/libmpv.so" || -f "$dest/lib/libmpv.dylib" ]]
+}
+
+# native_mpv_prefix SRC BUILD_DIR PREFIX PLATFORM
+#
+# Makes PREFIX provide libmpv built from SRC (source tools/lib/prereq-cache.sh
+# first). When SRC is the clean mpv submodule, PREFIX lies under this tree's
+# build/ and the prerequisite store is on, PREFIX becomes a link to the shared
+# linux-mpv entry for this mpv commit and Nix shell, built once by whichever
+# worktree needs it first. The path stays the same across commits, so build
+# trees that cached it relink when the link moves. Otherwise mpv is built into
+# PREFIX in this tree.
+native_mpv_prefix() {
+  local src="$1" build="$2" prefix="$3" platform="$4"
+  if [[ "$platform" == linux && "$src" -ef "$PREREQ_CACHE_WORKTREE/mpv" \
+        && "$prefix" == "$PREREQ_CACHE_WORKTREE/build/"* ]] \
+      && prereq_cache_locate linux-mpv; then
+    prereq_cache_ensure --link "$prefix" store_native_mpv "$src" "$build" "$platform"
+    return 0
+  fi
+  # Never install through a link into the store.
+  if [[ -L "$prefix" ]]; then
+    rm -f "$prefix"
+  fi
+  mkdir -p "$prefix"
+  native_mpv_args "$prefix" release "$platform"
+  mpv_meson_build "$src" "$build" "${MPV_NATIVE_ARGS[@]}"
+  prune_stale_mpv_libraries "$prefix" "$build"
 }
 
 first_missing_nix_store_path() {
