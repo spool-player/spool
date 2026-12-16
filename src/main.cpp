@@ -1058,11 +1058,6 @@ int main(int argc, char **argv)
     auto *networkAccessManager = new QNetworkAccessManager(&app);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
-    // Caches earlier releases kept go once the window is up (at once above,
-    // on a nearly full volume).
-    QTimer::singleShot(15'000, &app, [cachePath] {
-        QThreadPool::globalInstance()->start([cachePath] { Spool::StorageSpace::removeRetiredCaches(cachePath); });
-    });
     QObject *platformUpdateController = nullptr;
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // QML binds before the shell exists. Android waits for its settings;
@@ -1715,8 +1710,14 @@ int main(int argc, char **argv)
     }
 
     QTimer::singleShot(1000, router.get(), [router = router.get()] { router->beginSession(false); });
-    QTimer::singleShot(15'000, &app,
-        [cachePath] { QThreadPool::globalInstance()->start([cachePath] { pruneStaleQmlCaches(cachePath); }); });
+    // Caches earlier releases kept go once the window is up (at once on a
+    // nearly full volume, above).
+    QTimer::singleShot(15'000, &app, [cachePath] {
+        QThreadPool::globalInstance()->start([cachePath] {
+            pruneStaleQmlCaches(cachePath);
+            Spool::StorageSpace::removeRetiredCaches(cachePath);
+        });
+    });
     Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub);
     const bool controlDisabled = app.arguments().contains(QStringLiteral("--no-local-control"));
     if (automationPort >= 0 && controlDisabled) {
