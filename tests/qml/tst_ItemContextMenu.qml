@@ -240,6 +240,30 @@ TestCase {
         verify(option("played"))
     }
 
+    function test_rowActionsAreOfferedAndRun() {
+        let ran = 0
+        open(undefined, {
+                 "rowActions": [
+                     {
+                         "icon": "chevron_right",
+                         "label": "See all",
+                         "run": () => ++ran
+                     },
+                     {
+                         "icon": "visibility_off",
+                         "label": "Hide row",
+                         "run": () => {}
+                     }
+                 ]
+             })
+        settle()
+        compare(option("row:0").label, "See all")
+        compare(option("row:1").label, "Hide row")
+        menu.activateMenuIndex(menu.menuOptions.indexOf(option("row:0")))
+        compare(ran, 1)
+        verify(!menu.opened, "a row action closes the menu")
+    }
+
     function test_favoriteAndWatchedLabelsAndDispatch_data() {
         return [
                     {

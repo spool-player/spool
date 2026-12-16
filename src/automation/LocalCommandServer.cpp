@@ -493,7 +493,9 @@ QJsonObject LocalCommandServer::items(const QJsonObject& args) const
         for (int index = offset; index < count && index - offset < limit; ++index) {
             const auto& library = libraries[size_t(index)];
             rows.append(QJsonObject { { QStringLiteral("index"), index }, { QStringLiteral("id"), library.id },
-                { QStringLiteral("title"), library.name }, { QStringLiteral("type"), library.collectionType } });
+                { QStringLiteral("title"), library.name }, { QStringLiteral("type"), library.collectionType },
+                { QStringLiteral("placement"),
+                    library.homeOnly ? QStringLiteral("home") : QStringLiteral("library") } });
         }
     } else {
         MovieGridModel *model = kind == QStringLiteral("resume") ? m_app->home()->resumeItems()

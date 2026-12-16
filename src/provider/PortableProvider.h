@@ -11,6 +11,7 @@
 
 #include "ProviderMediaPage.h"
 #include <QFuture>
+#include <QHash>
 
 namespace Spool {
 
@@ -133,10 +134,11 @@ public:
 
 private:
     class Playback;
-    QCoro::Task<ProviderMediaPage> listPage(
-        QString operation, QVariantMap arguments, int limit, std::optional<QString> cursor, QString scope = {});
-    QCoro::Task<std::vector<MovieItem>> list(
-        QString operation, QVariantMap arguments, std::optional<int> limit, QString scope = {});
+    // `unsupported`, when given, is set if the source has no such operation.
+    QCoro::Task<ProviderMediaPage> listPage(QString operation, QVariantMap arguments, int limit,
+        std::optional<QString> cursor, QString scope = {}, bool *unsupported = nullptr);
+    QCoro::Task<std::vector<MovieItem>> list(QString operation, QVariantMap arguments, std::optional<int> limit,
+        QString scope = {}, bool *unsupported = nullptr);
 
     ProviderRegistry *m_registry;
     QString m_accountId;
@@ -148,6 +150,8 @@ private:
     int m_queueIndex = -1;
     QFuture<void> m_itemsTail;
     Playback *m_playback = nullptr;
+    // Raw ID to collection type of the last listing's Home-only libraries.
+    QHash<QString, QString> m_homeOnlyLibraries;
 };
 
 } // namespace Spool

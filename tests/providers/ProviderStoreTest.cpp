@@ -7,6 +7,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -1060,6 +1061,209 @@ SPOOL_TEST_MAIN("provider-store")
         updateAndWait("the release this host can run installs");
         require(registry.module(id)->manifest.version == liveVersion && problems.size() == problemsBeforeTargeted,
             "a host that knows what a release needs takes it");
+    }
+    {
+        // Adding the first account with a bundled provider: a choice made
+        // while the add-account page's catalogue refresh is still in flight
+        // waits for it, updates, and only then opens the new release's setup.
+        const QString id = QStringLiteral("spool.emby");
+        const QByteArray path = "/store.test/official.json";
+        require(registry.module(id) && registry.module(id)->bundled && !registry.module(id)->overridesBundled
+                && registry.accounts().isEmpty(),
+            "the bundled provider has no accounts");
+        const QString newVersion = QStringLiteral("900.0.0");
+        routes.insert(path, catalog({ publish(id, QStringLiteral("store.test"), newVersion) }));
+        ProviderStore store(&registry, &database, &network, storeUrl);
+        QStringList problems;
+        QObject::connect(&store, &ProviderStore::problem, [&](const QString& problem) { problems.append(problem); });
+        QStringList readyVersions;
+        QObject::connect(&store, &ProviderStore::setupReady, [&](const QString& readyId) {
+            const auto *module = registry.module(readyId);
+            readyVersions.append(module ? module->manifest.version : QString());
+        });
+        const auto settle = [](std::chrono::milliseconds duration) {
+            QEventLoop loop;
+            QTimer::singleShot(duration, &loop, &QEventLoop::quit);
+            loop.exec();
+        };
+        heldReplies.insert(path, {});
+        store.refresh(false);
+        waitUntil([&] { return heldReplies.value(path); }, "the add-account catalogue refresh is in flight");
+        store.prepareSetup(id);
+        settle(std::chrono::milliseconds(300));
+        require(readyVersions.isEmpty() && registry.module(id)->bundled,
+            "a choice made during the catalogue refresh waits for it");
+        deliver(path);
+        waitUntil([&] { return !readyVersions.isEmpty() || !problems.isEmpty(); }, "the chosen provider is ready");
+        require(problems.isEmpty() && readyVersions == QStringList { newVersion },
+            "setup opens only after the bundled provider is updated to the catalogue's release");
+        require(registry.module(id)->overridesBundled && store.busy().isEmpty(), "the update shadows the bundled copy");
+
+        // Relaunching keeps the update, still updatable from the store.
+        {
+            ProviderRegistry relaunched(&database);
+            relaunched.setInstallDirectory(registry.installDirectory());
+            relaunched.loadModules();
+            const auto *module = relaunched.module(id);
+            require(module && module->overridesBundled && module->manifest.version == newVersion,
+                "the bundled copy does not revert the update after a relaunch");
+            routes.insert(path, catalog({ publish(id, QStringLiteral("store.test"), QStringLiteral("901.0.0")) }));
+            ProviderStore relaunchedStore(&relaunched, &database, &network, storeUrl);
+            checked(relaunchedStore);
+            require(listed(relaunchedStore.updates(), id), "the relaunched update keeps its official origin");
+        }
+
+        // A store that does not answer in time sets up what is installed.
+        heldReplies.insert(path, {});
+        store.refresh(false);
+        waitUntil([&] { return heldReplies.value(path); }, "a slow catalogue refresh is in flight");
+        readyVersions.clear();
+        QElapsedTimer waited;
+        waited.start();
+        store.prepareSetup(id);
+        waitUntil([&] { return !readyVersions.isEmpty(); }, "a slow catalogue does not hold setup for long");
+        require(waited.elapsed() >= 3000 && readyVersions == QStringList { newVersion } && problems.isEmpty(),
+            "after a bounded wait, setup opens with the installed release");
+        deliver(path);
+        require(store.busy().isEmpty() && registry.module(id)->manifest.version == newVersion,
+            "a late catalogue does not start an update behind the setup");
+
+        // Offline, likewise.
+        {
+            routes.remove(path);
+            ProviderStore offline(&registry, &database, &network, storeUrl);
+            QStringList offlineReady;
+            QObject::connect(&offline, &ProviderStore::setupReady,
+                [&](const QString& readyId) { offlineReady.append(registry.module(readyId)->manifest.version); });
+            offline.refresh(false);
+            offline.prepareSetup(id);
+            waitUntil([&] { return !offlineReady.isEmpty(); }, "an unreachable store does not hold setup");
+            require(!offline.error().isEmpty() && offlineReady == QStringList { newVersion }
+                    && registry.module(id)->manifest.version == newVersion,
+                "offline, setup opens with the installed release");
+        }
+
+        // A provider only in the catalogue is installed first.
+        const QString freshId = QStringLiteral("fixture.fresh");
+        routes.insert(path, catalog({ publish(freshId, QStringLiteral("store.test"), QStringLiteral("1.0.0")) }));
+        store.refresh(false);
+        readyVersions.clear();
+        store.prepareSetup(freshId);
+        waitUntil([&] { return !readyVersions.isEmpty() || !problems.isEmpty(); }, "the new provider is ready");
+        require(problems.isEmpty() && readyVersions == QStringList { QStringLiteral("1.0.0") },
+            "a provider from the catalogue is installed before its setup opens");
+
+        // Choosing the same provider again while the first choice is still
+        // waiting (Back, reopen, tap) joins it: one update, one setup.
+        struct Ready {
+            QString id;
+            QString version;
+        };
+        const auto prepare = [&](ProviderStore& target, QList<Ready>& ready, QStringList& failures) {
+            QObject::connect(&target, &ProviderStore::setupReady, [&](const QString& readyId) {
+                const auto *module = registry.module(readyId);
+                ready.append({ readyId, module ? module->manifest.version : QString() });
+            });
+            QObject::connect(
+                &target, &ProviderStore::problem, [&](const QString& problem) { failures.append(problem); });
+        };
+        const auto versionsFor = [](const QList<Ready>& ready, const QString& readyId) {
+            QStringList versions;
+            for (const Ready& row : ready) {
+                if (row.id == readyId)
+                    versions.append(row.version);
+            }
+            return versions;
+        };
+        {
+            const QString version = QStringLiteral("910.0.0");
+            routes.insert(path, catalog({ publish(id, QStringLiteral("store.test"), version) }));
+            ProviderStore retap(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(retap, ready, failures);
+            heldReplies.insert(path, {});
+            retap.refresh(false);
+            waitUntil([&] { return heldReplies.value(path); }, "the catalogue refresh is in flight for a re-tap");
+            retap.prepareSetup(id);
+            retap.prepareSetup(id);
+            deliver(path);
+            waitUntil([&] { return !ready.isEmpty() || !failures.isEmpty(); }, "the re-tapped provider is ready");
+            waitUntil([&] { return retap.busy().isEmpty(); }, "the re-tapped update settles");
+            settle(std::chrono::milliseconds(300));
+            require(failures.isEmpty() && versionsFor(ready, id) == QStringList { version },
+                "a repeated choice never opens setup on the release being replaced");
+        }
+
+        // Tile A, tile B, tile A again: the provider still to install is
+        // installed once, without a spurious "already being changed".
+        {
+            const QString otherId = QStringLiteral("fixture.aba");
+            routes.insert(path,
+                catalog({ publish(id, QStringLiteral("store.test"), QStringLiteral("910.0.0")),
+                    publish(otherId, QStringLiteral("store.test"), QStringLiteral("1.0.0")) }));
+            ProviderStore aba(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(aba, ready, failures);
+            heldReplies.insert(path, {});
+            aba.refresh(false);
+            waitUntil([&] { return heldReplies.value(path); }, "the catalogue refresh is in flight for A, B, A");
+            aba.prepareSetup(otherId);
+            aba.prepareSetup(id);
+            aba.prepareSetup(otherId);
+            deliver(path);
+            waitUntil([&] { return !versionsFor(ready, otherId).isEmpty() || !failures.isEmpty(); },
+                "the provider chosen twice is ready");
+            waitUntil([&] { return aba.busy().isEmpty(); }, "A, B, A settles");
+            settle(std::chrono::milliseconds(300));
+            require(failures.isEmpty() && versionsFor(ready, otherId) == QStringList { QStringLiteral("1.0.0") }
+                    && versionsFor(ready, id) == QStringList { QStringLiteral("910.0.0") },
+                "choosing A, B, A installs A once and opens each setup once");
+        }
+
+        // A background update under way when the provider is chosen decides
+        // which release is set up.
+        {
+            const QString version = QStringLiteral("920.0.0");
+            const QByteArray archivePath = "/store.test/920.0.0.tar.zst";
+            routes.insert(path, catalog({ publish(id, QStringLiteral("store.test"), version) }));
+            ProviderStore background(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(background, ready, failures);
+            checked(background);
+            require(listed(background.updates(), id), "the background update is offered");
+            heldReplies.insert(archivePath, {});
+            background.update(id);
+            waitUntil([&] { return heldReplies.value(archivePath); }, "the background update is downloading");
+            background.prepareSetup(id);
+            settle(std::chrono::milliseconds(300));
+            require(ready.isEmpty(), "a choice made during a background update waits for it");
+            deliver(archivePath);
+            waitUntil([&] { return !ready.isEmpty() || !failures.isEmpty(); }, "setup follows the background update");
+            require(failures.isEmpty() && versionsFor(ready, id) == QStringList { version },
+                "setup opens on the release the background update installed");
+        }
+
+        // An update that fails its check says so and opens nothing; the
+        // installed release stays.
+        {
+            QVariantMap bad = publish(id, QStringLiteral("store.test"), QStringLiteral("930.0.0"));
+            bad.insert(QStringLiteral("sha256"), QString(64, QLatin1Char('0')));
+            routes.insert(path, catalog({ bad }));
+            ProviderStore failing(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(failing, ready, failures);
+            failing.refresh(false);
+            failing.prepareSetup(id);
+            waitUntil([&] { return !failures.isEmpty() || !ready.isEmpty(); }, "the failing update settles");
+            settle(std::chrono::milliseconds(300));
+            require(ready.isEmpty() && failures.size() == 1 && failing.busy().isEmpty()
+                    && registry.module(id)->manifest.version == QStringLiteral("920.0.0"),
+                "a failed update opens no setup and keeps the installed release");
+        }
     }
     return 0;
 }
