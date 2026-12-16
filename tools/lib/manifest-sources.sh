@@ -105,10 +105,22 @@ verify_sha256() {
   fi
 }
 
+# download_root ROOT
+#
+# Where verified archives are kept: SPOOL_DOWNLOAD_DIR, which the Nix shells
+# point at one directory for every worktree outside CI, else the tree's own
+# build/downloads. Every archive is checked against its pin before use.
+download_root() {
+  printf '%s\n' "${SPOOL_DOWNLOAD_DIR:-$1/build/downloads}"
+}
+
 download_verified() {
   local url="$1"
   local expected="$2"
   local destination="$3"
+  # Several worktrees may fetch the same archive at once: each downloads to
+  # its own name and renames the verified file into place.
+  local partial="$destination.part-$$"
 
   mkdir -p "$(dirname "$destination")"
   if [[ -f "$destination" ]] \
@@ -120,13 +132,15 @@ download_verified() {
   # redirect) and sometimes serve an error page with 200. Retry both with
   # backoff; the pin still decides what is accepted.
   local attempt attempts="${SPOOL_DOWNLOAD_ATTEMPTS:-4}" delay="${SPOOL_DOWNLOAD_RETRY_DELAY:-5}"
+  rm -f "$destination"
   for (( attempt = 1; ; attempt++ )); do
-    rm -f "$destination"
-    if curl -L --fail --connect-timeout 30 --retry 2 --retry-all-errors -o "$destination" "$url" \
-        && verify_sha256 "$destination" "$expected"; then
+    rm -f "$partial"
+    if curl -L --fail --connect-timeout 30 --retry 2 --retry-all-errors -o "$partial" "$url" \
+        && verify_sha256 "$partial" "$expected"; then
+      mv -f "$partial" "$destination"
       return 0
     fi
-    rm -f "$destination"
+    rm -f "$partial"
     (( attempt < attempts )) || return 1
     echo "warning: download attempt $attempt/$attempts failed; retrying in ${delay}s" >&2
     sleep "$delay"
@@ -159,7 +173,7 @@ prepare_manifest_source() {
 
   url="$(manifest_source_field "$manifest" "$source_name" url)"
   sha="$(manifest_source_field "$manifest" "$source_name" sha256)"
-  archive="$root/build/downloads/$source_name-$sha.archive"
+  archive="$(download_root "$root")/$source_name-$sha.archive"
 
   download_verified "$url" "$sha" "$archive"
   extract_verified_source "$archive" "$sha" "$destination"
@@ -210,7 +224,7 @@ prepare_toolchain_ffmpeg() {
 
   url="$(toolchain_field "$root" ffmpeg.url)"
   sha="$(toolchain_field "$root" ffmpeg.sha256)"
-  archive="$root/build/downloads/ffmpeg-$sha.archive"
+  archive="$(download_root "$root")/ffmpeg-$sha.archive"
 
   download_verified "$url" "$sha" "$archive"
   extract_verified_source "$archive" "$sha" "$destination"

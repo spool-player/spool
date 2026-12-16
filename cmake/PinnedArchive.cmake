@@ -3,7 +3,8 @@
 # redirect), which FetchContent's own download step does not retry. Retry
 # with backoff here and hand FetchContent the verified local file. CI restores
 # the cache directory (SPOOL_DOWNLOAD_DIR, default build/downloads/fetchcontent)
-# keyed on the pins.
+# keyed on the pins; locally the Nix shells share one directory between
+# worktrees, so concurrent configures download to their own temporary names.
 function(spool_pinned_archive name url sha256 out_var)
     if(NOT "$ENV{SPOOL_DOWNLOAD_DIR}" STREQUAL "")
         file(TO_CMAKE_PATH "$ENV{SPOOL_DOWNLOAD_DIR}" directory)
@@ -22,22 +23,24 @@ function(spool_pinned_archive name url sha256 out_var)
         file(REMOVE "${archive}")
     endif()
 
+    string(RANDOM LENGTH 8 token)
+    set(partial "${archive}.part-${token}")
     set(attempts 5)
     set(delay 5)
     foreach(attempt RANGE 1 ${attempts})
-        file(DOWNLOAD "${url}" "${archive}.part" STATUS status LOG log
+        file(DOWNLOAD "${url}" "${partial}" STATUS status LOG log
             INACTIVITY_TIMEOUT 60 TIMEOUT 600)
         list(GET status 0 code)
         if(code EQUAL 0)
-            file(SHA256 "${archive}.part" actual)
+            file(SHA256 "${partial}" actual)
             if(actual STREQUAL sha256)
-                file(RENAME "${archive}.part" "${archive}")
+                file(RENAME "${partial}" "${archive}")
                 set(${out_var} "${archive}" PARENT_SCOPE)
                 return()
             endif()
             set(status "checksum mismatch")
         endif()
-        file(REMOVE "${archive}.part")
+        file(REMOVE "${partial}")
         if(attempt LESS attempts)
             message(STATUS "Pinned ${name} download attempt ${attempt}/${attempts} failed (${status}); "
                 "retrying in ${delay}s")
