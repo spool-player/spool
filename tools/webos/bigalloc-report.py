@@ -14,7 +14,19 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SDK = os.path.join(os.path.dirname(ROOT), "build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot")
+
+
+def webos_sdk():
+    """The SDK the last build used: the published webOS dependency entry for
+    this worktree's inputs, else the tree's own."""
+    found = subprocess.run([os.path.join(ROOT, "tools/prereq-cache.sh"), "path", "webos-deps"],
+                           capture_output=True, text=True, check=False)
+    if found.returncode == 0:
+        return os.path.join(found.stdout.strip(), "webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot")
+    return os.environ.get("WEBOS_SDK_ROOT") or os.path.join(ROOT, "build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot")
+
+
+SDK = webos_sdk()
 ADDR2LINE = os.path.join(SDK, "bin/arm-webos-linux-gnueabi-addr2line")
 
 # Where to find local copies of the TV modules (best symbols first).

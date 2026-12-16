@@ -70,8 +70,9 @@ cd ../..
 
 The app then lives in `crash/root/usr/palm/applications/com.sachk.spool`. The
 system libraries (libc, libstdc++, the firmware's Wayland and GL libraries) are
-not in the IPK. The SDK sysroot (`arm-webos-linux-gnueabi/sysroot` under the
-`webos/deps` entry that `tools/prereq-cache.sh list` names, or under
+not in the IPK. The SDK sysroot (`arm-webos-linux-gnueabi/sysroot` under
+`webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot` in the entry that
+`nix develop -c tools/prereq-cache.sh path webos-deps` prints, or under
 `build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot` when the store is off)
 is close enough to name libc frames. For exact frames inside firmware libraries,
 copy those libraries off the TV, read-only.
