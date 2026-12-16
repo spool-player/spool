@@ -1215,7 +1215,8 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "video-bitrate", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "audio-bitrate", MPV_FORMAT_DOUBLE);
-    for (const char *name : { "current-vo", "current-ao", "video-codec", "video-dec-params/pixelformat" })
+    // current-ao is observed once, above: refreshAudioFilterOutputs logs it.
+    for (const char *name : { "current-vo", "video-codec", "video-dec-params/pixelformat" })
         mpv_observe_property(handle, kOutputDiagnosticObservation, name, MPV_FORMAT_STRING);
     if (platformMpvOptionProfile() == MpvOptionProfile::Platform::Desktop) {
         mpv_observe_property(handle, kOutputDiagnosticObservation, "current-gpu-context", MPV_FORMAT_STRING);
@@ -3022,6 +3023,9 @@ void PlayerController::refreshAudioFilterOutputs()
         || (!driverName.isEmpty() && !device.startsWith(driverName + u'/')))
         device.clear();
     mpv_free(driver);
+    if (m_mpvAudioDriver != driverName)
+        qInfo().noquote() << "player: output diagnostic current-ao"
+                          << (driverName.isEmpty() ? QStringLiteral("unavailable") : driverName);
     if (m_mpvAudioDevice == device && m_mpvAudioDevices == devices && m_mpvAudioDriver == driverName)
         return;
     m_mpvAudioDevice = std::move(device);

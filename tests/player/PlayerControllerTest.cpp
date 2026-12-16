@@ -43,7 +43,9 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <utility>
 
 extern "C" {
@@ -110,6 +112,7 @@ struct PlayerControllerTestAccess {
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
+    static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
 
     static void runAudioDeviceContract(NativeAppWindow& window)
     {
@@ -1462,6 +1465,59 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         "changing to a valid filter graph clears the rejection state");
 }
 
+// The audio driver decides how the filter graph folds its channels. The
+// player hears each change of it once, so the filter refresh runs once, and
+// it logs the driver when it changes.
+void Spool::PlayerControllerTestAccess::runAudioOutputObservationContract(
+    NativeAppWindow& window, const QString& mediaPath)
+{
+    static std::atomic<int> driverLogs { 0 };
+    static QtMessageHandler forward = nullptr;
+    driverLogs = 0;
+    forward = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context, const QString& message) {
+        if (message.startsWith(QLatin1String("player: output diagnostic current-ao")))
+            ++driverLogs;
+        if (forward)
+            forward(type, context, message);
+    });
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    auto *handle = mpv_create();
+    require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+            && mpv_set_option_string(handle, "vo", "null") >= 0 && mpv_set_option_string(handle, "ao", "null") >= 0
+            && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
+        "initialize a silent output for the driver fixture");
+    player.observeMpvProperties(handle);
+    std::mutex observersMutex;
+    std::set<uint64_t> observers;
+    const quint64 generation = player.m_mpvEventGeneration;
+    require(player.m_mpvLifecycle.adopt(handle,
+                [&](mpv_event *event) {
+                    if (event->event_id == MPV_EVENT_PROPERTY_CHANGE
+                        && qstrcmp(static_cast<mpv_event_property *>(event->data)->name, "current-ao") == 0) {
+                        const std::lock_guard lock(observersMutex);
+                        observers.insert(event->reply_userdata);
+                    }
+                    player.handleMpvEvent(event, generation, handle);
+                }),
+        "connect the driver fixture's events to the player");
+    player.m_sessionActive = true;
+    const auto path = QFile::encodeName(mediaPath);
+    const char *load[] { "loadfile", path.constData(), nullptr };
+    require(mpv_command(handle, load) >= 0, "load PCM into the driver fixture");
+    waitUntil([&] { return player.m_mpvAudioDriver == QLatin1String("null"); }, "the player learns the audio driver");
+    processFor(200);
+    {
+        const std::lock_guard lock(observersMutex);
+        require(observers.size() == 1, "the player hears each change of the audio driver once");
+    }
+    require(driverLogs == 1, "the player logs the audio driver it opened");
+    player.refreshAudioFilterOutputs();
+    require(driverLogs == 1, "an audio refresh with the same driver does not log it again");
+    player.teardownMpv();
+    qInstallMessageHandler(forward);
+}
+
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
 void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
 {
@@ -1648,6 +1704,7 @@ SPOOL_TEST_MAIN("player-controller")
     const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);
     PlayerControllerTestAccess::runAudioLayoutContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runMixerLayoutContract(window, QUrl(surround.url).toLocalFile());
+    PlayerControllerTestAccess::runAudioOutputObservationContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runPreparedWebOSAudioContract(window);
     PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runResumeEofContract(window);
