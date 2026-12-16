@@ -222,6 +222,9 @@ scrolls the library row. Right-click or hold opens Move, Hide library, and Show
 hidden libraries; only explicit Move enables reordering. Hidden libraries can
 be restored individually from this menu or the library heading, even when all
 libraries are hidden. Direct navigation resolves IDs against the full catalog.
+A library a provider places on Home (`placement: "home"`) has no card and no
+place in library pickers; it appears only as a Home row named by the provider,
+whose header opens the library and whose hold or right-click menu hides it.
 
 Episode completion immediately removes the played episode from Continue Watching
 and Next Up, replacing it with a known chronological successor from that same

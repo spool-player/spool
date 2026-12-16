@@ -442,6 +442,15 @@ normal server selection still calls `allowOrigin`. Cancel/Back uses
 
 ### Catalogue and queue contracts
 
+A `libraries` entry with `placement: "home"` is a Home row, not a library: Spool
+titles the row with its `title` verbatim and leaves it out of the library list,
+navigation and library pickers. The row's header opens `browse({parentId})`, and
+the viewer can hide or restore it like a library. Its cards come from `latest`
+or, when the provider has no `latest`, from the first page of
+`browse({parentId})` in the provider's order. A missing or unrecognised value is
+`"library"`, and older Spool builds ignore the field and list the entry as a
+library, so a provider can use it without a host version check.
+
 `suggestions` provides a bounded recommendation set. No effective capability means
 no suggestions section; Continue Watching is not substituted. Search remains
 a bounded top-N query with progressive account delivery.

@@ -448,7 +448,12 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     describe(): { artwork?: string; capabilities?: Capabilities;
         activation?: { familyId: string; identityId: string } };
 
-    libraries?: Operation<{}, { items: { id: string; title: string; collectionType?: string; posterTag?: string }[] }>;
+    libraries?: Operation<{}, { items: { id: string; title: string; collectionType?: string; posterTag?: string;
+        /** 'home': shown only as a Home row titled with `title` verbatim, never in the library list, nav or
+         *  library pickers; its header still opens `browse({ parentId })`. The row comes from `latest`, or without
+         *  it from the first page of `browse({ parentId })` in the provider's order. Default 'library'; any other
+         *  value means 'library'. */
+        placement?: 'library' | 'home' }[] }>;
     browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
