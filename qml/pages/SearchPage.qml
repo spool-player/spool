@@ -23,9 +23,33 @@ FocusScope {
 
     focus: true
 
+    // The field and Search.query follow each other one step at a time. An
+    // edit used to come straight back trimmed, which ate the space just typed
+    // and, on Android, reset the keyboard mid-word: the reset commits the
+    // word as a second edit inside the first, and the write then lands over
+    // it, emptying the field. While either side is being applied, the other
+    // does not answer.
+    property bool syncingQuery: false
+
+    function sendQuery() {
+        if (syncingQuery)
+            return
+        syncingQuery = true
+        Search.setQuery(field.displayText)
+        syncingQuery = false
+    }
+
+    function showQuery() {
+        if (syncingQuery || field.displayText === Search.query)
+            return
+        syncingQuery = true
+        field.text = Search.query
+        syncingQuery = false
+    }
+
     Component.onCompleted: {
         Search.loadSuggestions()
-        field.text = Search.query
+        showQuery()
         field.focusField()
     }
 
@@ -33,8 +57,7 @@ FocusScope {
         target: Search
 
         function onQueryChanged() {
-            if (field.text !== Search.query)
-                field.text = Search.query
+            root.showQuery()
         }
         function onResultsChanged() {
             if (root.results && root.results.activeFocus)
@@ -202,7 +225,9 @@ FocusScope {
                 placeholderText: "Search everything"
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 enterKeyType: Qt.EnterKeySearch
-                onTextEdited: text => Search.setQuery(text)
+                // Search what the viewer sees, the keyboard's unfinished word
+                // included, as Android's own text fields do.
+                onDisplayTextChanged: root.sendQuery()
                 onAccepted: Search.submit()
             }
 
