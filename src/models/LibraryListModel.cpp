@@ -94,12 +94,15 @@ void LibraryListModel::setLibraries(const std::vector<LibraryItem>& libraries)
         return;
 
     const int oldCount = rowCount();
+    const int oldCatalogCount = catalogCount();
     beginResetModel();
     m_libraries = std::move(ordered);
     rebuildVisibleIndices();
     endResetModel();
     if (oldCount != rowCount())
         emit countChanged();
+    if (oldCatalogCount != catalogCount())
+        emit catalogCountChanged();
     emit hiddenLibrariesChanged();
 }
 
@@ -173,10 +176,7 @@ bool LibraryListModel::hideLibrary(const QString& libraryId)
 {
     // A Home-only library has no row to remove; hiding drops its Home row.
     if (const LibraryItem library = libraryById(libraryId); library.homeOnly && !isHidden(libraryId)) {
-        m_hiddenIds.append(libraryId);
-        QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
-        emit hiddenLibrariesChanged();
-        emit hiddenLibraryIdsChanged();
+        setHomeOnlyHidden(libraryId, true);
         return true;
     }
     for (int row = 0; row < count(); ++row) {
@@ -206,10 +206,7 @@ bool LibraryListModel::showLibrary(const QString& libraryId)
     if (found == m_libraries.end())
         return false;
     if (found->homeOnly) {
-        m_hiddenIds.removeAll(libraryId);
-        QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
-        emit hiddenLibrariesChanged();
-        emit hiddenLibraryIdsChanged();
+        setHomeOnlyHidden(libraryId, false);
         return true;
     }
     const size_t sourceIndex = static_cast<size_t>(found - m_libraries.begin());
@@ -226,15 +223,29 @@ bool LibraryListModel::showLibrary(const QString& libraryId)
     return true;
 }
 
+void LibraryListModel::setHomeOnlyHidden(const QString& libraryId, bool hidden)
+{
+    if (hidden)
+        m_hiddenIds.append(libraryId);
+    else
+        m_hiddenIds.removeAll(libraryId);
+    QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
+    emit hiddenLibrariesChanged();
+    emit hiddenLibraryIdsChanged();
+}
+
 void LibraryListModel::clear()
 {
     const int oldCount = rowCount();
+    const int oldCatalogCount = catalogCount();
     beginResetModel();
     m_libraries.clear();
     m_visibleIndices.clear();
     endResetModel();
     if (oldCount != 0)
         emit countChanged();
+    if (oldCatalogCount != 0)
+        emit catalogCountChanged();
     emit hiddenLibrariesChanged();
 }
 

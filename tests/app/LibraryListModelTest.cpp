@@ -106,6 +106,15 @@ SPOOL_TEST_MAIN("library-list-model")
     QSettings().clear();
     auto shelf = library("cccccccc:popular");
     shelf.homeOnly = true;
+    Spool::LibraryListModel shelvesOnly;
+    int catalogChanges = 0;
+    QObject::connect(
+        &shelvesOnly, &Spool::LibraryListModel::catalogCountChanged, [&catalogChanges] { ++catalogChanges; });
+    shelvesOnly.setLibraries({ shelf });
+    require(shelvesOnly.count() == 0 && shelvesOnly.catalogCount() == 1 && catalogChanges == 1,
+        "a catalog of only Home-only libraries reports that it loaded although no row is visible");
+    shelvesOnly.clear();
+    require(shelvesOnly.catalogCount() == 0 && catalogChanges == 2, "clearing empties the catalog");
     Spool::LibraryListModel placed;
     placed.setLibraries({ a, shelf, b });
     requireOrder(placed, { a.id, b.id });
