@@ -1104,10 +1104,12 @@ private:
                 *output = bytes;
             return {};
         } catch (const SubprocessFailed& failure) {
-            // adb and run-as speak only of the transport and the package. Keep
-            // the characters the device runner relays from this log.
+            // adb and run-as speak of the transport and the package. Drop any
+            // path and keep the characters the device runner relays.
+            static const QRegularExpression path(QStringLiteral("\\S*/\\S*"));
             static const QRegularExpression unrelayed(QStringLiteral("[^A-Za-z0-9 ,.:;()=_'\"-]+"));
             const QString detail = QString::fromUtf8(failure.standardError.left(400))
+                                       .replace(path, QStringLiteral("(path)"))
                                        .replace(unrelayed, QStringLiteral(" "))
                                        .simplified()
                                        .left(160);
