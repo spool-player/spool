@@ -2242,16 +2242,19 @@ AppController::SourceAnalysis AppController::typedSourceAnalysis() const
 
 QVariantMap AppController::streamingQualitySource() const
 {
-    const SourceAnalysis source = typedSourceAnalysis();
+    // The last negotiation's source outlives its session (and a failed play
+    // never replaces it): only a running session has a source.
+    const bool active = m_player->sessionActive();
+    const SourceAnalysis source = active ? typedSourceAnalysis() : SourceAnalysis {};
     return {
-        { QStringLiteral("active"), m_player->sessionActive() },
-        { QStringLiteral("sourceId"), m_activeMediaSourceId },
+        { QStringLiteral("active"), active },
+        { QStringLiteral("sourceId"), active ? m_activeMediaSourceId : QString() },
         { QStringLiteral("bitrate"), source.bitrate },
         { QStringLiteral("width"), source.width },
         { QStringLiteral("height"), source.height },
         { QStringLiteral("qualityHeight"), source.qualityHeight },
         { QStringLiteral("resolution"), StreamQualityControl::describeResolution(source.qualityHeight) },
-        { QStringLiteral("playMethod"), m_activePlayMethod },
+        { QStringLiteral("playMethod"), active ? m_activePlayMethod : QString() },
     };
 }
 
