@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT/tools/lib/build-common.sh"
 source "$ROOT/tools/lib/manifest-sources.sh"
+# shellcheck source=tools/lib/prereq-cache.sh
+source "$ROOT/tools/lib/prereq-cache.sh"
 # shellcheck source=tools/android/gradle-mirror.sh
 source "$ROOT/tools/android/gradle-mirror.sh"
 
@@ -46,11 +48,25 @@ case "$ABI" in
 esac
 
 SOURCE_ROOT="$ROOT/build/android/sources/qt-$QT_VERSION"
-DOWNLOAD_ROOT="$ROOT/build/android/downloads"
+DOWNLOAD_ROOT="$(download_root "$ROOT")"
 BUILD_ROOT="$ROOT/build/android/qt-build/$QT_ABI_DIR"
+if [[ -z "${ANDROID_DEPS_PREFIX:-}" && "${MPV_SRC:-$ROOT/mpv}" -ef "$ROOT/mpv" ]] \
+    && prereq_cache_published "android-deps-$ABI"; then
+  ANDROID_DEPS_PREFIX="$PREREQ_DIR"
+fi
+ANDROID_DEPS_PREFIX="${ANDROID_DEPS_PREFIX:-$ROOT/build/android/deps/$ABI}"
+# Locally Qt is an entry of the shared prerequisite store, built once per key
+# by running this script into it (tools/lib/prereq_cache.py).
+android_qt_into() {
+  QT_ANDROID_INSTALL_ROOT="$1" ANDROID_DEPS_PREFIX="$ANDROID_DEPS_PREFIX" bash "${BASH_SOURCE[0]}" "$PHASE"
+}
+if [[ -z "${QT_ANDROID_INSTALL_ROOT:-}" && "$PHASE" =~ ^(build|all)$ ]] \
+    && prereq_cache_locate "android-qt-$ABI"; then
+  prereq_cache_ensure --in-place android_qt_into
+  exit 0
+fi
 INSTALL_ROOT="${QT_ANDROID_INSTALL_ROOT:-$ROOT/build/android/qt/$QT_VERSION}"
 PREFIX="$INSTALL_ROOT/$QT_ABI_DIR"
-ANDROID_DEPS_PREFIX="${ANDROID_DEPS_PREFIX:-$ROOT/build/android/deps/$ABI}"
 NDK_SYSROOT="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 NDK_LIBDIR="$NDK_SYSROOT/usr/lib/$NDK_TRIPLE/$ANDROID_API"
 # The other half of the same guard: pkg-config is the search path CMake's find

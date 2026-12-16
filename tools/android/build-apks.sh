@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=tools/lib/manifest-sources.sh
 source "$ROOT/tools/lib/manifest-sources.sh"
+# shellcheck source=tools/lib/prereq-cache.sh
+source "$ROOT/tools/lib/prereq-cache.sh"
 # shellcheck source=tools/android/gradle-mirror.sh
 source "$ROOT/tools/android/gradle-mirror.sh"
 # shellcheck source=tools/android/gradle-retry.sh
@@ -12,6 +14,10 @@ ABI="${ANDROID_ABI:-x86_64}"
 QT_VERSION="${QT_VERSION:-$(toolchain_field "$ROOT" qt.version)}"
 MINIMUM_SDK="$(toolchain_field "$ROOT" android.minimumSdk)"
 DEPS_PREFIX="${ANDROID_DEPS_PREFIX:-$ROOT/build/android/deps/$ABI}"
+if [[ -z "${ANDROID_DEPS_PREFIX:-}" && "${MPV_SRC:-$ROOT/mpv}" -ef "$ROOT/mpv" ]] \
+    && prereq_cache_published "android-deps-$ABI"; then
+  DEPS_PREFIX="$PREREQ_DIR"
+fi
 JOBS="${ANDROID_BUILD_JOBS:-$(nproc)}"
 # Emulator CI opts in to actual native test APKs; release packaging stays app-only.
 ANDROID_BUILD_TESTS="${SPOOL_ANDROID_BUILD_TESTS:-OFF}"
@@ -35,6 +41,11 @@ unset CMAKE_PREFIX_PATH CMAKE_INCLUDE_PATH CMAKE_LIBRARY_PATH CMAKE_FRAMEWORK_PA
 # root mode. It is also what androiddeployqt scans, so it must list Android
 # prefixes and nothing else.
 QCORO_PREFIX="${ANDROID_QCORO_PREFIX:-$ROOT/build/android/qcoro/$ABI}"
+QCORO_FROM_STORE=0
+if [[ -z "${ANDROID_QCORO_PREFIX:-}" ]] && prereq_cache_locate "android-qcoro-$ABI"; then
+  QCORO_PREFIX="$PREREQ_DIR"
+  QCORO_FROM_STORE=1
+fi
 export QT_ADDITIONAL_PACKAGES_PREFIX_PATH="$QCORO_PREFIX:$DEPS_PREFIX"
 # nixpkgs patches CMake's Unix platform module to drop /usr from the default
 # search prefixes, which also stops find_path from looking in the NDK sysroot's
@@ -51,6 +62,9 @@ case "$ABI" in
     ;;
 esac
 QT_PREFIX="${QT_ANDROID_PREFIX:-$ROOT/build/android/qt/$QT_VERSION/$QT_ABI_DIR}"
+if [[ -z "${QT_ANDROID_PREFIX:-}" ]] && prereq_cache_published "android-qt-$ABI"; then
+  QT_PREFIX="$PREREQ_DIR/$QT_ABI_DIR"
+fi
 
 : "${ANDROID_HOME:?run through nix develop .#android}"
 : "${ANDROID_NDK_ROOT:?run through nix develop .#android}"
@@ -237,8 +251,18 @@ stage_universal_inputs() {
     -e 's#^qt5AndroidDir=.*#qt5AndroidDir=qt-android#' "$staged/gradle.properties"
 }
 
+# build_qcoro_into DEST: QCoro for the prerequisite store.
+build_qcoro_into() {
+  QCORO_PREFIX="$1"
+  build_qcoro
+}
+
 prepare_keystore
-build_qcoro
+if (( QCORO_FROM_STORE )) && prereq_cache_locate "android-qcoro-$ABI"; then
+  prereq_cache_ensure --in-place build_qcoro_into
+else
+  build_qcoro
+fi
 # One package serves televisions and handsets. What used to be two builds per
 # ABI differing only in a manifest is now one; the form factor is asked of the
 # system at runtime and the launch screen comes from a resource qualifier.
