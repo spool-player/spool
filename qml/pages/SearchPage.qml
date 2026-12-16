@@ -48,7 +48,11 @@ FocusScope {
     }
 
     function sourceBadge(item) {
-        const origin = Sources.originOf(String(item.movieId || ""))
+        const itemId = String(item.movieId || "")
+        // A title merged from several sources belongs to none of them.
+        if (Sources.alternatesOf(itemId).length > 1)
+            return null
+        const origin = Sources.originOf(itemId)
         return origin && origin.serverName ? {
                                                  "iconUrl": origin.iconUrl,
                                                  "text": origin.serverName

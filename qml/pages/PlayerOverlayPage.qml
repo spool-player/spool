@@ -77,10 +77,17 @@ FocusScope {
     readonly property bool audioSelectable: hasPlayer && player.audioTracks.length > 1
     readonly property bool hasActiveSegment: ProviderCapabilities.segments && hasPlayer
                                              && player.activeSegmentEndSeconds > 0
-    readonly property bool segmentPromptVisible: hasActiveSegment && (!upNextVisible || player.activeSegmentType
-                                                                      !== "Outro") && !scrubbing && !remoteScrubbing &&
-                                                 !subtitleSettingsVisible && !audioSyncVisible && !queuePanelVisible &&
-                                                 !browsePanelVisible && !isMenuOpen() && !syncPlayWaiting
+    readonly property bool promptAllowed: !scrubbing && !remoteScrubbing && !subtitleSettingsVisible &&
+                                          !audioSyncVisible && !queuePanelVisible && !browsePanelVisible && !isMenuOpen(
+                                              ) && !syncPlayWaiting
+    readonly property bool skipPromptVisible: hasActiveSegment && (!upNextVisible || player.activeSegmentType
+                                                                   !== "Outro") && promptAllowed
+    // After heavy buffering, the offer of a better copy shares the skip card,
+    // its place and its remote focus, and gives way to a skip prompt.
+    readonly property bool sourcePromptVisible: hasPlayer && String(App.bufferingPrompt.itemId || "").length > 0 && !skipPromptVisible
+                                                && !upNextVisible && promptAllowed
+    readonly property bool segmentPromptVisible: skipPromptVisible || sourcePromptVisible
+    readonly property string sourcePromptMessage: String(App.bufferingPrompt.message || "")
     // Nothing hides over a now playing stage, and the controls that only make
     // sense against a picture are left out of it.
     readonly property bool audioOnly: hasPlayer && player.mediaKind === "audio"
@@ -184,6 +191,11 @@ FocusScope {
                             "action": "quality",
                             "label": "Quality"
                         })
+        if (App.playbackAlternates.length > 1)
+            values.push({
+                            "action": "source",
+                            "label": "Source"
+                        })
         values.push({
                         "action": "repeat",
                         "label": "Repeat"
@@ -217,6 +229,8 @@ FocusScope {
         return values
     }
     property var qualityOptions: []
+    property var sourceOptions: []
+    property int sourceOptionsRequest: 0
     readonly property var menuOptions: {
         if (menuKind === "subtitles")
             return hasPlayer ? player.subtitleTracks : []
@@ -224,6 +238,8 @@ FocusScope {
             return hasPlayer ? player.audioTracks : []
         if (menuKind === "quality")
             return qualityOptions
+        if (menuKind === "source")
+            return sourceOptions
         if (menuKind === "debug")
             return debugOptions
         if (menuKind === "repeat")
@@ -508,6 +524,8 @@ FocusScope {
             return "Audio"
         if (menuKind === "quality")
             return "Quality"
+        if (menuKind === "source")
+            return "Source"
         if (menuKind === "repeat")
             return "Repeat"
         if (menuKind === "sleep")
@@ -521,6 +539,8 @@ FocusScope {
     }
 
     function menuLabel(item) {
+        if (menuKind === "source")
+            return String(item && item.name || "")
         if (menuKind === "quality" || menuKind === "debug" || menuKind === "repeat" || menuKind === "sleep")
             return String(item && item.label || "")
         return String(item)
@@ -533,6 +553,12 @@ FocusScope {
     function menuDetail(index) {
         if (menuKind === "quality")
             return String(qualityOptions[index] && qualityOptions[index].detail || "")
+        if (menuKind === "source") {
+            const option = sourceOptions[index] || ({})
+            return [option.quality, option.problem].filter(function (part) {
+                return part && part.length > 0
+            }).join(" · ")
+        }
         const action = debugAction(index)
         if (action === "nightMode" && player.audioPassthroughEnabled)
             return qsTr("Paused during audio passthrough")
@@ -557,6 +583,8 @@ FocusScope {
     function menuItemSelected(index) {
         if (menuKind === "quality")
             return Boolean(qualityOptions[index] && qualityOptions[index].selected)
+        if (menuKind === "source")
+            return Boolean(sourceOptions[index] && sourceOptions[index].itemId === App.playingItemId)
         if (menuKind === "repeat")
             return Boolean(menuOptions[index] && menuOptions[index].mode === repeatMode)
         if (menuKind === "sleep") {
@@ -577,6 +605,17 @@ FocusScope {
             chrome.closeSyncPlayMenu()
         if (kind === "quality")
             qualityOptions = App.streamingQualityOptions()
+        if (kind === "source") {
+            // Names at once; quality and ranking follow from each copy's details.
+            sourceOptions = App.playbackAlternates.map(function (id) {
+                const origin = Sources.originOf(id) || ({})
+                return {
+                    "itemId": id,
+                    "name": String(origin.serverName || origin.providerName || "")
+                }
+            })
+            sourceOptionsRequest = Sources.requestSourceChoices(App.playingItemId)
+        }
         menuKind = kind
         chaptersPanelVisible = false
         audioSyncVisible = false
@@ -641,14 +680,19 @@ FocusScope {
             if (!option)
                 return
             App.selectStreamingQuality(option.bitrate, option.height || 0)
+        } else if (kind === "source") {
+            const option = sourceOptions[index]
+            if (!option)
+                return
+            App.switchPlaybackSource(option.itemId)
         } else if (kind === "debug") {
             const action = debugAction(index)
             // The speed row is a stepper, not a destination.
             if (action === "" || action === "speed" || (action === "nightMode" && !nightModeAvailable))
                 return
             menuKind = ""
-            if (action === "quality") {
-                openMenu("quality")
+            if (action === "quality" || action === "source") {
+                openMenu(action)
                 return
             }
             if (action === "repeat" || (action === "sleep" && !syncPlayActive)) {
@@ -978,7 +1022,7 @@ FocusScope {
     }
 
     function skipActiveSegment() {
-        if (!segmentPromptVisible)
+        if (!skipPromptVisible)
             return false
         if (syncPlayActive)
             seekTo(player.activeSegmentEndSeconds)
@@ -989,11 +1033,24 @@ FocusScope {
     }
 
     function dismissActiveSegment() {
-        if (!segmentPromptVisible)
+        if (sourcePromptVisible)
+            App.dismissBufferingPrompt()
+        else if (skipPromptVisible)
+            player.dismissActiveSegment()
+        else
             return false
-        player.dismissActiveSegment()
         if (controlsVisible)
             showControls("timeline")
+        return true
+    }
+
+    function acceptPrompt() {
+        if (skipPromptVisible)
+            return skipActiveSegment()
+        if (!sourcePromptVisible)
+            return false
+        App.acceptBufferingPrompt()
+        showControls("timeline")
         return true
     }
 
@@ -1282,6 +1339,18 @@ FocusScope {
         value: overlay.player.positionSeconds
         when: overlay.controlsVisible
         restoreMode: Binding.RestoreNone
+    }
+
+    Connections {
+        target: Sources
+
+        function onSourceChoicesReady(requestId, itemId, rows) {
+            if (requestId !== overlay.sourceOptionsRequest || rows.length === 0)
+                return
+            overlay.sourceOptions = rows
+            if (overlay.menuKind === "source")
+                chrome.resetMenu(0)
+        }
     }
 
     Connections {
