@@ -278,9 +278,13 @@ TestCase {
         openDialog(profiles[0])
         const cancel = findChild(dialogLoader.item, "diagnosticsExportCancel")
         const confirm = findChild(dialogLoader.item, "diagnosticsExportConfirm")
-        mouseClick(confirm)
-        compare(acceptedCalls, 1)
-        mouseClick(cancel)
-        compare(dismissedCalls, 1)
+        // A phone taps with a finger, so the buttons are tapped by touch.
+        for (const button of [confirm, cancel]) {
+            const touch = touchEvent(button)
+            touch.press(0, button).commit()
+            touch.release(0, button).commit()
+        }
+        tryCompare(testCase, "acceptedCalls", 1)
+        tryCompare(testCase, "dismissedCalls", 1)
     }
 }
