@@ -13,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -184,6 +185,38 @@ SPOOL_TEST_MAIN("portable-provider")
         "batch results restore caller order and duplicate occurrences while omitting missing IDs");
     configure("libraries", { { "result", QVariantMap { { "items", true } } } });
     require(QCoro::waitFor(provider->fetchLibraries()).empty(), "unexpected library container returns empty cleanly");
+    configure("libraries",
+        { { "result",
+            QVariantMap { { "items",
+                QVariantList { QVariantMap { { "id", "shelf" }, { "title", "Popular" }, { "placement", "home" } },
+                    QVariantMap { { "id", "films" }, { "title", "Films" }, { "placement", "library" } },
+                    QVariantMap { { "id", "plain" }, { "title", "Plain" } },
+                    QVariantMap { { "id", "odd" }, { "title", "Odd" }, { "placement", "Home" } },
+                    QVariantMap { { "id", "number" }, { "title", "Number" }, { "placement", 1 } } } } } } });
+    const auto placed = QCoro::waitFor(provider->fetchLibraries());
+    require(placed.size() == 5 && placed[0].homeOnly && placed[0].name == "Popular",
+        "placement home marks a Home-only library");
+    require(std::none_of(placed.begin() + 1, placed.end(), [](const LibraryItem& library) { return library.homeOnly; }),
+        "library, missing and unrecognised placements are libraries");
+    QCoro::waitFor(provider->call("configure",
+        { { "latest", QVariantMap { { "result", page({ QVariantMap { { "id", "new" } } }) } } },
+            { "browse", QVariantMap { { "result", page({ QVariantMap { { "id", "catalogued" } } }, false) } } } }));
+    const auto latestShelf = QCoro::waitFor(provider->fetchLatestItems("shelf", 20));
+    require(latestShelf.size() == 1 && latestShelf[0].id == "new", "a Home-only row prefers the source's latest");
+    QCoro::waitFor(provider->call("remove", { { "operations", QVariantList { "latest" } } }));
+    const int callsBeforeFallback = QCoro::waitFor(provider->call("state")).value("calls").toList().size();
+    const auto browsedShelf = QCoro::waitFor(provider->fetchLatestItems("shelf", 120));
+    require(browsedShelf.size() == 1 && browsedShelf[0].id == "catalogued",
+        "without latest a Home-only row lists its library");
+    const QVariantList shelfCalls = QCoro::waitFor(provider->call("state")).value("calls").toList();
+    require(shelfCalls.size() == callsBeforeFallback + 1, "the fallback asks for the first page only");
+    const QVariantMap shelfBrowse = shelfCalls.last().toMap();
+    require(shelfBrowse.value("operation") == "browse" && shelfBrowse.value("args").toMap().value("parentId") == "shelf"
+            && !shelfBrowse.value("args").toMap().contains("sortBy"),
+        "the fallback browses the library in the source's own order");
+    require(QCoro::waitFor(provider->fetchLatestItems("films", 20)).empty()
+            && QCoro::waitFor(provider->call("state")).value("calls").toList().size() == shelfCalls.size(),
+        "an ordinary library without latest keeps no row and is not browsed");
     configure("resolve", { { "result", QVariantMap {} } });
     MovieItem film;
     film.id = "film";

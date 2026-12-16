@@ -39,7 +39,10 @@ FocusScope {
     readonly property bool reorderEnabled: typeof moveItem === "function"
     property var headerAction: null
     property string headerActionText: ""
+    property string headerActionIcon: "visibility"
     readonly property bool hasHeaderAction: typeof headerAction === "function"
+    // Extra entries for each card's item menu: [{ icon, label, run }].
+    property var itemContextActions: null
     property var contextMenu: null
     property bool moveMode: false
     property bool publishingMove: false
@@ -322,6 +325,7 @@ FocusScope {
                                               "index": index,
                                               "source": itemContextSource,
                                               "returnRoute": itemContextReturnRoute,
+                                              "rowActions": itemContextActions || [],
                                               "deferBackdropDismissal": Boolean(deferBackdropDismissal)
                                           }))
     }
@@ -524,7 +528,7 @@ FocusScope {
         height: root.headerHeight
         visible: root.hasHeaderAction && !root.moveMode
         text: root.headerActionText
-        iconName: "visibility"
+        iconName: root.headerActionIcon
         Accessible.role: Accessible.Button
         Accessible.name: text
         Accessible.onPressAction: root.headerAction()

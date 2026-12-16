@@ -21,6 +21,13 @@ TestCase {
         id: shellHost
         function finishItemMenuOpeningGesture() {
         }
+        function openItemMenu(item, anchor, context) {
+            testCase.openedContext = {
+                "item": item,
+                "context": context
+            }
+            return true
+        }
     }
 
     ListModel {
@@ -235,6 +242,29 @@ TestCase {
         libraryRow.model = original
         libraryRow.reserveWhenEmpty = false
     }
+    function test_rowActionsReachEveryCardMenu() {
+        const actions = [
+                  {
+                      "icon": "chevron_right",
+                      "label": "See all",
+                      "run": () => true
+                  }
+              ]
+        recycledRow.cardKind = "poster"
+        recycledRow.model = episodeModel
+        recycledRow.headerAction = () => true
+        recycledRow.itemContextActions = actions
+        tryCompare(recycledRow, "count", 6)
+        recycledRow.currentIndex = 2
+        verify(recycledRow.longPress(), "holding a card opens its menu, even with a header action")
+        compare(openedContext.item.movieId, "aaaaaaaa:3")
+        compare(openedContext.context.rowActions, actions)
+        recycledRow.itemContextActions = null
+        verify(recycledRow.longPress())
+        compare(openedContext.context.rowActions.length, 0, "rows without actions add none")
+        recycledRow.headerAction = null
+    }
+
     function test_libraryCardOmitsCollectionTypeSubtitle() {
         tryCompare(libraryRow, "count", 2)
         tryVerify(function () {

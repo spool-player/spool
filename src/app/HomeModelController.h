@@ -37,6 +37,7 @@ public:
     HomeLibraryModel(LibraryListModel& libraries, const HomeModelController& home);
     Q_INVOKABLE QVariantMap get(int row) const;
     Q_INVOKABLE bool moveLibrary(int from, int to);
+    bool isHidden(const QString& libraryId) const;
     bool hasHiddenLibraries() const;
     void refreshScope();
 
@@ -162,6 +163,10 @@ private:
     QString m_providerAccountScopeKey;
     HomeLibraryModel m_libraries;
     std::vector<LibraryItem> m_allLibraries;
+    // The libraries Home builds rows from: all but hidden Home-only ones,
+    // which have no other surface and so are not fetched at all.
+    std::vector<LibraryItem> m_rowLibraries;
+    std::vector<LibraryItem> rowLibraries(const std::vector<LibraryItem>& libraries) const;
     MovieGridModel m_resumeItems;
     MovieGridModel m_nextUpItems;
     std::vector<LatestLibrarySection> m_latestLibrarySections;

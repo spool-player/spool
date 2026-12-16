@@ -110,12 +110,45 @@ FocusScope {
                               "headerBadge": multiple ? root.sourceBadge(row.libraryId, false) : null,
                               "useSeriesPoster": true,
                               "preferEpisodeTitle": true,
+                              // A Home-only library has no card in Libraries:
+                              // its header and every card's menu open or hide it.
+                              "headerAction": row.homeOnly ? (() => root.openLibrary(String(row.libraryId))) : null,
+                              "headerActionText": qsTr("See all"),
+                              "headerActionIcon": "chevron_right",
+                              "itemContextActions": row.homeOnly ? root.homeOnlyRowActions(row) : null,
                               // The row's position is part of its identity for
                               // route restoration, so it rides in the context.
                               "contextSource": "latestLibrary:" + row.rowIndex
                           })
         }
         return sections
+    }
+
+    function homeOnlyRowActions(row) {
+        const libraryId = String(row.libraryId)
+        return [
+                    {
+                        "icon": "chevron_right",
+                        "label": qsTr("See all"),
+                        "run": () => root.openLibrary(libraryId)
+                    },
+                    {
+                        "icon": "visibility_off",
+                        "label": qsTr("Hide row"),
+                        "run": () => Libraries.hideLibrary(libraryId)
+                    }
+                ]
+    }
+
+    function openLibrary(libraryId) {
+        if (!App.openLibraryById(libraryId))
+            return false
+        if (shell)
+            shell.replaceRoute("libraryGrid", {
+                                   "libraryId": libraryId,
+                                   "focusIndex": 0
+                               })
+        return true
     }
 
     // The two rows that are not simply "open this item": resuming plays
@@ -137,13 +170,7 @@ FocusScope {
             return
         }
         if (key === "libraries") {
-            if (!App.openLibraryById(String(item.libraryId || "")))
-                return
-            if (shell)
-                shell.replaceRoute("libraryGrid", {
-                                       "libraryId": String(item.libraryId || ""),
-                                       "focusIndex": 0
-                                   })
+            openLibrary(String(item.libraryId || ""))
             return
         }
         ItemActivation.open(item, {

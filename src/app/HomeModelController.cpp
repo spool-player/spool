@@ -22,7 +22,7 @@
 namespace Spool {
 
 namespace {
-    constexpr int kHomePayloadSchemaVersion = 15;
+    constexpr int kHomePayloadSchemaVersion = 16;
 
     // Cover art is square; cropping it to a poster or a thumbnail throws away
     // the edges of the artwork the way the album was meant to be seen.
@@ -200,6 +200,11 @@ bool HomeLibraryModel::moveLibrary(int from, int to)
     return m_libraries.moveLibrary(mapToSource(index(from, 0)).row(), mapToSource(index(to, 0)).row());
 }
 
+bool HomeLibraryModel::isHidden(const QString& libraryId) const
+{
+    return m_libraries.isHidden(libraryId);
+}
+
 bool HomeLibraryModel::hasHiddenLibraries() const
 {
     const auto& libraries = m_libraries.libraries();
@@ -233,6 +238,22 @@ HomeModelController::HomeModelController(DatabaseManager *database, Catalog *cat
         m_providerAccountScopeKey = m_sources->homeScopeKey(m_homeQuery);
         connect(m_sources, &SourceHub::homeProvidersChanged, this, &HomeModelController::updateProviderScope);
     }
+    // Hiding or restoring a Home-only library adds or drops its only surface.
+    connect(&libraries, &LibraryListModel::hiddenLibraryIdsChanged, this, [this] {
+        if (!m_allLibraries.empty() && rowLibraries(m_allLibraries) != m_rowLibraries)
+            refresh(m_allLibraries);
+    });
+}
+
+std::vector<LibraryItem> HomeModelController::rowLibraries(const std::vector<LibraryItem>& libraries) const
+{
+    std::vector<LibraryItem> rows;
+    rows.reserve(libraries.size());
+    for (const LibraryItem& library : libraries) {
+        if (!library.homeOnly || !m_libraries.isHidden(library.id))
+            rows.push_back(library);
+    }
+    return rows;
 }
 
 QVariantList HomeModelController::providerChoices() const
@@ -362,9 +383,13 @@ QVariantList HomeModelController::latestLibraryRows() const
         if (!section.model || (section.model->rowCount() <= 0 && !m_refreshInFlight))
             continue;
         const std::vector<MovieItem>& items = section.model->movies();
+        // A Home-only library is the row itself, so the provider names it.
         rows.push_back(QVariantMap {
             { QStringLiteral("rowIndex"), static_cast<int>(row) },
-            { QStringLiteral("title"), QStringLiteral("Recently Added in %1").arg(section.library.name) },
+            { QStringLiteral("title"),
+                section.library.homeOnly ? section.library.name
+                                         : QStringLiteral("Recently Added in %1").arg(section.library.name) },
+            { QStringLiteral("homeOnly"), section.library.homeOnly },
             { QStringLiteral("libraryName"), section.library.name },
             { QStringLiteral("libraryId"), section.library.id },
             { QStringLiteral("collectionType"), section.library.collectionType },
@@ -457,15 +482,17 @@ void HomeModelController::setLibrariesLoading(bool loading)
     emit loadingChanged();
 }
 
-void HomeModelController::refresh(const std::vector<LibraryItem>& libraries)
+void HomeModelController::refresh(const std::vector<LibraryItem>& allLibraries)
 {
-    const bool inventoryChanged = libraries.size() != m_allLibraries.size()
-        || !std::equal(libraries.begin(), libraries.end(), m_allLibraries.begin(),
+    m_allLibraries = allLibraries;
+    const std::vector<LibraryItem> libraries = rowLibraries(allLibraries);
+    const bool inventoryChanged = libraries.size() != m_rowLibraries.size()
+        || !std::equal(libraries.begin(), libraries.end(), m_rowLibraries.begin(),
             [](const LibraryItem& next, const LibraryItem& current) {
                 return next.id == current.id && next.name == current.name
-                    && next.collectionType == current.collectionType;
+                    && next.collectionType == current.collectionType && next.homeOnly == current.homeOnly;
             });
-    m_allLibraries = libraries;
+    m_rowLibraries = libraries;
     if (!m_api || !m_api->signedIn())
         return;
     if (m_loaded || m_refreshInFlight) {
@@ -586,7 +613,11 @@ QCoro::Task<void> HomeModelController::refreshAsync(
             if (!items.empty())
                 latestSections.push_back({ order, library, std::move(items) });
         } catch (const std::exception&) {
-            complete = false;
+            // A Home-only row is often a third-party catalogue that comes and
+            // goes; it keeps its last cards or drops out, but never holds the
+            // rest of Home back from being saved and settled.
+            if (!library.homeOnly)
+                complete = false;
             qWarning() << "home: latest fetch failed";
             failedLatestOrders.push_back(order);
         }
@@ -921,6 +952,7 @@ void HomeModelController::reset()
     m_recentLibraryIds.clear();
     m_latestLibrarySections.clear();
     m_allLibraries.clear();
+    m_rowLibraries.clear();
     emit latestLibraryRowsChanged();
     emit loadingChanged();
 }
@@ -948,6 +980,7 @@ bool HomeModelController::updateLatestLibraryRows(std::vector<PendingLatestLibra
             LatestLibrarySection& current = m_latestLibrarySections[index];
             metadataChanged = metadataChanged || current.library.name != next.library.name
                 || current.library.collectionType != next.library.collectionType
+                || current.library.homeOnly != next.library.homeOnly
                 || latestRowKind(current.library, current.model->movies()) != latestRowKind(next.library, next.items);
             current.order = next.order;
             current.library = std::move(next.library);

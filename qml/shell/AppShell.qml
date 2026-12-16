@@ -471,7 +471,7 @@ KeyRouter {
             if (libraryId.length <= 0) {
                 Router.reset("home")
             } else if (!App.openLibraryById(libraryId)) {
-                if (Libraries.count > 0)
+                if (Libraries.catalogCount > 0)
                     Router.reset("home")
                 else
                     return false
@@ -556,9 +556,11 @@ KeyRouter {
             root.applyInitializedRoute()
     }
 
+    // The catalog, not the visible rows: a viewer whose libraries are all
+    // hidden or Home-only has none, yet can be restored to one of them.
     Connections {
         target: Libraries
-        function onCountChanged() {
+        function onCatalogCountChanged() {
             if (Router.recoveryPending && root.route === "libraryGrid")
                 root.restoreRecoveredRoute()
         }
