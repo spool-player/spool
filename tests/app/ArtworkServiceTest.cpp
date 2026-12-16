@@ -320,8 +320,8 @@ private:
     }
     void respond(QTcpSocket *socket, const QString& name)
     {
-        const QByteArray status
-            = name.startsWith(QLatin1String("missing")) ? "404 Not Found" : QByteArrayLiteral("200 OK");
+        const QByteArray status = name.startsWith(QLatin1String("missing")) ? QByteArrayLiteral("404 Not Found")
+                                                                            : QByteArrayLiteral("200 OK");
         const QByteArray response = "HTTP/1.1 " + status
             + "\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(m_png.size()) + "\r\n"
             + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n") + "\r\n"
