@@ -398,6 +398,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
+    src/provider/ProviderUpdateSchedule.cpp
+    src/provider/ProviderUpdateSchedule.h
     src/provider/ProviderUiContext.cpp
     src/provider/ProviderUiContext.h
     src/provider/ScriptBridge.cpp
@@ -1133,6 +1135,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             plex-provider-compatibility tests/providers/PlexCompatibilityTest.cpp
             stremio-addon-provider tests/providers/StremioAddonTest.cpp)
     endif()
+    list(APPEND SPOOL_TESTS_providers
+        provider-update-schedule tests/providers/ProviderUpdateScheduleTest.cpp)
     set(SPOOL_TESTS_player
         media-segment-tracker tests/player/MediaSegmentTrackerTest.cpp
         playback-timeline tests/player/PlaybackTimelineTest.cpp

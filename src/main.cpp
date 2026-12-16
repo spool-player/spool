@@ -1279,6 +1279,19 @@ int main(int argc, char **argv)
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
+    // The update schedule hears the preference, the foreground and playback.
+    const auto updateProviderPolicy = [&store, settings = controller->settings()] {
+        store.setUpdatePolicy(settings->value(QStringLiteral("providers/updates")).toString());
+    };
+    QObject::connect(
+        controller->settings(), &Spool::SettingsController::settingsValuesChanged, &store, updateProviderPolicy);
+    updateProviderPolicy();
+    store.setForeground(app.applicationState() == Qt::ApplicationActive);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &store,
+        [&store](Qt::ApplicationState state) { store.setForeground(state == Qt::ApplicationActive); });
+    QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &store,
+        [&store, player = player.get()] { store.setPlaybackActive(player->sessionActive()); });
+    store.setPlaybackActive(player->sessionActive());
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // Settings own the update preference; platform installers own installation.
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
@@ -1406,8 +1419,7 @@ int main(int argc, char **argv)
     // Start provider restoration as soon as the device identity is known,
     // without waiting for the full QML shell to finish loading.
     QObject::connect(controller.get(), &Spool::AppController::deviceIdentityReady, &providers,
-        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get(), settings = controller->settings()](
-            const QString& deviceId) {
+        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get()](const QString& deviceId) {
             logLine("startup: restoring saved provider accounts");
             providers.setRuntimeEnvironment(
                 { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), deviceName },
@@ -1424,13 +1436,9 @@ int main(int argc, char **argv)
                     {} });
             Spool::Async::runScoped(
                 &providers, providers.restore(), [] { }, [](const std::exception_ptr&) { }, "provider restore");
-            // Checked once the launch has settled, so it never competes with
-            // the first page for the network.
-            if (store.storeAvailable()) {
-                QTimer::singleShot(8000, &store, [&store, settings] {
-                    store.checkForUpdates(settings->value(QStringLiteral("providers/updates")).toString());
-                });
-            }
+            // The first check waits for the launch to settle, so it never
+            // competes with the first page for the network.
+            store.startUpdateSchedule();
         });
     controller->initialize();
     auto router = std::make_unique<Spool::RouterController>(QStringLiteral("home"));

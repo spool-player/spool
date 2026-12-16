@@ -14,6 +14,7 @@
 #include <QCoroSignal>
 #include <QCoroTimer>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDeadlineTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -22,6 +23,7 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTimer>
@@ -129,6 +131,33 @@ namespace {
         }
         return {};
     }
+
+    qint64 now()
+    {
+        return QDateTime::currentMSecsSinceEpoch();
+    }
+
+    // A failure as a snake_case log code: fetch throws only codes, and
+    // anything else is never echoed.
+    QString failureCode(const std::exception_ptr& error)
+    {
+        static const QRegularExpression code(QStringLiteral("^[a-z0-9_]{1,40}$"));
+        try {
+            if (error)
+                std::rethrow_exception(error);
+        } catch (const std::exception& thrown) {
+            const QString what = QString::fromUtf8(thrown.what());
+            if (code.match(what).hasMatch())
+                return what;
+        } catch (...) {
+        }
+        return QStringLiteral("error");
+    }
+
+    QString failureCode(const std::exception& error)
+    {
+        return failureCode(std::make_exception_ptr(std::runtime_error(error.what())));
+    }
 } // namespace
 
 std::optional<ProviderSources> providerSourcesFromName(QStringView name)
@@ -158,6 +187,8 @@ ProviderStore::ProviderStore(ProviderRegistry *registry, DatabaseManager *databa
             emit updatesChanged();
         emit catalogChanged();
     });
+    m_checkTimer.setSingleShot(true);
+    connect(&m_checkTimer, &QTimer::timeout, this, [this] { runCheck(m_armedBy); });
     if (storeAvailable())
         Async::runScoped(this, loadOrigins(), [] { }, [](const std::exception_ptr&) { }, "provider origins");
 }
@@ -221,7 +252,7 @@ QUrl ProviderStore::feedUrlFor(const QString& input)
 }
 
 QCoro::Task<QByteArray> ProviderStore::fetch(
-    QUrl url, qint64 limit, QString transferId, std::shared_ptr<bool> cancelled)
+    QUrl url, qint64 limit, QString transferId, std::shared_ptr<bool> cancelled, bool conditional, bool *unchanged)
 {
     if (!m_network || !Http::validUrl(url))
         throw std::runtime_error("download_failed");
@@ -229,6 +260,9 @@ QCoro::Task<QByteArray> ProviderStore::fetch(
     QNetworkRequest initial(url);
     initial.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Spool"));
     initial.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    // Only this process's own answers are reused: nothing is kept on disk.
+    if (conditional && m_answers.contains(url))
+        initial.setRawHeader("If-None-Match", m_answers.value(url).etag);
     Http::configure(initial, 21000);
     const bool trackProgress = cancelled && m_installations.value(transferId) == cancelled;
     const auto policy = url.hasQuery() ? Http::Redirects::SameOrigin : Http::Redirects::Public;
@@ -288,8 +322,21 @@ QCoro::Task<QByteArray> ProviderStore::fetch(
         take();
         const int status = Http::status(reply);
         if (bytes.size() <= limit && reply->error() == QNetworkReply::NoError) {
-            if (status >= 200 && status < 300)
+            if (status == 304 && conditional && m_answers.contains(url)) {
+                if (unchanged)
+                    *unchanged = true;
+                co_return m_answers.value(url).body;
+            }
+            if (status >= 200 && status < 300) {
+                if (conditional) {
+                    const QByteArray etag = reply->rawHeader("ETag");
+                    if (etag.isEmpty() || etag.size() > 256)
+                        m_answers.remove(url);
+                    else
+                        m_answers.insert(url, { etag, bytes });
+                }
                 co_return bytes;
+            }
             if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                 if (redirects < initial.maximumRedirectsAllowed()) {
                     if (auto next = Http::redirectedGet(request, reply->rawHeader("Location"), policy)) {
@@ -314,10 +361,11 @@ QCoro::Task<QByteArray> ProviderStore::fetch(
     throw std::runtime_error("download_cancelled");
 }
 
-QCoro::Task<QVariantList> ProviderStore::fetchCatalog(QString name)
+QCoro::Task<ProviderStore::CatalogAnswer> ProviderStore::fetchCatalog(QString name)
 {
     const QUrl base = m_catalogBase;
-    const QByteArray data = co_await fetch(base.resolved(QUrl(name)), kCatalogLimit);
+    bool unchanged = false;
+    const QByteArray data = co_await fetch(base.resolved(QUrl(name)), kCatalogLimit, {}, {}, true, &unchanged);
     const QJsonObject root = QJsonDocument::fromJson(data).object();
     QVariantList entries;
     for (const QJsonValue& value : root.value(QStringLiteral("providers")).toArray()) {
@@ -329,7 +377,7 @@ QCoro::Task<QVariantList> ProviderStore::fetchCatalog(QString name)
             entry.insert(QStringLiteral("iconUrl"), base.resolved(QUrl(text(entry, "icon"))));
         entries.append(entry);
     }
-    co_return entries;
+    co_return CatalogAnswer { std::move(entries), unchanged };
 }
 
 void ProviderStore::refresh(bool includeCommunity)
@@ -345,18 +393,20 @@ void ProviderStore::refresh(bool includeCommunity)
         emit catalogChanged();
         Async::runScoped(
             this, fetchCatalog(name),
-            [this, name, official, revisions](QVariantList entries) {
+            [this, name, official, revisions](CatalogAnswer answer) {
                 m_refreshing.remove(name);
                 --m_loading;
                 m_error.clear();
-                (official ? m_official : m_community) = Catalog { std::move(entries), revisions };
+                (official ? m_official : m_community) = Catalog { std::move(answer.entries), revisions };
                 emit catalogChanged();
+                offerFromCatalogue(name, answer.unchanged ? QStringLiteral("unchanged") : QStringLiteral("ok"));
             },
-            [this, name](const std::exception_ptr&) {
+            [this, name](const std::exception_ptr& error) {
                 m_refreshing.remove(name);
                 --m_loading;
                 m_error = QStringLiteral("Can't reach the provider store right now");
                 emit catalogChanged();
+                offerFromCatalogue(name, QStringLiteral("failed (%1)").arg(failureCode(error)));
             },
             "provider catalogue");
     };
@@ -511,22 +561,42 @@ ProviderStore::Origin ProviderStore::updateOrigin(const QString& id) const
         return {};
     // The embedded package itself establishes its provenance; a package on
     // disk without a recorded origin must not be treated as official.
-    if (module->bundled && !module->overridesBundled)
-        return { QStringLiteral("official"), {} };
+    if (module->bundled || module->overridesBundled)
+        return { bundledChannel(id), {} };
     return m_origins.value(id);
+}
+
+QString ProviderStore::bundledChannel(const QString& id) const
+{
+    if (catalogEntry(m_official.entries, id).isEmpty() && !catalogEntry(m_community.entries, id).isEmpty())
+        return QStringLiteral("community");
+    return QStringLiteral("official");
 }
 
 bool ProviderStore::canUpdate(const Update& candidate) const
 {
+    return refusal(candidate).isEmpty();
+}
+
+QString ProviderStore::refusal(const Update& candidate) const
+{
     const QString id = text(candidate.entry, "id");
     const Origin& origin = candidate.origin;
-    return (origin.channel == QStringLiteral("official") || origin.channel == QStringLiteral("community")
-               || origin.channel == QStringLiteral("url"))
-        && allows(origin) && candidate.revision && m_registry && m_registry->updateRevision(id) == candidate.revision
-        && updateOrigin(id) == origin && validEntry(candidate.entry)
-        && candidate.entry.value(QStringLiteral("format")).toInt() == 3
-        && ProviderPackage::compareVersions(text(candidate.entry, "version"), m_registry->module(id)->manifest.version)
-        > 0;
+    if ((origin.channel != QStringLiteral("official") && origin.channel != QStringLiteral("community")
+            && origin.channel != QStringLiteral("url"))
+        || !allows(origin) || updateOrigin(id) != origin)
+        return QStringLiteral("source not permitted");
+    if (!candidate.revision || !m_registry || m_registry->updateRevision(id) != candidate.revision
+        || !m_registry->module(id))
+        return QStringLiteral("revision changed");
+    if (!validEntry(candidate.entry))
+        return QStringLiteral("invalid entry");
+    if (candidate.entry.value(QStringLiteral("format")).toInt() != 3)
+        return QStringLiteral("incompatible format");
+    if (ProviderPackage::compareVersions(text(candidate.entry, "version"), m_registry->module(id)->manifest.version)
+        <= 0)
+        return QStringLiteral("not newer");
+    return {};
 }
 
 void ProviderStore::startUpdate(const Update& candidate, bool background)
@@ -1110,7 +1180,7 @@ bool ProviderStore::permitsSource(const QString& id, const Origin& origin) const
     if (module && module->native)
         return false;
     if (module && (module->bundled || module->overridesBundled))
-        return origin.channel == QStringLiteral("official");
+        return origin.channel == bundledChannel(id) && origin.feed.isEmpty();
     const auto installed = m_origins.constFind(id);
     if (installed != m_origins.cend())
         return *installed == origin;
@@ -1129,17 +1199,24 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
     co_await loadOrigins();
     if (!guard)
         co_return;
+    const auto refused = [background, &id](const char *code) {
+        if (background)
+            qWarning("providers: %s: background install refused: %s", qPrintable(id), code);
+    };
     if (!permitsSource(id, origin)) {
+        refused("source_not_permitted");
         reportProblem(
             QStringLiteral("This provider can't be installed from that source. Use its existing update source."),
             background);
         co_return;
     }
     if (m_busy.contains(id)) {
+        refused("busy");
         reportProblem(QStringLiteral("That provider is already being changed. Please wait."), background);
         co_return;
     }
     if (entry.value(QStringLiteral("format")).toInt() != 3) {
+        refused("incompatible_format");
         reportProblem(QStringLiteral("%1 needs a different version of Spool").arg(name), background);
         co_return;
     }
@@ -1186,6 +1263,12 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
             throw std::runtime_error("package_mismatch");
         if (!admitted())
             throw std::runtime_error("install_cancelled");
+        // Installing restarts the provider's accounts, which would stop what
+        // is playing from them; an automatic install waits for the end.
+        if (background && m_playbackActive) {
+            qInfo("providers: %s: waiting for playback", qPrintable(id));
+            co_return;
+        }
         co_await m_registry->install(*package, admitted, {}, revision);
         if (!guard || *cancelled)
             co_return;
@@ -1217,7 +1300,8 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
         }
         if (!guard)
             co_return;
-        qWarning("providers: installing %s failed: %s", qPrintable(id), error.what());
+        // Codes only: a staging error can carry a path.
+        qWarning("providers: installing %s failed: %s", qPrintable(id), qPrintable(failureCode(error)));
         if (QByteArray(error.what()) == "install_cancelled")
             reportProblem(revision
                     ? QStringLiteral("%1 changed before the update could be installed").arg(name)
@@ -1236,50 +1320,295 @@ void ProviderStore::checkForUpdates(const QString& policy)
 {
     if (!storeAvailable())
         return;
-    Async::runScoped(this, checkAsync(policy), [] { }, [](const std::exception_ptr&) { }, "provider update check");
+    m_policy = policy;
+    runCheck(QStringLiteral("manual"));
 }
 
-QCoro::Task<void> ProviderStore::checkAsync(QString policy)
+void ProviderStore::runCheck(const QString& trigger)
+{
+    // A check already running answers for this one too; it arms the next
+    // check when it finishes.
+    if (m_checking)
+        return;
+    m_checkTimer.stop();
+    m_checking = true;
+    Async::runScoped(this, checkAsync(trigger), [] { }, [](const std::exception_ptr&) { }, "provider update check");
+}
+
+void ProviderStore::schedule(ProviderUpdateSchedule::Trigger trigger, const QString& name)
+{
+    if (!storeAvailable() || !m_scheduleStarted)
+        return;
+    const auto delay = ProviderUpdateSchedule::decide(
+        trigger, now(), m_lastFinishedAt, m_policy, [] { return QRandomGenerator::global()->generateDouble(); },
+        m_timings, m_failedChecks);
+    if (!delay)
+        return;
+    if (delay->count() == 0) {
+        runCheck(name);
+        return;
+    }
+    // One timer serves every trigger: the sooner check wins.
+    if (!m_checkTimer.isActive() || m_checkTimer.remainingTime() > delay->count()) {
+        m_armedBy = name;
+        m_checkTimer.start(*delay);
+    }
+}
+
+void ProviderStore::armNextCheck()
+{
+    m_checkTimer.stop();
+    if (!m_scheduleStarted)
+        return;
+    const auto delay = ProviderUpdateSchedule::decide(
+        ProviderUpdateSchedule::Trigger::Periodic, now(), m_lastFinishedAt, m_policy,
+        [] { return QRandomGenerator::global()->generateDouble(); }, m_timings, m_failedChecks);
+    if (!delay)
+        return;
+    m_armedBy = m_failedChecks > 0 ? QStringLiteral("retry") : QStringLiteral("timer");
+    m_checkTimer.start(*delay);
+}
+
+void ProviderStore::startUpdateSchedule()
+{
+    if (!storeAvailable() || m_scheduleStarted)
+        return;
+    m_scheduleStarted = true;
+    schedule(ProviderUpdateSchedule::Trigger::Launch, QStringLiteral("launch"));
+}
+
+void ProviderStore::setUpdatePolicy(const QString& policy)
+{
+    if (policy == m_policy)
+        return;
+    const QString before = m_policy;
+    m_policy = policy;
+    if (!storeAvailable())
+        return;
+    if (!ProviderUpdateSchedule::checksInBackground(policy)) {
+        m_checkTimer.stop();
+    } else if (!ProviderUpdateSchedule::checksInBackground(before) && !m_checking && m_scheduleStarted) {
+        // Leaving "Only when I check" is like coming back to the app.
+        m_checkTimer.stop();
+        schedule(ProviderUpdateSchedule::Trigger::Resume, QStringLiteral("policy"));
+    }
+    // Choosing automatic updates installs what was on offer.
+    if (policy == QStringLiteral("auto"))
+        installAutomatically();
+}
+
+void ProviderStore::setForeground(bool foreground)
+{
+    if (foreground == m_foreground)
+        return;
+    m_foreground = foreground;
+    if (foreground)
+        schedule(ProviderUpdateSchedule::Trigger::Foreground, QStringLiteral("foreground"));
+}
+
+void ProviderStore::setPlaybackActive(bool active)
+{
+    if (active == m_playbackActive)
+        return;
+    m_playbackActive = active;
+    if (!active && storeAvailable())
+        installAutomatically();
+}
+
+QString ProviderStore::startAutomatically(const Update& candidate)
+{
+    const QString id = text(candidate.entry, "id");
+    if (m_busy.contains(id))
+        return QStringLiteral("busy");
+    if (m_playbackActive)
+        return QStringLiteral("waiting for playback");
+    startUpdate(candidate, true);
+    return QStringLiteral("installing ") + text(candidate.entry, "version");
+}
+
+void ProviderStore::installAutomatically()
+{
+    if (m_policy != QStringLiteral("auto"))
+        return;
+    for (const Update& candidate : QList<Update>(m_updates)) {
+        if (canUpdate(candidate))
+            startAutomatically(candidate);
+    }
+}
+
+std::optional<ProviderStore::Update> ProviderStore::consider(const QString& id, const Origin& origin, quint64 revision,
+    const QVariantMap& latest, const QString& failure, QString *outcome) const
+{
+    if (!permitsSource(id, origin)) {
+        *outcome = QStringLiteral("source not permitted");
+        return std::nullopt;
+    }
+    if (!revision || !m_registry || m_registry->updateRevision(id) != revision) {
+        *outcome = QStringLiteral("revision changed");
+        return std::nullopt;
+    }
+    if (!failure.isEmpty()) {
+        *outcome = failure;
+        return std::nullopt;
+    }
+    if (text(latest, "id") != id) {
+        *outcome = latest.isEmpty() ? QStringLiteral("not listed") : QStringLiteral("id mismatch");
+        return std::nullopt;
+    }
+    Update candidate { latest, origin, revision };
+    QString refused = refusal(candidate);
+    if (refused == QStringLiteral("not newer") && text(latest, "version") == m_registry->module(id)->manifest.version)
+        refused = QStringLiteral("up to date");
+    if (!refused.isEmpty()) {
+        *outcome = refused;
+        return std::nullopt;
+    }
+    return candidate;
+}
+
+void ProviderStore::publishOffers(const QStringList& ids, QList<Update> offers, QHash<QString, QString> outcomes)
+{
+    // Earlier results may have gone stale while a later source was in flight.
+    offers.removeIf([this, &outcomes](const Update& candidate) {
+        const QString refused = refusal(candidate);
+        if (!refused.isEmpty() && !outcomes.contains(text(candidate.entry, "id")))
+            outcomes.insert(text(candidate.entry, "id"), refused);
+        return !refused.isEmpty();
+    });
+    m_updates.removeIf([this, &ids](const Update& candidate) {
+        return ids.contains(text(candidate.entry, "id")) || !canUpdate(candidate);
+    });
+    m_updates.append(offers);
+    emit updatesChanged();
+    emit catalogChanged();
+    const bool automatic = m_policy == QStringLiteral("auto");
+    for (const Update& candidate : std::as_const(offers)) {
+        const QString state
+            = automatic ? startAutomatically(candidate) : QStringLiteral("offered ") + text(candidate.entry, "version");
+        outcomes.insert(text(candidate.entry, "id"), outcomes.value(text(candidate.entry, "id"), state));
+    }
+    for (const QString& id : ids) {
+        const ProviderModule *module = m_registry ? m_registry->module(id) : nullptr;
+        qInfo("providers: %s %s: %s", qPrintable(id), module ? qPrintable(module->manifest.version) : "-",
+            qPrintable(outcomes.value(id, QStringLiteral("revision changed"))));
+    }
+}
+
+void ProviderStore::offerFromCatalogue(const QString& name, const QString& result)
+{
+    const bool official = name == QStringLiteral("official.json");
+    const QString channel = official ? QStringLiteral("official") : QStringLiteral("community");
+    qInfo("providers: update check (catalogue refresh), policy %s, %s %s", qPrintable(m_policy), qPrintable(channel),
+        qPrintable(result));
+    if (result.startsWith(QStringLiteral("failed")) || !m_registry || !m_originsLoaded || m_checking)
+        return;
+    const Catalog& catalog = official ? m_official : m_community;
+    QStringList ids;
+    QList<Update> offers;
+    QHash<QString, QString> outcomes;
+    for (const QString& id : m_registry->moduleIds()) {
+        const Origin origin = updateOrigin(id);
+        if (origin.channel != channel)
+            continue;
+        ids.append(id);
+        QString outcome;
+        if (auto candidate
+            = consider(id, origin, catalog.revisions.value(id), catalogEntry(catalog.entries, id), {}, &outcome))
+            offers.append(std::move(*candidate));
+        else
+            outcomes.insert(id, outcome);
+    }
+    publishOffers(ids, std::move(offers), std::move(outcomes));
+}
+
+QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
 {
     QPointer<ProviderStore> guard(this);
+    bool failed = false;
+    const auto finish = qScopeGuard([guard, &failed] {
+        if (!guard)
+            return;
+        guard->m_checking = false;
+        guard->m_lastFinishedAt = now();
+        guard->m_failedChecks = failed ? guard->m_failedChecks + 1 : 0;
+        guard->armNextCheck();
+    });
     co_await loadOrigins();
     if (!guard || !m_registry)
         co_return;
     const auto revisions = installedRevisions();
     const auto ids = m_registry->moduleIds();
-    const bool wantsCommunity = std::any_of(m_origins.begin(), m_origins.end(),
-        [](const Origin& origin) { return origin.channel == QStringLiteral("community"); });
-    // One small file for first-party providers; the full index only when
-    // something from it is installed.
-    QVariantList official;
-    QVariantList community;
+    // Each catalogue answers for its own providers: one that does not
+    // answer leaves the other's offers alone, and its own as they were.
+    QString officialResult;
+    QString officialFailure;
     try {
-        official = co_await fetchCatalog(QStringLiteral("official.json"));
+        const CatalogAnswer answer = co_await fetchCatalog(QStringLiteral("official.json"));
         if (!guard || !m_registry)
             co_return;
-        m_official = Catalog { official, revisions };
-        if (wantsCommunity) {
-            community = co_await fetchCatalog(QStringLiteral("index.json"));
-            if (!guard || !m_registry)
-                co_return;
-            m_community = Catalog { community, revisions };
-        }
+        m_official = Catalog { answer.entries, revisions };
+        officialResult = answer.unchanged ? QStringLiteral("unchanged") : QStringLiteral("ok");
     } catch (const std::exception& error) {
         Diagnostics::userError(QString::fromUtf8(error.what()), UserErrorFormatter::Context::Update);
-        co_return; // Background checks retain diagnostics without interrupting playback.
+        officialResult = QStringLiteral("failed (%1)").arg(failureCode(error));
+        officialFailure = QStringLiteral("catalogue failed (%1)").arg(failureCode(error));
+        failed = true;
     }
     if (!guard || !m_registry)
         co_return;
-    QList<Update> updates;
+    // The full index only when something updates from it: a community
+    // install, or a bundled provider the official catalogue does not list.
+    const bool wantsCommunity = std::any_of(m_origins.cbegin(), m_origins.cend(), [](const Origin& origin) {
+        return origin.channel == QStringLiteral("community");
+    }) || std::any_of(ids.cbegin(), ids.cend(), [this](const QString& id) {
+        const ProviderModule *module = m_registry->module(id);
+        return module && !module->native && (module->bundled || module->overridesBundled)
+            && catalogEntry(m_official.entries, id).isEmpty();
+    });
+    QString communityResult = QStringLiteral("not needed");
+    QString communityFailure;
+    if (wantsCommunity) {
+        try {
+            const CatalogAnswer answer = co_await fetchCatalog(QStringLiteral("index.json"));
+            if (!guard || !m_registry)
+                co_return;
+            m_community = Catalog { answer.entries, revisions };
+            communityResult = answer.unchanged ? QStringLiteral("unchanged") : QStringLiteral("ok");
+        } catch (const std::exception& error) {
+            Diagnostics::userError(QString::fromUtf8(error.what()), UserErrorFormatter::Context::Update);
+            communityResult = QStringLiteral("failed (%1)").arg(failureCode(error));
+            communityFailure = QStringLiteral("catalogue failed (%1)").arg(failureCode(error));
+            failed = true;
+        }
+        if (!guard || !m_registry)
+            co_return;
+    }
+    qInfo("providers: update check (%s), policy %s, official %s, community %s", qPrintable(trigger),
+        qPrintable(m_policy), qPrintable(officialResult), qPrintable(communityResult));
+    QStringList considered;
+    QList<Update> offers;
+    QHash<QString, QString> outcomes;
+    const auto keepOffering = [this, &offers](const QString& id) {
+        for (const Update& known : std::as_const(m_updates)) {
+            if (text(known.entry, "id") == id)
+                offers.append(known);
+        }
+    };
     for (const QString& id : ids) {
         const Origin origin = updateOrigin(id);
-        QVariantMap latest;
-        const quint64 revision = revisions.value(id);
-        if (!permitsSource(id, origin) || !revision || m_registry->updateRevision(id) != revision)
+        // Native providers and local files never update from here.
+        if (origin.channel.isEmpty() || origin.channel == QStringLiteral("file"))
             continue;
-        if (origin.channel == QStringLiteral("url")) {
-            if (m_feedChecks.contains(id))
+        considered.append(id);
+        const quint64 revision = revisions.value(id);
+        QVariantMap latest;
+        QString failure;
+        if (origin.channel == QStringLiteral("url") && permitsSource(id, origin) && revision
+            && m_registry->updateRevision(id) == revision) {
+            if (m_feedChecks.contains(id)) {
+                outcomes.insert(id, QStringLiteral("busy"));
                 continue;
+            }
             const auto cancelled = std::make_shared<bool>(false);
             m_feedChecks.insert(id, cancelled);
             const auto clear = qScopeGuard([guard, id] {
@@ -1287,38 +1616,39 @@ QCoro::Task<void> ProviderStore::checkAsync(QString policy)
                     guard->m_feedChecks.remove(id);
             });
             try {
-                const auto bytes = co_await fetch(origin.feed, kCatalogLimit, id, cancelled);
+                const auto bytes = co_await fetch(origin.feed, kCatalogLimit, id, cancelled, true);
                 latest = QJsonDocument::fromJson(bytes).object().toVariantMap();
             } catch (const std::exception& error) {
                 if (!guard || !m_registry)
                     co_return;
                 Diagnostics::userError(QString::fromUtf8(error.what()), UserErrorFormatter::Context::Update);
-                continue;
+                failure = QStringLiteral("feed failed (%1)").arg(failureCode(error));
+                failed = true;
             }
             if (!guard || !m_registry)
                 co_return;
-            if (*cancelled || m_origins.value(id).feed != origin.feed)
+            if (*cancelled || m_origins.value(id).feed != origin.feed) {
+                outcomes.insert(id, QStringLiteral("source not permitted"));
                 continue;
+            }
         } else if (origin.channel == QStringLiteral("official")) {
-            latest = catalogEntry(official, id);
+            failure = officialFailure;
+            latest = catalogEntry(m_official.entries, id);
         } else if (origin.channel == QStringLiteral("community")) {
-            latest = catalogEntry(community, id);
+            failure = communityFailure;
+            latest = catalogEntry(m_community.entries, id);
         }
-        if (text(latest, "id") != id)
+        QString outcome;
+        if (auto candidate = consider(id, origin, revision, latest, failure, &outcome)) {
+            offers.append(std::move(*candidate));
             continue;
-        const Update candidate { std::move(latest), origin, revision };
-        if (canUpdate(candidate))
-            updates.append(candidate);
+        }
+        outcomes.insert(id, outcome);
+        // What a source that did not answer offered before stays on offer.
+        if (outcome == failure)
+            keepOffering(id);
     }
-    // Earlier results may have gone stale while a later feed was in flight.
-    updates.removeIf([this](const Update& candidate) { return !canUpdate(candidate); });
-    m_updates = std::move(updates);
-    emit updatesChanged();
-    emit catalogChanged();
-    if (policy == QStringLiteral("auto")) {
-        for (const Update& candidate : QList<Update>(m_updates))
-            startUpdate(candidate, true);
-    }
+    publishOffers(considered, std::move(offers), std::move(outcomes));
 }
 
 void ProviderStore::saveOrigins()
