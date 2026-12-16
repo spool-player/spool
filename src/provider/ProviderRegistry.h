@@ -176,6 +176,10 @@ public:
     Q_INVOKABLE bool setStartupChoice(const QString& accountId, const QString& mode);
     // The new-account startup question was answered elsewhere or dismissed.
     Q_INVOKABLE void finishOnboarding(const QString& accountId);
+    // Try again: restarts a provider that was turned off, or restarts the
+    // account (opening it if it was set aside), and forgets its remembered
+    // catalogue failures.
+    Q_INVOKABLE void retryAccount(const QString& accountId);
     bool startupChoicePending() const
     {
         return !m_awaitingChoice.isEmpty();
@@ -296,6 +300,13 @@ private:
     void cancelNetworkConsent(const QString& sourceId, const QString& scope = {});
     void storeNetworkProfile(const QString& key, QVariantMap profile);
     void cancelRuntimeScope(const QString& sourceId, const QString& scope);
+    // Account health: the host's own issues first, then the provider's.
+    QVariantList accountIssues(const ProviderAccount& account) const;
+    void handleStatus(const Running& state, const QVariantMap& payload);
+    // Remembers or forgets the failure of one catalogue operation of a
+    // published account; `error` null means it succeeded.
+    void recordOperation(
+        const QString& sourceId, quint64 generation, const QString& operation, const std::exception *error);
 
     QPointer<DatabaseManager> m_database;
     QString m_installDirectory;
@@ -347,6 +358,15 @@ private:
     // the account list it will be read with.
     QSet<QString> m_savedAccountIds;
     QSet<QString> m_expired;
+    // Provider-reported health, by account, with the generation that sent it:
+    // a replacement's report survives the old generation stopping.
+    struct ReportedIssues {
+        quint64 generation = 0;
+        QVariantList issues;
+    };
+    QHash<QString, ReportedIssues> m_reportedIssues;
+    // The last failure code of each catalogue operation, by account.
+    QHash<QString, QHash<QString, QString>> m_operationFailures;
     QThreadPool m_credentialPool;
 };
 
