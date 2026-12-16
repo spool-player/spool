@@ -130,6 +130,7 @@ void RangedDownload::request(Lane *lane)
         request.setRawHeader("Range", range);
     }
     lane->checked = false;
+    lane->requested = lane->next;
     QNetworkReply *reply = m_network->get(request);
     lane->reply = reply;
     reply->setReadBufferSize(kReadBufferBytes);
@@ -276,6 +277,12 @@ void RangedDownload::laneFinished(Lane *lane)
     if (clean && lane->end < 0) {
         m_total = lane->next;
         completeLane(lane);
+        return;
+    }
+    // Some servers cap how much of a range one answer carries. Ask again for
+    // the rest, as long as each answer brings something.
+    if (clean && m_ranged && lane->next > lane->requested) {
+        request(lane);
         return;
     }
     if (delay) {

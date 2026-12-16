@@ -17,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <algorithm>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -71,6 +72,8 @@ public:
     }
 
     bool honourRanges = true;
+    // At most this many bytes per range answer, as some CDNs and object stores send.
+    qint64 capRange = -1;
     int stallAfter = -1;
     bool stalledClosed = false;
     bool drip = false;
@@ -134,7 +137,9 @@ private:
         if (honourRanges && range.startsWith("bytes=")) {
             const QList<QByteArray> bounds = range.mid(6).split('-');
             const qint64 first = bounds.at(0).toLongLong();
-            const qint64 last = bounds.at(1).isEmpty() ? m_body.size() - 1 : bounds.at(1).toLongLong();
+            qint64 last = bounds.at(1).isEmpty() ? m_body.size() - 1 : bounds.at(1).toLongLong();
+            if (capRange >= 0)
+                last = std::min(last, first + capRange - 1);
             body = m_body.mid(first, last - first + 1);
             head = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + QByteArray::number(first) + '-'
                 + QByteArray::number(last) + '/' + QByteArray::number(m_body.size()) + "\r\n";
@@ -289,6 +294,21 @@ try {
         // fallback socket; assert the fallback ran once without a Range header.
         require(
             server.ranges.count(QByteArray()) == 1, "the fallback did not fetch the file whole once without a range");
+    }
+    // A server that answers less of a range than asked is asked again for the rest.
+    {
+        FileServer server(body);
+        server.capRange = 512 * 1024;
+        const Outcome outcome = fetch(server, path, 3, body.size());
+        require(outcome.error.isEmpty(), "a server capping its ranges failed the download");
+        require(outcome.file == body, "a server capping its ranges produced the wrong bytes");
+    }
+    // One whose range answers carry nothing is not asked again without end.
+    {
+        FileServer server(body);
+        server.capRange = 0;
+        const Outcome outcome = fetch(server, path, 2, body.size());
+        require(!outcome.error.isEmpty(), "range answers without bytes were accepted");
     }
     // A file that is not the size it was promised to be is refused.
     {
