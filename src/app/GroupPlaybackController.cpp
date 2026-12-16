@@ -399,8 +399,12 @@ void GroupPlaybackController::setIgnoreWait(bool ignore)
 
 // The server never moves a group's queue on by itself: a member asks when
 // its item ends, as jellyfin-web does, and the server applies the group's
-// repeat mode. Duplicate requests from other members name the item that has
-// already moved on and are ignored by the server.
+// repeat mode. The server ignores a request naming an entry the group has
+// left, but under repeat one (or repeat all over one entry) the entry stays
+// the same, so every request is honoured. That is why applyQueue restarts the
+// playing item when the group starts it again: members still playing it then
+// never reach their own end and ask a second time. Only members ending within
+// a round trip of each other can still restart it twice.
 void GroupPlaybackController::handlePlaybackStopped(const QString& itemId, bool reachedEnd, bool autoAdvanceAllowed)
 {
     if (reachedEnd && autoAdvanceAllowed && !itemId.isEmpty() && itemId == m_entryItemId)
@@ -595,7 +599,12 @@ void GroupPlaybackController::applyQueue(const QVariantMap& event)
                   [](const std::exception_ptr&) {}, "group queue");
           };
 
-    if (m_player->sessionActive() && m_playQueue->currentItem().id == selectedItemId) {
+    // NextItem, PreviousItem and SetCurrentItem start the selected entry from
+    // the beginning even when it is the item playing here (repeat one).
+    const QString reason = event.value(QStringLiteral("reason")).toString();
+    const bool restart = reason == QStringLiteral("NextItem") || reason == QStringLiteral("PreviousItem")
+        || reason == QStringLiteral("SetCurrentItem");
+    if (!restart && m_player->sessionActive() && m_playQueue->currentItem().id == selectedItemId) {
         m_queueLoading = false;
         hydrate();
         sendPlayerBufferingState(true);

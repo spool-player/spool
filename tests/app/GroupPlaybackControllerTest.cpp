@@ -409,6 +409,30 @@ void groupPolicyAndEndOfItem()
         "leaving forgets the group's policy");
 }
 
+// Under repeat one the server answers NextItem by starting the same entry
+// again. A member still playing that item restarts with the group, rather than
+// playing on to its own end and asking for the next item a second time.
+void groupRestartOfThePlayingItem()
+{
+    Fixture f;
+    f.join();
+    int requests = 0;
+    QObject::connect(f.group.get(), &GroupPlayback::queuePlaybackRequested, f.group.get(), [&](qint64) { ++requests; });
+    f.event(f.queueEvent(2000, 1));
+    waitUntil([&] { return f.queue->count() == 3; }, "server queue hydrates");
+    Access::loaded(*f.player, 590);
+    emit f.player->playbackStateChanged();
+    QVariantMap mode = f.queueEvent(3000, 1);
+    mode.insert(QStringLiteral("reason"), QStringLiteral("RepeatMode"));
+    f.event(mode);
+    f.actions();
+    require(requests == 1, "a queue update that only changes the group's modes does not restart the playing item");
+    QVariantMap again = f.queueEvent(4000, 1);
+    again.insert(QStringLiteral("reason"), QStringLiteral("NextItem"));
+    f.event(again);
+    waitUntil([&] { return requests == 2; }, "the group starting the playing item again restarts it here too");
+}
+
 void appRoutesRepeatAndSuppressesSleep()
 {
     Fixture f;
@@ -484,6 +508,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     clockDriftAndDisconnect();
     groupPolicyAndEndOfItem();
     appRoutesRepeatAndSuppressesSleep();
+    groupRestartOfThePlayingItem();
     lateQueueAndDestruction();
     std::cout
         << "group-playback-controller: lifecycle, commands, queues, drift, group policy and local policy passed\n";
