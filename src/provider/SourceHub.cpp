@@ -2263,9 +2263,15 @@ QStringList SourceHub::alternatesOf(const QString& scopedId) const
 bool SourceHub::accountReachable(const QString& accountId) const
 {
     const Provider *provider = source(accountId);
-    const QString state = m_accountConnectionStates.value(accountId, QStringLiteral("active"));
-    return provider && provider->ready() && state == QStringLiteral("active")
-        && !m_transientlyUnavailableAccounts.contains(accountId);
+    if (!provider || !provider->ready() || m_transientlyUnavailableAccounts.contains(accountId))
+        return false;
+    // The registry's own view: a call that could not connect marks it failed.
+    for (const QVariant& value : m_registry->accounts()) {
+        const QVariantMap account = value.toMap();
+        if (account.value(QStringLiteral("id")).toString() == accountId)
+            return account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
+    }
+    return false;
 }
 
 void SourceHub::noteHeavyBuffering(const QString& scopedId)
