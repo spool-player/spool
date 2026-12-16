@@ -1639,6 +1639,14 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     if (!handle)
         return false;
     const bool idlePrepared = true;
+    const auto fail = [this, handle](const QString& message) {
+        destroyMpvOffThread(handle);
+        m_adoptedMpvMetadata.reset();
+        m_appliedRequestHeaders.clear();
+        m_errorText = message;
+        emit playbackStateChanged();
+        return false;
+    };
 
     // The preparation worker owns its snapshot until this handoff. Reuse
     // matching pre-initialized options and queue only what changed.
@@ -1652,12 +1660,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
             m_demuxerCacheReplies = 0;
             m_appliedDemuxerTarget = m_activeDemuxerTarget;
         } else if (!applyInitialDemuxerCacheTarget(handle)) {
-            destroyMpvOffThread(handle);
-            m_adoptedMpvMetadata.reset();
-            m_appliedRequestHeaders.clear();
-            m_errorText = QStringLiteral("libmpv rejected the cache limits.");
-            emit playbackStateChanged();
-            return false;
+            return fail(QStringLiteral("libmpv rejected the cache limits."));
         }
     }
 
@@ -1670,24 +1673,12 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         && (!adopted.has_value() || adopted->userConfig != userConfig || !adopted->muteApplied
             || adopted->muted != currentMuted);
     if ((needVolumeUpdate && !setAsyncMpvProperty(handle, "volume", QByteArray::number(currentVolume).constData()))
-        || (needMuteUpdate && !setAsyncMpvProperty(handle, "mute", currentMuted ? "yes" : "no"))) {
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = QStringLiteral("Failed to restore the playback volume.");
-        emit playbackStateChanged();
-        return false;
-    }
+        || (needMuteUpdate && !setAsyncMpvProperty(handle, "mute", currentMuted ? "yes" : "no")))
+        return fail(QStringLiteral("Failed to restore the playback volume."));
 
     QString surfaceError;
-    if (!configurePlatformMpvSurface(handle, *m_window, needsVideoSurface, embeddedVideo, surfaceError)) {
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = surfaceError;
-        emit playbackStateChanged();
-        return false;
-    }
+    if (!configurePlatformMpvSurface(handle, *m_window, needsVideoSurface, embeddedVideo, surfaceError))
+        return fail(surfaceError);
 
     // A runtime change can arrive while the idle core is being prepared.
     mpv_request_log_messages(handle, m_mpvLogLevel.constData());
@@ -1705,13 +1696,8 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     if (!attachPlatformMpvSurface(
             handle, needsVideoSurface, embeddedVideo, *this,
             [this](const QString& message) { handleVideoRenderError(message); }, attachmentError)) {
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = attachmentError;
         m_statusText = QStringLiteral("Playback unavailable");
-        emit playbackStateChanged();
-        return false;
+        return fail(attachmentError);
     }
 
     const bool embeddedVideoOutput = needsVideoSurface && embeddedVideo;
@@ -1724,12 +1710,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         if (needsVideoSurface)
             releasePlatformMpvSurface(m_embeddedVideoOutput);
         m_embeddedVideoOutput = false;
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = QStringLiteral("Failed to start the libmpv event loop.");
-        emit playbackStateChanged();
-        return false;
+        return fail(QStringLiteral("Failed to start the libmpv event loop."));
     }
     if (embeddedChanged)
         emit playbackStateChanged();
