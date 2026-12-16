@@ -88,6 +88,31 @@ compatibility shims for older provider/host builds.
 - The image-diagnostics equivalents remain `nix run .#image-debug-build` followed by `nix run .#image-debug`.
 - Batch coherent edits, then run one build and one `qmlformat`/`clang-format` invocation over all touched files; don't build or format file-by-file.
 
+### Shared build cache
+
+- Prerequisites come from one content-addressed store for every worktree,
+  `${SPOOL_PREREQ_CACHE:-~/.cache/spool/prereqs}/<platform>/<component>/<key>`:
+  native libmpv, the webOS dependency tree (SDK with OpenSSL/curl/FFmpeg, host
+  and target Qt, QCoro) and Android's deps, Qt and QCoro per ABI. The build
+  scripts key each entry on CI's cache inputs (`tools/toolchain-versions.py`),
+  the checked-out mpv commit and the Nix shell's store paths, build a missing
+  entry once under a per-key lock (other worktrees wait, then reuse it), and
+  never write into a finished one. A different input is a different entry.
+- Never point a build at another worktree's `build/` directories, and do not set
+  `WEBOS_SDK_ROOT`, `QT6_PREFIX`, `ANDROID_DEPS_PREFIX` or similar by hand; the
+  scripts pick the entry. `SPOOL_PREREQ_CACHE=0` turns the store off (CI never
+  uses it); local edits under `mpv/` do the same for mpv-dependent entries, which
+  then build inside the worktree.
+- Entering `nix develop .#native` links `build/linux-release/mpv-prefix` to the
+  shared libmpv for the current mpv commit (building it on first use), so
+  `cmake --preset linux-dev` configures in a fresh worktree.
+- The Nix shells point every worktree at one ccache (`~/.cache/ccache`, whose own
+  `ccache.conf` holds the size limit) and one download directory
+  (`~/.cache/spool/downloads`).
+- `tools/prereq-cache.sh list` shows entries and the worktrees using them;
+  `prune --keep N` drops older unused ones, `verify` rechecks their contents and
+  `inputs <component>` shows what a key is made of.
+
 ### Filtered preview diagnostics
 
 - Trace is opt-in: `QT_LOGGING_RULES='spool.provider.trace.debug=true'`.
