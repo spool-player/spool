@@ -15,8 +15,13 @@ TestCase {
     property var field
     QtObject {
         id: sources
-        function originOf(item) {
-            return null
+        property var origins: ({})
+        property var alternates: ({})
+        function originOf(itemId) {
+            return origins[itemId] || null
+        }
+        function alternatesOf(itemId) {
+            return alternates[itemId] || []
         }
     }
     QtObject {
@@ -176,5 +181,29 @@ TestCase {
         tryCompare(Search, "resultCount", 4)
         compare(Search.movieResults.get(0).movieId, "newMovie")
         verify(!page.showSearchFailure)
+    }
+
+    function test_mergedTitleHasNoSourceBadge() {
+        sources.origins = {
+            "a:1": {
+                "serverName": "Den",
+                "iconUrl": ""
+            },
+            "a:2": {
+                "serverName": "Den",
+                "iconUrl": ""
+            }
+        }
+        sources.alternates = {
+            "a:2": ["a:2", "b:2"]
+        }
+        compare(page.sourceBadge({
+                                     "movieId": "a:1"
+                                 }).text, "Den")
+        compare(page.sourceBadge({
+                                     "movieId": "a:2"
+                                 }), null)
+        sources.origins = {}
+        sources.alternates = {}
     }
 }
