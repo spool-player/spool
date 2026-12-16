@@ -38,8 +38,9 @@ assets/            icon and anything else the screens show
 ```
 
 - A provider with a `login` screen needs an account; one without is added straight away.
-- `origins` are reachable by every account; `*` allows any HTTP(S) origin. Anything else an account
-  reaches is what its login screen allowed with `provider.allowOrigin(url)`.
+- `origins` are reachable by every account; `*` allows any HTTP(S) origin, and plays from any public
+  HTTPS host (see `originGrants` for playback). Anything else an account reaches is what its login
+  screen allowed with `provider.allowOrigin(url)`.
 - `actions` appear in the item menu for the listed types and run through `runItemAction`.
 - Packages use `.szo` (Spool Zstandard Object): unchanged ustar compressed with zstd,
   at most 16 MiB, 512 files, 32 MiB expanded. Paths are relative, without hidden parts,
@@ -430,12 +431,15 @@ including an unencrypted-HTTP warning. Approval updates the worker allowlist
 and persists without restarting the source; denial or stale consent grants
 nothing. Certificate trust remains separate.
 
-A playback `resolve` URL must be on an origin the account was granted. A new
-one asks the viewer the same way, and the play continues once they allow it.
-The host refuses it with `origin_denied` and does not ask when the account
-lacks `originGrants`, the URL is plain HTTP and the account has no HTTP origin,
-or the host is on the local network (loopback, private, link-local, unique-local,
-`localhost`, `.local`) and the account has no local origin.
+A playback `resolve` URL must be on an origin the account was granted. A
+manifest `*` origin covers public HTTPS hosts. A new origin asks the viewer the
+same way, and the play continues once they allow it. The host refuses it with
+`origin_denied` and does not ask when the account lacks `originGrants`, the URL
+is plain HTTP and the account has no HTTP origin, or the host is on the local
+network and the account has no local origin. The local-network rule reads the
+literal host (loopback, private, link-local, unique-local and carrier-grade NAT
+addresses, `localhost`, `.local`): a DNS name that resolves to a private address
+asks like any other.
 
 `lanProbe` is available only to a login draft after explicit
 `provider.allowLanDiscovery()` consent. `host.probeLocalHttp` probes at most

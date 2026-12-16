@@ -258,7 +258,9 @@ QQuickItem *cover(QQuickView *window, QQuickItem *target, const QPointF& point, 
     if (!taker || taker == target)
         return nullptr;
     // Dialogs and menus mount their scrims in a subtree of their own; a tap
-    // layer is a direct child of a container the control sits in.
+    // layer is a direct child of a container the control sits in. A scrim
+    // declared as the control's own sibling would pass as a tap layer: none
+    // does, and automation then reports the click as before.
     QQuickItem *layer = taker->parentItem();
     return layer && layer != window->contentItem() && layer->isAncestorOf(target) ? nullptr : taker;
 }

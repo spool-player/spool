@@ -514,10 +514,12 @@ bool isDiagnosticErrorCode(QStringView key, QStringView value)
     static const QRegularExpression vocabulary(QStringLiteral("\\A[a-z][a-z0-9_]{0,40}\\z"));
     if (!vocabulary.matchView(value).hasMatch())
         return false;
-    // Words and numbers (http_404), never one mixed run such as a lowercase hex token.
+    // Words and short numbers (http_404), never one mixed run such as a
+    // lowercase hex token, nor a run of digits long enough to be a PIN.
     for (const auto part : value.tokenize(QLatin1Char('_'))) {
         const bool letters = std::all_of(part.begin(), part.end(), [](QChar c) { return c.isLower(); });
-        const bool digits = std::all_of(part.begin(), part.end(), [](QChar c) { return c.isDigit(); });
+        const bool digits
+            = part.size() <= 3 && std::all_of(part.begin(), part.end(), [](QChar c) { return c.isDigit(); });
         if (!letters && !digits)
             return false;
     }

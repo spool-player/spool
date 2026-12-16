@@ -61,8 +61,9 @@ SPOOL_TEST_MAIN("diagnostic-redaction")
             && failure.contains(QStringLiteral("code=redirect_origin_not_allowed")),
         "provider error codes survive log redaction");
     require(sanitizedLogMessage(failure) == failure, "an error code survives both log boundaries");
-    for (const QString& secret : { QStringLiteral("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"), QStringLiteral("7KQ2"),
-             QStringLiteral("abc-def"), QStringLiteral("http_404_deadbeef0042"), QStringLiteral("x").repeated(42) }) {
+    for (const QString& secret :
+        { QStringLiteral("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"), QStringLiteral("7KQ2"), QStringLiteral("abc-def"),
+            QStringLiteral("http_404_deadbeef0042"), QStringLiteral("x").repeated(42), QStringLiteral("pin_4821") }) {
         require(!sanitizedLogMessage(QStringLiteral(R"({"code":"%1"})").arg(secret)).contains(secret)
                 && !sanitizedLogMessage(QStringLiteral("code=%1 status=200").arg(secret)).contains(secret),
             "a code value outside the error vocabulary is still redacted");

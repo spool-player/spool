@@ -1298,6 +1298,49 @@ export function createSource(config, sourceHost) {
     registry.removeAccount(dora);
     waitUntil([&] { return !find(registry, QStringLiteral("Dora")); }, "the media-origin account is removed");
 
+    stage("a provider allowed any origin plays from public HTTPS hosts");
+    // `*` was approved at install for every HTTP(S) origin, with no grants
+    // to ask for: public HTTPS plays, plain HTTP and the local network do not.
+    auto wildcardPackage = ProviderFixture::package(QStringLiteral("fixture.wildcard"));
+    auto wildcardManifest = QJsonDocument::fromJson(wildcardPackage.files.value("manifest.json")).object();
+    wildcardManifest.insert("origins", QJsonArray { "*" });
+    wildcardPackage.files["manifest.json"] = QJsonDocument(wildcardManifest).toJson();
+    wildcardPackage.manifest = *ProviderManifest::parse(wildcardPackage.files.value("manifest.json"));
+    wildcardPackage.files["logic/provider.mjs"] = R"JS(
+export function createSource() {
+    let mediaUrl = '';
+    return {
+        describe() { return {capabilities: {suggestions: true}}; },
+        media(args) { mediaUrl = args.url; return {}; },
+        resolve() { return {url: mediaUrl}; },
+        signOut() { return {}; }
+    };
+}
+)JS";
+    QCoro::waitFor(registry.install(std::move(wildcardPackage)));
+    const QString anywhere = registry.finishSetup({},
+        { { QStringLiteral("module"), QStringLiteral("fixture.wildcard") },
+            { QStringLiteral("account"), QStringLiteral("default") },
+            { QStringLiteral("label"), QStringLiteral("Any\n\nwhere\u202e") } });
+    waitUntil([&] { return registry.sourceRunning(anywhere); }, "the any-origin account starts");
+    require(find(registry, "Any where"), "a provider's account label loses line breaks and direction overrides");
+    const auto cdn = play(anywhere, QStringLiteral("https://cdn.example.invalid/film.mp4"));
+    require(cdn->settled && cdn->error.isEmpty() && cdn->url == "https://cdn.example.invalid/film.mp4"
+            && registry.networkConsent().isEmpty()
+            && !find(registry, "Any where")->origins.contains(QUrl("https://cdn.example.invalid")),
+        "a public HTTPS host plays under `*` without asking or granting");
+    for (const QString& refused :
+        { QStringLiteral("http://cdn.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
+            QStringLiteral("https://nas.local./film.mp4"), QStringLiteral("https://100.101.102.103/film.mp4"),
+            QStringLiteral("https://[64:ff9b::a00:7]/film.mp4") }) {
+        const auto result = play(anywhere, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "`*` does not cover plain HTTP or the local network, including CGNAT and NAT64 forms");
+    }
+    registry.removeAccount(anywhere);
+    waitUntil([&] { return !find(registry, QStringLiteral("Any where")); }, "the any-origin account is removed");
+    QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.wildcard")));
+
     auto *lanDraft = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test"));
     const QString lanSource = lanDraft->sourceId();
     require(failure(registry.callSource(lanSource, "discoverMore", { { "port", 8096 }, { "path", "/" } }))

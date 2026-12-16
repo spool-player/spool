@@ -185,7 +185,8 @@ public:
     QCoro::Task<void> allowSetupOrigin(QString draftId, QUrl origin);
     QCoro::Task<void> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {});
     // Playback resolved to an origin this account was not granted: the same
-    // consent as a provider's own request, unless it could never be granted.
+    // consent as a provider's own request, unless it could never be granted
+    // or the provider's `*` origin covers it (public HTTPS).
     QCoro::Task<void> requestMediaOrigin(QString accountId, QUrl url);
     QCoro::Task<void> allowLanDiscovery(QString draftId, QString scope);
     void cancelLanDiscovery(const QString& draftId, const QString& scope);
