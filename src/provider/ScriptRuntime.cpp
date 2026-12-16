@@ -1,5 +1,7 @@
 #include "ScriptRuntime.h"
 
+#include "MediaDomain.h"
+
 #include "LanProbe.h"
 #include "ScriptBridge.h"
 
@@ -386,6 +388,12 @@ public:
             return fail(promise, "unsupported_capability");
         QList<QUrl> normalized;
         for (QUrl origin : origins) {
+            // A media-host grant for a registrable domain and its servers.
+            if (!grantedDomain(origin).isEmpty()) {
+                if (!access->origins.contains(origin) && !normalized.contains(origin))
+                    normalized.append(origin);
+                continue;
+            }
             if (!origin.isValid() || origin.host().isEmpty() || origin.host().contains(QLatin1Char('*'))
                 || origin.authority().contains(QLatin1Char('@')) || origin.hasQuery() || origin.hasFragment()
                 || (origin.path() != QString() && origin.path() != QStringLiteral("/"))

@@ -615,8 +615,11 @@ export interface ScreenContext {
     /** Moves `items` into `rows` (a list model with `record` and `title` roles, up to 10,000 rows). */
     requestList(operation: string, args?: Record<string, Value>, append?: boolean): Promise<Record<string, Value>>;
     rows: unknown;
-    /** Login server selection; existing accounts require originGrants and host consent. */
-    allowOrigin(url: string): Promise<void>;
+    /** Login server selection; existing accounts require originGrants and host consent.
+     * `{domain: true}` asks for the URL's registrable domain and its servers (HTTPS/WSS,
+     * any subdomain) and falls back to the exact origin for a public suffix, an address,
+     * plain HTTP or a local or special-use name. Resolves what was granted. */
+    allowOrigin(url: string, options?: { domain?: boolean }): Promise<{ domain: string } | { origin: string }>;
     /** lanProbe: explicit login-draft consent; does not authorize an origin. */
     allowLanDiscovery(): Promise<void>;
     /** Cancel this draft's pending discovery/consent without closing password login. */
