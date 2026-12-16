@@ -89,7 +89,18 @@ SPOOL_TEST_MAIN("source-hub")
     waitUntil([&] { return QCoro::waitFor(hub.fetchLatestItems({}, 100)).size() == 11; },
         "latest rows merge every account that answers");
 
+    static QStringList warnings;
+    const auto previousHandler
+        = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString& text) {
+              if (type == QtWarningMsg)
+                  warnings.append(text);
+          });
     const auto listing = QCoro::waitFor(hub.fetchLibraryListing());
+    qInstallMessageHandler(previousHandler);
+    // A failure that names neither the provider nor its code cannot be told
+    // apart from any other on a viewer's device.
+    require(warnings.contains(QStringLiteral("hub: libraries unavailable from fixture.test: offline")),
+        "a failing account's warning names its provider and error code");
     const auto& libraries = listing.libraries;
     require(libraries.size() == 3, "libraries from every account that answers");
     // Missing, not empty: the app keeps asking an account that failed.
