@@ -71,7 +71,7 @@ no Node or browser globals, and Qt's engine lacks some newer built-ins such as `
 | Limit | |
 | --- | --- |
 | Uninterrupted script | 500 ms of worker CPU time, socket callbacks included; I/O, descheduling and Spool's one-time TLS setup do not count. Exceeding it turns the module off until restarted |
-| Operation | settles within 15 s; eight in flight per account |
+| Operation | settles within 15 s of starting; eight run at once per account, and up to 64 more wait their turn (scopes take turns) before `operation_limit` |
 | HTTP | four at once per operation, 1 MiB bodies, 8 MiB responses, redirects returned not followed, no cookies |
 | Sockets | `host.socket` on the source host, four per account |
 | Timers | `host.delay`: 0–60 s on the source host, 0–10 s in an operation, 16 pending |

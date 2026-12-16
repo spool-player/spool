@@ -1,3 +1,8 @@
+// Operations held open until another source lets one go, in order: they stand
+// in for a burst of slow requests, and record the order the host starts them.
+const held = [];
+const started = [];
+
 export function createSource(config, sourceHost) {
     let calls = 0;
     const batches = [];
@@ -210,6 +215,17 @@ export function createSource(config, sourceHost) {
         delay: function(args, host) {
             return host.delay(args.milliseconds).then(function() { return {completed: true}; });
         },
+        hold: function(args) {
+            started.push(args.label);
+            return new Promise(function(resolve) { held.push(function() { resolve({label: args.label}); }); });
+        },
+        releaseHeld: function() {
+            const next = held.shift();
+            if (next)
+                next();
+            return {released: Boolean(next)};
+        },
+        startedHeld: function() { return {started: started.slice()}; },
         timerSpin: function(args, host) {
             return host.delay(10).then(function() { while (true) {} });
         },
