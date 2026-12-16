@@ -22,7 +22,7 @@
 namespace Spool {
 
 namespace {
-    constexpr int kHomePayloadSchemaVersion = 15;
+    constexpr int kHomePayloadSchemaVersion = 16;
 
     // Cover art is square; cropping it to a poster or a thumbnail throws away
     // the edges of the artwork the way the album was meant to be seen.
@@ -362,9 +362,13 @@ QVariantList HomeModelController::latestLibraryRows() const
         if (!section.model || (section.model->rowCount() <= 0 && !m_refreshInFlight))
             continue;
         const std::vector<MovieItem>& items = section.model->movies();
+        // A Home-only library is the row itself, so the provider names it.
         rows.push_back(QVariantMap {
             { QStringLiteral("rowIndex"), static_cast<int>(row) },
-            { QStringLiteral("title"), QStringLiteral("Recently Added in %1").arg(section.library.name) },
+            { QStringLiteral("title"),
+                section.library.homeOnly ? section.library.name
+                                         : QStringLiteral("Recently Added in %1").arg(section.library.name) },
+            { QStringLiteral("homeOnly"), section.library.homeOnly },
             { QStringLiteral("libraryName"), section.library.name },
             { QStringLiteral("libraryId"), section.library.id },
             { QStringLiteral("collectionType"), section.library.collectionType },
@@ -463,7 +467,7 @@ void HomeModelController::refresh(const std::vector<LibraryItem>& libraries)
         || !std::equal(libraries.begin(), libraries.end(), m_allLibraries.begin(),
             [](const LibraryItem& next, const LibraryItem& current) {
                 return next.id == current.id && next.name == current.name
-                    && next.collectionType == current.collectionType;
+                    && next.collectionType == current.collectionType && next.homeOnly == current.homeOnly;
             });
     m_allLibraries = libraries;
     if (!m_api || !m_api->signedIn())
@@ -948,6 +952,7 @@ bool HomeModelController::updateLatestLibraryRows(std::vector<PendingLatestLibra
             LatestLibrarySection& current = m_latestLibrarySections[index];
             metadataChanged = metadataChanged || current.library.name != next.library.name
                 || current.library.collectionType != next.library.collectionType
+                || current.library.homeOnly != next.library.homeOnly
                 || latestRowKind(current.library, current.model->movies()) != latestRowKind(next.library, next.items);
             current.order = next.order;
             current.library = std::move(next.library);

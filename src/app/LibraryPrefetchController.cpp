@@ -115,8 +115,12 @@ void LibraryPrefetchController::schedule(const std::vector<LibraryItem>& librari
         if (it != libraries.end())
             trySelect(*it);
     }
-    for (const LibraryItem& library : libraries)
-        trySelect(library);
+    // A Home-only library's grid opens only from its row, so it is warmed
+    // once the viewer has opened it rather than taking a general slot.
+    for (const LibraryItem& library : libraries) {
+        if (!library.homeOnly)
+            trySelect(library);
+    }
 
     QSet<QString> retainedKeys;
     for (const LibraryItem& library : selected) {

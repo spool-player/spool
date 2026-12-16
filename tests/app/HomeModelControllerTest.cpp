@@ -502,6 +502,32 @@ void testPlaybackReconciliation()
         "superseded empty response cannot erase newly recorded local resume progress");
 }
 
+void testHomeOnlyLibraries()
+{
+    HomeCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    auto shelf = library(QStringLiteral("shelf"), QStringLiteral("Popular Movies"));
+    shelf.homeOnly = true;
+    const auto films = library(QStringLiteral("films"), QStringLiteral("Films"));
+    catalog.latest.insert(shelf.id, { movie(QStringLiteral("popular")) });
+    catalog.latest.insert(films.id, { movie(QStringLiteral("added")) });
+    home.refresh({ shelf, films });
+    const QVariantList rows = home.latestLibraryRows();
+    require(rows.size() == 2 && rows[0].toMap()["libraryId"] == shelf.id && rows[1].toMap()["libraryId"] == films.id,
+        "a Home-only library has a Home row like any library");
+    require(rows[0].toMap()["title"] == shelf.name && rows[0].toMap()["homeOnly"].toBool(),
+        "a Home-only row carries the provider's title verbatim");
+    require(
+        rows[1].toMap()["title"] == QStringLiteral("Recently Added in Films") && !rows[1].toMap()["homeOnly"].toBool(),
+        "an ordinary library's row is unchanged");
+    shelf.homeOnly = false;
+    home.refresh({ shelf, films });
+    require(home.latestLibraryRows()[0].toMap()["title"] == QStringLiteral("Recently Added in Popular Movies"),
+        "a placement change rebuilds the row");
+}
+
 void testLibraryPrefetchBehavior()
 {
     auto waitMs = [](int ms) {
@@ -523,6 +549,26 @@ void testLibraryPrefetchBehavior()
         waitMs(80);
         require(catalog.browseRequestedIds == QStringList { QStringLiteral("lib-b") },
             "storing a page removes it from pending prefetch so only uncached libraries fetch");
+    }
+
+    // A Home-only library takes no general prefetch slot until the viewer opens it.
+    {
+        HomeCatalog catalog;
+        LibraryPrefetchController prefetch(&catalog);
+        prefetch.setIdleDelayMs(20);
+        prefetch.setStepDelayMs(20);
+        auto shelf = library(QStringLiteral("shelf"), QStringLiteral("Popular"));
+        shelf.homeOnly = true;
+        const LibraryItem films = library(QStringLiteral("films"), QStringLiteral("Films"));
+        prefetch.schedule({ shelf, films }, {});
+        waitMs(80);
+        require(
+            catalog.browseRequestedIds == QStringList { films.id }, "background prefetch skips Home-only libraries");
+        prefetch.stop();
+        catalog.browseRequestedIds.clear();
+        prefetch.schedule({ shelf, films }, { shelf.id });
+        waitMs(120);
+        require(catalog.browseRequestedIds.contains(shelf.id), "a recently opened Home-only library is prefetched");
     }
 
     // Pausing stops pending timers and cancels in-flight prefetch requests.
@@ -580,6 +626,7 @@ SPOOL_TEST_MAIN("home-model-controller")
     testSupersededRequests();
     testDiskCache(temporary.filePath("payload.sqlite"));
     testPlaybackReconciliation();
+    testHomeOnlyLibraries();
     testLibraryPrefetchBehavior();
     return 0;
 }

@@ -147,7 +147,8 @@ void LibraryListModel::rebuildVisibleIndices()
     m_visibleIndices.clear();
     m_visibleIndices.reserve(m_libraries.size());
     for (size_t index = 0; index < m_libraries.size(); ++index) {
-        if (!isHidden(m_libraries[index].id))
+        // Home-only libraries are Home rows, never rows of this list.
+        if (!m_libraries[index].homeOnly && !isHidden(m_libraries[index].id))
             m_visibleIndices.push_back(index);
     }
 }
@@ -170,6 +171,14 @@ QVariantList LibraryListModel::hiddenLibraries() const
 
 bool LibraryListModel::hideLibrary(const QString& libraryId)
 {
+    // A Home-only library has no row to remove; hiding drops its Home row.
+    if (const LibraryItem library = libraryById(libraryId); library.homeOnly && !isHidden(libraryId)) {
+        m_hiddenIds.append(libraryId);
+        QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
+        emit hiddenLibrariesChanged();
+        emit hiddenLibraryIdsChanged();
+        return true;
+    }
     for (int row = 0; row < count(); ++row) {
         if (m_libraries[m_visibleIndices[static_cast<size_t>(row)]].id != libraryId)
             continue;
@@ -196,6 +205,13 @@ bool LibraryListModel::showLibrary(const QString& libraryId)
         m_libraries.begin(), m_libraries.end(), [&libraryId](const auto& library) { return library.id == libraryId; });
     if (found == m_libraries.end())
         return false;
+    if (found->homeOnly) {
+        m_hiddenIds.removeAll(libraryId);
+        QSettings().setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
+        emit hiddenLibrariesChanged();
+        emit hiddenLibraryIdsChanged();
+        return true;
+    }
     const size_t sourceIndex = static_cast<size_t>(found - m_libraries.begin());
     const auto position = std::lower_bound(m_visibleIndices.begin(), m_visibleIndices.end(), sourceIndex);
     const int row = static_cast<int>(position - m_visibleIndices.begin());

@@ -47,7 +47,8 @@ public:
     void clear();
     LibraryItem libraryAt(int index) const;
     LibraryItem libraryById(const QString& libraryId) const;
-    // Full catalog, including hidden libraries: refreshes must not discard data.
+    // Full catalog, including hidden and Home-only libraries: refreshes must
+    // not discard data, and Home rows and ID navigation resolve against it.
     const std::vector<LibraryItem>& libraries() const;
 
 signals:
