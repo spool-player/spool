@@ -16,6 +16,7 @@
 #include "providers/local/LocalProvider.h"
 
 #include <QCoreApplication>
+#include <QJsonObject>
 #include <QPersistentModelIndex>
 #include <QTemporaryDir>
 
@@ -511,21 +512,33 @@ SPOOL_TEST_MAIN("source-hub")
             {"id":"unknown-year-other","title":"Undated","type":"Movie"},
             {"id":"bridge","title":"Third translation","type":"Movie","year":2009,"externalIds":{"Tmdb":"600","Imdb":"tt600"}}
         ])JSON");
-        const auto identityAccount = [&](const QString& key, const QString& detail, const QVariantList& items) {
+        const auto identityAccount = [&](const QString& key, const QString& detail, const QVariantList& items,
+                                         const QVariantMap& variants = {}) {
             const QString account = identityRegistry.finishSetup({},
                 { { QStringLiteral("module"), QStringLiteral("fixture.test") }, { QStringLiteral("account"), key },
                     { QStringLiteral("group"), key }, { QStringLiteral("label"), QStringLiteral("Private username") },
                     { QStringLiteral("detail"), detail },
                     { QStringLiteral("configuration"),
                         QVariantMap { { QStringLiteral("searchItems"), items },
+                            { QStringLiteral("variants"), variants },
                             { QStringLiteral("server"),
                                 QStringLiteral("https://media.example:32400/private?token=secret") } } } });
             identityRegistry.useAccount(account);
             waitUntil([&] { return identityHub.source(account) != nullptr; }, "identity source joins");
             return account;
         };
-        const QString first = identityAccount(QStringLiteral("identity-a"), QStringLiteral("d3fb29df803f"), left);
-        const QString second = identityAccount(QStringLiteral("identity-b"), QStringLiteral("media"), right);
+        const QVariantMap leftVariants = QJsonDocument::fromJson(R"JSON({"imdb":[{"id":"v","sizeBytes":9000000000,
+            "bitrate":10000000,"streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}]})JSON")
+                                             .object()
+                                             .toVariantMap();
+        const QVariantMap rightVariants = QJsonDocument::fromJson(R"JSON({"imdb-copy":[{"id":"v","bitrate":40000000,
+            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":1600,"rangeType":"HDR10"}]}]})JSON")
+                                              .object()
+                                              .toVariantMap();
+        const QString first
+            = identityAccount(QStringLiteral("identity-a"), QStringLiteral("d3fb29df803f"), left, leftVariants);
+        const QString second
+            = identityAccount(QStringLiteral("identity-b"), QStringLiteral("media"), right, rightVariants);
         for (const QString& account : { first, second }) {
             const QVariantMap origin = identityHub.originOf(identityHub.scoped(account, QStringLiteral("lib")));
             require(origin.value(QStringLiteral("serverName")).toString() == QStringLiteral("media.example:32400"),
@@ -551,6 +564,45 @@ SPOOL_TEST_MAIN("source-hub")
         require(winner != results.end() && identityHub.accountOf(winner->id) == first
                 && winner->posterTag == QStringLiteral("left"),
             "the stable search-plan winner retains its owning account and artwork");
+        // The merged result keeps every copy, best-ranked first, under any member.
+        const QString copy = identityHub.scoped(second, QStringLiteral("imdb-copy"));
+        require(identityHub.alternatesOf(winner->id) == QStringList({ winner->id, copy })
+                && identityHub.alternatesOf(copy) == identityHub.alternatesOf(winner->id),
+            "a merged title keeps its other copies in ranked order");
+        require(identityHub.alternatesOf(identityHub.scoped(first, QStringLiteral("conflict"))).isEmpty(),
+            "a title on one source has no alternates");
+        require(identityHub.alternatesOf(identityHub.scoped(first, QStringLiteral("bridge-tmdb"))).size() == 3,
+            "copies joined through a bridging ID are all kept");
+        auto choices = QCoro::waitFor(identityHub.sourceChoices(winner->id));
+        require(choices.size() == 2 && choices[0].candidate.itemId == copy && choices[0].problem.isEmpty()
+                && choices[0].quality == QStringLiteral("4K · HDR10 · HEVC · 40 Mbps")
+                && choices[1].quality == QStringLiteral("1080p · H.264 · 9.0 GB") && choices[1].problem.isEmpty(),
+            "the copies rank by quality from their details; unknown bandwidth deranks nothing");
+        identityHub.setVideoCodecs({ QStringLiteral("h264") }, true);
+        choices = QCoro::waitFor(identityHub.sourceChoices(copy));
+        require(choices.size() == 2 && choices[0].candidate.itemId == winner->id
+                && choices[1].problem == QStringLiteral("This device can't play HEVC"),
+            "a copy this device can't decode ranks last with a reason");
+        identityHub.setVideoCodecs({}, false);
+        identityHub.noteHeavyBuffering(copy);
+        choices = QCoro::waitFor(identityHub.sourceChoices(copy));
+        require(choices.size() == 2 && choices[0].candidate.itemId == winner->id && !choices[1].problem.isEmpty(),
+            "a copy that buffered heavily ranks below one that should play");
+        int choicesRequest = 0;
+        QVariantList menuRows;
+        QObject::connect(
+            &identityHub, &SourceHub::sourceChoicesReady, [&](int request, const QString&, const QVariantList& answer) {
+                if (request == choicesRequest)
+                    menuRows = answer;
+            });
+        choicesRequest = identityHub.requestSourceChoices(winner->id);
+        waitUntil([&] { return !menuRows.isEmpty(); }, "source menu rows arrive");
+        require(menuRows.size() == 2
+                && menuRows[0].toMap().value(QStringLiteral("name")).toString() == QStringLiteral("media.example:32400")
+                && menuRows[0].toMap().value(QStringLiteral("playable")).toBool()
+                && !menuRows[1].toMap().value(QStringLiteral("playable")).toBool()
+                && !menuRows[1].toMap().value(QStringLiteral("problem")).toString().isEmpty(),
+            "source menu rows name the server and carry quality and reason");
         ArtworkSource::ImageRequest request;
         request.itemId = winner->id;
         request.imageType = QStringLiteral("Primary");

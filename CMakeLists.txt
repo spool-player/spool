@@ -337,6 +337,9 @@ set(SPOOL_SHELL_SOURCES
     src/app/AppController.cpp
     src/app/AppController.h
     src/app/AppControllerRemote.cpp
+    src/app/AppControllerSources.cpp
+    src/app/RebufferMonitor.cpp
+    src/app/RebufferMonitor.h
     src/app/GroupClock.cpp
     src/app/GroupClock.h
     src/app/GroupPlaybackController.cpp
@@ -412,6 +415,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/SourceHub.cpp
     src/provider/SourceHubRemote.cpp
     src/provider/SourceHub.h
+    src/provider/SourceRanking.cpp
+    src/provider/SourceRanking.h
     src/provider/StreamQualityControl.h
     src/provider/UserItemStateSink.h
     src/diagnostics/Diagnostics.cpp
@@ -1006,6 +1011,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
 
     set(SPOOL_TESTS_app
         movie-grid-model tests/models/MovieGridModelTest.cpp
+        rebuffer-monitor tests/app/RebufferMonitorTest.cpp
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
         browse-sparse-listing tests/app/BrowseSparseListingTest.cpp
         artwork-concurrency tests/app/ArtworkConcurrencyTest.cpp
@@ -1107,6 +1113,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         provider-extension-data tests/providers/ProviderExtensionDataTest.cpp
         source-hub tests/providers/SourceHubTest.cpp
         source-hub-speed-test tests/providers/SourceHubSpeedTest.cpp
+        source-ranking tests/providers/SourceRankingTest.cpp
         provider-store tests/providers/ProviderStoreTest.cpp
         provider-ui-context tests/providers/ProviderUiContextTest.cpp
         provider-qml-cache tests/providers/ProviderQmlCacheTest.cpp
