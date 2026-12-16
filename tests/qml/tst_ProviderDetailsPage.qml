@@ -10,10 +10,13 @@ TestCase {
     id: testCase
     name: "ProviderDetailsPage"
     // The window never resizes: a CI desktop may be smaller than a profile,
-    // and resizing past it warns. The page host takes the profile's size and
-    // is scaled to fit, so taps stay inside the window and grabs stay full size.
-    width: 640
-    height: 700
+    // and resizing past it warns (Windows) or shrinks it silently (macOS, by
+    // the Dock). The page host takes the profile's size and is scaled to the
+    // window as it really is, so taps stay inside and grabs stay full size.
+    width: 600
+    height: 600
+    readonly property real fitWidth: Math.min(width, Window.width > 0 ? Window.width : width)
+    readonly property real fitHeight: Math.min(height, Window.height > 0 ? Window.height : height)
     visible: true
     when: windowShown
 
@@ -34,7 +37,7 @@ TestCase {
             width: 768
             height: 884
             transformOrigin: Item.TopLeft
-            scale: Math.min(1, testCase.width / width, testCase.height / height)
+            scale: Math.min(1, testCase.fitWidth / width, testCase.fitHeight / height)
         }
     }
     Component {
