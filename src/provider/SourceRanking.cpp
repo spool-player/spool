@@ -37,6 +37,8 @@ namespace {
     // Worse problems sort later among the sources that probably won't play.
     int severity(const SourceCandidate& candidate)
     {
+        if (candidate.lookupOnly)
+            return 5;
         if (!candidate.reachable)
             return 4;
         if (!candidate.decodable)
@@ -86,6 +88,7 @@ bool decodable(const QString& codec, const QStringList& codecs, bool restrict)
 void applyDetails(SourceCandidate& candidate, const MovieItem& details)
 {
     candidate.detailsKnown = true;
+    candidate.lookupOnly = !details.playable;
     candidate.runtimeTicks = std::max<qint64>(0, details.runtimeTicks);
     if (details.mediaSources.isEmpty())
         return;
@@ -127,6 +130,8 @@ QString qualityLabel(const SourceCandidate& candidate)
 QString problem(const SourceCandidate& candidate)
 {
     switch (severity(candidate)) {
+    case 5:
+        return QStringLiteral("Nothing to play from here");
     case 4:
         return QStringLiteral("Offline");
     case 3:

@@ -95,6 +95,21 @@ SPOOL_TEST_MAIN("source-ranking")
     download.decodable = false;
     require(!SourceRanking::problem(download).isEmpty(), "a download this device can't decode is still deranked");
 
+    // A copy that only describes the title ranks after every other, even offline ones.
+    SourceCandidate lookup = copy("lookup", 0, 2160, 20'000'000);
+    lookup.lookupOnly = true;
+    SourceCandidate down = copy("down", 1, 480, 1'000'000);
+    down.reachable = false;
+    ranked = SourceRanking::rank({ lookup, down, copy("hd", 2, 1080, 8'000'000) });
+    require(ids(ranked) == QStringList({ "hd", "down", "lookup" })
+            && ranked[2].problem == QStringLiteral("Nothing to play from here"),
+        "a lookup-only copy ranks last and says it has nothing to play");
+    Spool::MovieItem described;
+    described.playable = false;
+    SourceCandidate describedFacts;
+    SourceRanking::applyDetails(describedFacts, described);
+    require(describedFacts.lookupOnly, "details that declare nothing to play mark the copy lookup-only");
+
     // Cuts: copies of different lengths show the length and are not offered unprompted.
     constexpr qint64 minute = 60LL * 10'000'000;
     SourceCandidate theatrical = copy("theatrical", 0, 1080, 8'000'000);

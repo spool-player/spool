@@ -498,7 +498,9 @@ SPOOL_TEST_MAIN("source-hub")
             {"id":"unknown-year","title":"Undated","type":"Movie"},
             {"id":"bridge-tmdb","title":"First translation","type":"Movie","year":2009,"externalIds":{"Tmdb":"600"}},
             {"id":"bridge-imdb","title":"Second translation","type":"Movie","year":2009,"externalIds":{"Imdb":"tt600"}},
-            {"id":"two-parter","title":"Two parter","type":"Episode","year":2008,"seriesName":"Three","season":1,"episode":1,"episodeEnd":2,"externalIds":{"Tvdb":"901"}}
+            {"id":"lonely","title":"Only a lookup","type":"Movie","year":2012,"externalIds":{"Imdb":"tt800"},"playable":false},
+            {"id":"two-parter","title":"Two parter","type":"Episode","year":2008,"seriesName":"Three","season":1,"episode":1,"episodeEnd":2,"externalIds":{"Tvdb":"901"}},
+            {"id":"lookup","title":"Lookup film","type":"Movie","year":2011,"externalIds":{"Imdb":"tt700"},"playable":false}
         ])JSON");
         const QVariantList right = rows(R"JSON([
             {"id":"imdb-copy","title":"Translated title","type":"Movie","year":2000,"externalIds":{"imdb":"imdb://tt123"},"posterTag":"right"},
@@ -513,7 +515,8 @@ SPOOL_TEST_MAIN("source-hub")
             {"id":"identified-episode-copy","title":"Renamed episode","type":"Episode","year":2008,"externalIds":{"Tvdb":"900"}},
             {"id":"unknown-year-other","title":"Undated","type":"Movie"},
             {"id":"bridge","title":"Third translation","type":"Movie","year":2009,"externalIds":{"Tmdb":"600","Imdb":"tt600"}},
-            {"id":"part-one","title":"Two parter","type":"Episode","year":2008,"seriesName":"Three","season":1,"episode":1,"externalIds":{"Tvdb":"901"}}
+            {"id":"part-one","title":"Two parter","type":"Episode","year":2008,"seriesName":"Three","season":1,"episode":1,"externalIds":{"Tvdb":"901"}},
+            {"id":"playable-copy","title":"The lookup film extended","type":"Movie","year":2011,"externalIds":{"Imdb":"tt700"}}
         ])JSON");
         const auto identityAccount = [&](const QString& key, const QString& detail, const QVariantList& items,
                                          const QVariantMap& variants = {}) {
@@ -561,9 +564,26 @@ SPOOL_TEST_MAIN("source-hub")
                     QStringLiteral("punctuation-other"), QStringLiteral("episode"), QStringLiteral("episode-other"),
                     QStringLiteral("identified-episode"), QStringLiteral("unknown-year"),
                     QStringLiteral("unknown-year-other"), QStringLiteral("bridge-tmdb"), QStringLiteral("two-parter"),
-                    QStringLiteral("part-one") },
+                    QStringLiteral("part-one"), QStringLiteral("playable-copy"), QStringLiteral("lonely") },
             "database identities merge across servers, conflicts/types/remakes stay separate, and fallback is exact; "
             "a two-episode file is not another copy of its first episode");
+        // A merged title shows its playable copy even when a lookup ranked
+        // above it, and a lone lookup follows playable answers as close to the query.
+        const auto playableCopy = std::find_if(results.begin(), results.end(),
+            [](const MovieItem& item) { return SourceHub::rawId(item.id) == QStringLiteral("playable-copy"); });
+        require(playableCopy != results.end()
+                && identityHub.alternatesOf(playableCopy->id)
+                    == QStringList({ playableCopy->id, identityHub.scoped(first, QStringLiteral("lookup")) }),
+            "a merged title is shown from the copy that can play, with the lookup last among its copies");
+        require(SourceHub::rawId(results.back().id) == QStringLiteral("lonely"),
+            "a lookup with no playable copy still shows, after playable answers as close to the query");
+        const auto closer = QCoro::waitFor(identityHub.searchItems(QStringLiteral("lookup film"), 80));
+        require(!closer.empty() && SourceHub::rawId(closer.front().id) == QStringLiteral("playable-copy"),
+            "a title whose lookup matches the query best is still shown from its playable copy");
+        const auto lookupChoices = QCoro::waitFor(identityHub.sourceChoices(playableCopy->id));
+        require(lookupChoices.size() == 2 && lookupChoices[1].candidate.lookupOnly
+                && lookupChoices[1].problem == QStringLiteral("Nothing to play from here"),
+            "the source menu ranks the lookup last with its reason");
         const auto winner = std::find_if(results.begin(), results.end(),
             [](const MovieItem& item) { return SourceHub::rawId(item.id) == QStringLiteral("imdb"); });
         require(winner != results.end() && identityHub.accountOf(winner->id) == first

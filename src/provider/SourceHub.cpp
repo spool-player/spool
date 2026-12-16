@@ -161,8 +161,12 @@ struct SourceHub::SearchRun {
                 ranked.push_back({ itemRank(item, query), position, target, &item });
             }
         }
+        // Among answers as close to the query, one that can be played comes
+        // before one that only describes the title.
         std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked& a, const Ranked& b) {
-            return std::tie(a.rank, a.position, a.target) < std::tie(b.rank, b.position, b.target);
+            const bool aLookup = !a.item->playable;
+            const bool bLookup = !b.item->playable;
+            return std::tie(a.rank, aLookup, a.position, a.target) < std::tie(b.rank, bLookup, b.position, b.target);
         });
         struct Identity {
             size_t winner;
@@ -170,6 +174,7 @@ struct SourceHub::SearchRun {
             QHash<QString, QString> ids;
             QSet<QString> titles;
             std::vector<size_t> members;
+            size_t shown = 0;
         };
         const auto normalizeId = [](const QString& name, QString value) {
             value = value.trimmed();
@@ -257,6 +262,15 @@ struct SourceHub::SearchRun {
             }
             identities.push_back(std::move(candidate));
         }
+        // A merged title keeps its best member's place, but is shown and
+        // played by default from a copy that can play: lookups come last.
+        const auto lookupLast = [&](size_t a, size_t b) {
+            return std::make_pair(!ranked[a].item->playable, a) < std::make_pair(!ranked[b].item->playable, b);
+        };
+        for (Identity& identity : identities) {
+            std::sort(identity.members.begin(), identity.members.end(), lookupLast);
+            identity.shown = identity.members.front();
+        }
         std::sort(identities.begin(), identities.end(),
             [](const Identity& a, const Identity& b) { return a.winner < b.winner; });
         std::vector<MovieItem> items;
@@ -264,13 +278,11 @@ struct SourceHub::SearchRun {
         for (const Identity& identity : identities) {
             if (items.size() >= size_t(limit))
                 break;
-            items.push_back(*ranked[identity.winner].item);
+            items.push_back(*ranked[identity.shown].item);
             if (!alternates || identity.members.size() < 2)
                 continue;
-            std::vector<size_t> members = identity.members;
-            std::sort(members.begin(), members.end());
             QStringList ids;
-            for (size_t member : members)
+            for (size_t member : identity.members)
                 ids.append(ranked[member].item->id);
             for (const QString& id : std::as_const(ids))
                 alternates->insert(id, ids);
@@ -2265,11 +2277,17 @@ void SourceHub::rememberAlternates(const SearchRun& run, const QHash<QString, QS
         m_alternates.clear();
         m_sourceDetails.clear();
         m_sourceDetailsFailed.clear();
+        m_lookupOnlyItems.clear();
     }
     // This search's answer replaces what an earlier one said about its items.
     for (const auto& items : run.found) {
-        for (const MovieItem& item : items)
+        for (const MovieItem& item : items) {
             m_alternates.remove(item.id);
+            if (item.playable)
+                m_lookupOnlyItems.remove(item.id);
+            else
+                m_lookupOnlyItems.insert(item.id);
+        }
     }
     m_alternates.insert(alternates);
 }
@@ -2368,6 +2386,8 @@ std::vector<RankedSource> SourceHub::rankChoices(const QStringList& ids) const
         const QString& id = ids[order];
         const QString accountId = accountOf(id);
         SourceCandidate candidate = m_sourceDetails.value(id);
+        // Either the search result or the details may say there is nothing to play.
+        candidate.lookupOnly |= m_lookupOnlyItems.contains(id);
         candidate.itemId = id;
         candidate.order = order;
         candidate.reachable = !m_sourceDetailsFailed.contains(id) && accountReachable(accountId);
