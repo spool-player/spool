@@ -56,6 +56,7 @@ class TlsTrustController;
 class AppController final : public QObject {
     Q_OBJECT
     friend struct LiveTvAppTestAccess;
+    friend struct PlaybackSourceSwitchTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // True only while the queue is stepping from one item to the next, so the
