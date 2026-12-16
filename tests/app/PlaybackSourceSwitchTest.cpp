@@ -237,7 +237,9 @@ SPOOL_TEST_MAIN("playback-source-switch")
     waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == b; }, "the other copy plays");
     const QVariantMap resolved = f.resolves(f.second).constLast().toMap();
     require(resolved.value(QStringLiteral("itemId")).toString() == QStringLiteral("b")
-            && resolved.value(QStringLiteral("positionTicks")).toString().toLongLong() == at * 3 / 2,
+            // Playback runs on while the log is read: within a second of 9 s, not 6.
+            && std::llabs(resolved.value(QStringLiteral("positionTicks")).toString().toLongLong() - at * 3 / 2)
+                < second,
         "the other copy starts at the same point of its longer cut");
     require(f.app->playQueue()->currentItem().id == b, "the queue now holds the copy that plays");
     require(f.resolves(f.first).size() == firstResolves, "the first server is not asked again");
