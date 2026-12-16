@@ -780,13 +780,15 @@ QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchLatestItems(QString p
     auto items = co_await list(
         QStringLiteral("latest"), { { QStringLiteral("parentId"), parentId } }, limit, {}, &unsupported);
     // A Home-only library is only ever seen as this row, so a source without
-    // `latest` fills it from the library's own listing, in the source's order.
-    if (!unsupported || !guard || !m_homeOnlyLibraries.contains(parentId))
+    // `latest` fills it from the first page of the library's own listing, in
+    // the source's order.
+    if (!unsupported || limit <= 0 || !guard || !m_homeOnlyLibraries.contains(parentId))
         co_return items;
-    co_return co_await list(QStringLiteral("browse"),
+    ProviderMediaPage page = co_await listPage(QStringLiteral("browse"),
         { { QStringLiteral("parentId"), parentId },
             { QStringLiteral("collectionType"), m_homeOnlyLibraries.value(parentId) } },
-        limit);
+        std::min(limit, 100), std::nullopt);
+    co_return std::move(page.items);
 }
 
 QCoro::Task<std::vector<MovieItem>> PortableProvider::fetchSimilarItems(QString itemId, int limit, QString scope)

@@ -200,14 +200,16 @@ SPOOL_TEST_MAIN("portable-provider")
         "library, missing and unrecognised placements are libraries");
     QCoro::waitFor(provider->call("configure",
         { { "latest", QVariantMap { { "result", page({ QVariantMap { { "id", "new" } } }) } } },
-            { "browse", QVariantMap { { "result", page({ QVariantMap { { "id", "catalogued" } } }) } } } }));
+            { "browse", QVariantMap { { "result", page({ QVariantMap { { "id", "catalogued" } } }, false) } } } }));
     const auto latestShelf = QCoro::waitFor(provider->fetchLatestItems("shelf", 20));
     require(latestShelf.size() == 1 && latestShelf[0].id == "new", "a Home-only row prefers the source's latest");
     QCoro::waitFor(provider->call("remove", { { "operations", QVariantList { "latest" } } }));
-    const auto browsedShelf = QCoro::waitFor(provider->fetchLatestItems("shelf", 20));
+    const int callsBeforeFallback = QCoro::waitFor(provider->call("state")).value("calls").toList().size();
+    const auto browsedShelf = QCoro::waitFor(provider->fetchLatestItems("shelf", 120));
     require(browsedShelf.size() == 1 && browsedShelf[0].id == "catalogued",
         "without latest a Home-only row lists its library");
     const QVariantList shelfCalls = QCoro::waitFor(provider->call("state")).value("calls").toList();
+    require(shelfCalls.size() == callsBeforeFallback + 1, "the fallback asks for the first page only");
     const QVariantMap shelfBrowse = shelfCalls.last().toMap();
     require(shelfBrowse.value("operation") == "browse" && shelfBrowse.value("args").toMap().value("parentId") == "shelf"
             && !shelfBrowse.value("args").toMap().contains("sortBy"),

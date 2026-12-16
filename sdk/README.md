@@ -447,7 +447,11 @@ titles the row with its `title` verbatim and leaves it out of the library list,
 navigation and library pickers. The row's header opens `browse({parentId})`, and
 the viewer can hide or restore it like a library. Its cards come from `latest`
 or, when the provider has no `latest`, from the first page of
-`browse({parentId})` in the provider's order. A missing or unrecognised value is
+`browse({parentId})` in the provider's order (one request, never paged further).
+A failing row keeps its last cards or drops out without affecting the rest of
+Home. Like any library, a `collectionType` of `playlists`, `livetv`, `boxsets`,
+`channels` or `folders` gets no row, so such an entry is not shown at all.
+A missing or unrecognised value is
 `"library"`, and older Spool builds ignore the field and list the entry as a
 library, so a provider can use it without a host version check.
 

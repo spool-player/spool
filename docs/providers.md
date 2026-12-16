@@ -224,7 +224,9 @@ be restored individually from this menu or the library heading, even when all
 libraries are hidden. Direct navigation resolves IDs against the full catalog.
 A library a provider places on Home (`placement: "home"`) has no card and no
 place in library pickers; it appears only as a Home row named by the provider,
-whose header opens the library and whose hold or right-click menu hides it.
+whose See all header and each card's menu (See all, Hide row) open or hide it.
+A hidden Home-only row is not fetched, and a failing one keeps its last cards or
+drops out without holding the rest of Home back.
 
 Episode completion immediately removes the played episode from Continue Watching
 and Next Up, replacing it with a known chronological successor from that same
