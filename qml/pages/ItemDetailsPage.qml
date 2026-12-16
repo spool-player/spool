@@ -230,6 +230,7 @@ FocusScope {
     property real sourcePickerTop: 0
     property var sourceChoices: []
     property int sourceChoicesRequest: 0
+    property string sourceChoicesItemId: ""
     property int seasonPickerIndex: 0
     property var seasonEntries: []
     property bool routeRefreshScheduled: false
@@ -878,10 +879,15 @@ FocusScope {
         })
     }
 
+    // The route's copy and the full details are the same item: ask once.
     onSourceIdsChanged: {
+        const itemId = chooseSource ? String(item.movieId || "") : ""
+        if (itemId === sourceChoicesItemId)
+            return
+        sourceChoicesItemId = itemId
         sourceChoices = []
         sourcePickerOpen = false
-        sourceChoicesRequest = chooseSource ? Sources.requestSourceChoices(String(item.movieId || "")) : 0
+        sourceChoicesRequest = itemId.length > 0 ? Sources.requestSourceChoices(itemId) : 0
     }
 
     Connections {
