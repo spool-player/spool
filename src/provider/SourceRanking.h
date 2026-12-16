@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
 #include <vector>
 
 namespace Spool {
@@ -21,11 +22,13 @@ struct SourceCandidate {
     QString videoCodec; // Normalised: "hevc", "h264", "av1", ...
     qint64 sizeBytes = 0;
     qint64 bitrate = 0; // bits/s
+    qint64 runtimeTicks = 0; // Editions and PAL copies run longer or shorter.
     // Facts about the account and this device rather than the file.
     bool reachable = true;
     qint64 linkBitrate = 0; // The account's measured ceiling in bits/s; 0 unknown.
     bool decodable = true;
     bool buffering = false; // Stalled heavily earlier in this session.
+    bool onDevice = false; // A download: never offline, never buffers.
 };
 
 struct RankedSource {
@@ -45,6 +48,14 @@ namespace SourceRanking {
     // Sources that should play come first, best quality first; the rest
     // follow, each with a short reason.
     std::vector<RankedSource> rank(std::vector<SourceCandidate> candidates);
+    // Within about 2%, or unknown on either side: the same cut of the film.
+    bool sameRuntime(qint64 a, qint64 b);
+    // Where `positionTicks` into one copy falls in another: scaled when the
+    // runtimes differ, and never so near the end that it plays out at once.
+    qint64 mapPosition(qint64 positionTicks, qint64 fromRuntimeTicks, qint64 toRuntimeTicks);
+    // The copy to offer instead of `currentId` after heavy buffering: the
+    // best one that should play, and only if it is the same cut.
+    std::optional<size_t> betterCopy(const std::vector<RankedSource>& ranked, const QString& currentId);
 } // namespace SourceRanking
 
 } // namespace Spool

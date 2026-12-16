@@ -212,6 +212,9 @@ struct SourceHub::SearchRun {
         for (size_t index = 0; index < ranked.size(); ++index) {
             const MovieItem& item = *ranked[index].item;
             Identity candidate { index, item.itemType.toCaseFolded(), {}, {}, { index } };
+            // A file holding E01-E02 keeps E01's IDs but is not another copy of E01.
+            if (item.episodeNumberEnd > item.episodeNumber)
+                candidate.type += QLatin1Char('-') + QString::number(item.episodeNumberEnd - item.episodeNumber);
             const auto addId = [&](const QString& name, const QString& value) {
                 const QString key = name.trimmed().toCaseFolded();
                 const QString id = normalizeId(key, value);
@@ -315,6 +318,23 @@ public:
         return sourceFor(itemId);
     }
 
+    // Media requests, credentials and quality control follow this account.
+    void point(const QString& account)
+    {
+        Provider *provider = m_hub->source(account);
+        PlaybackSource *playback = provider ? provider->playback() : nullptr;
+        if (!playback)
+            return;
+        if (account != m_account) {
+            if (PlaybackSource *previous = active())
+                disconnect(previous, nullptr, this, nullptr);
+            m_account = account;
+            connect(playback, &PlaybackSource::credentialsChanged, this, &PlaybackSource::credentialsChanged);
+        }
+        m_hub->m_playbackAccount = account;
+        emit m_hub->streamingQualityChanged();
+    }
+
     QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) override
     {
         const QString account = m_hub->accountOf(item.id);
@@ -330,16 +350,9 @@ public:
             return self && hub && owner && provider && generation == m_resolveGeneration
                 && hub->source(account) == provider;
         };
-        if (account != m_account) {
-            if (PlaybackSource *previous = active())
-                disconnect(previous, nullptr, this, nullptr);
-            m_account = account;
-            connect(playback, &PlaybackSource::credentialsChanged, this, &PlaybackSource::credentialsChanged);
-        }
+        point(account);
         if (!current())
             throw std::runtime_error("source_changed");
-        m_hub->m_playbackAccount = account;
-        emit m_hub->streamingQualityChanged();
         const SeriesTrackScope scope
             = item.itemType == QLatin1String("Episode") && m_hub->accountOf(item.seriesId) == account
             ? SeriesTrackScope { account, item.seriesId }
@@ -2143,7 +2156,7 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
         if (run->update) {
             QHash<QString, QStringList> alternates;
             auto merged = run->merged(&alternates);
-            rememberAlternates(alternates);
+            rememberAlternates(*run, alternates);
             run->update(std::move(merged));
         }
     } catch (const std::exception&) {
@@ -2245,12 +2258,18 @@ ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
     return {};
 }
 
-void SourceHub::rememberAlternates(const QHash<QString, QStringList>& alternates)
+void SourceHub::rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates)
 {
     // Searches add up over a session; a fresh start keeps this bounded.
     if (m_alternates.size() + alternates.size() > 4096) {
         m_alternates.clear();
         m_sourceDetails.clear();
+        m_sourceDetailsFailed.clear();
+    }
+    // This search's answer replaces what an earlier one said about its items.
+    for (const auto& items : run.found) {
+        for (const MovieItem& item : items)
+            m_alternates.remove(item.id);
     }
     m_alternates.insert(alternates);
 }
@@ -2260,11 +2279,20 @@ QStringList SourceHub::alternatesOf(const QString& scopedId) const
     return m_alternates.value(scopedId);
 }
 
+bool SourceHub::onDevice(const QString& accountId) const
+{
+    const auto& accounts = m_registry->accountList();
+    return source(accountId)
+        && std::none_of(accounts.begin(), accounts.end(), [&](const auto& account) { return account.id == accountId; });
+}
+
 bool SourceHub::accountReachable(const QString& accountId) const
 {
     const Provider *provider = source(accountId);
     if (!provider || !provider->ready() || m_transientlyUnavailableAccounts.contains(accountId))
         return false;
+    if (onDevice(accountId))
+        return true;
     // The registry's own view: a call that could not connect marks it failed.
     for (const QVariant& value : m_registry->accounts()) {
         const QVariantMap account = value.toMap();
@@ -2274,45 +2302,67 @@ bool SourceHub::accountReachable(const QString& accountId) const
     return false;
 }
 
+QVariantMap SourceHub::sourceOrigin(const QString& scopedId) const
+{
+    QVariantMap origin = originOf(scopedId);
+    if (origin.isEmpty()) {
+        if (const Provider *provider = owner(scopedId))
+            origin.insert(QStringLiteral("providerName"), provider->displayName());
+    }
+    return origin;
+}
+
+QStringList SourceHub::choiceIds(const QString& scopedId) const
+{
+    const QStringList ids = alternatesOf(scopedId);
+    return ids.isEmpty() ? QStringList { scopedId } : ids;
+}
+
+QVariantList SourceHub::sourceNames(const QString& scopedId) const
+{
+    QVariantList rows;
+    for (const QString& id : choiceIds(scopedId)) {
+        RankedSource unranked;
+        unranked.candidate.itemId = id;
+        rows.append(sourceChoiceRow(unranked, sourceOrigin(id)));
+    }
+    return rows;
+}
+
+void SourceHub::returnPlaybackTo(const QString& scopedId)
+{
+    m_playback->point(accountOf(scopedId));
+}
+
 void SourceHub::noteHeavyBuffering(const QString& scopedId)
 {
     if (!scopedId.isEmpty())
         m_bufferingItems.insert(scopedId);
 }
 
-QCoro::Task<std::vector<RankedSource>> SourceHub::sourceChoices(QString scopedId)
+std::optional<QCoro::Task<MovieItem>> SourceHub::sourceDetailsTask(const QString& scopedId)
 {
-    QStringList ids = alternatesOf(scopedId);
-    if (ids.isEmpty())
-        ids.append(scopedId);
-    const QPointer<SourceHub> guard(this);
-    // Every copy is asked before any answer is awaited.
-    std::vector<std::pair<QString, std::optional<QCoro::Task<MovieItem>>>> pending;
-    for (const QString& id : std::as_const(ids)) {
-        Provider *provider = owner(id);
-        if (m_sourceDetails.contains(id) || !provider || !provider->catalog() || !accountReachable(accountOf(id)))
-            pending.emplace_back(id, std::nullopt);
-        else
-            pending.emplace_back(
-                id, provider->catalog()->fetchItemDetails(rawId(id), QStringLiteral("source-choices")));
+    Provider *provider = owner(scopedId);
+    if (m_sourceDetails.contains(scopedId) || !provider || !provider->catalog()
+        || !accountReachable(accountOf(scopedId)))
+        return std::nullopt;
+    m_sourceDetailsFailed.remove(scopedId);
+    return provider->catalog()->fetchItemDetails(rawId(scopedId), QStringLiteral("source-choices"));
+}
+
+void SourceHub::storeSourceDetails(const QString& scopedId, const MovieItem *details)
+{
+    if (!details) {
+        m_sourceDetailsFailed.insert(scopedId);
+        return;
     }
-    QSet<QString> missing;
-    for (auto& [id, task] : pending) {
-        if (!task)
-            continue;
-        try {
-            MovieItem details = co_await std::move(*task);
-            if (!guard)
-                co_return {};
-            SourceCandidate facts;
-            SourceRanking::applyDetails(facts, details);
-            m_sourceDetails.insert(id, facts);
-        } catch (const std::exception&) {
-            if (!guard)
-                co_return {};
-            missing.insert(id);
-        }
-    }
+    SourceCandidate facts;
+    SourceRanking::applyDetails(facts, *details);
+    m_sourceDetails.insert(scopedId, facts);
+}
+
+std::vector<RankedSource> SourceHub::rankChoices(const QStringList& ids) const
+{
     std::vector<SourceCandidate> candidates;
     for (int order = 0; order < ids.size(); ++order) {
         const QString& id = ids[order];
@@ -2320,13 +2370,47 @@ QCoro::Task<std::vector<RankedSource>> SourceHub::sourceChoices(QString scopedId
         SourceCandidate candidate = m_sourceDetails.value(id);
         candidate.itemId = id;
         candidate.order = order;
-        candidate.reachable = !missing.contains(id) && accountReachable(accountId);
+        candidate.reachable = !m_sourceDetailsFailed.contains(id) && accountReachable(accountId);
+        candidate.onDevice = onDevice(accountId);
         candidate.linkBitrate = m_entries.value(prefixOf(accountId)).measuredBitrate;
         candidate.decodable = SourceRanking::decodable(candidate.videoCodec, m_videoCodecs, m_restrictVideoCodecs);
         candidate.buffering = m_bufferingItems.contains(id);
         candidates.push_back(std::move(candidate));
     }
-    co_return SourceRanking::rank(std::move(candidates));
+    return SourceRanking::rank(std::move(candidates));
+}
+
+QVariantList SourceHub::choiceRows(const QStringList& ids) const
+{
+    QVariantList rows;
+    for (const RankedSource& source : rankChoices(ids))
+        rows.append(sourceChoiceRow(source, sourceOrigin(source.candidate.itemId)));
+    return rows;
+}
+
+QCoro::Task<std::vector<RankedSource>> SourceHub::sourceChoices(QString scopedId)
+{
+    const QStringList ids = choiceIds(scopedId);
+    const QPointer<SourceHub> guard(this);
+    // Every copy is asked before any answer is awaited.
+    std::vector<std::pair<QString, QCoro::Task<MovieItem>>> pending;
+    for (const QString& id : ids) {
+        if (auto task = sourceDetailsTask(id))
+            pending.emplace_back(id, std::move(*task));
+    }
+    for (auto& [id, task] : pending) {
+        try {
+            const MovieItem details = co_await std::move(task);
+            if (!guard)
+                co_return {};
+            storeSourceDetails(id, &details);
+        } catch (const std::exception&) {
+            if (!guard)
+                co_return {};
+            storeSourceDetails(id, nullptr);
+        }
+    }
+    co_return rankChoices(ids);
 }
 
 QVariantMap SourceHub::sourceChoiceRow(const RankedSource& source, const QVariantMap& origin)
@@ -2345,16 +2429,26 @@ int SourceHub::requestSourceChoices(const QString& scopedId)
     const int request = ++m_sourceChoicesRequest;
     // Even cached answers arrive after QML has stored the request identity.
     QTimer::singleShot(0, this, [this, request, scopedId] {
-        Async::runScoped(
-            this, sourceChoices(scopedId),
-            [this, request, scopedId](std::vector<RankedSource> ranked) {
-                QVariantList rows;
-                for (const RankedSource& source : ranked)
-                    rows.append(sourceChoiceRow(source, originOf(source.candidate.itemId)));
-                emit sourceChoicesReady(request, scopedId, rows);
-            },
-            [this, request, scopedId](const std::exception_ptr&) { emit sourceChoicesReady(request, scopedId, {}); },
-            "source choices");
+        const QStringList ids = choiceIds(scopedId);
+        const auto answer
+            = [this, request, scopedId, ids] { emit sourceChoicesReady(request, scopedId, choiceRows(ids)); };
+        for (const QString& id : ids) {
+            auto task = sourceDetailsTask(id);
+            if (!task)
+                continue;
+            Async::runScoped(
+                this, std::move(*task),
+                [this, id, answer](const MovieItem& details) {
+                    storeSourceDetails(id, &details);
+                    answer();
+                },
+                [this, id, answer](const std::exception_ptr&) {
+                    storeSourceDetails(id, nullptr);
+                    answer();
+                },
+                "source choice details");
+        }
+        answer();
     });
     return request;
 }

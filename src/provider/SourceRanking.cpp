@@ -10,6 +10,8 @@ namespace Spool::SourceRanking {
 
 namespace {
     constexpr qint64 kTicksPerSecond = 10'000'000;
+    // A switch or resume lands no later than this before a copy's end.
+    constexpr qint64 kEndMarginTicks = 30 * kTicksPerSecond;
 
     QString codecName(const QString& codec)
     {
@@ -39,11 +41,21 @@ namespace {
             return 4;
         if (!candidate.decodable)
             return 3;
+        if (candidate.onDevice)
+            return 0;
         if (candidate.buffering)
             return 2;
         if (candidate.linkBitrate > 0 && candidate.bitrate > candidate.linkBitrate)
             return 1;
         return 0;
+    }
+
+    QString runtimeLabel(qint64 ticks)
+    {
+        const qint64 minutes = (ticks + 30 * kTicksPerSecond) / (60 * kTicksPerSecond);
+        if (minutes < 60)
+            return QStringLiteral("%1 min").arg(minutes);
+        return QStringLiteral("%1 h %2 min").arg(minutes / 60).arg(minutes % 60);
     }
 } // namespace
 
@@ -74,6 +86,7 @@ bool decodable(const QString& codec, const QStringList& codecs, bool restrict)
 void applyDetails(SourceCandidate& candidate, const MovieItem& details)
 {
     candidate.detailsKnown = true;
+    candidate.runtimeTicks = std::max<qint64>(0, details.runtimeTicks);
     if (details.mediaSources.isEmpty())
         return;
     // The first variant is the one a play resolves.
@@ -90,6 +103,7 @@ void applyDetails(SourceCandidate& candidate, const MovieItem& details)
     candidate.sizeBytes = std::max<qint64>(0, source.size);
     candidate.bitrate = std::max(0, source.bitRate);
     const qint64 runtime = source.runtimeTicks > 0 ? source.runtimeTicks : details.runtimeTicks;
+    candidate.runtimeTicks = std::max<qint64>(0, runtime);
     if (candidate.bitrate <= 0 && candidate.sizeBytes > 0 && runtime >= kTicksPerSecond)
         candidate.bitrate = candidate.sizeBytes * 8 / (runtime / kTicksPerSecond);
 }
@@ -131,22 +145,63 @@ QString problem(const SourceCandidate& candidate)
 std::vector<RankedSource> rank(std::vector<SourceCandidate> candidates)
 {
     std::stable_sort(candidates.begin(), candidates.end(), [](const SourceCandidate& a, const SourceCandidate& b) {
-        // Known quality beats unknown; then resolution, HDR and bitrate.
+        // A download first: it cannot buffer. Then known quality beats
+        // unknown; then resolution, HDR and bitrate.
         const auto key = [](const SourceCandidate& c) {
             const bool known = c.height > 0 || c.bitrate > 0;
-            return std::make_tuple(severity(c), !known, -c.height, c.hdr.isEmpty(), -c.bitrate, c.order);
+            return std::make_tuple(severity(c), !c.onDevice, !known, -c.height, c.hdr.isEmpty(), -c.bitrate, c.order);
         };
         return key(a) < key(b);
+    });
+    // Copies of different lengths are different cuts; the length tells them apart.
+    const bool lengthsDiffer = std::any_of(candidates.begin(), candidates.end(), [&](const SourceCandidate& a) {
+        return std::any_of(candidates.begin(), candidates.end(),
+            [&](const SourceCandidate& b) { return !sameRuntime(a.runtimeTicks, b.runtimeTicks); });
     });
     std::vector<RankedSource> ranked;
     ranked.reserve(candidates.size());
     for (SourceCandidate& candidate : candidates) {
         RankedSource entry { std::move(candidate), {}, {} };
         entry.quality = qualityLabel(entry.candidate);
+        if (lengthsDiffer && entry.candidate.runtimeTicks > 0) {
+            const QString length = runtimeLabel(entry.candidate.runtimeTicks);
+            entry.quality = entry.quality.isEmpty() ? length : entry.quality + QStringLiteral(" · ") + length;
+        }
         entry.problem = problem(entry.candidate);
         ranked.push_back(std::move(entry));
     }
     return ranked;
+}
+
+bool sameRuntime(qint64 a, qint64 b)
+{
+    if (a <= 0 || b <= 0)
+        return true;
+    return std::llabs(a - b) * 50 <= std::max(a, b);
+}
+
+qint64 mapPosition(qint64 positionTicks, qint64 fromRuntimeTicks, qint64 toRuntimeTicks)
+{
+    qint64 position = std::max<qint64>(0, positionTicks);
+    if (!sameRuntime(fromRuntimeTicks, toRuntimeTicks))
+        position = qint64(double(position) * double(toRuntimeTicks) / double(fromRuntimeTicks));
+    if (toRuntimeTicks > 0)
+        position = std::min(position, std::max<qint64>(0, toRuntimeTicks - kEndMarginTicks));
+    return position;
+}
+
+std::optional<size_t> betterCopy(const std::vector<RankedSource>& ranked, const QString& currentId)
+{
+    const auto current = std::find_if(
+        ranked.begin(), ranked.end(), [&](const RankedSource& source) { return source.candidate.itemId == currentId; });
+    const qint64 runtime = current != ranked.end() ? current->candidate.runtimeTicks : 0;
+    // Only a copy ranked above the playing one is better. An unprompted jump
+    // into another cut would land in the wrong scene.
+    for (auto source = ranked.begin(); source != current; ++source) {
+        if (source->problem.isEmpty() && sameRuntime(runtime, source->candidate.runtimeTicks))
+            return size_t(source - ranked.begin());
+    }
+    return std::nullopt;
 }
 
 } // namespace Spool::SourceRanking
