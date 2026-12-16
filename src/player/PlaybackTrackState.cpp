@@ -89,6 +89,17 @@ std::optional<SeriesTrackPreference> PlaybackTrackState::explicitTrackPreference
     return preferences[index];
 }
 
+SeriesTrackPreferences PlaybackTrackState::selectedTrackPreferences() const
+{
+    const auto at = [](const QList<SeriesTrackPreference>& preferences, int index) {
+        return index >= 0 && index < preferences.size() && preferences[index].occurrence >= 0
+            ? std::optional(preferences[index])
+            : std::nullopt;
+    };
+    return { at(m_audioPreferences, m_selectedAudioIndex),
+        at(m_subtitlePreferences, m_subtitlesEnabled ? m_selectedSubtitleIndex : 0) };
+}
+
 bool PlaybackTrackState::explicitlySelected(TrackKind kind) const
 {
     return kind == TrackKind::Audio ? m_explicitAudio : m_explicitSubtitle;

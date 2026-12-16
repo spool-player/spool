@@ -481,6 +481,7 @@ AppController::AppController(
         if (m_player->fileLoaded())
             m_qualityFallbackBitrate = -1;
     });
+    connectSourceSwitching();
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
         if (m_player->visible())
             setPlaybackTransition(false);
@@ -1748,7 +1749,8 @@ QCoro::Task<void> AppController::releaseLiveStream()
 }
 
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
-    int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute)
+    int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute,
+    std::optional<SeriesTrackPreferences> carriedTracks)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -1802,6 +1804,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         if (!m_settings->value(QString::fromLatin1(kRememberSeriesAudioTrackKey)).toBool())
             session.seriesTrackPreferences.audio.reset();
     }
+    // Another copy of the same title: stream indexes differ between files,
+    // languages do not.
+    if (carriedTracks)
+        session.seriesTrackPreferences = *carriedTracks;
     if (restartActive) {
         // Stop/navigation during negotiation must not resurrect this stream.
         if (!m_player->sessionActive() || m_activePlaybackItem.id != playItem.id) {
@@ -1864,6 +1870,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
     m_playingAccountId = m_provider->accountOf(session.itemId);
+    emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
     m_historyPlaybackItem = playItem;
     if (restartActive) {
