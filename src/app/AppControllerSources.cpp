@@ -82,10 +82,10 @@ void AppController::offerBetterSource(const QString& itemId)
             if (m_activePlaybackItem.id != itemId || !m_player->sessionActive())
                 return;
             // The copy that stalled now ranks below every copy that should play.
-            const auto better = std::find_if(
-                ranked.begin(), ranked.end(), [&](const RankedSource& source) { return source.problem.isEmpty(); });
-            if (better == ranked.end() || better->candidate.itemId == itemId)
+            const auto index = SourceRanking::betterCopy(ranked, itemId);
+            if (!index)
                 return;
+            const RankedSource *better = &ranked[*index];
             QVariantMap prompt = SourceHub::sourceChoiceRow(*better, m_provider->originOf(better->candidate.itemId));
             const QString name = prompt.value(QStringLiteral("name")).toString();
             prompt.insert(QStringLiteral("message"),
@@ -126,6 +126,7 @@ void AppController::switchPlaybackSource(const QString& itemId)
     if (!m_player->sessionActive() || !playbackAlternates().contains(itemId))
         return;
     const qint64 positionTicks = playbackPositionTicks(m_player->positionSeconds());
+    const qint64 runtimeTicks = m_activePlaybackItem.runtimeTicks;
     const SeriesTrackPreferences tracks = m_player->selectedTrackPreferences();
     const bool paused = m_player->paused();
     setBufferingPrompt({});
@@ -135,20 +136,33 @@ void AppController::switchPlaybackSource(const QString& itemId)
     setBusy(true, tr("Switching source…"));
     Async::runLatest(
         this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-        [this, current, positionTicks, tracks, paused](const MovieItem& details) {
+        [this, current, positionTicks, runtimeTicks, tracks, paused](const MovieItem& details) {
             if (m_activePlaybackItem.id != current || !m_player->sessionActive()) {
                 setBusy(false);
                 return;
             }
-            const MovieItem next = PlaybackFailurePolicy::retryItem(details, positionTicks);
-            if (m_playQueue->currentItem().id == current)
+            // Another cut of the film: the same moment, not the same second,
+            // and never past its end.
+            const MovieItem next = PlaybackFailurePolicy::retryItem(
+                details, SourceRanking::mapPosition(positionTicks, runtimeTicks, details.runtimeTicks));
+            const MovieItem previous = m_activePlaybackItem;
+            const bool queued = m_playQueue->currentItem().id == current;
+            if (queued)
                 m_playQueue->replaceCurrent(next);
             m_activePlaybackItem = next;
             m_upNextPolicy = {};
             Async::runScoped(
                 this, startPlayback(next, paused, false, -2, -2, false, {}, tracks), []() {},
-                [this](const std::exception_ptr& error) {
+                [this, previous, next, queued](const std::exception_ptr& error) {
                     setBusy(false);
+                    // The copy that was playing still is: everything goes back to it.
+                    if (m_player->sessionActive() && m_activePlaybackItem.id == next.id) {
+                        if (queued && m_playQueue->currentItem().id == next.id)
+                            m_playQueue->replaceCurrent(previous);
+                        m_activePlaybackItem = previous;
+                        m_provider->returnPlaybackTo(previous.id);
+                        emit playbackSourcesChanged();
+                    }
                     showFailure(exceptionMessage(error));
                 },
                 "playback source switch");

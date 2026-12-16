@@ -84,6 +84,53 @@ SPOOL_TEST_MAIN("source-ranking")
             && SourceRanking::decodable(QString(), { QStringLiteral("h264") }, true),
         "codec names are compared by family, and only when the device restricts codecs");
 
+    // A download never buffers and leads; a codec it can't decode still deranks it.
+    SourceCandidate download = copy("download", 3, 1080, 30'000'000);
+    download.onDevice = true;
+    download.buffering = true;
+    download.linkBitrate = 10'000'000;
+    ranked = SourceRanking::rank({ copy("remote", 0, 2160, 20'000'000), download });
+    require(ids(ranked) == QStringList({ "download", "remote" }) && ranked[0].problem.isEmpty(),
+        "a downloaded copy ranks first and is never deranked for the network");
+    download.decodable = false;
+    require(!SourceRanking::problem(download).isEmpty(), "a download this device can't decode is still deranked");
+
+    // Cuts: copies of different lengths show the length and are not offered unprompted.
+    constexpr qint64 minute = 60LL * 10'000'000;
+    SourceCandidate theatrical = copy("theatrical", 0, 1080, 8'000'000);
+    theatrical.runtimeTicks = 100 * minute;
+    theatrical.buffering = true;
+    SourceCandidate pal = copy("pal", 1, 2160, 20'000'000);
+    pal.runtimeTicks = 96 * minute;
+    SourceCandidate twin = copy("twin", 2, 1080, 8'000'000);
+    twin.runtimeTicks = 101 * minute;
+    ranked = SourceRanking::rank({ theatrical, pal, twin });
+    require(ids(ranked) == QStringList({ "pal", "twin", "theatrical" })
+            && ranked[0].quality == QStringLiteral("4K · H.264 · 20 Mbps · 1 h 36 min"),
+        "when copies run to different lengths each row says how long it is");
+    const auto sameCut = SourceRanking::betterCopy(ranked, QStringLiteral("theatrical"));
+    require(sameCut && ranked[*sameCut].candidate.itemId == QStringLiteral("twin"),
+        "heavy buffering offers the best copy of the same length, never another cut");
+    require(!SourceRanking::betterCopy(SourceRanking::rank({ theatrical, pal }), QStringLiteral("theatrical")),
+        "no offer when only another cut would play");
+    ranked = SourceRanking::rank({ theatrical, twin });
+    require(ranked[0].quality == QStringLiteral("1080p · H.264 · 8.0 Mbps"),
+        "lengths within 2% are the same cut and are not shown");
+    const auto offer = SourceRanking::betterCopy(ranked, QStringLiteral("theatrical"));
+    require(offer && ranked[*offer].candidate.itemId == QStringLiteral("twin"),
+        "the offer is the best playable copy of the same length");
+    require(!SourceRanking::betterCopy(ranked, QStringLiteral("twin")), "no offer when the playing copy is the best");
+
+    // Positions carry by proportion between cuts and never land at the end.
+    require(SourceRanking::mapPosition(50 * minute, 100 * minute, 101 * minute) == 50 * minute,
+        "the same cut keeps the position");
+    require(SourceRanking::mapPosition(50 * minute, 100 * minute, 96 * minute) == 48 * minute,
+        "another cut keeps the proportion");
+    require(SourceRanking::mapPosition(99 * minute, 100 * minute, 0) == 99 * minute,
+        "an unknown length keeps the position");
+    require(SourceRanking::mapPosition(100 * minute, 100 * minute, 100 * minute) == 100 * minute - 30LL * 10'000'000,
+        "a position at the end is pulled back before it");
+
     // Details: the first variant is what plays; bitrate falls back to size over runtime.
     Spool::MovieItem item;
     item.runtimeTicks = 3600LL * 10'000'000;
@@ -100,7 +147,8 @@ SPOOL_TEST_MAIN("source-ranking")
     SourceCandidate facts;
     SourceRanking::applyDetails(facts, item);
     require(facts.height == 1080 && facts.videoCodec == QStringLiteral("hevc")
-            && facts.hdr == QStringLiteral("Dolby Vision") && facts.bitrate == 10'000'000,
+            && facts.hdr == QStringLiteral("Dolby Vision") && facts.bitrate == 10'000'000
+            && facts.runtimeTicks == item.runtimeTicks,
         "details give height from scope width, codec family, HDR and an estimated bitrate");
     return 0;
 }

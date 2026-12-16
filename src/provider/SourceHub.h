@@ -236,8 +236,15 @@ public:
     // details (fetched once), and a reason on those that probably won't play.
     QCoro::Task<std::vector<RankedSource>> sourceChoices(QString scopedId);
     static QVariantMap sourceChoiceRow(const RankedSource& source, const QVariantMap& origin);
-    // Answers with sourceChoicesReady(requestId, itemId, rows).
+    // The copies by name alone, in search order, before any details arrive.
+    Q_INVOKABLE QVariantList sourceNames(const QString& scopedId) const;
+    // Answers with sourceChoicesReady(requestId, itemId, rows) at once and
+    // again as each copy's details arrive, so one slow server holds back
+    // only its own row.
     Q_INVOKABLE int requestSourceChoices(const QString& scopedId);
+    // After a switch to another copy failed to start, playback requests go
+    // back to the account of the copy still playing.
+    void returnPlaybackTo(const QString& scopedId);
     // Ranks a copy that stalled heavily this session below the others.
     void noteHeavyBuffering(const QString& scopedId);
 
@@ -318,8 +325,18 @@ private:
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
     bool accountEnabled(const QString& accountId) const;
-    void rememberAlternates(const QHash<QString, QStringList>& alternates);
+    void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
     bool accountReachable(const QString& accountId) const;
+    // A built-in source with no saved account: the downloads on this device.
+    bool onDevice(const QString& accountId) const;
+    // originOf, or the built-in source's own name.
+    QVariantMap sourceOrigin(const QString& scopedId) const;
+    QStringList choiceIds(const QString& scopedId) const;
+    // Nothing when the copy's facts are known or its account can't be asked.
+    std::optional<QCoro::Task<MovieItem>> sourceDetailsTask(const QString& scopedId);
+    void storeSourceDetails(const QString& scopedId, const MovieItem *details);
+    std::vector<RankedSource> rankChoices(const QStringList& ids) const;
+    QVariantList choiceRows(const QStringList& ids) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
     QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm);
     Provider *owner(const QString& scopedId) const;
@@ -365,6 +382,7 @@ private:
     QString m_lastDetailsAccount;
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
+    QSet<QString> m_sourceDetailsFailed;
     QSet<QString> m_bufferingItems;
     int m_sourceChoicesRequest = 0;
     quint64 m_searchSerial = 0;

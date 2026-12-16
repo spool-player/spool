@@ -755,6 +755,11 @@ void AppController::playLocalItemId(const QString& itemId, bool fromStart, bool 
     fetchPlayItem(itemId, fromStart, std::nullopt, {}, muted);
 }
 
+void AppController::playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks)
+{
+    fetchPlayItem(itemId, false, userPlayDestination(), {}, false, CarriedPosition { positionTicks, runtimeTicks });
+}
+
 void AppController::playFromHistory(const QString& accountId, const QString& itemId)
 {
     if (!m_watchHistory.resumePosition(accountId, itemId) || m_provider->accountOf(itemId) != accountId
@@ -770,8 +775,8 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
     fetchPlayItem(itemId, false, std::nullopt, accountId);
 }
 
-void AppController::fetchPlayItem(
-    const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount, bool muted)
+void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination,
+    const QString& historyAccount, bool muted, std::optional<CarriedPosition> carried)
 {
     if (itemId.isEmpty() || !m_catalog || m_shuttingDown)
         return;
@@ -787,12 +792,12 @@ void AppController::fetchPlayItem(
     // Do not enter the player's render-surface handoff on the input stack.
     QMetaObject::invokeMethod(
         this,
-        [this, itemId, fromStart, destination, historyAccount, generation, muted] {
+        [this, itemId, fromStart, destination, historyAccount, generation, muted, carried] {
             if (m_shuttingDown || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             Async::runLatest(
                 this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-                [this, itemId, fromStart, destination, historyAccount, muted](const MovieItem& item) {
+                [this, itemId, fromStart, destination, historyAccount, muted, carried](const MovieItem& item) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
@@ -808,6 +813,11 @@ void AppController::fetchPlayItem(
                             || inGroup())
                             return;
                         position = normalizedResumeTicks(*position, item.runtimeTicks);
+                    }
+                    if (carried) {
+                        position = normalizedResumeTicks(SourceRanking::mapPosition(carried->positionTicks,
+                                                             carried->runtimeTicks, item.runtimeTicks),
+                            item.runtimeTicks);
                     }
                     playQueuedItem(item, fromStart, destination, position, muted);
                 },
