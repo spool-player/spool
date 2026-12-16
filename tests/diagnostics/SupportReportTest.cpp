@@ -98,6 +98,25 @@ void testUptimeWithoutOptIn()
         "uptime must count from process start without SPOOL_DIAGNOSTICS");
 }
 
+// Cancelled and superseded calls are ordinary browsing, not failures, and
+// must not fill the tallies or push real codes out of them.
+void testOutcomesThatAreNotErrors()
+{
+    for (const char *outcome : { "cancelled", "action_cancelled", "install_cancelled", "playback_cancelled",
+             "download_cancelled", "source_changed", "source_removed", "runtime_shutdown", "account_locked" }) {
+        Diagnostics::userError(QString::fromLatin1(outcome));
+        Report::recordProviderError(QStringLiteral("com.example.media"), QString::fromLatin1(outcome));
+    }
+    const QJsonObject report = Report::build();
+    require(report.value(QStringLiteral("errorCategories")).toArray().isEmpty(),
+        "cancelled and superseded calls are not counted as shown errors");
+    require(report.value(QStringLiteral("providerErrors")).toArray().isEmpty(),
+        "cancelled and superseded calls are not counted as provider errors");
+    Report::recordProviderError(QStringLiteral("com.example.media"), QStringLiteral("script_interrupted"));
+    require(Report::build().value(QStringLiteral("providerErrors")).toArray().size() == 1,
+        "a script stopped for its CPU budget is still a provider error");
+}
+
 void testErrorCategories()
 {
     Diagnostics::userError(QStringLiteral("operation_timeout"));
@@ -251,6 +270,7 @@ SPOOL_TEST_MAIN("support-report")
 {
     QCoreApplication app(argc, argv);
     testUptimeWithoutOptIn();
+    testOutcomesThatAreNotErrors();
     testErrorCategories();
     testProviderErrorBoundsAndSanitising();
     testSections();

@@ -201,6 +201,19 @@ namespace {
         return code;
     }
 
+    // Outcomes the provider layer reports for a call that was cancelled,
+    // superseded or is waiting for the viewer; none is a failure, so neither
+    // tally counts it.
+    bool notAnError(const QString& code)
+    {
+        for (const char *outcome : { "cancelled", "action_cancelled", "install_cancelled", "playback_cancelled",
+                 "download_cancelled", "source_changed", "source_removed", "runtime_shutdown", "account_locked" }) {
+            if (code == QLatin1String(outcome))
+                return true;
+        }
+        return false;
+    }
+
     QString allowed(const QString& value, std::initializer_list<const char *> vocabulary, const char *fallback)
     {
         for (const char *word : vocabulary) {
@@ -479,7 +492,7 @@ QString userError(const QString& detail, UserErrorFormatter::Context context)
     qInfo().noquote() << "ui message:" << redacted;
     logEvent(QStringLiteral("ui"), QStringLiteral("problem"), { { QStringLiteral("detail"), redacted } });
     const QString category = UserErrorFormatter::categoryName(UserErrorFormatter::category(detail, context));
-    {
+    if (!notAnError(detail.trimmed())) {
         auto& report = reportState();
         QMutexLocker locker(&report.mutex);
         report.categories.record(category, {}, processMs());
@@ -580,6 +593,8 @@ namespace Report {
 
     void recordProviderError(const QString& providerId, const QString& code)
     {
+        if (notAnError(code.trimmed()))
+            return;
         const QString provider = safeProviderId(providerId);
         const QString safe = safeCode(code.trimmed(), QStringLiteral("provider_error"));
         auto& report = reportState();
