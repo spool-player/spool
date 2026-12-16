@@ -117,7 +117,7 @@ ColumnLayout {
         if (store.checking)
             return "Checking…"
         if (store.lastCheckError)
-            return "Couldn't reach the provider store"
+            return String(store.lastCheckError)
         if (updateState === "available")
             return "Update to " + offered + " available"
         const parts = []
