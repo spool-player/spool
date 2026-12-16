@@ -86,8 +86,9 @@ inline void checkViewerRenames(const Server& live, Admin& admin, const QString& 
     policy.insert(QStringLiteral("EnableCollectionManagement"), true);
     admin.call("POST", "/Users/" + viewerId + "/Policy", QJsonDocument(policy).toJson(QJsonDocument::Compact));
 
-    // The rename has stuck: no library scan is left running that could undo
-    // it, and the server names the collection the new way for both users.
+    // The rename has stuck: no library task is left running, and both users
+    // get the new name. A server that put the old one back fails here, not as
+    // a collection the viewer cannot find.
     admin.waitForLibraryTasks("library tasks finish before the viewer reads the collection");
     for (const QString& user : { admin.userId, viewerId }) {
         const QString title
@@ -97,9 +98,7 @@ inline void checkViewerRenames(const Server& live, Admin& admin, const QString& 
                   .toString();
         std::cout << "collection for " << (user == viewerId ? "the viewer" : "the administrator") << ": "
                   << title.toStdString() << '\n';
-        require(title == QStringLiteral("Live saga"),
-            "the server keeps the collection's new name (Jellyfin puts the old one back when a library scan ran over "
-            "the rename)");
+        require(title == QStringLiteral("Live saga"), "the server keeps the collection's new name for both users");
     }
 
     Client client("spool-live-viewer");
@@ -333,16 +332,23 @@ inline int checkProvider(const Server& live)
 
     if (!live.emby()) {
         // An administrator renames a collection; a viewer may not. Jellyfin
-        // adds a Collections library for a server's first collection, and a new
-        // library starts a scan, which must be over before the rename.
+        // adds a Collections library with a server's first collection and
+        // scans it. The scan loads that collection afresh while the refresh
+        // queued on creating it still holds the original, and whichever saves
+        // last wins, so a rename can be undone. The first collection only
+        // brings the library up; the one renamed is made after the scan.
         Admin admin(live);
-        const bool firstCollection = !admin.hasLibrary(QStringLiteral("boxsets"));
-        const QString scanBefore = admin.libraryTasks().lastScan;
-        QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
-            { { "action", "collection" }, { "itemId", SourceHub::rawId(details.id) }, { "itemType", "Movie" },
-                { "newName", "Live box" } }));
-        admin.waitForLibraryTasks("the scan the first collection starts finishes",
-            firstCollection ? std::optional<QString>(scanBefore) : std::nullopt);
+        const auto collect = [&](const char *name) {
+            QCoro::waitFor(hub.call(accountId, QStringLiteral("runItemAction"),
+                { { "action", "collection" }, { "itemId", SourceHub::rawId(details.id) }, { "itemType", "Movie" },
+                    { "newName", name } }));
+        };
+        if (!admin.hasLibrary(QStringLiteral("boxsets"))) {
+            const QString scanBefore = admin.libraryTasks().lastScan;
+            collect("Live shelf");
+            admin.waitForLibraryTasks("the scan the first collection starts finishes", scanBefore);
+        }
+        collect("Live box");
         const QString collection = targetNamed(hub, accountId, "collection", QStringLiteral("Live box"));
         require(!collection.isEmpty() && offers(hub, accountId, collection, QStringLiteral("rename")),
             "an administrator may rename a collection");
