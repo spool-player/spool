@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 
@@ -276,6 +277,7 @@ class JellyfinTestServer:
         self.token = str(auth["AccessToken"])
         self.user_id = str(auth["User"]["Id"])
 
+        scan_requested = time.time()
         self._request(
             "POST",
             "/Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=true",
@@ -302,8 +304,10 @@ class JellyfinTestServer:
         next_refresh = time.monotonic() + 10.0
         while time.monotonic() < scan_deadline:
             if time.monotonic() >= next_refresh:
+                requested = time.time()
                 try:
                     self._request("POST", "/Library/Refresh", {}, use_token=True)
+                    scan_requested = requested
                 except Exception:
                     pass
                 next_refresh = time.monotonic() + 10.0
@@ -331,6 +335,7 @@ class JellyfinTestServer:
             time.sleep(0.25)
         else:
             raise RuntimeError("Jellyfin failed to scan benchmark movie")
+        self.wait_for_library_scan(scan_requested)
 
         return {
             "version": self.server_version,
@@ -338,6 +343,31 @@ class JellyfinTestServer:
             "media_size_bytes": self.media_size_bytes,
             "media_bitrate_bps": self.media_bitrate_bps,
         }
+
+    def wait_for_library_scan(self, requested: float, timeout: float = 60.0) -> None:
+        """Wait until the scan asked for at `requested` (epoch seconds) has run and no library task runs.
+
+        The movie answers before its scan ends, and the scan's post-scan tasks
+        run after that. A scan saves the items it read, so a collection a client
+        renames while one runs gets its old name back. Asking for a scan cancels
+        a running one and queues another, so only a run that started after the
+        last request counts."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            _, tasks = self._request("GET", "/ScheduledTasks", use_token=True)
+            library = [task for task in tasks if task.get("Category") == "Library"]
+            scan = next((task for task in library if task.get("Key") == "RefreshLibrary"), None)
+            if scan is None:
+                raise RuntimeError("Jellyfin lists no library scan task")
+            started = ((scan.get("LastExecutionResult") or {}).get("StartTimeUtc") or "").rstrip("Z")
+            if started:
+                # .NET writes seven fractional digits; Python reads six.
+                seconds, _, fraction = started.partition(".")
+                started_at = datetime.fromisoformat(f"{seconds}.{fraction[:6] or '0'}+00:00").timestamp()
+                if started_at >= requested and all(task.get("State") == "Idle" for task in library):
+                    return
+            time.sleep(0.25)
+        raise RuntimeError(f"Jellyfin's library scan did not settle within {timeout:.0f}s")
 
     def direct_stream_path(self) -> str:
         return f"/Videos/{self.item_id}/stream?static=true&mediaSourceId={self.media_source_id}"
