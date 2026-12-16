@@ -417,6 +417,7 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderPackage.h
     src/provider/ProviderQmlCache.cpp
     src/provider/ProviderQmlCache.h
+    src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp

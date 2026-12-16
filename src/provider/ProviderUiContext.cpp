@@ -1,5 +1,7 @@
 #include "ProviderUiContext.h"
 
+#include "MediaDomain.h"
+
 #include "ProviderRegistry.h"
 
 #include <QJSEngine>
@@ -217,7 +219,7 @@ QJSValue ProviderUiContext::begin(const QString& operation, const QVariantMap& a
     return result;
 }
 
-QJSValue ProviderUiContext::allowOrigin(const QString& url)
+QJSValue ProviderUiContext::allowOrigin(const QString& url, const QJSValue& options)
 {
     Pending pending;
     QJSValue result = promise(&pending);
@@ -230,18 +232,36 @@ QJSValue ProviderUiContext::allowOrigin(const QString& url)
     const quint64 id = ++m_next;
     m_pending.insert(id, pending);
     QPointer<ProviderUiContext> guard(this);
-    auto task = m_role == QStringLiteral("login")
-        ? m_registry->allowSetupOrigin(m_sourceId, QUrl::fromUserInput(url))
-        : m_registry->requestAccountOrigin(m_sourceId, QUrl(url, QUrl::StrictMode), m_scope);
-    task.then(
-        [guard, id] {
-            if (guard)
-                guard->settle(id, {}, true);
-        },
-        [guard, id](const std::exception&) {
-            if (guard)
-                guard->settle(id, { { QStringLiteral("error"), QStringLiteral("origin_denied") } }, false);
-        });
+    const auto denied = [guard, id](const std::exception&) {
+        if (guard)
+            guard->settle(id, { { QStringLiteral("error"), QStringLiteral("origin_denied") } }, false);
+    };
+    if (m_role == QStringLiteral("login")) {
+        const QUrl origin
+            = QUrl::fromUserInput(url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+        m_registry->allowSetupOrigin(m_sourceId, QUrl::fromUserInput(url))
+            .then(
+                [guard, id, origin] {
+                    if (guard)
+                        guard->settle(id, { { QStringLiteral("origin"), origin.toString(QUrl::FullyEncoded) } }, true);
+                },
+                denied);
+        return result;
+    }
+    const bool domain = options.isObject() && options.property(QStringLiteral("domain")).toBool();
+    m_registry->requestAccountOrigin(m_sourceId, QUrl(url, QUrl::StrictMode), m_scope, domain)
+        .then(
+            [guard, id](const QUrl& granted) {
+                if (!guard)
+                    return;
+                const QString covered = grantedDomain(granted);
+                guard->settle(id,
+                    covered.isEmpty()
+                        ? QVariantMap { { QStringLiteral("origin"), granted.toString(QUrl::FullyEncoded) } }
+                        : QVariantMap { { QStringLiteral("domain"), covered } },
+                    true);
+            },
+            denied);
     return result;
 }
 
