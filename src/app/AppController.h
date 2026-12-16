@@ -172,6 +172,9 @@ public:
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
     // Explicit local launch path: inbound/CLI playback must never be relayed.
     void playLocalItemId(const QString& itemId, bool fromStart = false, bool muted = false);
+    // Another copy of a title, from the progress made on the copy shown:
+    // `positionTicks` into a cut `runtimeTicks` long.
+    Q_INVOKABLE void playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks);
     Q_INVOKABLE void playLocalFiles(const QList<QUrl>& urls, bool append = false);
     bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted);
     // Validated same-user automation; shares group/local semantics with inbound controls.
@@ -330,8 +333,12 @@ private:
     bool dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items, int startIndex,
         bool fromStart, const QString& mode = QStringLiteral("now"),
         std::optional<qint64> positionTicks = std::nullopt);
+    struct CarriedPosition {
+        qint64 positionTicks = 0;
+        qint64 runtimeTicks = 0;
+    };
     void fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination,
-        const QString& historyAccount = {}, bool muted = false);
+        const QString& historyAccount = {}, bool muted = false, std::optional<CarriedPosition> carried = {});
     // One play request spans item details, album/episode expansion and
     // negotiation. A newer request or an explicit Stop retires every earlier
     // stage and its callbacks.

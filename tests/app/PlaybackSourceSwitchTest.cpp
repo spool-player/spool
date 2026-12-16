@@ -9,6 +9,7 @@
 #include "provider/SourceHub.h"
 
 #include <QDataStream>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
@@ -84,20 +85,27 @@ public:
         require(directory.isValid(), "source switch fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
+        require(QDir::setCurrent(directory.path()), "the fixture directory is the working directory");
         auto package = ProviderFixture::package(QStringLiteral("fixture.source-switch"));
         package.files[QStringLiteral("logic/provider.mjs")] = QByteArrayLiteral(R"JS(
 export function createSource(configuration, host) {
     const log = [];
-    const film = {id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
-        runtimeTicks: '300000000',
-        variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]};
+    let runtime = '1000000000';
+    let failing = false;
+    const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
+        runtimeTicks: runtime,
+        variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
     return {
         describe() { return {capabilities: {search: true, reporting: true}}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
-        search() { return {items: [film], exhausted: true}; },
-        details() { return {item: film}; },
+        search() { return {items: [film()], exhausted: true}; },
+        details() { return {item: film()}; },
+        setRuntime(args) { runtime = args.runtime; return {}; },
+        failResolves(args) { failing = Boolean(args.failing); return {}; },
         resolve(args) {
             log.push({itemId: args.itemId, positionTicks: String(args.positionTicks)});
+            if (failing)
+                throw new Error('source_unavailable');
             return {url: configuration.media, playMethod: 'DirectPlay',
                 streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
         },
@@ -114,8 +122,10 @@ export function createSource(configuration, host) {
         hub = std::make_unique<SourceHub>(registry.get());
         QCoro::waitFor(registry->restore());
         const auto add = [&](const char *key, const char *copy, const char *codec) {
-            const QString media = directory.filePath(QLatin1String(key) + QStringLiteral(".wav"));
-            require(writeSilentWav(media, 30), "silent media writes");
+            // Relative to the working directory: a Windows drive letter
+            // would read as a URL scheme.
+            const QString media = QLatin1String(key) + QStringLiteral(".wav");
+            require(writeSilentWav(directory.filePath(media), 120), "silent media writes");
             const QString id = registry->finishSetup({},
                 { { QStringLiteral("module"), package.manifest.id }, { QStringLiteral("account"), QLatin1String(key) },
                     { QStringLiteral("group"), QLatin1String(key) }, { QStringLiteral("label"), QLatin1String(key) },
@@ -137,6 +147,11 @@ export function createSource(configuration, host) {
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+    }
+
+    void configure(const QString& account, const char *method, const QVariantMap& arguments)
+    {
+        QCoro::waitFor(hub->call(account, QLatin1String(method), arguments));
     }
 
     QVariantList resolves(const QString& account)
@@ -161,15 +176,22 @@ SPOOL_TEST_MAIN("playback-source-switch")
     require(found.size() == 1 && f.hub->alternatesOf(found.front().id).size() == 2,
         "search shows the film once and keeps both copies");
 
-    f.app->playItemId(a);
+    // Resuming a title from another copy's progress starts this copy there.
+    constexpr qint64 second = 10'000'000;
+    f.app->playItemIdFrom(a, 8 * second, 100 * second);
     waitUntil([&] { return f.player->fileLoaded() || !f.player->errorText().isEmpty(); }, "the first copy loads");
     require(f.player->fileLoaded() && f.app->playingItemId() == a, qPrintable(f.player->errorText()));
+    require(f.resolves(f.first).constLast().toMap().value(QStringLiteral("positionTicks")).toString().toLongLong()
+            == 8 * second,
+        "a copy chosen on details resumes from the progress the page showed");
     require(f.app->playbackAlternates() == f.hub->alternatesOf(a), "the player offers both copies");
 
     // The offer needs a copy that should play better than the one buffering.
+    // Each copy's details are fetched first, so each offer is decided at once.
+    QCoro::waitFor(f.hub->sourceChoices(a));
     f.hub->setVideoCodecs({ QStringLiteral("h264") }, true);
     Access::heavyBuffering(*f.app);
-    turn(300);
+    turn(50);
     require(f.app->bufferingPrompt().isEmpty(), "no offer when the only other copy can't be decoded here");
     f.hub->setVideoCodecs({}, false);
     Access::heavyBuffering(*f.app);
@@ -182,9 +204,29 @@ SPOOL_TEST_MAIN("playback-source-switch")
         "the offer names the better copy");
     f.app->dismissBufferingPrompt();
     Access::heavyBuffering(*f.app);
-    turn(300);
+    turn(50);
     require(f.app->bufferingPrompt().isEmpty(), "a dismissed offer does not come back for the same film");
 
+    // A switch that fails to start leaves everything on the copy still playing.
+    f.configure(f.second, "failResolves", { { QStringLiteral("failing"), true } });
+    f.app->switchPlaybackSource(b);
+    waitUntil([&] { return !f.resolves(f.second).isEmpty() && !f.app->property("busy").toBool(); },
+        "the failed switch finishes");
+    // Quality settings are read for the account playback requests go to.
+    QString preferencesAccount;
+    f.hub->setPlaybackPreferenceResolver([&](const QString& account) {
+        preferencesAccount = account;
+        return QVariantMap {};
+    });
+    f.hub->autoDescription();
+    require(f.app->playingItemId() == a && f.app->playQueue()->currentItem().id == a && f.player->fileLoaded()
+            && preferencesAccount == f.first,
+        "after a failed switch the player, queue and source still belong to the first copy");
+    f.hub->setPlaybackPreferenceResolver({});
+    f.configure(f.second, "failResolves", { { QStringLiteral("failing"), false } });
+
+    // The other copy is a longer cut: the switch keeps the moment, not the second.
+    f.configure(f.second, "setRuntime", { { QStringLiteral("runtime"), QStringLiteral("1500000000") } });
     f.player->seek(6.0);
     waitUntil([&] { return std::abs(f.player->positionSeconds() - 6.0) < 0.5 && !f.player->seeking(); },
         "the first copy reaches six seconds");
@@ -195,8 +237,8 @@ SPOOL_TEST_MAIN("playback-source-switch")
     waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == b; }, "the other copy plays");
     const QVariantMap resolved = f.resolves(f.second).constLast().toMap();
     require(resolved.value(QStringLiteral("itemId")).toString() == QStringLiteral("b")
-            && std::llabs(resolved.value(QStringLiteral("positionTicks")).toString().toLongLong() - at) < 10'000'000,
-        "the other copy starts where the first one was");
+            && resolved.value(QStringLiteral("positionTicks")).toString().toLongLong() == at * 3 / 2,
+        "the other copy starts at the same point of its longer cut");
     require(f.app->playQueue()->currentItem().id == b, "the queue now holds the copy that plays");
     require(f.resolves(f.first).size() == firstResolves, "the first server is not asked again");
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the switch finishes");
