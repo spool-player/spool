@@ -533,6 +533,9 @@ QString sampleBlockedProcess(qint64 pid, const QString& directory, const QProces
     return QStringLiteral("unavailable.no-sampler");
 #endif
 }
+// A device cleanup that failed while a journey failure unwound. It is reported
+// after that failure, which is the one that explains the run.
+QString unwindingCleanupFailure;
 class DeviceSession final {
 public:
     DeviceSession(QString kind, const QString& directory, QProcessEnvironment environment)
@@ -615,13 +618,15 @@ public:
     }
     ~DeviceSession()
     {
+        const bool failed = std::uncaught_exceptions() > 0;
         try {
-            ownership("cleanup",
-                { { "artifacts", QFileInfo(hostDescriptor).absolutePath() },
-                    { "failed", std::uncaught_exceptions() > 0 } });
+            ownership("cleanup", { { "artifacts", QFileInfo(hostDescriptor).absolutePath() }, { "failed", failed } });
         } catch (const std::exception& error) {
             // The adapter remains the authoritative owner after any host exit.
-            std::cerr << "app-journey: " << error.what() << '\n';
+            if (failed)
+                unwindingCleanupFailure = QString::fromUtf8(error.what());
+            else
+                std::cerr << "app-journey: " << error.what() << '\n';
         }
     }
     void propagateObservedCrash()
@@ -3510,6 +3515,8 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         }
         std::cerr << "app-journey: failure phase " << fixturePhase.toStdString() << '\n';
         std::cerr << "app-journey: " << error.what() << '\n';
+        if (!unwindingCleanupFailure.isEmpty())
+            std::cerr << "app-journey: after that failure, " << unwindingCleanupFailure.toStdString() << '\n';
         return 1;
     }
 }
