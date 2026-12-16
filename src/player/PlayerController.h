@@ -202,6 +202,7 @@ public:
     int selectedSubtitleIndex() const;
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
+    SeriesTrackPreferences selectedTrackPreferences() const;
     bool backAllowed() const;
     double positionSeconds() const;
     double estimatedPositionSeconds() const;

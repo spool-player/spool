@@ -7,6 +7,7 @@
 #include "PlaybackSource.h"
 #include "Provider.h"
 #include "SearchSource.h"
+#include "SourceRanking.h"
 #include "StreamQualityControl.h"
 #include "UserItemStateSink.h"
 
@@ -228,6 +229,18 @@ public:
         BrowseDescriptor descriptor, QVariantMap queryOptions, QString scope = {}) override;
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override;
 
+    // Every copy of a title search merged into one result, best-ranked first,
+    // or empty when the item has no other copy. Keyed by any member's ID.
+    Q_INVOKABLE QStringList alternatesOf(const QString& scopedId) const;
+    // The copies of a title ranked for playing: quality from each copy's
+    // details (fetched once), and a reason on those that probably won't play.
+    QCoro::Task<std::vector<RankedSource>> sourceChoices(QString scopedId);
+    static QVariantMap sourceChoiceRow(const RankedSource& source, const QVariantMap& origin);
+    // Answers with sourceChoicesReady(requestId, itemId, rows).
+    Q_INVOKABLE int requestSourceChoices(const QString& scopedId);
+    // Ranks a copy that stalled heavily this session below the others.
+    void noteHeavyBuffering(const QString& scopedId);
+
     // SearchSource: the selected viewer on every independent server, ranked
     // together as the answers arrive.
     QCoro::Task<std::vector<MovieItem>> searchItems(QString searchTerm, int limit = 80) override;
@@ -276,6 +289,7 @@ signals:
     void streamingQualityChanged();
     void itemActionsReady(int requestId, const QVariantList& actions, const QString& problem);
     void capabilitySupportChanged(const QString& accountId);
+    void sourceChoicesReady(int requestId, const QString& itemId, const QVariantList& choices);
 
 private:
     bool m_videoPreviewsEnabled = true;
@@ -304,6 +318,8 @@ private:
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
     bool accountEnabled(const QString& accountId) const;
+    void rememberAlternates(const QHash<QString, QStringList>& alternates);
+    bool accountReachable(const QString& accountId) const;
     QCoro::Task<void> runSearch(std::shared_ptr<SearchRun> run, QString searchTerm);
     QCoro::Task<void> searchOne(std::shared_ptr<SearchRun> run, size_t index, QString searchTerm);
     Provider *owner(const QString& scopedId) const;
@@ -347,6 +363,10 @@ private:
     bool m_playbackActive = false;
     bool m_explicitSpeedTest = false;
     QString m_lastDetailsAccount;
+    QHash<QString, QStringList> m_alternates; // by every member's scoped ID
+    QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
+    QSet<QString> m_bufferingItems;
+    int m_sourceChoicesRequest = 0;
     quint64 m_searchSerial = 0;
     quint64 m_controlSearchSerial = 0;
     int m_itemActionsRequest = 0;

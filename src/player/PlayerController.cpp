@@ -1422,6 +1422,11 @@ int PlayerController::selectedAudioIndex() const
     return m_tracks.selectedAudioIndex();
 }
 
+SeriesTrackPreferences PlayerController::selectedTrackPreferences() const
+{
+    return m_tracks.selectedTrackPreferences();
+}
+
 bool PlayerController::backAllowed() const
 {
     return m_backAllowed;
