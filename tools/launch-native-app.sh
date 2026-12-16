@@ -202,3 +202,21 @@ if [[ "$bundled_app" == "1" ]]; then
 else
   "$candidate" "${app_args[@]}"
 fi
+
+# Start-up names the app before it opens the log or resolves the cache root,
+# so both land in the app's own directories rather than loose in the parents.
+[[ "$use_host_session" == "1" ]] && exit 0
+if [[ "$(uname -s)" == Darwin ]]; then
+  expected=("$HOME/Library/Application Support/spool/Spool/logs/spool.log")
+  cache="$HOME/Library/Caches/spool/Spool"
+else
+  expected=("$XDG_DATA_HOME/spool/Spool/logs/spool.log")
+  cache="$XDG_CACHE_HOME/spool/Spool"
+fi
+[[ -z "${SPOOL_BENCH:-}" ]] && expected+=("$cache/launch-test-result.json")
+for path in "${expected[@]}"; do
+  if [[ ! -f "$path" ]]; then
+    echo "error: start-up did not write ${path#"$work"/}" >&2
+    exit 1
+  fi
+done

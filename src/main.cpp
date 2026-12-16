@@ -318,6 +318,50 @@ FILE *openAppLogFile(const QString& appRootPath)
     return nullptr;
 }
 
+// Through 0.8 the app was "Spool for Jellyfin" from "spool-jellyfin". Its data,
+// cache and settings follow it to the new name once, so the rename signs
+// nobody out. Android keys storage to the package and has nothing to move.
+// The log, the cache root and graphics startup's settings read all resolve
+// under these names, so this runs before any of them.
+void setIdentity()
+{
+    if (qEnvironmentVariableIsSet("SPOOL_DATA_HOME")) {
+        QCoreApplication::setOrganizationName(QStringLiteral("spool"));
+        QCoreApplication::setApplicationName(QStringLiteral("Spool"));
+        return;
+    }
+#ifdef Q_OS_ANDROID
+    QCoreApplication::setOrganizationName(QStringLiteral("spool"));
+    QCoreApplication::setApplicationName(QStringLiteral("Spool"));
+#else
+    const QStandardPaths::StandardLocation locations[] = { QStandardPaths::AppDataLocation,
+        QStandardPaths::AppLocalDataLocation, QStandardPaths::CacheLocation, QStandardPaths::AppConfigLocation };
+    QCoreApplication::setOrganizationName(QStringLiteral("spool-jellyfin"));
+    QCoreApplication::setApplicationName(QStringLiteral("Spool for Jellyfin"));
+    QStringList previous;
+    for (const auto location : locations)
+        previous.append(QStandardPaths::writableLocation(location));
+    const QSettings previousSettings;
+    const QStringList keys = previousSettings.allKeys();
+    QCoreApplication::setOrganizationName(QStringLiteral("spool"));
+    QCoreApplication::setApplicationName(QStringLiteral("Spool"));
+    for (size_t index = 0; index < std::size(locations); ++index) {
+        const QString current = QStandardPaths::writableLocation(locations[index]);
+        const QString old = previous.at(qsizetype(index));
+        if (old != current && QFileInfo::exists(old) && !QFileInfo::exists(current)) {
+            QDir().mkpath(QFileInfo(current).absolutePath());
+            if (QDir().rename(old, current))
+                QDir().rmdir(QFileInfo(old).absolutePath());
+        }
+    }
+    QSettings settings;
+    if (settings.allKeys().isEmpty()) {
+        for (const QString& key : keys)
+            settings.setValue(key, previousSettings.value(key));
+    }
+#endif
+}
+
 QString qmlDiskCacheName()
 {
     return QStringLiteral("qmlcache-") + QString::fromLatin1(kAppVersion) + QLatin1Char('-')
@@ -791,6 +835,11 @@ int main(int argc, char **argv)
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDirectory);
     }
 
+    // Qt appends these names to the desktop and Apple log, data and cache
+    // locations, so name the app before opening the log or resolving the root.
+    setIdentity();
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(kAppVersion));
+
     const QString appRootPath = Spool::resolveAppRoot(argv[0]);
     if (appRootPath.isEmpty())
         return 1;
@@ -841,12 +890,6 @@ int main(int argc, char **argv)
         return 1;
     if (!qgetenv("QSG_RENDER_LOOP").isEmpty())
         logLine("QSG_RENDER_LOOP=%s", qgetenv("QSG_RENDER_LOOP").constData());
-
-    // Graphics startup reads the settings store, and desktop Qt appends these
-    // names to CacheLocation, so name the app before resolving either.
-    QCoreApplication::setOrganizationName(QStringLiteral("spool"));
-    QCoreApplication::setApplicationName(QStringLiteral("Spool"));
-    QCoreApplication::setApplicationVersion(QString::fromLatin1(kAppVersion));
 
     const QString cachePath = Spool::pinStartupCacheRoot(appRootPath);
     configurePersistentStartupCaches(cachePath);
