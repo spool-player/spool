@@ -95,23 +95,32 @@ compatibility shims for older provider/host builds.
   native libmpv, the webOS dependency tree (SDK with OpenSSL/curl/FFmpeg, host
   and target Qt, QCoro) and Android's deps, Qt and QCoro per ABI. The build
   scripts key each entry on CI's cache inputs (`tools/toolchain-versions.py`),
-  the checked-out mpv commit and the Nix shell's store paths, build a missing
-  entry once under a per-key lock (other worktrees wait, then reuse it), and
-  never write into a finished one. A different input is a different entry.
-- Never point a build at another worktree's `build/` directories, and do not set
-  `WEBOS_SDK_ROOT`, `QT6_PREFIX`, `ANDROID_DEPS_PREFIX` or similar by hand; the
-  scripts pick the entry. `SPOOL_PREREQ_CACHE=0` turns the store off (CI never
-  uses it); local edits under `mpv/` do the same for mpv-dependent entries, which
-  then build inside the worktree.
-- Entering `nix develop .#native` links `build/linux-release/mpv-prefix` to the
-  shared libmpv for the current mpv commit (building it on first use), so
-  `cmake --preset linux-dev` configures in a fresh worktree.
+  the checked-out mpv commit and the Nix shell (its store paths, hook and
+  flags). They build a missing entry once under a per-key lock (other
+  worktrees wait, then reuse it), never write into a finished one, and prune
+  the component's unused older entries after publishing. A different input is
+  a different entry.
+- Never point a build at another worktree's `build/` directories. An
+  environment override of a pin, flag or prefix (`WEBOS_PGO_MODE`,
+  `FFMPEG_URL`, `CFLAGS`, `QT6_PREFIX`, `ANDROID_DEPS_PREFIX`, a non-default
+  `WEBOS_SDK_ROOT` and the rest of `OVERRIDES` in `tools/lib/prereq_cache.py`)
+  makes that platform's prerequisites build inside the worktree instead, as
+  do local edits under `mpv/` for mpv-dependent entries and
+  `SPOOL_PREREQ_CACHE=0`. CI never uses the store. When a build script gains
+  an override, list it there or in the test's harmless set.
+- Entering `nix develop .#native` makes `build/linux-release/mpv-prefix` a copy
+  of the shared libmpv for the current mpv commit (building it on first use),
+  so `cmake --preset linux-dev` configures in a fresh worktree. Only changed
+  files are replaced, so ninja rebuilds what includes a changed mpv header.
 - The Nix shells point every worktree at one ccache (`~/.cache/ccache`, whose own
   `ccache.conf` holds the size limit) and one download directory
-  (`~/.cache/spool/downloads`).
-- `tools/prereq-cache.sh list` shows entries and the worktrees using them;
-  `prune --keep N` drops older unused ones, `verify` rechecks their contents and
-  `inputs <component>` shows what a key is made of.
+  (`~/.cache/spool/downloads`, archives named by their pin).
+- The store must be a local filesystem owned by you and writable by nobody
+  else; otherwise it is ignored. `tools/prereq-cache.sh list` shows entries and
+  the worktrees using them; `prune --keep N` drops older unused ones, `verify`
+  rechecks their contents, `inputs <component>` shows what a key is made of and
+  `path <component>` prints this worktree's published entry (for tools that need
+  the webOS SDK, say).
 
 ### Filtered preview diagnostics
 

@@ -36,17 +36,6 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=
 unset CMAKE_PREFIX_PATH CMAKE_INCLUDE_PATH CMAKE_LIBRARY_PATH CMAKE_FRAMEWORK_PATH \
   Qt6_DIR QT_ADDITIONAL_PACKAGES_PREFIX_PATH QT_ADDITIONAL_HOST_PACKAGES_PREFIX_PATH \
   QMAKEPATH QML2_IMPORT_PATH QT_PLUGIN_PATH PKG_CONFIG_PATH
-# Qt's Android toolchain folds this into both CMAKE_PREFIX_PATH and
-# CMAKE_FIND_ROOT_PATH, so cross-compiled packages resolve despite the ONLY find
-# root mode. It is also what androiddeployqt scans, so it must list Android
-# prefixes and nothing else.
-QCORO_PREFIX="${ANDROID_QCORO_PREFIX:-$ROOT/build/android/qcoro/$ABI}"
-QCORO_FROM_STORE=0
-if [[ -z "${ANDROID_QCORO_PREFIX:-}" ]] && prereq_cache_locate "android-qcoro-$ABI"; then
-  QCORO_PREFIX="$PREREQ_DIR"
-  QCORO_FROM_STORE=1
-fi
-export QT_ADDITIONAL_PACKAGES_PREFIX_PATH="$QCORO_PREFIX:$DEPS_PREFIX"
 # nixpkgs patches CMake's Unix platform module to drop /usr from the default
 # search prefixes, which also stops find_path from looking in the NDK sysroot's
 # /usr/include. Put it back so EGL/GLESv2 resolve against the NDK.
@@ -62,9 +51,22 @@ case "$ABI" in
     ;;
 esac
 QT_PREFIX="${QT_ANDROID_PREFIX:-$ROOT/build/android/qt/$QT_VERSION/$QT_ABI_DIR}"
+QCORO_PREFIX="${ANDROID_QCORO_PREFIX:-$ROOT/build/android/qcoro/$ABI}"
+QCORO_FROM_STORE=0
 if [[ -z "${QT_ANDROID_PREFIX:-}" ]] && prereq_cache_published "android-qt-$ABI"; then
   QT_PREFIX="$PREREQ_DIR/$QT_ABI_DIR"
+  # QCoro's key names the store's Qt, so QCoro comes from the store only when
+  # the Qt it is built against does.
+  if [[ -z "${ANDROID_QCORO_PREFIX:-}" ]] && prereq_cache_locate "android-qcoro-$ABI"; then
+    QCORO_PREFIX="$PREREQ_DIR"
+    QCORO_FROM_STORE=1
+  fi
 fi
+# Qt's Android toolchain folds this into both CMAKE_PREFIX_PATH and
+# CMAKE_FIND_ROOT_PATH, so cross-compiled packages resolve despite the ONLY find
+# root mode. It is also what androiddeployqt scans, so it must list Android
+# prefixes and nothing else.
+export QT_ADDITIONAL_PACKAGES_PREFIX_PATH="$QCORO_PREFIX:$DEPS_PREFIX"
 
 : "${ANDROID_HOME:?run through nix develop .#android}"
 : "${ANDROID_NDK_ROOT:?run through nix develop .#android}"

@@ -608,10 +608,12 @@
           export CCACHE_BASEDIR="''${CCACHE_BASEDIR:-$ccache_root}"
         fi
         export CCACHE_NOHASHDIR="''${CCACHE_NOHASHDIR:-1}"
-        export CCACHE_SLOPPINESS="''${CCACHE_SLOPPINESS:-include_file_ctime,include_file_mtime,pch_defines,time_macros,file_macro}"
         case "''${CI:-}" in
-          true|1) ;;
+          true|1)
+            export CCACHE_SLOPPINESS="''${CCACHE_SLOPPINESS:-time_macros,file_macro}"
+            ;;
           *)
+            export CCACHE_SLOPPINESS="''${CCACHE_SLOPPINESS:-include_file_ctime,include_file_mtime,pch_defines,time_macros,file_macro}"
             export CCACHE_DIR="''${CCACHE_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/ccache}"
             export SPOOL_DOWNLOAD_DIR="''${SPOOL_DOWNLOAD_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/spool/downloads}"
             ;;
@@ -680,9 +682,9 @@
           export SPOOL_TEST_DRIVER_LIB_DIR="${pkgs.lib.makeLibraryPath [ pkgs.spoolTestMesa pkgs.libGL pkgs.vulkan-loader ]}"
           export SPOOL_TEST_EGL_VENDOR="${pkgs.spoolTestMesa}/share/glvnd/egl_vendor.d/50_mesa.json"
 
-          # Point build/linux-release/mpv-prefix at the shared libmpv for this
-          # mpv commit, building it once per key, so that linux-dev configures
-          # in a fresh worktree. Quiet unless it has to build.
+          # Make build/linux-release/mpv-prefix a copy of the shared libmpv for
+          # this mpv commit, building it once per key, so that linux-dev
+          # configures in a fresh worktree. Quiet unless it has to build.
           native_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
           if [ -n "$native_root" ] && [ -f "$native_root/tools/native-mpv.sh" ]; then
             bash "$native_root/tools/native-mpv.sh" \

@@ -24,8 +24,9 @@ PREREQ_CACHE_WORKTREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 #
 # Returns 0 and sets PREREQ_COMPONENT, PREREQ_KEY and PREREQ_DIR (the entry,
 # which may not exist yet) when COMPONENT can come from the store. Returns 1
-# when the store is off (SPOOL_PREREQ_CACHE=0, or CI) or the inputs cannot be
-# keyed, such as local edits under mpv/; the reason goes to stderr.
+# when the store is off (SPOOL_PREREQ_CACHE=0, or CI), cannot be written, or
+# the inputs cannot be keyed, such as local edits under mpv/ or an override
+# of a pin or flag; the reason goes to stderr.
 prereq_cache_locate() {
   local lines=()
   PREREQ_COMPONENT="$1"
@@ -37,11 +38,12 @@ prereq_cache_locate() {
   PREREQ_KEY="${lines[2]}"
 }
 
-# prereq_cache_ensure [--in-place] [--link PATH] BUILDER [ARGS...]
+# prereq_cache_ensure [--in-place] [--sync PATH] BUILDER [ARGS...]
 #
 # Makes the located entry exist, then records that this worktree uses it.
 # On a miss, takes the entry's lock (another worktree building the same key
-# makes this one wait, then reuse its result) and runs BUILDER ARGS... DEST:
+# makes this one wait, then reuse its result) and runs BUILDER ARGS... DEST
+# in a subshell, so nothing it sets leaks into the caller:
 #
 #   default     DEST is a private staging directory. When BUILDER returns,
 #               the directory is sealed and renamed onto the entry in one
@@ -51,14 +53,18 @@ prereq_cache_locate() {
 #               until its marker appears, which happens last, atomically.
 #
 # Either way, a build that fails or is interrupted leaves no marker, and the
-# next build of that key starts over. --link PATH makes PATH a symlink to the
-# entry, so build trees can keep one stable path across keys.
+# next build of that key starts over. After publishing, the component's older
+# entries that no worktree uses are pruned, keeping the newest two.
+#
+# --sync PATH makes PATH this worktree's own copy of the entry, replacing only
+# the files that differ. Build trees then keep one path across keys, and
+# ninja still sees exactly which headers and libraries changed.
 prereq_cache_ensure() {
-  local in_place=0 link=""
+  local in_place=0 sync=""
   while (( $# )); do
     case "$1" in
       --in-place) in_place=1; shift ;;
-      --link) link="$2"; shift 2 ;;
+      --sync) sync="$2"; shift 2 ;;
       *) break ;;
     esac
   done
@@ -82,20 +88,21 @@ prereq_cache_ensure() {
       rm -rf "$entry"
       if (( in_place )); then
         mkdir -p "$entry"
-        "$@" "$entry" {lock_fd}>&-
+        ( "$@" "$entry" ) {lock_fd}>&-
         python3 "$PREREQ_CACHE_PY" mark "$component" "$key" "$entry" "$PREREQ_CACHE_WORKTREE"
       else
         staging="$base/.staging-$key-$$"
         rm -rf "$staging"
         mkdir -p "$staging"
-        "$@" "$staging" {lock_fd}>&-
+        ( "$@" "$staging" ) {lock_fd}>&-
         python3 "$PREREQ_CACHE_PY" mark "$component" "$key" "$staging" "$PREREQ_CACHE_WORKTREE" \
           --publish "$entry"
       fi
       echo "prereq-cache: published $component ($key)" >&2
+      python3 "$PREREQ_CACHE_PY" prune --only "${base#"${base%/*/*}/"}" --keep 2 >&2
     fi
   fi
-  python3 "$PREREQ_CACHE_PY" use "$entry" "$PREREQ_CACHE_WORKTREE" ${link:+--link "$link"}
+  python3 "$PREREQ_CACHE_PY" use "$entry" "$PREREQ_CACHE_WORKTREE" ${sync:+--sync "$sync"}
   exec {lock_fd}>&-
 }
 
@@ -106,7 +113,16 @@ prereq_cache_ensure() {
 # inputs, recording the use. Returns 1 otherwise; the caller then falls back
 # to its in-tree default, whose absence it reports as before.
 prereq_cache_published() {
+  local lock_fd status=1
   prereq_cache_locate "$1" || return 1
   [[ -f "$PREREQ_DIR/.spool-prereq.json" ]] || return 1
-  python3 "$PREREQ_CACHE_PY" use "$PREREQ_DIR" "$PREREQ_CACHE_WORKTREE"
+  # Shared, so a prune cannot remove the entry between the check and the use.
+  exec {lock_fd}>>"${PREREQ_DIR%/*}/.locks/$PREREQ_KEY"
+  python3 "$PREREQ_CACHE_PY" flock "$lock_fd" --shared --what "a prune"
+  if [[ -f "$PREREQ_DIR/.spool-prereq.json" ]] \
+      && python3 "$PREREQ_CACHE_PY" use "$PREREQ_DIR" "$PREREQ_CACHE_WORKTREE"; then
+    status=0
+  fi
+  exec {lock_fd}>&-
+  return "$status"
 }

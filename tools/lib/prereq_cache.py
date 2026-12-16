@@ -7,7 +7,15 @@ published. The key fingerprints every input that shapes the component: the CI
 cache key for it from tools/toolchain-versions.py, the scripts that build it,
 the checked-out mpv commit where mpv is part of it, and the Nix shell the
 build runs in. A different input is a different key, so a worktree never
-picks up a prerequisite built from other sources.
+picks up a prerequisite built from other sources. Inputs that cannot be keyed
+(edited mpv sources, an environment override of a pin, flag or path) make the
+component uncacheable: it is built in the worktree that asked for it and
+reaches no other.
+
+The store must be on a local filesystem, owned by the user and writable by
+nobody else. Its locks are flock(2) locks held through open files, which
+network filesystems do not reliably provide, and anyone who can write to it
+could plant an entry under a key the build trusts.
 
 tools/lib/prereq-cache.sh does the building; this file computes keys, locks,
 publishes and maintains the store. tools/prereq-cache.sh is the command line.
@@ -20,7 +28,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -29,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 1
 MARKER = ".spool-prereq.json"
 REFS = Path("build") / ".prereq-refs"
+ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
 
 
 class Uncacheable(Exception):
@@ -44,6 +55,41 @@ def _toolchain():
 
 
 TOOLCHAIN = _toolchain()
+
+# Environment variables that the prerequisite builds honour and that change
+# what they produce: another source, pin, flag, tool or install location. When
+# any of them is set, that platform's components are uncacheable, so a one-off
+# experiment (PGO instrumentation, an FFmpeg bump under test, a sanitizer)
+# stays in its worktree. tests/tools/PrereqCacheTest.py checks that every
+# variable the build scripts read is either listed here or known to leave the
+# output alone.
+COMPILER_FLAGS = ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS")
+OVERRIDES = {
+    "linux": COMPILER_FLAGS + ("MPV_NATIVE_MANIFEST", "MPV_SRC"),
+    "webos": COMPILER_FLAGS + (
+        "FFMPEG_ARCHIVE", "FFMPEG_CAPABILITY_MANIFEST", "FFMPEG_DIAG_CFLAGS", "FFMPEG_PGO_MODE",
+        "FFMPEG_SHA256", "FFMPEG_SRC_DIR", "FFMPEG_URL", "FFMPEG_VERSION", "HOST_WAYLAND_SCANNER",
+        "QCORO_SOURCE_DIR", "QT6_HOST_PREFIX", "QT6_PREFIX", "QT_BASE_URL", "QT_MANIFEST", "QT_STATIC",
+        "QT_TARGET_PREFIX", "QT_VERSION", "STREAMING_SOURCE_DIR", "TARGET_WAYLAND_SCANNER",
+        "WEBOS_CROSS_FILE", "WEBOS_FFMPEG_DESTDIR", "WEBOS_NATIVE_PREFIX", "WEBOS_NATIVE_SRC_ROOT",
+        "WEBOS_PGO_MODE", "WEBOS_SDK_PARENT", "WEBOS_SDK_ROOT", "WEBOS_TARGET_PREFIX",
+        "WEBOS_THIRD_PARTY_MANIFEST", "WEBOS_TOOLCHAIN_ARCHIVE_SHA256", "WEBOS_TOOLCHAIN_ARCHIVE_URL",
+        "WEBOS_TOOLS_ROOT", "WEBOS_TUNE_CFLAGS"),
+    "android": COMPILER_FLAGS + (
+        "ANDROID_DEPS_PREFIX", "ANDROID_QCORO_PREFIX", "ANDROID_THIRD_PARTY_MANIFEST", "MPV_SRC",
+        "QT_ANDROID_INSTALL_ROOT", "QT_ANDROID_MANIFEST", "QT_ANDROID_PREFIX", "QT_VERSION"),
+}
+# An override set to this worktree's default counts as unset: the scripts
+# export these themselves for the default layout.
+DEFAULTS = {"MPV_SRC": "mpv", "WEBOS_SDK_ROOT": "build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot"}
+# The Nix shell sets these to store paths, which are keyed. Any other value is
+# an override.
+STORE_PATHS = {"linux": (), "webos": (),
+               "android": ("ANDROID_HOME", "ANDROID_NDK_ROOT", "SPOOL_ANDROID_QT_HOST")}
+# Every entry must come from the Nix shell, or be this worktree's own copy of
+# the shared libmpv, which the #native shell puts on PKG_CONFIG_PATH.
+SEARCH_PATHS = ("PKG_CONFIG_PATH", "CMAKE_PREFIX_PATH")
+OWN_SEARCH_PATHS = ("build/linux-release/mpv-prefix", "build/linux-release/mpv-prefix/lib/pkgconfig")
 
 
 def store_root(environ=os.environ):
@@ -65,9 +111,30 @@ def store_root(environ=os.environ):
     return Path(cache_home) / "spool" / "prereqs"
 
 
+def check_environment(platform, root, environ):
+    for name in OVERRIDES[platform]:
+        value = environ.get(name, "")
+        if not value:
+            continue
+        default = DEFAULTS.get(name)
+        if default and os.path.realpath(value) == os.path.realpath(root / default):
+            continue
+        raise Uncacheable(f"{name} is set")
+    for name in STORE_PATHS[platform]:
+        value = environ.get(name, "")
+        if value and not value.startswith("/nix/store/"):
+            raise Uncacheable(f"{name} is not a Nix store path")
+    own = {os.path.join(root, path) for path in OWN_SEARCH_PATHS}
+    for name in SEARCH_PATHS:
+        for path in filter(None, environ.get(name, "").split(":")):
+            if not path.startswith("/nix/store/") and os.path.normpath(path) not in own:
+                raise Uncacheable(f"{name} includes {path}")
+
+
 def mpv_revision(root):
     """The checked-out mpv commit. Local edits to tracked files make it
-    uncacheable: such a build belongs to that worktree alone."""
+    uncacheable: such a build belongs to that worktree alone. So does anything
+    in subprojects/, where meson finds fallback dependencies."""
     mpv = root / "mpv"
     if not (mpv / "meson.build").is_file():
         raise Uncacheable("the mpv submodule is not checked out")
@@ -75,11 +142,33 @@ def mpv_revision(root):
     revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
     if subprocess.run(git + ["diff", "--quiet", "HEAD", "--"], check=False).returncode != 0:
         raise Uncacheable("mpv/ has local changes")
+    extra = subprocess.check_output(git + ["status", "--porcelain", "--ignored", "--untracked-files=all",
+                                           "--", "subprojects"], text=True)
+    if extra.strip():
+        raise Uncacheable("mpv/subprojects has files git does not track")
     return revision
 
 
-def nix_shell_identity(environ=os.environ):
-    """The store paths of the Nix shell's inputs and compiler.
+def _flags(value, root):
+    """Setup-hook flags without the words that name the worktree: nix develop
+    puts $out there, which -frandom-seed and an -rpath derive from."""
+    words, kept = value.replace(str(root), "<worktree>").split(), []
+    skip = False
+    for index, word in enumerate(words):
+        if skip:
+            skip = False
+        elif word.startswith("-frandom-seed="):
+            pass
+        elif word == "-rpath" and index + 1 < len(words) and words[index + 1].startswith("<worktree>"):
+            skip = True
+        else:
+            kept.append(word)
+    return " ".join(kept)
+
+
+def nix_shell_identity(root, environ=os.environ):
+    """The Nix shell: the store paths of its inputs and compiler, its hook,
+    hardening and the flags its setup hooks export.
 
     They change exactly when flake.nix or flake.lock change what the shell
     provides, which is more precise than hashing those files: an edit to an
@@ -92,7 +181,11 @@ def nix_shell_identity(environ=os.environ):
         paths.update(path for path in environ.get(name, "").split() if path.startswith("/nix/store/"))
     if not paths:
         raise Uncacheable("not inside the repository's Nix shell")
-    return hashlib.sha256("\n".join(sorted(paths)).encode()).hexdigest()[:24]
+    lines = sorted(paths)
+    lines += [f"{name}={environ.get(name, '')}" for name in ("shellHook", "NIX_HARDENING_ENABLE", "hardeningDisable")]
+    lines += [f"{name}={_flags(environ.get(name, ''), root)}"
+              for name in ("NIX_CFLAGS_COMPILE", "NIX_CFLAGS_LINK", "NIX_LDFLAGS")]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:24]
 
 
 def files(root, *patterns):
@@ -112,7 +205,7 @@ def _linux_mpv(root, environ):
     return {
         "ci_key_mpv": ci_keys(root, revision)["key_mpv"],
         "scripts": files(root, "tools/lib/build-common.sh", "tools/lib/prereq-cache.sh"),
-        "nix_shell": nix_shell_identity(environ),
+        "nix_shell": nix_shell_identity(root, environ),
     }
 
 
@@ -124,8 +217,7 @@ def _webos_deps(root, environ):
     return {
         "ci_key_webos_deps": ci_keys(root)["key_webos_deps"],
         "scripts": files(root, "tools/webos-native/pkg-config-webos.sh", "tools/lib/prereq-cache.sh"),
-        "toolchain_override": environ.get("WEBOS_TOOLCHAIN_ARCHIVE_SHA256", ""),
-        "nix_shell": nix_shell_identity(environ),
+        "nix_shell": nix_shell_identity(root, environ),
     }
 
 
@@ -135,13 +227,17 @@ def _android_api(root, environ):
 
 def _android(abi, part):
     def inputs(root, environ):
-        common = {"abi": abi, "api": _android_api(root, environ), "nix_shell": nix_shell_identity(environ),
+        common = {"abi": abi, "api": _android_api(root, environ), "nix_shell": nix_shell_identity(root, environ),
+                  "shell_paths": {name: environ.get(name, "") for name in STORE_PATHS["android"]},
                   "scripts": files(root, "tools/lib/prereq-cache.sh")}
         if part == "deps":
             # mpv is built into the same prefix.
             keys = ci_keys(root, mpv_revision(root))
             return {**common, "ci_key_android_deps": keys["key_android_deps"], "ci_key_mpv": keys["key_mpv"]}
         if part == "qt":
+            # Qt links OpenSSL and FreeType from the deps prefix. As in CI, it
+            # is keyed on their sources and recipe rather than on the whole
+            # prefix, so an mpv bump does not rebuild Qt.
             return {**common, "ci_key_android_qt": ci_keys(root)["key_android_qt"]}
         # QCoro: CI rebuilds it every run, so it has no CI key of its own.
         pins = TOOLCHAIN.load(root / TOOLCHAIN.MANIFESTS / "toolchain.json")
@@ -156,8 +252,11 @@ COMPONENTS = {
     "linux-mpv": ("linux", "mpv", _linux_mpv),
     "webos-deps": ("webos", "deps", _webos_deps),
     **{f"android-{part}-{abi}": ("android", f"{part}-{abi}", _android(abi, part))
-       for abi in ("arm64-v8a", "armeabi-v7a", "x86_64") for part in ("deps", "qt", "qcoro")},
+       for abi in ABIS for part in ("deps", "qt", "qcoro")},
 }
+# A component built against another must use that one's store entry, which
+# its key names: QCoro is cacheable only once the store's Qt is published.
+REQUIRES = {f"android-qcoro-{abi}": f"android-qt-{abi}" for abi in ABIS}
 
 
 def component(name):
@@ -169,13 +268,45 @@ def component(name):
 
 def key_for(name, root=ROOT, environ=os.environ):
     platform, label, inputs_of = component(name)
+    check_environment(platform, root, environ)
     inputs = {"schema": SCHEMA, "component": name, **inputs_of(root, environ)}
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:24]
     return platform, label, digest, inputs
 
 
+def check_store(root, base):
+    """Refuse a store that cannot be written or that others could write."""
+    try:
+        root.mkdir(mode=0o755, parents=True, exist_ok=True)
+        (base / ".locks").mkdir(mode=0o755, parents=True, exist_ok=True)
+        status = root.stat()
+    except OSError as error:
+        raise Uncacheable(f"cannot write the store at {root} ({error.strerror})")
+    if status.st_uid != os.getuid() or status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise Uncacheable(f"{root} must belong to you and be writable by nobody else")
+    if not (os.access(base, os.W_OK) and os.access(base / ".locks", os.W_OK)):
+        raise Uncacheable(f"cannot write the store at {root}")
+
+
+def locate(name, environ=os.environ):
+    """(root, entry, key) for name, or None when the store is off. Raises
+    Uncacheable when this worktree must build name itself."""
+    root = store_root(environ)
+    if root is None:
+        return None
+    platform, label, key, _ = key_for(name, environ=environ)
+    required = REQUIRES.get(name)
+    if required:
+        required_platform, required_label, required_key, _ = key_for(required, environ=environ)
+        if not (root / required_platform / required_label / required_key / MARKER).is_file():
+            raise Uncacheable(f"{required} is not in the store")
+    check_store(root, root / platform / label)
+    return root, root / platform / label / key, key
+
+
 def tree_digest(path):
-    """Digest of every file, link and directory under path, marker excluded."""
+    """Digest of every file and link under path, marker excluded. Empty
+    directories are not recorded."""
     digest = hashlib.sha256()
     count = size = 0
     for current, dirs, names in os.walk(path):
@@ -189,16 +320,26 @@ def tree_digest(path):
             if os.path.islink(full):
                 digest.update(f"L {rel} {os.readlink(full)}\n".encode())
                 continue
-            stat = os.stat(full)
+            status = os.stat(full)
             file_hash = hashlib.sha256()
             with open(full, "rb") as handle:
                 for chunk in iter(lambda: handle.read(1 << 20), b""):
                     file_hash.update(chunk)
-            mode = "x" if stat.st_mode & 0o111 else "-"
+            mode = "x" if status.st_mode & 0o111 else "-"
             digest.update(f"F {rel} {mode} {file_hash.hexdigest()}\n".encode())
             count += 1
-            size += stat.st_size
+            size += status.st_size
     return {"files": count, "bytes": size, "sha256": digest.hexdigest()}
+
+
+def temporary_name(path):
+    return path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+
+
+def write_text(path, text):
+    temporary = temporary_name(path)
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def write_marker(entry, name, key, inputs, worktree):
@@ -210,9 +351,9 @@ def write_marker(entry, name, key, inputs, worktree):
         "built_in": worktree,
         "contents": tree_digest(entry),
     }
-    temporary = Path(entry) / f".{MARKER}.tmp"
-    temporary.write_text(json.dumps(marker, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, Path(entry) / MARKER)
+    # The contents reach the disk before the marker that vouches for them.
+    os.sync()
+    write_text(Path(entry) / MARKER, json.dumps(marker, indent=2, sort_keys=True) + "\n")
 
 
 def read_marker(entry):
@@ -235,19 +376,19 @@ def users_dir(entry):
     return entry.parent / f"{entry.name}.users"
 
 
-def last_used(entry):
-    times = [entry.stat().st_mtime]
+def user_links(entry):
     users = users_dir(entry)
-    if users.is_dir():
-        times += [link.lstat().st_mtime for link in users.iterdir()]
-    return max(times)
+    return sorted(link for link in users.iterdir() if not link.name.startswith(".")) if users.is_dir() else []
+
+
+def last_used(entry):
+    return max([entry.stat().st_mtime] + [link.lstat().st_mtime for link in user_links(entry)])
 
 
 def in_use_by(entry, platform, label):
     """Worktrees whose current build refers to this entry."""
-    users = users_dir(entry)
     worktrees = []
-    for link in sorted(users.iterdir()) if users.is_dir() else ():
+    for link in user_links(entry):
         worktree = Path(os.readlink(link))
         ref = worktree / REFS / f"{platform}-{label}"
         try:
@@ -324,7 +465,8 @@ def command_prune(args):
         return 0
     groups = {}
     for platform, label, key, entry in entries(root):
-        groups.setdefault((platform, label), []).append(entry)
+        if not args.only or f"{platform}/{label}" == args.only:
+            groups.setdefault((platform, label), []).append(entry)
     for (platform, label), group in sorted(groups.items()):
         ready = sorted((e for e in group if read_marker(e)), key=last_used, reverse=True)
         doomed = [e for e in group if not read_marker(e)] + ready[args.keep:]
@@ -347,6 +489,8 @@ def command_prune(args):
                 os.close(descriptor)
     for platform_dir in root.iterdir() if root.is_dir() else ():
         for label_dir in platform_dir.iterdir() if platform_dir.is_dir() else ():
+            if args.only and f"{platform_dir.name}/{label_dir.name}" != args.only:
+                continue
             for staging in label_dir.glob(".staging-*"):
                 key = staging.name.split("-")[1]
                 descriptor = try_lock(label_dir / key)
@@ -354,6 +498,9 @@ def command_prune(args):
                     if not args.dry_run:
                         shutil.rmtree(staging, ignore_errors=True)
                     os.close(descriptor)
+    ready = [marker for _, _, _, entry in entries(root) if (marker := read_marker(entry))]
+    total = sum(marker["contents"]["bytes"] for marker in ready)
+    print(f"store: {len(ready)} entries, {human(total)} in {root}")
     return 0
 
 
@@ -392,17 +539,27 @@ def command_verify(args):
 def command_locate(args):
     """Print root, entry and key on three lines; exit 3 with the reason on
     stderr when the store is off or the inputs cannot be keyed."""
-    root = store_root()
-    if root is None:
-        return 3
     try:
-        platform, label, key, _ = key_for(args.component)
+        found = locate(args.component)
     except Uncacheable as reason:
         print(f"prereq-cache: {args.component}: {reason}; building it in this worktree", file=sys.stderr)
         return 3
-    print(root)
-    print(root / platform / label / key)
-    print(key)
+    if found is None:
+        return 3
+    print("\n".join(map(str, found)))
+    return 0
+
+
+def command_path(args):
+    """Print the published entry for the current inputs; exit 3 without one."""
+    try:
+        found = locate(args.component)
+    except Uncacheable as reason:
+        print(f"prereq-cache: {args.component}: {reason}", file=sys.stderr)
+        return 3
+    if found is None or not (found[1] / MARKER).is_file():
+        return 3
+    print(found[1])
     return 0
 
 
@@ -434,7 +591,11 @@ def command_flock(args):
 def command_mark(args):
     """Seal a finished build. With --publish, the build sits in a staging
     directory and one rename moves it, marker and all, to its entry."""
-    _, _, key, inputs = key_for(args.component)
+    try:
+        _, _, key, inputs = key_for(args.component)
+    except Uncacheable as reason:
+        raise SystemExit(f"error: {args.component} became uncacheable during its build ({reason}); "
+                         "not publishing it")
     if key != args.key:
         raise SystemExit(f"error: {args.component} inputs changed during its build ({args.key} -> {key}); "
                          "not publishing it")
@@ -452,33 +613,91 @@ def command_use(args):
     platform, label = entry.parent.parent.name, entry.parent.name
     refs = worktree / REFS
     refs.mkdir(parents=True, exist_ok=True)
-    temporary = refs / f".{platform}-{label}.tmp"
-    temporary.write_text(entry.name + "\n", encoding="utf-8")
-    os.replace(temporary, refs / f"{platform}-{label}")
-    users = users_dir(entry)
-    users.mkdir(exist_ok=True)
-    link = users / hashlib.sha256(str(worktree).encode()).hexdigest()[:16]
-    temporary_link = users / f".{link.name}.tmp"
-    temporary_link.unlink(missing_ok=True)
-    temporary_link.symlink_to(worktree)
-    os.replace(temporary_link, link)
-    if args.link:
-        point_link(Path(args.link), entry)
+    # One at a time per worktree: a shell hook and a build can both get here.
+    with open(refs / ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        write_text(refs / f"{platform}-{label}", entry.name + "\n")
+        users = users_dir(entry)
+        users.mkdir(exist_ok=True)
+        link = users / hashlib.sha256(str(worktree).encode()).hexdigest()[:16]
+        temporary = temporary_name(link)
+        temporary.symlink_to(worktree)
+        os.replace(temporary, link)
+        if args.sync:
+            sync_tree(entry, Path(args.sync))
     return 0
 
 
-def point_link(path, entry):
-    """Make path a symlink to entry. A real directory there is this
-    worktree's own earlier build output; it is replaced."""
-    if path.is_symlink() and os.readlink(path) == str(entry):
-        return
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.unlink(missing_ok=True)
-    temporary.symlink_to(entry)
-    os.replace(temporary, path)
+def same_contents(first, second):
+    if first.stat().st_size != second.stat().st_size:
+        return False
+    with open(first, "rb") as a, open(second, "rb") as b:
+        while True:
+            chunk = a.read(1 << 20)
+            if chunk != b.read(1 << 20):
+                return False
+            if not chunk:
+                return True
+
+
+def sync_tree(entry, dest):
+    """Make dest a private copy of entry. A file whose contents differ is
+    replaced, and so gets a fresh mtime; an identical file keeps its own. Build
+    tools compare mtimes, so they rebuild exactly what includes or links a
+    changed header or library, as when mpv installed into the tree itself."""
+    if dest.is_symlink() or dest.is_file():
+        dest.unlink()
+    dest.mkdir(parents=True, exist_ok=True)
+    wanted = set()
+    for current, dirs, names in os.walk(entry):
+        rel_dir = Path(current).relative_to(entry)
+        for name in sorted(dirs):
+            source = Path(current) / name
+            if source.is_symlink():
+                names.append(name)
+                continue
+            target = dest / rel_dir / name
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            target.mkdir(exist_ok=True)
+            wanted.add(rel_dir / name)
+        dirs[:] = [d for d in dirs if not (Path(current) / d).is_symlink()]
+        for name in names:
+            rel = rel_dir / name
+            if rel == Path(MARKER):
+                continue
+            wanted.add(rel)
+            source, target = entry / rel, dest / rel
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            if source.is_symlink():
+                if target.is_symlink() and os.readlink(target) == os.readlink(source):
+                    continue
+                temporary = temporary_name(target)
+                temporary.symlink_to(os.readlink(source))
+            else:
+                if target.is_file() and not target.is_symlink() and same_contents(source, target):
+                    continue
+                temporary = temporary_name(target)
+                shutil.copyfile(source, temporary)
+                os.chmod(temporary, stat.S_IMODE(source.stat().st_mode))
+            os.replace(temporary, target)
+    for current, dirs, names in os.walk(dest, topdown=False):
+        rel_dir = Path(current).relative_to(dest)
+        for name in names + [d for d in dirs if (Path(current) / d).is_symlink()]:
+            if rel_dir / name not in wanted:
+                (Path(current) / name).unlink()
+        for name in dirs:
+            path = Path(current) / name
+            if not path.is_symlink() and rel_dir / name not in wanted:
+                shutil.rmtree(path)
+
+
+def non_negative(value):
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return number
 
 
 def main(argv=None):
@@ -488,7 +707,9 @@ def main(argv=None):
     listing.add_argument("--json", action="store_true")
     listing.set_defaults(run=command_list)
     prune = commands.add_parser("prune", help="remove old entries no worktree uses")
-    prune.add_argument("--keep", type=int, default=2, help="newest entries to keep per component (default 2)")
+    prune.add_argument("--keep", type=non_negative, default=2,
+                       help="newest entries to keep per component (default 2)")
+    prune.add_argument("--only", metavar="PLATFORM/COMPONENT", help="prune one component's entries")
     prune.add_argument("--dry-run", action="store_true")
     prune.set_defaults(run=command_prune)
     verify = commands.add_parser("verify", help="check that published entries are unchanged")
@@ -496,6 +717,7 @@ def main(argv=None):
     verify.add_argument("--delete-bad", action="store_true", help="remove entries that changed")
     verify.set_defaults(run=command_verify)
     for name, run, text in (("inputs", command_inputs, "print a component's key inputs"),
+                            ("path", command_path, "print a component's published entry for this worktree"),
                             ("locate", command_locate, argparse.SUPPRESS)):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("component", choices=sorted(COMPONENTS))
@@ -516,7 +738,7 @@ def main(argv=None):
     use = commands.add_parser("use")
     use.add_argument("entry")
     use.add_argument("worktree")
-    use.add_argument("--link", help="also point this path at the entry")
+    use.add_argument("--sync", metavar="PATH", help="also make PATH a copy of the entry")
     use.set_defaults(run=command_use)
     args = parser.parse_args(argv)
     return args.run(args)

@@ -157,7 +157,13 @@ setup_native_ccache() {
   append_colon_path CCACHE_BASEDIR "$root"
   export CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
   export CCACHE_COMPRESS="${CCACHE_COMPRESS:-1}"
-  export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-include_file_ctime,include_file_mtime,pch_defines,time_macros,file_macro}"
+  # Locally the cache is shared by worktrees whose files were just checked
+  # out, so recent include mtimes must not prevent hits. CI keeps its own.
+  local sloppiness=include_file_ctime,include_file_mtime,pch_defines,time_macros,file_macro
+  if [[ "${CI:-}" == "true" || "${CI:-}" == "1" ]]; then
+    sloppiness=time_macros,file_macro
+  fi
+  export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-$sloppiness}"
   mkdir -p "$CCACHE_DIR"
 }
 
@@ -427,20 +433,20 @@ store_native_mpv() {
 #
 # Makes PREFIX provide libmpv built from SRC (source tools/lib/prereq-cache.sh
 # first). When SRC is the clean mpv submodule, PREFIX lies under this tree's
-# build/ and the prerequisite store is on, PREFIX becomes a link to the shared
+# build/ and the prerequisite store is on, PREFIX becomes a copy of the shared
 # linux-mpv entry for this mpv commit and Nix shell, built once by whichever
-# worktree needs it first. The path stays the same across commits, so build
-# trees that cached it relink when the link moves. Otherwise mpv is built into
-# PREFIX in this tree.
+# worktree needs it first. Only files that differ are replaced, so ninja
+# rebuilds what includes a changed header and relinks against a changed
+# library. Otherwise mpv is built into PREFIX in this tree.
 native_mpv_prefix() {
   local src="$1" build="$2" prefix="$3" platform="$4"
   if [[ "$platform" == linux && "$src" -ef "$PREREQ_CACHE_WORKTREE/mpv" \
         && "$prefix" == "$PREREQ_CACHE_WORKTREE/build/"* ]] \
       && prereq_cache_locate linux-mpv; then
-    prereq_cache_ensure --link "$prefix" store_native_mpv "$src" "$build" "$platform"
+    prereq_cache_ensure --sync "$prefix" store_native_mpv "$src" "$build" "$platform"
     return 0
   fi
-  # Never install through a link into the store.
+  # Never install through a link into the store (earlier builds linked it).
   if [[ -L "$prefix" ]]; then
     rm -f "$prefix"
   fi
