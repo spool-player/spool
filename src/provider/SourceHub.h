@@ -383,6 +383,8 @@ private:
     QHash<QString, QStringList> m_alternates; // by every member's scoped ID
     QHash<QString, SourceCandidate> m_sourceDetails; // file facts by scoped ID
     QSet<QString> m_sourceDetailsFailed;
+    QSet<QString> m_lookupOnlyItems; // search results with nothing to play
+
     QSet<QString> m_bufferingItems;
     int m_sourceChoicesRequest = 0;
     quint64 m_searchSerial = 0;
