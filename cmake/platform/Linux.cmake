@@ -34,7 +34,7 @@ function(spool_configure_linux_targets native_target core_target)
         PROPERTIES SKIP_AUTOGEN ON)
     target_sources(${core_target} PRIVATE
         src/platform/linux/LinuxSettingsPolicy.cpp
-        src/platform/linux/LinuxPlatformPaths.cpp
+        src/platform/desktop/DesktopPlatformPaths.cpp
         src/platform/linux/LinuxCredentialStore.cpp
         src/platform/linux/LinuxSystemProbes.cpp
         src/platform/common/LinuxCpuTopology.cpp

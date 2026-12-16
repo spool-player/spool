@@ -7,6 +7,7 @@
 #include "cache/DatabaseManager.h"
 #include "diagnostics/InputLatencyMonitor.h"
 #include "platform/PlatformCapabilities.h"
+#include "platform/PlatformPaths.h"
 #include "platform/PlatformSettingsPolicy.h"
 
 #include "RecordingArtworkSource.h"
@@ -142,7 +143,9 @@ void migratesLegacyNightMode(DatabaseManager& database)
 
     // The catalog, from a fresh cached index so no network is needed.
     QStandardPaths::setTestModeEnabled(true);
-    QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"));
+    const QTemporaryDir cacheRoot;
+    qputenv("SPOOL_CACHE_HOME", QFile::encodeName(cacheRoot.path()));
+    QDir cache(QDir(Spool::startupCacheRoot({})).filePath(QStringLiteral("audio-chains")));
     require(QDir().mkpath(cache.path()), "catalog cache directory");
     auto shared = profile->filters.first();
     shared.name = QStringLiteral("Shared night");

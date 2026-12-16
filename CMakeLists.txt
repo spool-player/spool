@@ -186,6 +186,7 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/PlatformLocalMediaSession.h
     src/platform/PlatformRemoteMediaSession.h
     src/platform/PlatformPaths.h
+    src/platform/common/PlatformPaths.cpp
     src/platform/PlatformPerformanceSampler.h
     src/platform/PlatformPlaybackRuntime.h
     src/platform/PlatformPlaybackSurface.h

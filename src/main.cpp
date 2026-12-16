@@ -318,49 +318,6 @@ FILE *openAppLogFile(const QString& appRootPath)
     return nullptr;
 }
 
-// Through 0.8 the app was "Spool for Jellyfin" from "spool-jellyfin". Its data,
-// cache and settings follow it to the new name once, so the rename signs
-// nobody out. Android keys storage to the package and has nothing to move.
-// Graphics startup reads the settings store, so this runs before it.
-void setIdentity()
-{
-    if (qEnvironmentVariableIsSet("SPOOL_DATA_HOME")) {
-        QCoreApplication::setOrganizationName(QStringLiteral("spool"));
-        QCoreApplication::setApplicationName(QStringLiteral("Spool"));
-        return;
-    }
-#ifdef Q_OS_ANDROID
-    QCoreApplication::setOrganizationName(QStringLiteral("spool"));
-    QCoreApplication::setApplicationName(QStringLiteral("Spool"));
-#else
-    const QStandardPaths::StandardLocation locations[] = { QStandardPaths::AppDataLocation,
-        QStandardPaths::AppLocalDataLocation, QStandardPaths::CacheLocation, QStandardPaths::AppConfigLocation };
-    QCoreApplication::setOrganizationName(QStringLiteral("spool-jellyfin"));
-    QCoreApplication::setApplicationName(QStringLiteral("Spool for Jellyfin"));
-    QStringList previous;
-    for (const auto location : locations)
-        previous.append(QStandardPaths::writableLocation(location));
-    const QSettings previousSettings;
-    const QStringList keys = previousSettings.allKeys();
-    QCoreApplication::setOrganizationName(QStringLiteral("spool"));
-    QCoreApplication::setApplicationName(QStringLiteral("Spool"));
-    for (size_t index = 0; index < std::size(locations); ++index) {
-        const QString current = QStandardPaths::writableLocation(locations[index]);
-        const QString old = previous.at(qsizetype(index));
-        if (old != current && QFileInfo::exists(old) && !QFileInfo::exists(current)) {
-            QDir().mkpath(QFileInfo(current).absolutePath());
-            if (QDir().rename(old, current))
-                QDir().rmdir(QFileInfo(old).absolutePath());
-        }
-    }
-    QSettings settings;
-    if (settings.allKeys().isEmpty()) {
-        for (const QString& key : keys)
-            settings.setValue(key, previousSettings.value(key));
-    }
-#endif
-}
-
 QString qmlDiskCacheName()
 {
     return QStringLiteral("qmlcache-") + QString::fromLatin1(kAppVersion) + QLatin1Char('-')
@@ -390,7 +347,11 @@ void configurePersistentStartupCaches(const QString& cacheRoot)
 
     // Qt snapshots these locations during platform and renderer setup. Keep
     // shader caches in app-owned persistent storage and never clear them.
+#ifdef SPOOL_WEBOS
+    // $HOME is not app storage on webOS, so Mesa and fontconfig follow the
+    // app's cache too. Desktop libraries and children keep the user's own.
     qputenv("XDG_CACHE_HOME", QFile::encodeName(cacheRoot));
+#endif
     qputenv("QT_SHADER_CACHE_PATH", QFile::encodeName(qtShaderCache));
     qputenv("QML_DISK_CACHE_PATH", QFile::encodeName(qmlDiskCache));
 }
@@ -881,7 +842,13 @@ int main(int argc, char **argv)
     if (!qgetenv("QSG_RENDER_LOOP").isEmpty())
         logLine("QSG_RENDER_LOOP=%s", qgetenv("QSG_RENDER_LOOP").constData());
 
-    const QString cachePath = Spool::startupCacheRoot(appRootPath);
+    // Graphics startup reads the settings store, and desktop Qt appends these
+    // names to CacheLocation, so name the app before resolving either.
+    QCoreApplication::setOrganizationName(QStringLiteral("spool"));
+    QCoreApplication::setApplicationName(QStringLiteral("Spool"));
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(kAppVersion));
+
+    const QString cachePath = Spool::pinStartupCacheRoot(appRootPath);
     configurePersistentStartupCaches(cachePath);
     if (launchTest)
         writeLaunchTestMarker(cachePath, launchTestNonce, "starting", false);
@@ -897,11 +864,6 @@ int main(int argc, char **argv)
     // reads QT_LOGGING_RULES once on first creation, so SPOOL_VERBOSE_QT and
     // webOS's unsetenv("QT_LOGGING_RULES") must run first.
     QLoggingCategory::setFilterRules(QStringLiteral("qt.*.debug=false\nqt.*.info=false"));
-
-    // Graphics startup reads the persisted backend before QGuiApplication.
-    // Establish the settings-store identity first; these setters are static.
-    setIdentity();
-    QCoreApplication::setApplicationVersion(QString::fromLatin1(kAppVersion));
 
     const auto graphicsApi = Spool::GraphicsStartup::configureBeforeApplication(launchTest);
 
