@@ -695,6 +695,7 @@ qt_add_qml_module(spool
         qml/pages/AddProviderPage.qml
         qml/pages/ProviderScreenPage.qml
         qml/pages/ProviderDetailsPage.qml
+        qml/pages/ProviderUpdateSection.qml
         qml/primitives/ActionButton.qml
         qml/primitives/AppText.qml
         qml/primitives/AtomicViewReveal.qml
@@ -762,6 +763,7 @@ qt_add_qml_module(spool
         qml/shell/ProviderRemoteControls.qml
         qml/shell/RemoteNowPlaying.qml
         qml/shell/ProviderUpdatePrompt.qml
+        qml/shell/ProviderReviewDialog.qml
         qml/shell/PageReadiness.js
         qml/shell/RoutePolicy.js
         qml/shell/RouteStack.qml
@@ -1552,6 +1554,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_QML_TESTS
             subtitle-settings-panel tests/qml/tst_SubtitleSettingsPanel.qml
         )
+        list(APPEND SPOOL_QML_TESTS
+            provider-update-section tests/qml/tst_ProviderUpdateSection.qml
+            provider-update-prompt tests/qml/tst_ProviderUpdatePrompt.qml
+        )
 
         # Register component and integration selectors inside the GUI binary.
         list(APPEND SPOOL_QML_TESTS
@@ -1598,6 +1604,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ProviderForms.qml
                 tests/qml/tst_ServerLogin.qml
                 tests/qml/tst_ToastLayer.qml
+                tests/qml/ScreenshotUtils.js
+                tests/qml/tst_ProviderUpdateSection.qml
+                tests/qml/tst_ProviderUpdatePrompt.qml
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_LibraryFilters.qml
@@ -1623,6 +1632,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
+            endif()
+            if(qml_test_name MATCHES "^(provider-update-section|provider-update-prompt)$")
+                set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             endif()
             set(qml_environment "")
             if(qml_test_name STREQUAL "route-stack")

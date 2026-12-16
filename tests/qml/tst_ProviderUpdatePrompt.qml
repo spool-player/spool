@@ -1,0 +1,219 @@
+import QtQuick
+import QtTest
+import "../../qml/shell" as Shell
+import "../../qml/theme"
+import "ScreenshotUtils.js" as Screenshots
+
+TestCase {
+    id: testCase
+    name: "ProviderUpdatePrompt"
+    visible: true
+    when: windowShown
+    width: 1920
+    height: 1080
+
+    QtObject {
+        id: fakeStore
+        property var updates: []
+        property var calls: []
+        function update(id) {
+            calls = calls.concat(["update:" + id])
+        }
+        function dismissUpdate(id) {
+            calls = calls.concat(["dismiss:" + id])
+        }
+    }
+
+    QtObject {
+        id: fakeSettings
+        property var values: ({
+                                  "providers/updates": "ask"
+                              })
+        function value(key) {
+            return values[key]
+        }
+    }
+
+    // Home with the prompt along its bottom edge, as AppShell mounts it.
+    Component {
+        id: homeComponent
+        Rectangle {
+            id: home
+            property alias prompt: prompt
+            property int leaves: 0
+            width: testCase.width
+            height: testCase.height
+            color: Theme.bg
+
+            Shell.ProviderUpdatePrompt {
+                id: prompt
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Metrics.scaled(24)
+                shown: true
+                store: fakeStore
+                settings: fakeSettings
+                // AppShell gives it focus when it asks for it.
+                onFocusRequested: forceActiveFocus()
+                onLeaveRequested: home.leaves += 1
+            }
+        }
+    }
+
+    function init() {
+        failOnWarning(/.*/)
+        Screenshots.resetMetrics(Metrics, testCase)
+        fakeStore.updates = []
+        fakeStore.calls = []
+        setPolicy("ask")
+    }
+
+    function cleanup() {
+        Screenshots.resetMetrics(Metrics, testCase)
+    }
+
+    function setPolicy(policy) {
+        fakeSettings.values = ({
+                                   "providers/updates": policy
+                               })
+    }
+
+    function entry(id, name, fields) {
+        return Object.assign({
+                                 "id": id,
+                                 "name": name,
+                                 "version": "0.2.2",
+                                 "notes": "",
+                                 "changes": [],
+                                 "review": false,
+                                 "dismissed": false
+                             }, fields || {})
+    }
+
+    function createHome() {
+        const home = createTemporaryObject(homeComponent, testCase)
+        verify(home)
+        return home
+    }
+
+    function title(home) {
+        return findChild(home, "providerUpdatePromptTitle").text
+    }
+
+    function test_showsOnlyWhatNeedsTheViewer() {
+        const home = createHome()
+        fakeStore.updates = [entry("example.addon", "Example Add-on", {
+                                       "notes": "Adds live TV."
+                                   })]
+        verify(home.prompt.visible, "ask first offers the update")
+        compare(title(home), "Update for Example Add-on")
+        compare(findChild(home, "providerUpdatePromptDetail").text, "Version 0.2.2. What's new: Adds live TV.")
+        compare(findChild(home, "providerUpdateAccept").text, "Update")
+        setPolicy("auto")
+        verify(!home.prompt.visible, "automatic updates do not ask")
+        setPolicy("manual")
+        verify(!home.prompt.visible, "only when I check does not ask")
+        fakeStore.updates = [entry("example.addon", "Example Add-on", {
+                                       "review": true
+                                   })]
+        verify(home.prompt.visible, "an update waiting for review asks under any policy")
+        compare(title(home), "Example Add-on update needs your OK")
+        compare(findChild(home, "providerUpdateAccept").text, "Review")
+        fakeStore.updates = [entry("example.addon", "Example Add-on", {
+                                       "review": true,
+                                       "dismissed": true
+                                   })]
+        verify(!home.prompt.visible, "a version the viewer said not now to stays away")
+    }
+
+    function test_severalUpdatesAreOnePrompt() {
+        const home = createHome()
+        fakeStore.updates = [entry("example.addon", "Example Add-on"), entry("sample.source", "Sample Source")]
+        compare(title(home), "Updates for Example Add-on and Sample Source")
+        mouseClick(findChild(home, "providerUpdateAccept"))
+        compare(fakeStore.calls, ["update:example.addon", "update:sample.source"])
+    }
+
+    function test_notNowIsRememberedByTouch() {
+        Screenshots.applySize(Metrics, Screenshots.sizes[0], testCase)
+        const home = createHome()
+        fakeStore.updates = [entry("example.addon", "Example Add-on")]
+        const notNow = findChild(home, "providerUpdateNotNow")
+        verify(notNow.height >= Metrics.touchTargetPx)
+        mouseClick(notNow)
+        compare(fakeStore.calls, ["dismiss:example.addon"])
+    }
+
+    function test_remoteReachesAndOperatesThePrompt() {
+        const home = createHome()
+        fakeStore.updates = [entry("example.addon", "Example Add-on", {
+                                       "review": true
+                                   })]
+        tryVerify(() => findChild(home, "providerUpdateAccept").activeFocus, 1000,
+        "the prompt asks for focus as it appears and starts on its action")
+        verify(home.prompt.routeKey(Qt.Key_Left, "press", false))
+        verify(findChild(home, "providerUpdateNotNow").activeFocus)
+        verify(home.prompt.routeKey(Qt.Key_Right, "press", false))
+        verify(findChild(home, "providerUpdateAccept").activeFocus)
+        home.prompt.activate()
+        compare(fakeStore.calls, ["update:example.addon"], "Review asks the store, which opens the review dialog")
+        compare(home.leaves, 1, "and hands focus back")
+
+        verify(home.prompt.routeKey(Qt.Key_Up, "press", false))
+        compare(home.leaves, 2, "Up leaves the prompt for the page")
+
+        verify(home.prompt.back())
+        verify(!home.prompt.visible, "Back sets the prompt aside without answering")
+        compare(fakeStore.calls, ["update:example.addon"])
+        fakeStore.updates = fakeStore.updates.concat([entry("sample.source", "Sample Source", {
+                                                                "review": true
+                                                            })])
+        verify(!home.prompt.visible, "the same review is still asked about first, and stays aside")
+        fakeStore.updates = [entry("sample.source", "Sample Source")]
+        verify(home.prompt.visible, "something new to ask about brings it back")
+    }
+
+    function test_remoteNotNow() {
+        const home = createHome()
+        fakeStore.updates = [entry("example.addon", "Example Add-on")]
+        tryVerify(() => home.prompt.activeFocus)
+        home.prompt.routeKey(Qt.Key_Left, "press", false)
+        home.prompt.activate()
+        compare(fakeStore.calls, ["dismiss:example.addon"])
+        compare(home.leaves, 1)
+    }
+
+    function test_screenshots() {
+        const cases = [
+                  {
+                      "name": "update",
+                      "updates": [entry("example.addon", "Example Add-on", {
+                                            "notes": "Adds a live TV guide and fixes sign-in on some servers."
+                                        })]
+                  },
+                  {
+                      "name": "review",
+                      "updates": [entry("example.addon", "Example Add-on", {
+                                            "review": true
+                                        })]
+                  }
+              ]
+        for (const size of [Screenshots.sizes[0], Screenshots.sizes[2]]) {
+            Screenshots.applySize(Metrics, size, testCase)
+            for (const shot of cases) {
+                const home = createHome()
+                home.width = size.width
+                home.height = size.height
+                fakeStore.updates = shot.updates
+                const card = findChild(home, "providerUpdatePrompt")
+                Screenshots.save(testCase, home, "home-prompt-" + shot.name + "-" + size.name)
+                verify(card.x >= 0 && card.x + card.width <= home.width, "the prompt fits across")
+                const accept = findChild(home, "providerUpdateAccept")
+                const right = accept.mapToItem(home, accept.width, 0).x
+                verify(right <= card.x + card.width, "its buttons stay on the card")
+                home.visible = false
+            }
+        }
+    }
+}

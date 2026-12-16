@@ -1,74 +1,185 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 
-// Offered on home when providers have updates and the preference is "Ask
-// first". "Always" switches the preference to automatic and updates now.
-Item {
+// Offered on Home for updates that need the viewer: every update under "Ask
+// first", and an update that waits for review under any policy. "Not now" is
+// remembered for that version. A remote reaches it because it takes focus as
+// it appears; Back hands focus back without answering.
+FocusScope {
     id: root
 
     property bool shown: false
-    property bool dismissed: false
-    readonly property var updates: Store.updates
-    readonly property bool visibleNow: shown && !dismissed && updates.length > 0 && Settings.value("providers/updates")
-                                       === "ask"
+    property var store: Store
+    property var settings: Settings
+    // What Back set aside: these exact updates stay out of the way until
+    // something else needs the viewer.
+    property string setAside: ""
+
+    readonly property string policy: {
+        root.settings.values
+        return String(root.settings.value("providers/updates") || "auto")
+    }
+    readonly property var pending: (store.updates || []).filter(entry => !entry.dismissed && (entry.review || policy
+                                                                                              === "ask"))
+    readonly property var review: pending.find(entry => entry.review) || null
+    // A review is asked about on its own; the rest together.
+    readonly property var offered: review ? [review] : pending
+    readonly property string offeredKey: offered.map(entry => entry.id + "@" + entry.version).join(",")
+    readonly property bool visibleNow: shown && offered.length > 0 && offeredKey !== setAside
+    readonly property var buttons: [notNowButton, updateButton]
+
+    // The shell gives the prompt focus, or takes it back.
+    signal focusRequested
+    signal leaveRequested
 
     height: visibleNow ? card.height : 0
     visible: visibleNow
 
-    function names() {
-        const first = updates[0] ? updates[0].name : ""
-        return updates.length > 1 ? first + " and " + (updates.length - 1) + " more" : first
+    onVisibleNowChanged: if (visibleNow)
+                             Qt.callLater(root.focusRequested)
+    onActiveFocusChanged: if (activeFocus && !notNowButton.activeFocus && !updateButton.activeFocus)
+                              InputKeys.focus(updateButton)
+
+    function names(entries) {
+        const list = entries.map(entry => String(entry.name || entry.id))
+        if (list.length <= 1)
+            return list.join("")
+        return list.slice(0, -1).join(", ") + " and " + list[list.length - 1]
+    }
+
+    function title() {
+        if (review)
+            return names([review]) + " update needs your OK"
+        return (offered.length > 1 ? "Updates for " : "Update for ") + names(offered)
+    }
+
+    function detail() {
+        if (review)
+            return "Version " + review.version + " can do more than before."
+        if (offered.length === 1)
+            return offered[0].notes ? "Version " + offered[0].version + ". What's new: " + offered[0].notes :
+                                      "Version " + offered[0].version
+        return ""
+    }
+
+    function dismiss() {
+        for (const entry of offered)
+            store.dismissUpdate(entry.id)
+        leaveRequested()
+    }
+
+    function accept() {
+        const entries = offered.slice()
+        leaveRequested()
+        // A review opens the shell's review dialog; the rest install now.
+        for (const entry of entries)
+            store.update(entry.id)
+    }
+
+    function routeKey(key, phase, repeat) {
+        if (InputKeys.isBack(key, false, false))
+            return false
+        if (!InputKeys.isDirection(key))
+            return InputKeys.isAccept(key)
+        if (phase !== "press")
+            return true
+        if (key === Qt.Key_Left || key === Qt.Key_Right) {
+            InputKeys.focus(key === Qt.Key_Left ? notNowButton : updateButton)
+        } else if (key === Qt.Key_Up) {
+            leaveRequested()
+        }
+        return true
+    }
+
+    function activate() {
+        if (notNowButton.activeFocus)
+            dismiss()
+        else
+            accept()
+    }
+
+    function back() {
+        setAside = offeredKey
+        leaveRequested()
+        return true
     }
 
     Surface {
         id: card
+        objectName: "providerUpdatePrompt"
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(parent.width - Metrics.pageMarginPx * 2, Metrics.scaled(680))
+        width: Math.min(parent.width - Metrics.pageMarginPx * 2, Metrics.scaled(720))
         height: content.implicitHeight + Metrics.scaled(28)
         baseColor: Theme.floatingPanel
         elevated: true
 
-        RowLayout {
+        readonly property bool narrow: width < Metrics.scaled(560)
+
+        GridLayout {
             id: content
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: Metrics.scaled(18)
             anchors.rightMargin: Metrics.scaled(14)
-            spacing: Metrics.scaled(12)
+            columns: card.narrow ? 1 : 2
+            columnSpacing: Metrics.scaled(12)
+            rowSpacing: Metrics.scaled(10)
 
-            MaterialIcon {
-                name: "system_update"
-                iconSize: Metrics.scaled(24)
-                iconColor: Theme.accent
-            }
-
-            AppText {
+            RowLayout {
                 Layout.fillWidth: true
-                text: "Updates for " + root.names()
-                font.pixelSize: Metrics.bodySizePx
-                wrapMode: Text.Wrap
-            }
+                spacing: Metrics.scaled(12)
 
-            ActionButton {
-                text: "Not now"
-                kind: "flat"
-                onClicked: root.dismissed = true
-            }
-            ActionButton {
-                text: "Always"
-                kind: "secondary"
-                onClicked: {
-                    Settings.setValue("providers/updates", "auto")
-                    Store.updateAll()
+                MaterialIcon {
+                    Layout.alignment: Qt.AlignTop
+                    name: "system_update"
+                    iconSize: Metrics.scaled(24)
+                    iconColor: Theme.accent
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Metrics.scaled(2)
+                    AppText {
+                        objectName: "providerUpdatePromptTitle"
+                        Layout.fillWidth: true
+                        text: root.title()
+                        font.pixelSize: Metrics.bodySizePx
+                        font.weight: Font.Medium
+                        wrapMode: Text.Wrap
+                    }
+                    SecondaryText {
+                        objectName: "providerUpdatePromptDetail"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: root.detail()
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                    }
                 }
             }
-            ActionButton {
-                text: "Update"
-                kind: "primary"
-                onClicked: {
-                    Store.updateAll()
-                    root.dismissed = true
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                spacing: Metrics.scaled(10)
+
+                ActionButton {
+                    id: notNowButton
+                    objectName: "providerUpdateNotNow"
+                    text: "Not now"
+                    kind: "flat"
+                    onClicked: root.dismiss()
+                }
+                ActionButton {
+                    id: updateButton
+                    objectName: "providerUpdateAccept"
+                    text: root.review ? "Review" : "Update"
+                    kind: "primary"
+                    onClicked: root.accept()
                 }
             }
         }

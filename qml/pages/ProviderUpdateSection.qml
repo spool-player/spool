@@ -1,0 +1,339 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import "../theme"
+import "../primitives"
+import "../shell" as Shell
+
+// One provider's version, update state, update policy and provenance, for the
+// source page. The page owns focus: it moves between controls(), and while a
+// dialog of this section is open it forwards routeKey / activate / back here.
+ColumnLayout {
+    id: root
+
+    property string moduleId: ""
+    // The page root. Dialogs opened here are parented to it.
+    property Item overlayParent: null
+    property var store: Store
+    property var providers: Providers
+    property var settings: Settings
+    // "Checked 2 h ago" moves on while the page is open.
+    property double now: Date.now()
+
+    readonly property var module: (providers.modules || []).find(entry => entry.id === moduleId) || null
+    readonly property var info: (store.updateInfo || ({}))[moduleId] || null
+    readonly property string updateState: info ? String(info.state || "current") : "current"
+    readonly property string offered: info ? String(info.version || "") : ""
+    readonly property string provenance: ((store.installedProviders || []).find(entry => entry.id === moduleId) || (
+                                              {})).provenance || ""
+    // Native providers, a bundled build and local files never update from a
+    // store; they say what runs and where it came from.
+    readonly property bool updatable: Boolean(module && store.storeAvailable && ["bundled", "official", "community",
+                                                                                 "url"].indexOf(provenance) >= 0)
+    readonly property string policy: {
+        root.settings.values
+        return String(root.settings.value("providers/updates") || "auto")
+    }
+    readonly property var policies: [
+        {
+            "key": "auto",
+            "label": "Automatic"
+        },
+        {
+            "key": "ask",
+            "label": "Ask first"
+        },
+        {
+            "key": "manual",
+            "label": "Only when I check"
+        }
+    ]
+    readonly property bool modalVisible: pickerDialog !== null || reviewDialog !== null
+    property Item pickerDialog: null
+    property Item reviewDialog: null
+    property Item returnFocus: null
+
+    spacing: Metrics.scaled(10)
+
+    function controls() {
+        return [primaryButton, checkButton, policyRow].filter(item => item.visible && item.enabled)
+    }
+
+    function routeKey(key, phase, repeat) {
+        const dialog = reviewDialog || pickerDialog
+        return Boolean(dialog && dialog.routeKey(key, phase, repeat))
+    }
+
+    function activate() {
+        const dialog = reviewDialog || pickerDialog
+        if (dialog)
+            dialog.activate()
+    }
+
+    function back() {
+        const dialog = reviewDialog || pickerDialog
+        return Boolean(dialog && dialog.back())
+    }
+
+    function ago(milliseconds) {
+        const minutes = Math.max(0, Math.floor((now - milliseconds) / 60000))
+        if (minutes < 1)
+            return "just now"
+        if (minutes < 60)
+            return minutes + " min ago"
+        const hours = Math.floor(minutes / 60)
+        if (hours < 24)
+            return hours + " h ago"
+        const days = Math.floor(hours / 24)
+        return days === 1 ? "yesterday" : days + " days ago"
+    }
+
+    function updatedText(milliseconds) {
+        const then = new Date(milliseconds)
+        const today = new Date(now)
+        today.setHours(0, 0, 0, 0)
+        const day = new Date(then.getTime())
+        day.setHours(0, 0, 0, 0)
+        const days = Math.round((today - day) / 86400000)
+        if (days <= 0)
+            return "Updated today"
+        if (days === 1)
+            return "Updated yesterday"
+        return "Updated on " + then.toLocaleDateString(Qt.locale(), "d MMM")
+    }
+
+    // The line under the version: what is happening, in order of urgency.
+    function statusText() {
+        if (!updatable)
+            return ""
+        if (updateState === "installing")
+            return "Installing…"
+        if (updateState === "review")
+            return "Update to " + offered + " needs your OK"
+        if (updateState === "waiting")
+            return "Update to " + offered + " · Waiting for playback to finish"
+        if (updateState === "failed")
+            return "Couldn't install " + offered
+        if (store.checking)
+            return "Checking…"
+        if (store.lastCheckError)
+            return "Couldn't reach the provider store"
+        if (updateState === "available")
+            return "Update to " + offered + " available"
+        const parts = []
+        if (info && Number(info.installedAt) > 0 && info.previousVersion)
+            parts.push(updatedText(Number(info.installedAt)))
+        if (Number(store.lastCheckedAt) > 0)
+            parts.push("Up to date, checked " + ago(Number(store.lastCheckedAt)))
+        return parts.join(" · ")
+    }
+
+    function openPicker() {
+        if (pickerDialog)
+            return
+        returnFocus = policyRow
+        pickerDialog = pickerComponent.createObject(overlayParent || root, {
+                                                        "anchorItem": policyRow,
+                                                        "currentIndex": Math.max(0, policies.findIndex(entry
+                                                                                                       => entry.key
+                                                                                                          === policy))
+                                                    })
+    }
+
+    function closePicker() {
+        if (pickerDialog)
+            pickerDialog.destroy()
+        pickerDialog = null
+        restoreFocus()
+    }
+
+    function openReview() {
+        if (reviewDialog || !info)
+            return
+        returnFocus = primaryButton
+        reviewDialog = reviewComponent.createObject(overlayParent || root, {
+                                                        "providerName": module ? module.name : "",
+                                                        "version": offered,
+                                                        "changes": info.changes || [],
+                                                        "notes": String(info.notes || "")
+                                                    })
+    }
+
+    function closeReview() {
+        if (reviewDialog)
+            reviewDialog.destroy()
+        reviewDialog = null
+        restoreFocus()
+    }
+
+    function restoreFocus() {
+        const target = returnFocus && returnFocus.visible && returnFocus.enabled ? returnFocus : controls()[0]
+        returnFocus = null
+        if (target && Metrics.keyboardFocusActive)
+            InputKeys.focus(target)
+    }
+
+    function runPrimary() {
+        if (updateState === "review")
+            openReview()
+        else
+            store.update(moduleId)
+    }
+
+    Component.onDestruction: {
+        if (pickerDialog)
+            pickerDialog.destroy()
+        if (reviewDialog)
+            reviewDialog.destroy()
+    }
+
+    Timer {
+        interval: 60000
+        repeat: true
+        running: root.visible && root.updatable
+        onTriggered: root.now = Date.now()
+    }
+
+    GroupHeader {
+        objectName: "updateSectionHeader"
+        Layout.fillWidth: true
+        title: (root.module ? root.module.name : "Provider") + " provider"
+    }
+
+    AppText {
+        objectName: "updateVersion"
+        Layout.fillWidth: true
+        text: root.module ? "Version " + root.module.version : "Not installed"
+        font.pixelSize: Metrics.bodySizePx
+        font.weight: Font.Medium
+        wrapMode: Text.Wrap
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: statusLabel.text.length > 0
+        spacing: Metrics.scaled(8)
+        BusySpinner {
+            visible: root.updatable && (root.updateState === "installing" || (root.store.checking && ["current",
+                                                                                                      "available"].indexOf(
+                                                                                  root.updateState) >= 0))
+            running: visible
+            Layout.preferredWidth: Metrics.scaled(18)
+            Layout.preferredHeight: Metrics.scaled(18)
+        }
+        SecondaryText {
+            id: statusLabel
+            objectName: "updateStatus"
+            Layout.fillWidth: true
+            text: root.statusText()
+            color: root.updateState === "failed" || (root.store.lastCheckError && !root.store.checking && ["current",
+                                                                                                           "available"].indexOf(
+                                                         root.updateState) >= 0) ? Theme.errorText : Theme.textSecondary
+            wrapMode: Text.Wrap
+        }
+    }
+
+    SecondaryText {
+        objectName: "updateNotes"
+        Layout.fillWidth: true
+        visible: root.updatable && text.length > 0
+        text: root.info && root.info.notes ? "What's new: " + root.info.notes : ""
+        wrapMode: Text.Wrap
+    }
+
+    Repeater {
+        model: root.updatable && root.info ? (root.info.changes || []) : []
+        delegate: SecondaryText {
+            required property string modelData
+            objectName: "updateChange"
+            Layout.fillWidth: true
+            text: "• " + modelData
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Flow {
+        Layout.fillWidth: true
+        Layout.topMargin: Metrics.scaled(4)
+        visible: primaryButton.visible || checkButton.visible
+        spacing: Metrics.scaled(12)
+
+        ActionButton {
+            id: primaryButton
+            objectName: "updatePrimary"
+            readonly property string focusKey: "update:primary"
+            visible: root.updatable && ["available", "review", "failed"].indexOf(root.updateState) >= 0
+            kind: "primary"
+            iconName: "system_update"
+            text: root.updateState === "review" ? "Review update" : root.updateState === "failed" ? "Try again" : "Update to "
+                                                                                                    + root.offered
+            onClicked: root.runPrimary()
+        }
+        ActionButton {
+            id: checkButton
+            objectName: "updateCheck"
+            readonly property string focusKey: "update:check"
+            visible: root.updatable
+            text: root.store.lastCheckError && !root.store.checking ? "Check again" : "Check for updates"
+            onClicked: root.store.checkNow()
+        }
+    }
+
+    SettingRow {
+        id: policyRow
+        objectName: "updatePolicy"
+        readonly property string focusKey: "update:policy"
+        Layout.fillWidth: true
+        implicitHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(68), implicitContentHeight + Metrics.scaled(28))
+        visible: root.updatable
+        focusPolicy: Metrics.keyboardFocusActive ? Qt.StrongFocus : Qt.NoFocus
+        title: "Updates"
+        description: "For every provider"
+        valueText: (root.policies.find(entry => entry.key === root.policy) || root.policies[0]).label
+        onClicked: root.openPicker()
+    }
+
+    SecondaryText {
+        objectName: "updateProvenance"
+        Layout.fillWidth: true
+        visible: Boolean(root.module)
+        text: root.module ? [({
+                                  "native": "Built into Spool",
+                                  "bundled": "Bundled with Spool",
+                                  "official": "Spool provider store",
+                                  "community": "Community provider store",
+                                  "url": "Installed from a provider link",
+                                  "file": "Installed from a local file (unverified publisher)"
+                              })[root.provenance] || "Installation source not recorded", root.module.publisher ? "by "
+                                                                                                                 + root.module.publisher :
+                                                                                                                 ""].filter(
+                                part => part.length > 0).join(" · ") : ""
+        color: Theme.textMuted
+        font.pixelSize: Metrics.metaSizePx
+        wrapMode: Text.Wrap
+    }
+
+    Component {
+        id: pickerComponent
+        OptionPickerDialog {
+            title: "Provider updates"
+            options: root.policies.map(entry => entry.label)
+            onDismissed: root.closePicker()
+            onSelected: index => {
+                root.settings.setValue("providers/updates", root.policies[index].key)
+                root.closePicker()
+            }
+        }
+    }
+
+    Component {
+        id: reviewComponent
+        Shell.ProviderReviewDialog {
+            onAccepted: {
+                root.store.approveUpdate(root.moduleId)
+                root.closeReview()
+            }
+            onDismissed: root.closeReview()
+        }
+    }
+}

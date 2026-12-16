@@ -4,6 +4,7 @@
   spool-provider.py build DIR [--output FILE]     deterministic package from a provider checkout
   spool-provider.py validate FILE                 the same checks Spool runs before installing
   spool-provider.py feed FILE --url URL           the store/feed entry for a published package
+        [--notes TEXT]                            ... with one plain sentence about what changed
 
 A package holds manifest.json, LICENSE/NOTICE, the icon, and the logic/, ui/ and
 assets/ directories. Nothing in it is executed by these checks.
@@ -244,13 +245,28 @@ def build(source: pathlib.Path, output: pathlib.Path | None) -> pathlib.Path:
     return output
 
 
-def feed(path: pathlib.Path, url: str) -> dict:
+MAX_NOTES = 300
+
+
+def release_notes(text: str) -> str:
+    """Spool shows notes verbatim, so they are plain text on one line."""
+    notes = text.strip()
+    if not notes or len(notes) > MAX_NOTES:
+        raise ValueError(f"--notes must be 1 to {MAX_NOTES} characters")
+    if any(ord(c) < 0x20 or 0x7f <= ord(c) < 0xa0 for c in notes) or "://" in notes:
+        raise ValueError("--notes must be one line of plain text without links")
+    return notes
+
+
+def feed(path: pathlib.Path, url: str, notes: str | None = None) -> dict:
     manifest, _ = read(path)
     with path.open("rb") as source:
         data = read_bounded(source, MAX_ARCHIVE, "archive")
     entry = {key: manifest[key] for key in ("format", "id", "name", "version", "summary", "publisher", "homepage")
              if manifest.get(key)}
     entry.update(url=url, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    if notes is not None:
+        entry["notes"] = release_notes(notes)
     return entry
 
 
@@ -260,6 +276,7 @@ def main() -> int:
     parser.add_argument("path", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path)
     parser.add_argument("--url")
+    parser.add_argument("--notes", help="feed: what changed, one plain sentence (at most 300 characters)")
     args = parser.parse_args()
     if args.command == "build":
         print(build(args.path, args.output))
@@ -269,7 +286,7 @@ def main() -> int:
     else:
         if not args.url:
             parser.error("feed needs --url, the address the package is downloaded from")
-        print(json.dumps(feed(args.path, args.url), indent=2))
+        print(json.dumps(feed(args.path, args.url, args.notes), indent=2))
     return 0
 
 

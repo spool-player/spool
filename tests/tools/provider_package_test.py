@@ -145,6 +145,16 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(entry["url"], "https://example.org/p.tar.zst")
         self.assertEqual(entry["size"], package.stat().st_size)
         self.assertEqual(entry["sha256"], hashlib.sha256(package.read_bytes()).hexdigest())
+        self.assertNotIn("notes", entry)
+
+    def test_feed_notes_are_one_plain_line(self):
+        package = tool.build(self.source, self.root / "p.szo")
+        entry = tool.feed(package, "https://example.org/p.tar.zst", "  Fixes add-on skipping.  ")
+        self.assertEqual(entry["notes"], "Fixes add-on skipping.")
+        self.assertEqual(len(tool.feed(package, "https://example.org/p.tar.zst", "a" * 300)["notes"]), 300)
+        for notes in ("", "a" * 301, "One\nTwo", "See https://example.org"):
+            with self.subTest(notes=notes), self.assertRaises(ValueError):
+                tool.feed(package, "https://example.org/p.tar.zst", notes)
 
 
 if __name__ == "__main__":

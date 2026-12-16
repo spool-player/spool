@@ -287,6 +287,31 @@ Hosts from before `releases` never look there, so they are not offered the relea
 it or report that it did not match. A host that reads it takes the newest release whose
 `requires` are all capabilities it knows, falling back to the entry's own version.
 
+### Updates
+
+`ProviderStore` checks every installed provider against where it came from
+(`ProviderUpdateSchedule`): 8 s after launch; 5 s after a return to the foreground when the last
+finished check is more than an hour old; every 6 h ± 30 min while open, re-armed after each check;
+and at once from `Store.checkNow()`, which joins a check already running. Under "Only when I
+check" (`providers/updates` = `manual`) nothing is checked in the background. Catalogue and feed
+requests send `If-None-Match` with the `ETag` of this process's last answer; a `304` reuses that
+answer and counts as a successful check. A bundled build schedules and requests nothing.
+
+Automatic installs wait while anything is playing, since installing restarts the provider's
+accounts, and run once playback stops. An update from the community store or a link whose
+manifest adds capabilities or origins waits for the viewer in every policy (`review`), naming
+what it adds in plain sentences; `Store.approveUpdate(id)` installs that exact release, and
+`Store.update(id)` on it emits `reviewRequested` instead. Official and bundled providers never
+wait. A catalogue entry or a chosen `releases[]` element may carry `notes`: one plain line of at
+most 300 characters without links (`spool-provider.py feed --notes`); anything else is dropped.
+
+`Store.updateInfo` maps each installed provider to `{ state, installedVersion, version, notes,
+changes, installedAt, previousVersion }` with `state` one of `current`, `available`, `review`,
+`waiting`, `installing`, `failed`; `checking`, `lastCheckedAt` and `lastCheckError` describe the
+last check. `Store.dismissUpdate(id)` remembers "Not now" for the offered version. When the
+provider was installed, what it replaced and the dismissed version live beside its origin in
+`providers/origins/1`. `updated(id, name, version, background)` follows every replaced release.
+
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
 `fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.
 The preview's opaque token binds exact validated contents and the installed-provider revision.

@@ -248,7 +248,9 @@ KeyRouter {
                                                                                                                ? mediaInfoOverlayLoader.item :
                                                                                                                  playerExpanded
                                                                                                                  ? videoSurface :
-                                                                                                                   navigationTarget
+                                                                                                                   providerReviewLoader.item
+                                                                                                                   ? providerReviewLoader.item :
+                                                                                                                     navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -434,6 +436,68 @@ KeyRouter {
         function onComponentRequested(context) {
             root.providerOverlay = context
         }
+    }
+
+    // Provider updates say what happened once the player is out of the way.
+    // Installs that land together become one notice.
+    property var providerUpdateNotices: []
+    property string providerReviewId: ""
+
+    Connections {
+        target: Store
+        function onUpdated(id, name, version, background) {
+            const notice = {
+                "id": id,
+                "name": name,
+                "version": version
+            }
+            root.providerUpdateNotices = root.providerUpdateNotices.filter(entry => entry.id !== id).concat([notice])
+            providerUpdateNoticeTimer.restart()
+        }
+        function onReviewRequested(id) {
+            root.providerReviewId = id
+        }
+    }
+
+    Timer {
+        id: providerUpdateNoticeTimer
+        interval: 1500
+        onTriggered: root.showProviderUpdateNotices()
+    }
+
+    onPlayerHoldsScreenChanged: if (!playerHoldsScreen && providerUpdateNotices.length > 0)
+                                    providerUpdateNoticeTimer.restart()
+
+    function showProviderUpdateNotices() {
+        const notices = providerUpdateNotices
+        if (notices.length === 0 || playerHoldsScreen)
+            return
+        providerUpdateNotices = []
+        const names = notices.map(notice => notice.name)
+        const together = names.slice(0, -1).join(", ") + " and " + names[names.length - 1] + " updated"
+        const message = notices.length === 1 ? notices[0].name + " updated to " + notices[0].version : together
+        const info = Store.updateInfo
+        const described = notices.find(notice => {
+            const entry = info[notice.id]
+            return entry && (String(entry.notes || "").length > 0 || (entry.changes || []).length > 0)
+        })
+        if (!described) {
+            toast.show(message, toast.actionDurationMs)
+            return
+        }
+        toast.showAction(message, "What's new", function () {
+            root.pushRoute("providerDetails", {
+                               "moduleId": described.id
+                           })
+        }, toast.actionDurationMs, true)
+    }
+
+    function closeProviderReview() {
+        providerReviewId = ""
+        Qt.callLater(function () {
+            if (root.activeTarget)
+                InputKeys.focus(root.activeTarget)
+        })
     }
 
     function resolveNetworkConsent(approved) {
@@ -850,6 +914,8 @@ KeyRouter {
             RemoteTargets.confirmLeaveGroup(false)
             return true
         }
+        if (providerReviewLoader.item)
+            return providerReviewLoader.item.back()
         if (providerOverlay) {
             providerOverlay.close()
             return true
@@ -880,6 +946,8 @@ KeyRouter {
             closeMediaInfo()
             return true
         }
+        if (navigationTarget === updatePrompt && updatePrompt.visibleNow)
+            return updatePrompt.back()
         if (root.playerExpanded) {
             if (miniPlayer.canMinimize) {
                 root.minimizeAudioPlayback()
@@ -1535,12 +1603,46 @@ KeyRouter {
         }
 
         ProviderUpdatePrompt {
+            id: updatePrompt
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.bottomMargin: root.safeBottomPx + Metrics.scaled(24)
             shown: root.chromeRoute === "home" && !root.playerHoldsScreen && App.initialized
             z: 65
+            // A remote can only answer what has focus. Touch leaves it alone.
+            onFocusRequested: {
+                if (!visibleNow || !Metrics.keyboardFocusActive || root.textInputActive || root.activeTarget
+                        !== root.navigationTarget || root.navigationTarget !== routeStack)
+                    return
+                root.navigationTarget = updatePrompt
+                InputKeys.focus(updatePrompt)
+            }
+            onLeaveRequested: if (root.navigationTarget === updatePrompt)
+                                  root.focusContent()
+            onVisibleNowChanged: if (!visibleNow && root.navigationTarget === updatePrompt)
+                                     root.focusContent()
+        }
+
+        Loader {
+            id: providerReviewLoader
+            anchors.fill: parent
+            z: 60
+            active: root.providerReviewId.length > 0
+            sourceComponent: ProviderReviewDialog {
+                readonly property var entry: Store.updateInfo[root.providerReviewId] || ({})
+                readonly property var module: Providers.modules.find(candidate => candidate.id
+                                                                                  === root.providerReviewId) || null
+                providerName: module ? module.name : root.providerReviewId
+                version: String(entry.version || "")
+                changes: entry.changes || []
+                notes: String(entry.notes || "")
+                onAccepted: {
+                    Store.approveUpdate(root.providerReviewId)
+                    root.closeProviderReview()
+                }
+                onDismissed: root.closeProviderReview()
+            }
         }
 
         Loader {

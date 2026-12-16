@@ -325,6 +325,14 @@ install it from a link to the repository: GitHub resolves to
 `-/releases/permalink/latest/downloads/spool-provider.json`, and any other site to
 `/spool-provider.json` at the address given. Installed providers are updated from the same place.
 
+`feed --notes "Fixes add-on skipping."` adds what changed: one plain line of at most 300
+characters, without links. Spool shows it as "What's new" after the update and beside an update
+it offers; a feed without notes is normal.
+
+An update that declares more `capabilities` or `origins` than the installed release is installed
+automatically only from the official store. From the community store or a link it waits until the
+viewer approves the added access.
+
 Feed entries carry `format: 3` from the validated manifest and have no `api`
 field. The same format discriminator applies to the feed and package; no
 separate API-version compatibility gate is used.
