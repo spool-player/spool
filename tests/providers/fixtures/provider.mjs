@@ -226,6 +226,11 @@ export function createSource(config, sourceHost) {
             return {released: Boolean(next)};
         },
         startedHeld: function() { return {started: started.slice()}; },
+        busy: function(args) {
+            const end = Date.now() + args.milliseconds;
+            while (Date.now() < end) {}
+            return {};
+        },
         timerSpin: function(args, host) {
             return host.delay(10).then(function() { while (true) {} });
         },

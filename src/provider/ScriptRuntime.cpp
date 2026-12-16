@@ -724,6 +724,7 @@ private:
 };
 
 struct ScriptRuntime::Private {
+    static constexpr int kMailboxCalls = 1024;
     QThread thread;
     ScriptWorker *worker = nullptr;
     std::atomic<int> queued = 0;
@@ -737,7 +738,11 @@ struct ScriptRuntime::Private {
         auto promise = std::make_shared<QPromise<T>>();
         promise->start();
         auto future = promise->future();
-        if (queued.fetch_add(1) >= 64) {
+        // Calls posted while the worker is busy wait here unread. This bound
+        // is only against a runaway flood: the worker's own limits (eight
+        // running and 64 waiting per account) decide what a burst may queue,
+        // so a Home load that asks for every library at once must fit.
+        if (queued.fetch_add(1) >= kMailboxCalls) {
             --queued;
             fail(promise, "queue_limit");
             return awaitResult(std::move(future));
