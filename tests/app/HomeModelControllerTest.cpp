@@ -11,9 +11,12 @@
 #include <QEventLoop>
 #include <QJsonArray>
 #include <QPromise>
+#include <QSet>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -56,6 +59,8 @@ public:
     bool failResume = false;
     bool failNext = false;
     bool failLatest = false;
+    QSet<QString> failLatestIds;
+    QStringList latestRequestedIds;
     bool failBrowse = false;
     int resumeRequests = 0;
     int nextRequests = 0;
@@ -131,7 +136,8 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchLatestItems(QString parent, int) override
     {
         ++latestRequests;
-        if (failLatest)
+        latestRequestedIds.append(parent);
+        if (failLatest || failLatestIds.contains(parent))
             throw std::runtime_error("fixture latest failure");
         if (auto pending = pendingLatest.value(parent)) {
             auto future = pending->future();
@@ -528,6 +534,50 @@ void testHomeOnlyLibraries()
         "a placement change rebuilds the row");
 }
 
+void testHomeOnlyRowFailureAndHiding()
+{
+    QTemporaryDir settingsDir;
+    require(settingsDir.isValid(), "temporary settings directory");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    QSettings().clear();
+    HomeCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    auto shelf = library(QStringLiteral("shelf"), QStringLiteral("Popular"));
+    shelf.homeOnly = true;
+    const auto films = library(QStringLiteral("films"), QStringLiteral("Films"));
+    catalog.latest.insert(films.id, { movie(QStringLiteral("added")) });
+    catalog.failLatestIds.insert(shelf.id);
+    libraries.setLibraries({ shelf, films });
+    home.refresh(libraries.libraries());
+    require(home.latestLibraryRows().size() == 1 && home.latestLibraryRows()[0].toMap()["libraryId"] == films.id,
+        "a failing Home-only row without cached cards drops out");
+    const int resumeRequests = catalog.resumeRequests;
+    home.refresh(libraries.libraries());
+    require(catalog.resumeRequests == resumeRequests && !home.loading(),
+        "a failing Home-only row does not leave Home unsettled and refetched on every visit");
+
+    catalog.failLatestIds.clear();
+    catalog.latest.insert(shelf.id, { movie(QStringLiteral("popular")) });
+    catalog.latestRequestedIds.clear();
+    require(libraries.hideLibrary(shelf.id), "hide the Home-only row");
+    const QVariantList hiddenRows = home.latestLibraryRows();
+    require(!catalog.latestRequestedIds.contains(shelf.id)
+            && std::none_of(hiddenRows.cbegin(), hiddenRows.cend(),
+                [&shelf](const QVariant& row) { return row.toMap()["libraryId"] == shelf.id; }),
+        "a hidden Home-only row is neither fetched nor shown");
+    catalog.latestRequestedIds.clear();
+    require(libraries.showLibrary(shelf.id), "restore the Home-only row");
+    require(catalog.latestRequestedIds.contains(shelf.id) && home.latestLibraryRows().size() == 2,
+        "restoring a Home-only row fetches it again");
+    const int settled = catalog.resumeRequests;
+    require(libraries.hideLibrary(films.id) && catalog.resumeRequests == settled,
+        "hiding an ordinary library does not refetch Home");
+    QSettings().clear();
+}
+
 void testLibraryPrefetchBehavior()
 {
     auto waitMs = [](int ms) {
@@ -627,6 +677,7 @@ SPOOL_TEST_MAIN("home-model-controller")
     testDiskCache(temporary.filePath("payload.sqlite"));
     testPlaybackReconciliation();
     testHomeOnlyLibraries();
+    testHomeOnlyRowFailureAndHiding();
     testLibraryPrefetchBehavior();
     return 0;
 }

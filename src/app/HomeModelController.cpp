@@ -200,6 +200,11 @@ bool HomeLibraryModel::moveLibrary(int from, int to)
     return m_libraries.moveLibrary(mapToSource(index(from, 0)).row(), mapToSource(index(to, 0)).row());
 }
 
+bool HomeLibraryModel::isHidden(const QString& libraryId) const
+{
+    return m_libraries.isHidden(libraryId);
+}
+
 bool HomeLibraryModel::hasHiddenLibraries() const
 {
     const auto& libraries = m_libraries.libraries();
@@ -233,6 +238,22 @@ HomeModelController::HomeModelController(DatabaseManager *database, Catalog *cat
         m_providerAccountScopeKey = m_sources->homeScopeKey(m_homeQuery);
         connect(m_sources, &SourceHub::homeProvidersChanged, this, &HomeModelController::updateProviderScope);
     }
+    // Hiding or restoring a Home-only library adds or drops its only surface.
+    connect(&libraries, &LibraryListModel::hiddenLibraryIdsChanged, this, [this] {
+        if (!m_allLibraries.empty() && rowLibraries(m_allLibraries) != m_rowLibraries)
+            refresh(m_allLibraries);
+    });
+}
+
+std::vector<LibraryItem> HomeModelController::rowLibraries(const std::vector<LibraryItem>& libraries) const
+{
+    std::vector<LibraryItem> rows;
+    rows.reserve(libraries.size());
+    for (const LibraryItem& library : libraries) {
+        if (!library.homeOnly || !m_libraries.isHidden(library.id))
+            rows.push_back(library);
+    }
+    return rows;
 }
 
 QVariantList HomeModelController::providerChoices() const
@@ -461,15 +482,17 @@ void HomeModelController::setLibrariesLoading(bool loading)
     emit loadingChanged();
 }
 
-void HomeModelController::refresh(const std::vector<LibraryItem>& libraries)
+void HomeModelController::refresh(const std::vector<LibraryItem>& allLibraries)
 {
-    const bool inventoryChanged = libraries.size() != m_allLibraries.size()
-        || !std::equal(libraries.begin(), libraries.end(), m_allLibraries.begin(),
+    m_allLibraries = allLibraries;
+    const std::vector<LibraryItem> libraries = rowLibraries(allLibraries);
+    const bool inventoryChanged = libraries.size() != m_rowLibraries.size()
+        || !std::equal(libraries.begin(), libraries.end(), m_rowLibraries.begin(),
             [](const LibraryItem& next, const LibraryItem& current) {
                 return next.id == current.id && next.name == current.name
                     && next.collectionType == current.collectionType && next.homeOnly == current.homeOnly;
             });
-    m_allLibraries = libraries;
+    m_rowLibraries = libraries;
     if (!m_api || !m_api->signedIn())
         return;
     if (m_loaded || m_refreshInFlight) {
@@ -590,7 +613,11 @@ QCoro::Task<void> HomeModelController::refreshAsync(
             if (!items.empty())
                 latestSections.push_back({ order, library, std::move(items) });
         } catch (const std::exception&) {
-            complete = false;
+            // A Home-only row is often a third-party catalogue that comes and
+            // goes; it keeps its last cards or drops out, but never holds the
+            // rest of Home back from being saved and settled.
+            if (!library.homeOnly)
+                complete = false;
             qWarning() << "home: latest fetch failed";
             failedLatestOrders.push_back(order);
         }
@@ -925,6 +952,7 @@ void HomeModelController::reset()
     m_recentLibraryIds.clear();
     m_latestLibrarySections.clear();
     m_allLibraries.clear();
+    m_rowLibraries.clear();
     emit latestLibraryRowsChanged();
     emit loadingChanged();
 }
