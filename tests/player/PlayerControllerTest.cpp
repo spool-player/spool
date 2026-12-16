@@ -28,6 +28,7 @@
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTcpServer>
@@ -113,6 +114,12 @@ struct PlayerControllerTestAccess {
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
+    static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
+
+    static bool holdsCore(const PlayerController& player)
+    {
+        return player.m_mpvLifecycle.handle();
+    }
 
     static void runAudioDeviceContract(NativeAppWindow& window)
     {
@@ -657,6 +664,17 @@ void processFor(int milliseconds)
     }
 }
 
+bool settlesWithin(int milliseconds, const std::function<bool()>& condition)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition() && timer.elapsed() < milliseconds) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(1);
+    }
+    return condition();
+}
+
 PlaybackSession audioSession(const QString& directory, const QString& id, int seconds, quint16 channels = 1)
 {
     const QString path = directory + QLatin1Char('/') + id + QStringLiteral(".wav");
@@ -1073,6 +1091,8 @@ void transportLoadLifecycle(const QString& directory, NativeAppWindow& window)
         "a rejected transport configure ends the pending load");
     require(!player.fileLoaded() && player.errorText().contains(QStringLiteral("streaming policy")),
         "failed policy installation cannot load a playable file");
+    require(settlesWithin(3000, [&] { return !PlayerControllerTestAccess::holdsCore(player); }),
+        "a load the transport rejects releases its core");
 
     const PlaybackSession replacement = audioSession(directory, QStringLiteral("replacement-policy"), 8);
     player.play(rejected);
@@ -1518,6 +1538,75 @@ void Spool::PlayerControllerTestAccess::runAudioOutputObservationContract(
     qInstallMessageHandler(forward);
 }
 
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+// A load can fail before mpv sees it: here the remembered certificate of the
+// server cannot be written where playback reads it. The failed core is
+// released as one whose file ended would be, so the next play can prepare and
+// warm a core again, and a play started straight after keeps the core it
+// builds.
+void Spool::PlayerControllerTestAccess::runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory)
+{
+    QTemporaryDir root;
+    require(root.isValid(), "the trust fixture directory opens");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.filePath(QStringLiteral("settings")));
+    const QByteArray cacheHome = qgetenv("SPOOL_CACHE_HOME");
+    const QByteArray dataHome = qgetenv("XDG_DATA_HOME");
+    qputenv("SPOOL_CACHE_HOME", QFile::encodeName(root.filePath(QStringLiteral("cache"))));
+    qputenv("XDG_DATA_HOME", QFile::encodeName(root.filePath(QStringLiteral("data"))));
+    // A file stands where the trust directory goes, so neither creating that
+    // directory nor writing into it can succeed, whoever runs the test. No
+    // certificate file exists yet, which is what makes the load write one.
+    require(QDir().mkpath(root.filePath(QStringLiteral("cache"))), "the cache fixture opens");
+    QFile blocker(root.filePath(QStringLiteral("cache/tls")));
+    require(blocker.open(QIODevice::WriteOnly) && blocker.write("x") == 1, "a file blocks the trust directory");
+    blocker.close();
+
+    QFile pem(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem"));
+    require(pem.open(QIODevice::ReadOnly), "the certificate fixture opens");
+    const QSslCertificate certificate(pem.readAll(), QSsl::Pem);
+    const QUrl origin(QStringLiteral("https://127.0.0.1:9"));
+    TlsTrustController trust;
+    trust.rememberCertificate(origin, certificate);
+    require(!trust.trustedCertificate(origin).isNull(), "the server's certificate is remembered");
+    MediaOriginSource source(origin);
+    PlayerController player(&window, &source, &trust, {});
+    player.m_idleStreamingMemoryTimer.stop();
+    player.m_idleMpvPreparationEnabled = false;
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const PlaybackSession session = audioSession(directory, QStringLiteral("trust-write"), 8);
+    const auto failsToLoad = [&] {
+        player.play(session);
+        waitUntil([&] { return !player.sessionActive(); }, "the load ends");
+        require(player.errorText().contains(QStringLiteral("trusted server certificate")),
+            "the load fails on the certificate it could not write");
+    };
+
+    failsToLoad();
+    require(settlesWithin(3000, [&] { return !holdsCore(player); }),
+        "a load that fails before mpv opens it releases its core");
+
+    failsToLoad();
+    processFor(200);
+    require(blocker.remove(), "the trust directory is unblocked");
+    player.play(session);
+    waitUntil([&] { return player.fileLoaded(); }, "a play started straight after the failure loads");
+    mpv_handle *replacement = player.m_mpvLifecycle.handle();
+    processFor(1200);
+    require(player.sessionActive() && player.fileLoaded() && player.m_mpvLifecycle.handle() == replacement,
+        "the failed load's teardown leaves the next play's core alone");
+    player.stop();
+    player.teardownMpv();
+    for (const auto& [name, value] :
+        { std::pair { "SPOOL_CACHE_HOME", cacheHome }, std::pair { "XDG_DATA_HOME", dataHome } }) {
+        if (value.isEmpty())
+            qunsetenv(name);
+        else
+            qputenv(name, value);
+    }
+}
+#endif
+
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
 void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
 {
@@ -1789,6 +1878,9 @@ SPOOL_TEST_MAIN("player-controller")
     localPlaylistLifecycle(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
     offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);
+#endif
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    PlayerControllerTestAccess::runFailedTrustWriteContract(window, directory.path());
 #endif
     return EXIT_SUCCESS;
 }

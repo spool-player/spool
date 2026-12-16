@@ -2029,12 +2029,8 @@ void PlayerController::completePlaySessionLoad(
             && qFuzzyCompare(adopted->playbackSpeed + 1.0, effectivePlaybackSpeed() + 1.0)
             && adopted->subtitlePreferences == m_subtitlePreferences
             && adopted->subtitlesEnabled == m_tracks.subtitlesEnabled() && adopted->hdrPlayback == m_hdrPlayback;
-        if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle)) {
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText = QStringLiteral("libmpv rejected the playback settings.");
-            stopProgressReporting(true);
-            return;
-        }
+        if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle))
+            return failLoad(QStringLiteral("libmpv rejected the playback settings."));
     }
 
     m_mpvLifecycle.beginFileLoad();
@@ -2043,39 +2039,23 @@ void PlayerController::completePlaySessionLoad(
     // timeline before the server's scheduled Unpause command. Set pause on
     // the idle mpv core before loadfile so even the first decoded frame is
     // held. Ordinary playback explicitly clears any inherited pause state.
-    if (!setAsyncMpvProperty(handle, "pause", m_paused ? "yes" : "no")) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = QStringLiteral("libmpv rejected the initial playback state.");
-        stopProgressReporting(true);
-        return;
-    }
+    if (!setAsyncMpvProperty(handle, "pause", m_paused ? "yes" : "no"))
+        return failLoad(QStringLiteral("libmpv rejected the initial playback state."));
 
     QString subtitlePreloadError;
-    if (!applyPlatformSubtitlePreload(handle, session, m_subtitlePreferences.language, subtitlePreloadError)) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = subtitlePreloadError;
-        stopProgressReporting(true);
-        return;
-    }
+    if (!applyPlatformSubtitlePreload(handle, session, m_subtitlePreferences.language, subtitlePreloadError))
+        return failLoad(subtitlePreloadError);
 
     QByteArray urlBytes = session.url.toUtf8();
     if (usesUserMpvConfig() || m_sessionRequestHeaders != m_appliedRequestHeaders) {
-        if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders, true)) {
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText = QStringLiteral("libmpv rejected the authenticated media request.");
-            stopProgressReporting(true);
-            return;
-        }
+        if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders, true))
+            return failLoad(QStringLiteral("libmpv rejected the authenticated media request."));
         m_appliedRequestHeaders = m_sessionRequestHeaders;
     }
     // The core was prepared with tls-verify=yes, ahead of any user config.
     // This re-asserts it against a user script that lowered it since.
-    if (!setAsyncMpvProperty(handle, "tls-verify", "yes")) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = QStringLiteral("libmpv could not enable secure certificate verification.");
-        stopProgressReporting(true);
-        return;
-    }
+    if (!setAsyncMpvProperty(handle, "tls-verify", "yes"))
+        return failLoad(QStringLiteral("libmpv could not enable secure certificate verification."));
     if (!m_localPlaylist && m_api && m_tlsTrust) {
         const QSslCertificate& certificate = m_sessionTrustCertificate;
         if (!certificate.isNull()) {
@@ -2087,20 +2067,12 @@ void PlayerController::completePlaySessionLoad(
             QFile trustFile(trustPath);
             if ((!trustFile.exists() || trustFile.size() == 0)
                 && (!trustFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
-                    || trustFile.write(certificatePem) != certificatePem.size())) {
-                m_mpvLifecycle.cancelFileLoad();
-                m_errorText = QStringLiteral("The trusted server certificate could not be prepared for playback.");
-                stopProgressReporting(true);
-                return;
-            }
+                    || trustFile.write(certificatePem) != certificatePem.size()))
+                return failLoad(QStringLiteral("The trusted server certificate could not be prepared for playback."));
             trustFile.close();
             const QByteArray encodedTrustPath = QFile::encodeName(trustPath);
-            if (!setAsyncMpvProperty(handle, "tls-ca-file", encodedTrustPath.constData())) {
-                m_mpvLifecycle.cancelFileLoad();
-                m_errorText = QStringLiteral("libmpv rejected the trusted server certificate.");
-                stopProgressReporting(true);
-                return;
-            }
+            if (!setAsyncMpvProperty(handle, "tls-ca-file", encodedTrustPath.constData()))
+                return failLoad(QStringLiteral("libmpv rejected the trusted server certificate."));
         }
     }
     const double startSeconds
@@ -2108,12 +2080,8 @@ void PlayerController::completePlaySessionLoad(
     const double streamStartSeconds = m_timeline.streamSeconds(startSeconds);
     if (streamStartSeconds >= 0.001) {
         const QByteArray startValue = QByteArray::number(streamStartSeconds, 'f', 3);
-        if (!setAsyncMpvProperty(handle, "start", startValue.constData())) {
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText = QStringLiteral("libmpv rejected the resume position.");
-            stopProgressReporting(true);
-            return;
-        }
+        if (!setAsyncMpvProperty(handle, "start", startValue.constData()))
+            return failLoad(QStringLiteral("libmpv rejected the resume position."));
         qInfo() << "player: resume source seconds=" << startSeconds << "stream seconds=" << streamStartSeconds;
     }
 #ifdef Q_OS_ANDROID
@@ -2121,37 +2089,21 @@ void PlayerController::completePlaySessionLoad(
     if (contentUrl.scheme() == QLatin1String("content")) {
         m_contentPlaybackFile.setFileName(contentUrl.toString(QUrl::FullyEncoded));
         if (!m_contentPlaybackFile.open(QIODevice::ReadOnly) || m_contentPlaybackFile.handle() < 0
-            || lseek(m_contentPlaybackFile.handle(), 0, SEEK_SET) == static_cast<off_t>(-1)) {
-            m_contentPlaybackFile.close();
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText
-                = QStringLiteral("The downloaded file could not be opened for seekable playback. Check folder access.");
-            stopProgressReporting(true);
-            return;
-        }
+            || lseek(m_contentPlaybackFile.handle(), 0, SEEK_SET) == static_cast<off_t>(-1))
+            return failLoad(
+                QStringLiteral("The downloaded file could not be opened for seekable playback. Check folder access."));
         urlBytes = QByteArrayLiteral("fd://") + QByteArray::number(m_contentPlaybackFile.handle());
     }
 #endif
     if (m_localPlaylist) {
-        if (!loadLocalFiles(localFiles)) {
-            m_errorText = QStringLiteral("mpv could not open the local playlist or files.");
-            stopProgressReporting(true);
-            scheduleMpvTeardown();
-            return;
-        }
+        if (!loadLocalFiles(localFiles))
+            return failLoad(QStringLiteral("mpv could not open the local playlist or files."));
         int64_t playlistCount = 0;
-        if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0) {
-            m_errorText = QStringLiteral("The local playlist contains no playable entries.");
-            stopProgressReporting(true);
-            scheduleMpvTeardown();
-            return;
-        }
+        if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0)
+            return failLoad(QStringLiteral("The local playlist contains no playable entries."));
         const char *start[] = { "playlist-play-index", "0", nullptr };
-        if (mpv_command(handle, start) < 0) {
-            m_errorText = QStringLiteral("mpv could not start the local playlist.");
-            stopProgressReporting(true);
-            scheduleMpvTeardown();
-        }
+        if (mpv_command(handle, start) < 0)
+            failLoad(QStringLiteral("mpv could not start the local playlist."));
         return;
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
@@ -2211,13 +2163,24 @@ void PlayerController::submitTransportLoad(quint64 serial)
 
 void PlayerController::failTransportLoad(bool configuration)
 {
+    failLoad(configuration ? QStringLiteral("libmpv rejected the streaming policy.")
+                           : QStringLiteral("libmpv rejected the playback URL."));
+}
+
+void PlayerController::failLoad(const QString& message)
+{
     m_mpvLifecycle.cancelFileLoad();
-    m_errorText = configuration ? QStringLiteral("libmpv rejected the streaming policy.")
-                                : QStringLiteral("libmpv rejected the playback URL.");
+    m_errorText = message;
 #ifdef Q_OS_ANDROID
-    if (m_contentPlaybackFile.isOpen())
-        scheduleMpvTeardown();
+    // mpv never opened fd:// for a load that failed before or at loadfile, so
+    // the descriptor can close now and the core can still retire off the GUI
+    // thread: teardownMpv destroys it synchronously while the file is open.
+    m_contentPlaybackFile.close();
 #endif
+    // The END_FILE order: the stop report may synchronously start a successor,
+    // so the teardown is scheduled against this core before it goes out. A
+    // successor retires the core itself, and the timer then finds it gone.
+    scheduleMpvTeardown();
     stopProgressReporting(true);
 }
 

@@ -507,6 +507,9 @@ private:
     void configureTransportForLoad(QByteArrayList loadCommand);
     void submitTransportLoad(quint64 serial);
     void failTransportLoad(bool configuration);
+    // Ends a load that never reached mpv as END_FILE ends a failed one: the
+    // adopted core is retired, so a later play can prepare and warm one again.
+    void failLoad(const QString& message);
     void updateBackgroundNetwork();
     void updateNetworkTransport();
     double networkMediaBitrate() const;
