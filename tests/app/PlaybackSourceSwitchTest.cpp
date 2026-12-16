@@ -176,14 +176,15 @@ SPOOL_TEST_MAIN("playback-source-switch")
     require(found.size() == 1 && f.hub->alternatesOf(found.front().id).size() == 2,
         "search shows the film once and keeps both copies");
 
-    // Resuming a title from another copy's progress starts this copy there.
+    // Resuming from another copy's progress starts this copy at the same
+    // point of its own length: 4 s into a 50 s cut is 8 s into this 100 s one.
     constexpr qint64 second = 10'000'000;
-    f.app->playItemIdFrom(a, 8 * second, 100 * second);
+    f.app->playItemIdFrom(a, 4 * second, 50 * second);
     waitUntil([&] { return f.player->fileLoaded() || !f.player->errorText().isEmpty(); }, "the first copy loads");
     require(f.player->fileLoaded() && f.app->playingItemId() == a, qPrintable(f.player->errorText()));
     require(f.resolves(f.first).constLast().toMap().value(QStringLiteral("positionTicks")).toString().toLongLong()
             == 8 * second,
-        "a copy chosen on details resumes from the progress the page showed");
+        "a copy chosen on details resumes from the progress the page showed, scaled to its length");
     require(f.app->playbackAlternates() == f.hub->alternatesOf(a), "the player offers both copies");
 
     // The offer needs a copy that should play better than the one buffering.

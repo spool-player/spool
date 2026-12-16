@@ -519,7 +519,7 @@ SPOOL_TEST_MAIN("source-hub")
             {"id":"playable-copy","title":"The lookup film extended","type":"Movie","year":2011,"externalIds":{"Imdb":"tt700"}}
         ])JSON");
         const auto identityAccount = [&](const QString& key, const QString& detail, const QVariantList& items,
-                                         const QVariantMap& variants = {}) {
+                                         const QVariantMap& variants = {}, const QVariantMap& detailsDelays = {}) {
             const QString account = identityRegistry.finishSetup({},
                 { { QStringLiteral("module"), QStringLiteral("fixture.test") }, { QStringLiteral("account"), key },
                     { QStringLiteral("group"), key }, { QStringLiteral("label"), QStringLiteral("Private username") },
@@ -527,6 +527,7 @@ SPOOL_TEST_MAIN("source-hub")
                     { QStringLiteral("configuration"),
                         QVariantMap { { QStringLiteral("searchItems"), items },
                             { QStringLiteral("variants"), variants },
+                            { QStringLiteral("detailsDelays"), detailsDelays },
                             { QStringLiteral("server"),
                                 QStringLiteral("https://media.example:32400/private?token=secret") } } } });
             identityRegistry.useAccount(account);
@@ -534,17 +535,20 @@ SPOOL_TEST_MAIN("source-hub")
             return account;
         };
         const QVariantMap leftVariants = QJsonDocument::fromJson(R"JSON({"imdb":[{"id":"v","sizeBytes":9000000000,
-            "bitrate":10000000,"streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}]})JSON")
+            "bitrate":10000000,"streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}],
+            "fallback":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1280,"height":720}]}]})JSON")
                                              .object()
                                              .toVariantMap();
         const QVariantMap rightVariants = QJsonDocument::fromJson(R"JSON({"imdb-copy":[{"id":"v","bitrate":40000000,
-            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":1600,"rangeType":"HDR10"}]}]})JSON")
+            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":1600,"rangeType":"HDR10"}]}],
+            "fallback-copy":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}]})JSON")
                                               .object()
                                               .toVariantMap();
         const QString first
             = identityAccount(QStringLiteral("identity-a"), QStringLiteral("d3fb29df803f"), left, leftVariants);
-        const QString second
-            = identityAccount(QStringLiteral("identity-b"), QStringLiteral("media"), right, rightVariants);
+        // One copy's details are slow, as from a server that is struggling.
+        const QString second = identityAccount(QStringLiteral("identity-b"), QStringLiteral("media"), right,
+            rightVariants, { { QStringLiteral("fallback-copy"), 1500 } });
         for (const QString& account : { first, second }) {
             const QVariantMap origin = identityHub.originOf(identityHub.scoped(account, QStringLiteral("lib")));
             require(origin.value(QStringLiteral("serverName")).toString() == QStringLiteral("media.example:32400"),
@@ -633,6 +637,31 @@ SPOOL_TEST_MAIN("source-hub")
                 && names[1].toMap().value(QStringLiteral("name")).toString() == QStringLiteral("media.example:32400")
                 && names[1].toMap().value(QStringLiteral("quality")).toString().isEmpty(),
             "before any details the menu lists the copies by name in search order");
+        // A slow copy holds back only its own row: the others' quality shows
+        // as soon as their details arrive.
+        const QString quick = identityHub.scoped(first, QStringLiteral("fallback"));
+        const QString slow = identityHub.scoped(second, QStringLiteral("fallback-copy"));
+        require(identityHub.alternatesOf(quick).size() == 2, "the exact-title fallback copies are one title");
+        std::vector<QHash<QString, QString>> answers;
+        QObject::connect(
+            &identityHub, &SourceHub::sourceChoicesReady, [&](int request, const QString&, const QVariantList& answer) {
+                if (request != choicesRequest)
+                    return;
+                QHash<QString, QString> quality;
+                for (const QVariant& row : answer)
+                    quality.insert(row.toMap().value(QStringLiteral("itemId")).toString(),
+                        row.toMap().value(QStringLiteral("quality")).toString());
+                answers.push_back(quality);
+            });
+        choicesRequest = identityHub.requestSourceChoices(quick);
+        waitUntil([&] { return !answers.empty() && !answers.back().value(slow).isEmpty(); },
+            "the slow copy's quality arrives last");
+        const auto quickFirst = std::find_if(
+            answers.begin(), answers.end(), [&](const auto& answer) { return !answer.value(quick).isEmpty(); });
+        require(quickFirst != answers.end() && quickFirst->value(slow).isEmpty()
+                && quickFirst->value(quick) == QStringLiteral("720p · H.264")
+                && answers.back().value(slow) == QStringLiteral("1080p · H.264"),
+            "each copy's row fills in when its own details arrive, before a slow copy answers");
 
         // A downloaded copy merges by title and year. It is on this device:
         // named, never offline, and ahead of the servers.
