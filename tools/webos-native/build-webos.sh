@@ -30,7 +30,7 @@ fetch_toolchain_ffmpeg() {
   version="$(toolchain_field "$ROOT" ffmpeg.version)"
   url="$(toolchain_field "$ROOT" ffmpeg.url)"
   sha="$(toolchain_field "$ROOT" ffmpeg.sha256)"
-  download_verified "$url" "$sha" "$(download_root "$ROOT")/ffmpeg-$version.tar.xz"
+  download_verified "$url" "$sha" "$(download_root "$ROOT")/ffmpeg-$version-$sha.tar.xz"
 }
 
 run_phase() {

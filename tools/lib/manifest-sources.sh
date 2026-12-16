@@ -109,7 +109,9 @@ verify_sha256() {
 #
 # Where verified archives are kept: SPOOL_DOWNLOAD_DIR, which the Nix shells
 # point at one directory for every worktree outside CI, else the tree's own
-# build/downloads. Every archive is checked against its pin before use.
+# build/downloads. Every archive is checked against its pin before use, and
+# names in it carry the pin, so worktrees on different pins never replace
+# each other's archive.
 download_root() {
   printf '%s\n' "${SPOOL_DOWNLOAD_DIR:-$1/build/downloads}"
 }
@@ -123,6 +125,8 @@ download_verified() {
   local partial="$destination.part-$$"
 
   mkdir -p "$(dirname "$destination")"
+  # Partial downloads that an interrupted fetch left behind.
+  find "$(dirname "$destination")" -maxdepth 1 -name '*.part-*' -mmin +1440 -delete 2>/dev/null || true
   if [[ -f "$destination" ]] \
       && verify_sha256 "$destination" "$expected" >/dev/null 2>&1; then
     return 0

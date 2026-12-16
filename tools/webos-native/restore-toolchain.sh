@@ -33,7 +33,7 @@ if [[ -x "$gcc" ]]; then
   exit 0
 fi
 
-archive="$(download_root "$ROOT")/$(basename "$url")"
+archive="$(download_root "$ROOT")/$sha-$(basename "$url")"
 download_verified "$url" "$sha" "$archive"
 
 tmp="$(mktemp -d)"

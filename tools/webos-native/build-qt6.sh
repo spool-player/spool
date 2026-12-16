@@ -227,10 +227,10 @@ qt_module_patch_hash() {
 }
 
 extract_if_needed() {
-  local tarball="$1"
-  local src_dir="$2"
-  local module expected
-  module="$(basename "$tarball" "-everywhere-src-$QT_VERSION.tar.xz")"
+  local module="$1"
+  local tarball="$2"
+  local src_dir="$3"
+  local expected
   expected="$(toolchain_field "$ROOT" "qt.sources.$module")"
   # Patches may change without a Qt version bump. Start from pristine source
   # rather than applying a renamed/revised patch on top of its old contents.
@@ -305,9 +305,9 @@ fetch_sources() {
   modules="$(manifest_json_array "$QT_MANIFEST" modules)"
   while IFS= read -r module; do
     src="$SRC_DIR/$module-everywhere-src-$QT_VERSION"
-    archive="$(download_root "$ROOT")/$module-everywhere-src-$QT_VERSION.tar.xz"
+    archive="$(download_root "$ROOT")/$module-everywhere-src-$QT_VERSION-$(toolchain_field "$ROOT" "qt.sources.$module").tar.xz"
     download_submodule "$module" "$archive"
-    extract_if_needed "$archive" "$src"
+    extract_if_needed "$module" "$archive" "$src"
   done <<<"$modules"
 
   apply_local_patches

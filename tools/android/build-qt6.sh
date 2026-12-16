@@ -118,7 +118,7 @@ fetch_sources() {
   while IFS= read -r module; do
     [[ -n "$module" ]] || continue
     sha="$(toolchain_field "$ROOT" "qt.sources.$module")"
-    archive="$DOWNLOAD_ROOT/$module-everywhere-src-$QT_VERSION.tar.xz"
+    archive="$DOWNLOAD_ROOT/$module-everywhere-src-$QT_VERSION-$sha.tar.xz"
     source="$SOURCE_ROOT/$module"
     download_verified "$QT_BASE_URL/$module-everywhere-src-$QT_VERSION.tar.xz" "$sha" "$archive"
     extract_verified_source "$archive" "$sha" "$source"
