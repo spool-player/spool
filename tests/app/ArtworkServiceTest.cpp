@@ -426,6 +426,45 @@ void twinsShareOneFetch()
     require(server.gets(QStringLiteral("twin")) == 1, "one poster shown three times at once is fetched once");
 }
 
+// Tiles sharing a fetch that fails all hear of the failure, from one GET.
+void twinsShareOneFailure()
+{
+    ImageServer server;
+    server.hold = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    const QString url = server.url(QStringLiteral("missing-twin"));
+    const auto responses = request(service, { url, url, url });
+    require(SpoolTests::waitForEvent([&] { return server.total() > 0 && service.outstandingRequests() == 3; }),
+        "the missing poster is requested");
+    server.release();
+    const QStringList errors = finish(responses);
+    require(errors.count(QString()) == 0, "every tile waiting on a failed fetch hears of the failure");
+    require(server.gets(QStringLiteral("missing-twin")) == 1, "a missing poster shown three times is fetched once");
+}
+
+// A tile that joins a prefetch and then goes away gives its download slot
+// back: with one download at a time, the next tile does not wait for a
+// prefetch nobody is looking at.
+void cancelledJoinReleasesItsSlot()
+{
+    ImageServer server;
+    server.hold = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(1);
+    const QString prefetched = server.url(QStringLiteral("prefetched"));
+    service.prefetch({ prefetched });
+    require(SpoolTests::waitForEvent([&] { return server.total() == 1; }), "the poster is prefetched");
+    const auto joined = request(service, { prefetched });
+    require(SpoolTests::waitForEvent([&] { return service.outstandingRequests() == 1; }), "a tile joins the prefetch");
+    joined[0]->cancel();
+    finish(joined);
+    const auto next = request(service, { server.url(QStringLiteral("next")) });
+    require(SpoolTests::waitForEvent([&] { return server.gets(QStringLiteral("next")) == 1; }, 10000),
+        "a cancelled tile's slot goes to the next tile, not to the prefetch it had joined");
+    server.release();
+    require(finish(next)[0].isEmpty(), "the next tile renders");
+}
+
 // A tile that becomes visible while its poster is being prefetched waits for
 // that prefetch, and keeps it when the other prefetches are cancelled.
 void renderJoinsPrefetch()
@@ -480,6 +519,8 @@ SPOOL_TEST_MAIN("artwork-service")
     pageLoadFetchesOnce(true);
     twinsShareOneFetch();
     renderJoinsPrefetch();
+    twinsShareOneFailure();
+    cancelledJoinReleasesItsSlot();
     require(getsAfterLateCancel(QStringLiteral("late")) == 1, "bytes fetched for a cancelled tile are kept");
     require(getsAfterLateCancel(QStringLiteral("missing-late")) == 2, "a failed fetch leaves nothing cached");
     std::cout << "artwork-service: cancellation, FIFO fairness, bounded prefetch, delivery ticks, credential policy "

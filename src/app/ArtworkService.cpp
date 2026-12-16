@@ -161,9 +161,11 @@ public:
         if (fetch != m_fetches.end()) {
             fetch->waiters.removeIf([requestId](const Waiter& waiter) { return waiter.requestId == requestId; });
             // Other tiles still wait for it, or it is a prefetch, which the
-            // byte cache wants either way.
+            // byte cache wants either way but no longer holds a render slot.
             if (fetch->waiters.isEmpty() && !fetch->prefetch)
                 abandon(fetch);
+            else if (fetch->waiters.isEmpty())
+                releaseSlot(*fetch);
         }
         drainRender();
         drainPrefetch();
