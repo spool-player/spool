@@ -184,6 +184,49 @@ TestCase {
         compare(home.leaves, 1)
     }
 
+    QtObject {
+        id: updatingStore
+        signal updated(string id, string name, string version, bool background)
+        property var updateInfo: ({})
+    }
+
+    Component {
+        id: noticesComponent
+        Shell.ProviderUpdateNotices {
+            property var said: []
+            store: updatingStore
+            groupWindowMs: 50
+            onNotify: (message, detailsId) => said = said.concat([[message, detailsId]])
+        }
+    }
+
+    function test_noticesGroupInstallsThatLandTogether() {
+        const notices = createTemporaryObject(noticesComponent, testCase)
+        updatingStore.updateInfo = ({
+                                        "sample.source": {
+                                            "notes": "Adds live TV.",
+                                            "changes": []
+                                        }
+                                    })
+        updatingStore.updated("example.addon", "Example Add-on", "0.2.1", true)
+        updatingStore.updated("sample.source", "Sample Source", "1.4.0", true)
+        tryCompare(notices, "said", [["Example Add-on and Sample Source updated", "sample.source"]])
+        updatingStore.updated("example.addon", "Example Add-on", "0.2.2", true)
+        tryCompare(notices, "said", [["Example Add-on and Sample Source updated", "sample.source"],
+                                     ["Example Add-on updated to 0.2.2", ""]])
+    }
+
+    function test_noticesWaitForThePlayer() {
+        const notices = createTemporaryObject(noticesComponent, testCase)
+        updatingStore.updateInfo = ({})
+        notices.held = true
+        updatingStore.updated("example.addon", "Example Add-on", "0.2.1", true)
+        wait(150)
+        compare(notices.said, [], "nothing is said over the player")
+        notices.held = false
+        tryCompare(notices, "said", [["Example Add-on updated to 0.2.1", ""]])
+    }
+
     function test_screenshots() {
         const cases = [
                   {
@@ -206,6 +249,7 @@ TestCase {
                 home.width = size.width
                 home.height = size.height
                 fakeStore.updates = shot.updates
+                waitForRendering(home)
                 const card = findChild(home, "providerUpdatePrompt")
                 Screenshots.save(testCase, home, "home-prompt-" + shot.name + "-" + size.name)
                 verify(card.x >= 0 && card.x + card.width <= home.width, "the prompt fits across")

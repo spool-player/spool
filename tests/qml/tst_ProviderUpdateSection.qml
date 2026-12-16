@@ -418,6 +418,8 @@ TestCase {
         tryVerify(() => picker.placementReady)
         const list = findChild(picker, "optionPickerList")
         const point = list.mapToItem(testCase, list.width / 2, picker.rowHeight * 2.5)
+        // A second click this soon would be read as a double click.
+        wait(Qt.styleHints.mouseDoubleClickInterval + 50)
         mouseClick(testCase, point.x, point.y)
         compare(fakeSettings.values["providers/updates"], "manual")
         verify(!page.section.modalVisible)

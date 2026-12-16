@@ -438,58 +438,29 @@ KeyRouter {
         }
     }
 
-    // Provider updates say what happened once the player is out of the way.
-    // Installs that land together become one notice.
-    property var providerUpdateNotices: []
+    // An update that asks for more access waits for the viewer's OK.
     property string providerReviewId: ""
 
     Connections {
         target: Store
-        function onUpdated(id, name, version, background) {
-            const notice = {
-                "id": id,
-                "name": name,
-                "version": version
-            }
-            root.providerUpdateNotices = root.providerUpdateNotices.filter(entry => entry.id !== id).concat([notice])
-            providerUpdateNoticeTimer.restart()
-        }
         function onReviewRequested(id) {
             root.providerReviewId = id
         }
     }
 
-    Timer {
-        id: providerUpdateNoticeTimer
-        interval: 1500
-        onTriggered: root.showProviderUpdateNotices()
-    }
-
-    onPlayerHoldsScreenChanged: if (!playerHoldsScreen && providerUpdateNotices.length > 0)
-                                    providerUpdateNoticeTimer.restart()
-
-    function showProviderUpdateNotices() {
-        const notices = providerUpdateNotices
-        if (notices.length === 0 || playerHoldsScreen)
-            return
-        providerUpdateNotices = []
-        const names = notices.map(notice => notice.name)
-        const together = names.slice(0, -1).join(", ") + " and " + names[names.length - 1] + " updated"
-        const message = notices.length === 1 ? notices[0].name + " updated to " + notices[0].version : together
-        const info = Store.updateInfo
-        const described = notices.find(notice => {
-            const entry = info[notice.id]
-            return entry && (String(entry.notes || "").length > 0 || (entry.changes || []).length > 0)
-        })
-        if (!described) {
-            toast.show(message, toast.actionDurationMs)
-            return
+    ProviderUpdateNotices {
+        held: root.playerHoldsScreen
+        onNotify: (message, detailsId) => {
+            if (detailsId.length === 0) {
+                toast.show(message, toast.actionDurationMs)
+                return
+            }
+            toast.showAction(message, "What's new", function () {
+                root.pushRoute("providerDetails", {
+                                   "moduleId": detailsId
+                               })
+            }, toast.actionDurationMs, true)
         }
-        toast.showAction(message, "What's new", function () {
-            root.pushRoute("providerDetails", {
-                               "moduleId": described.id
-                           })
-        }, toast.actionDurationMs, true)
     }
 
     function closeProviderReview() {

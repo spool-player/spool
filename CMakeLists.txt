@@ -764,6 +764,7 @@ qt_add_qml_module(spool
         qml/shell/RemoteNowPlaying.qml
         qml/shell/ProviderUpdatePrompt.qml
         qml/shell/ProviderReviewDialog.qml
+        qml/shell/ProviderUpdateNotices.qml
         qml/shell/PageReadiness.js
         qml/shell/RoutePolicy.js
         qml/shell/RouteStack.qml
