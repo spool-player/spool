@@ -277,7 +277,7 @@ class JellyfinTestServer:
         self.token = str(auth["AccessToken"])
         self.user_id = str(auth["User"]["Id"])
 
-        scan_requested = time.time()
+        refresh_requested: float | None = None
         self._request(
             "POST",
             "/Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=true",
@@ -307,7 +307,7 @@ class JellyfinTestServer:
                 requested = time.time()
                 try:
                     self._request("POST", "/Library/Refresh", {}, use_token=True)
-                    scan_requested = requested
+                    refresh_requested = requested
                 except Exception:
                     pass
                 next_refresh = time.monotonic() + 10.0
@@ -335,7 +335,7 @@ class JellyfinTestServer:
             time.sleep(0.25)
         else:
             raise RuntimeError("Jellyfin failed to scan benchmark movie")
-        self.wait_for_library_scan(scan_requested)
+        self.wait_for_library_scan(refresh_requested)
 
         return {
             "version": self.server_version,
@@ -344,14 +344,16 @@ class JellyfinTestServer:
             "media_bitrate_bps": self.media_bitrate_bps,
         }
 
-    def wait_for_library_scan(self, requested: float, timeout: float = 60.0) -> None:
-        """Wait until the scan asked for at `requested` (epoch seconds) has run and no library task runs.
+    def wait_for_library_scan(self, refresh_requested: float | None, timeout: float = 60.0) -> None:
+        """Wait until the library has been scanned and no library task runs.
 
         The movie answers before its scan ends, and the scan's post-scan tasks
         run after that. A scan saves the items it read, so a collection a client
-        renames while one runs gets its old name back. Asking for a scan cancels
-        a running one and queues another, so only a run that started after the
-        last request counts."""
+        renames while one runs gets its old name back. Adding a library while a
+        scan runs leaves the new library to that scan, but /Library/Refresh
+        cancels a running scan and queues another, so after one (at
+        `refresh_requested`, epoch seconds) only a run that started later
+        counts."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             _, tasks = self._request("GET", "/ScheduledTasks", use_token=True)
@@ -364,7 +366,8 @@ class JellyfinTestServer:
                 # .NET writes seven fractional digits; Python reads six.
                 seconds, _, fraction = started.partition(".")
                 started_at = datetime.fromisoformat(f"{seconds}.{fraction[:6] or '0'}+00:00").timestamp()
-                if started_at >= requested and all(task.get("State") == "Idle" for task in library):
+                scanned = refresh_requested is None or started_at >= refresh_requested
+                if scanned and all(task.get("State") == "Idle" for task in library):
                     return
             time.sleep(0.25)
         raise RuntimeError(f"Jellyfin's library scan did not settle within {timeout:.0f}s")
