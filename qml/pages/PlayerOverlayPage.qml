@@ -2,6 +2,7 @@ import QtQuick
 import Spool
 import "../theme"
 import "../primitives"
+import "SourceChoices.js" as SourceChoices
 
 FocusScope {
     id: overlay
@@ -230,6 +231,12 @@ FocusScope {
     }
     property var qualityOptions: []
     property var sourceOptions: []
+
+    function sourceOptionIndex(itemId) {
+        return sourceOptions.findIndex(function (option) {
+            return option.itemId === itemId
+        })
+    }
     property int sourceOptionsRequest: 0
     readonly property var menuOptions: {
         if (menuKind === "subtitles")
@@ -554,10 +561,7 @@ FocusScope {
         if (menuKind === "quality")
             return String(qualityOptions[index] && qualityOptions[index].detail || "")
         if (menuKind === "source") {
-            const option = sourceOptions[index] || ({})
-            return [option.quality, option.problem].filter(function (part) {
-                return part && part.length > 0
-            }).join(" · ")
+            return SourceChoices.detail(sourceOptions[index])
         }
         const action = debugAction(index)
         if (action === "nightMode" && player.audioPassthroughEnabled)
@@ -607,13 +611,7 @@ FocusScope {
             qualityOptions = App.streamingQualityOptions()
         if (kind === "source") {
             // Names at once; quality and ranking follow from each copy's details.
-            sourceOptions = App.playbackAlternates.map(function (id) {
-                const origin = Sources.originOf(id) || ({})
-                return {
-                    "itemId": id,
-                    "name": String(origin.serverName || origin.providerName || "")
-                }
-            })
+            sourceOptions = Sources.sourceNames(App.playingItemId)
             sourceOptionsRequest = Sources.requestSourceChoices(App.playingItemId)
         }
         menuKind = kind
@@ -626,6 +624,8 @@ FocusScope {
             initialIndex = player.selectedAudioIndex
         else if (hasPlayer && kind === "subtitles")
             initialIndex = player.selectedSubtitleIndex
+        else if (kind === "source")
+            initialIndex = sourceOptionIndex(App.playingItemId)
         chrome.resetMenu(Math.max(0, initialIndex))
         autohide.stop()
     }
@@ -1347,9 +1347,13 @@ FocusScope {
         function onSourceChoicesReady(requestId, itemId, rows) {
             if (requestId !== overlay.sourceOptionsRequest || rows.length === 0)
                 return
+            // Rows reorder as quality arrives; the highlight stays on its copy.
+            const open = overlay.menuKind === "source"
+            const index = open ? SourceChoices.followHighlight(overlay.sourceOptions, chrome.menuCurrentIndex(), rows) :
+                                 -1
             overlay.sourceOptions = rows
-            if (overlay.menuKind === "source")
-                chrome.resetMenu(0)
+            if (open)
+                chrome.resetMenu(Math.max(0, index >= 0 ? index : overlay.sourceOptionIndex(App.playingItemId)))
         }
     }
 

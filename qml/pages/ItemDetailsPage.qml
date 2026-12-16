@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 import "../shell/RoutePolicy.js" as RoutePolicy
+import "SourceChoices.js" as SourceChoices
 
 FocusScope {
     id: root
@@ -98,9 +99,7 @@ FocusScope {
         return {
             "itemId": row.itemId,
             "label": row.name,
-            "detail": [row.quality, row.problem].filter(function (part) {
-                return part && part.length > 0
-            }).join(" · ")
+            "detail": SourceChoices.detail(row)
         }
     })
 
@@ -226,6 +225,8 @@ FocusScope {
     property bool seasonPickerOpen: false
     property bool sourcePickerOpen: false
     property int sourcePickerIndex: 0
+    property string sourcePickerDefault: ""
+    property var sourcePickerOpener: null
     property bool sourceFromStart: false
     property real sourcePickerTop: 0
     property var sourceChoices: []
@@ -867,16 +868,8 @@ FocusScope {
     function sourceRows() {
         if (sourceChoices.length > 0)
             return sourceChoices
-        // Names first; quality follows when each copy's details arrive.
-        return sourceIds.map(function (id) {
-            const origin = Sources.originOf(id) || ({})
-            return {
-                "itemId": id,
-                "name": String(origin.serverName || origin.providerName || ""),
-                "quality": "",
-                "problem": ""
-            }
-        })
+        // Names first; quality follows as each copy's details arrive.
+        return chooseSource ? Sources.sourceNames(String(item.movieId || "")) : []
     }
 
     // The route's copy and the full details are the same item: ask once.
@@ -893,16 +886,24 @@ FocusScope {
     Connections {
         target: Sources
         function onSourceChoicesReady(requestId, itemId, rows) {
-            if (requestId === root.sourceChoicesRequest && rows.length > 0)
-                root.sourceChoices = rows
+            if (requestId !== root.sourceChoicesRequest || rows.length <= 0)
+                return
+            // Rows reorder as quality arrives; the highlight stays on its copy.
+            const index = root.sourcePickerOpen ? SourceChoices.followHighlight(root.sourceEntries,
+                                                                                root.sourcePickerIndex, rows) : -1
+            root.sourceChoices = rows
+            if (index >= 0)
+                root.sourcePickerIndex = index
         }
     }
 
-    function openSourcePicker(fromStart) {
+    function openSourcePicker(fromStart, opener) {
         if (!chooseSource)
             return
         sourceFromStart = fromStart === true
+        sourcePickerOpener = opener || sourceAction
         sourcePickerIndex = 0
+        sourcePickerDefault = String((sourceEntries[0] || {}).itemId || "")
         // Under the buttons, wherever the page has scrolled to.
         sourcePickerTop = actionRow.mapToItem(root, 0, actionRow.height).y + Metrics.scaled(8)
         sourcePickerOpen = true
@@ -914,13 +915,19 @@ FocusScope {
 
     function closeSourcePicker() {
         sourcePickerOpen = false
-        focusActionIndex(Math.max(0, orderedActions().indexOf(sourceAction)))
+        focusActionIndex(Math.max(0, orderedActions().indexOf(sourcePickerOpener || sourceAction)))
     }
 
     function selectSource(entry) {
         sourcePickerOpen = false
-        if (entry && String(entry.itemId || "").length > 0)
-            playItem(String(entry.itemId), sourceFromStart)
+        const itemId = String(entry && entry.itemId || "")
+        if (itemId.length <= 0)
+            return
+        // The progress the page shows is where any copy resumes.
+        if (!sourceFromStart && hasProgress && itemId !== String(item.movieId || ""))
+            App.playItemIdFrom(itemId, Number(item.resumeTicks), Number(item.runtimeTicks))
+        else
+            playItem(itemId, sourceFromStart)
     }
 
     function closeSeasonPicker() {
@@ -1111,7 +1118,7 @@ FocusScope {
         if (itemId.length <= 0 || !canPlay)
             return
         if (chooseSource) {
-            openSourcePicker(fromStart)
+            openSourcePicker(fromStart, fromStart ? restartAction : primaryAction)
             return
         }
         playItem(itemId, fromStart)
@@ -1833,7 +1840,7 @@ FocusScope {
                             label: root.sourceEntries.length > 0 ? "Play from " + root.sourceEntries[0].label : ""
                             visible: root.chooseSource && root.showPrimaryAction
                             enabledButton: visible && !App.busy
-                            onActivated: root.openSourcePicker(false)
+                            onActivated: root.openSourcePicker(false, sourceAction)
                         }
 
                         IconAction {
@@ -2313,8 +2320,9 @@ FocusScope {
         currentIndex: root.sourcePickerIndex
         edgeEscapeItem: sourceAction
         title: "Play from"
+        // The copy preselected when the menu opened, wherever it moves to.
         checkedFor: function (entry) {
-            return entry && root.sourceEntries.length > 0 && entry.itemId === root.sourceEntries[0].itemId
+            return Boolean(entry) && entry.itemId === root.sourcePickerDefault
         }
         onMoved: index => root.sourcePickerIndex = index
         onDismissed: root.closeSourcePicker()
