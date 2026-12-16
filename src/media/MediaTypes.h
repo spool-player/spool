@@ -331,6 +331,8 @@ public:
     // TvProgram carries its channel and half-open UTC airing window.
     QString channelNumber;
     bool radio = false;
+    // False when the source only describes the title and has nothing to play.
+    bool playable = true;
     QString channelId;
     QString channelName;
     qint64 startMs = 0;

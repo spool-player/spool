@@ -29,6 +29,7 @@ struct SourceCandidate {
     bool decodable = true;
     bool buffering = false; // Stalled heavily earlier in this session.
     bool onDevice = false; // A download: never offline, never buffers.
+    bool lookupOnly = false; // The source describes the title but has nothing to play.
 };
 
 struct RankedSource {
