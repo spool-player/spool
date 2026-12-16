@@ -249,7 +249,7 @@ def verify_launch_test_marker(device, bundle, *, nonce, pid=None, container=None
     root = Path(container) if container else resolve_data_container(device, bundle)
     if root is None:
         return False
-    marker = root / "Library/Caches/launch-test-result.json"
+    marker = root / "Library/Caches/spool/Spool/launch-test-result.json"
     try:
         if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 4096:
             return False
@@ -269,7 +269,7 @@ def copy_app_logs(destination, *, device=None, bundle=None, container=None):
     if root is None:
         return []
     copied = []
-    log_dir = root / "Library/Caches/logs"
+    log_dir = root / "Library/Caches/spool/Spool/logs"
     for source_name, dest_name in (("spool.log", "app-spool.log"), ("spool.log.1", "app-spool.log.1")):
         entry = export_safe_log(log_dir / source_name, destination / dest_name)
         if entry is not None:

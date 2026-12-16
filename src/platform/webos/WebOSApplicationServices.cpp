@@ -238,16 +238,12 @@ void PlatformApplicationServices::start()
             platform->router->requestRecoveryOnNextLaunch(QStringLiteral("shellClose"));
             platform->application->quit();
         });
+    // frameSwapped fires on the render thread: queue the first one to the GUI
+    // thread, then drop the connection so later frames post nothing.
     QObject::connect(
         m_platform->window, &QQuickWindow::frameSwapped, m_platform->window,
-        [] {
-            static bool started = false;
-            if (!started) {
-                started = true;
-                QTimer::singleShot(3000, QCoreApplication::instance(), [] { WebOSMpvRuntime::preloadAsync(); });
-            }
-        },
-        Qt::QueuedConnection);
+        [] { QTimer::singleShot(3000, QCoreApplication::instance(), [] { WebOSMpvRuntime::preloadAsync(); }); },
+        static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::SingleShotConnection));
 
     m_platform->subscribe(m_platform->lifecycleContext, "luna://com.webos.service.applicationmanager/registerApp", "{}",
         &PlatformData::lifecycle);

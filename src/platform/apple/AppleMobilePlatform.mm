@@ -55,7 +55,6 @@ const PlatformCapabilities& platformCapabilities()
 {
     static const PlatformCapabilities caps {
         .deviceName = QString::fromUtf8(UIDevice.currentDevice.name.UTF8String),
-        .rendererName = QStringLiteral("libmpv OpenGL ES"),
 #if TARGET_OS_TV
         .isTV = true,
         .isMobile = false,
@@ -69,7 +68,6 @@ const PlatformCapabilities& platformCapabilities()
 #else
         .hasPointer = true,
 #endif
-        .supportsMpvConfig = false,
     };
     return caps;
 }
