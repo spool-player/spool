@@ -138,15 +138,6 @@ DownloadManager::DownloadManager(SourceHub *sources, QString dataRoot, TlsTrustC
     connect(this, &DownloadManager::changed, this, [this] {
         m_jobsSnapshotValid = false;
         m_libraryFilesSnapshotValid = false;
-        // Whatever changed, the snapshot now holds the latest progress too.
-        m_progressPending = false;
-        m_progressTimer.stop();
-    });
-    m_progressTimer.setSingleShot(true);
-    m_progressTimer.setInterval(250);
-    connect(&m_progressTimer, &QTimer::timeout, this, [this] {
-        if (m_progressPending)
-            publishProgress();
     });
     connect(m_androidStorage, &AndroidDownloadStorage::folderSelected, this, &DownloadManager::setDestination);
     connect(m_androidStorage, &AndroidDownloadStorage::problem, this, [this](const QString& problem) {
@@ -806,21 +797,7 @@ void DownloadManager::consume(const std::shared_ptr<Job>& job)
         }
         job->checkpoint = job->received;
     }
-    publishProgress();
-}
-// Every change rebuilds the inventory and the QML bound to it, so progress
-// is published at once after any other change, then at most once an
-// interval rather than once per network chunk.
-void DownloadManager::publishProgress()
-{
-    if (m_progressTimer.isActive()) {
-        m_progressPending = true;
-        return;
-    }
-    const QPointer<DownloadManager> guard(this);
     emit changed();
-    if (guard)
-        m_progressTimer.start();
 }
 bool DownloadManager::checkSpace(const std::shared_ptr<Job>& job)
 {
