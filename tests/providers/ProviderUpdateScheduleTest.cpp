@@ -66,6 +66,23 @@ SPOOL_TEST_MAIN("provider-update-schedule")
     require(!decide(Trigger::Periodic, kNow, kNow, manual, middle), "manual arms no periodic check");
     require(decide(Trigger::Manual, kNow, 0, manual, untouched) == milliseconds(0), "manual still checks on demand");
 
+    // A check in which anything failed is tried again after 1, 5, 15 and then
+    // every 60 minutes, without jitter; a successful one goes back to 6 h.
+    const QString ask = QStringLiteral("ask");
+    const minutes ladder[] = { minutes(1), minutes(5), minutes(15), minutes(60), minutes(60), minutes(60) };
+    for (int failed = 1; failed <= 6; ++failed) {
+        require(decide(Trigger::Periodic, kNow, kNow, ask, untouched, {}, failed) == ladder[failed - 1],
+            "a failed check is retried on the ladder");
+    }
+    require(decide(Trigger::Periodic, kNow, kNow, ask, middle, {}, 0) == hours(6), "success resets the ladder");
+    require(decide(Trigger::Foreground, kNow, kNow - kMinute, ask, untouched, {}, 1) == milliseconds(5000),
+        "a return after a failed check checks 5 s later whatever its age");
+    require(decide(Trigger::Resume, kNow, kNow - kMinute, ask, untouched, {}, 1) == milliseconds(5000),
+        "leaving manual after a failed check checks 5 s later");
+    require(!decide(Trigger::Periodic, kNow, kNow, manual, untouched, {}, 1)
+            && !decide(Trigger::Foreground, kNow, kNow, manual, untouched, {}, 1),
+        "only when I check retries nothing in the background");
+
     // Jitter: within ±30 min of 6 h, whatever the random source returns.
     const QString automatic = QStringLiteral("auto");
     require(decide(Trigger::Periodic, kNow, kNow, automatic, [] { return 0.0; }) == hours(6) - minutes(30),

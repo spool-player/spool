@@ -10,7 +10,7 @@ bool checksInBackground(const QString& policy)
 }
 
 std::optional<std::chrono::milliseconds> decide(Trigger trigger, qint64 now, qint64 lastFinished, const QString& policy,
-    const std::function<double()>& random, const Timings& timings)
+    const std::function<double()>& random, const Timings& timings, int failedChecks)
 {
     using std::chrono::milliseconds;
     if (trigger == Trigger::Manual)
@@ -21,15 +21,22 @@ std::optional<std::chrono::milliseconds> decide(Trigger trigger, qint64 now, qin
     case Trigger::Launch:
         return timings.launchDelay;
     case Trigger::Foreground:
+        // After a failed check, coming back is worth trying again at once.
+        if (failedChecks > 0)
+            return timings.foregroundDelay;
         // Before any check has finished the launch check is still to come.
         if (lastFinished <= 0 || now - lastFinished <= timings.staleAfter.count())
             return std::nullopt;
         return timings.foregroundDelay;
     case Trigger::Resume:
-        if (lastFinished <= 0 || now - lastFinished > timings.staleAfter.count())
+        if (failedChecks > 0 || lastFinished <= 0 || now - lastFinished > timings.staleAfter.count())
             return timings.foregroundDelay;
         [[fallthrough]];
     case Trigger::Periodic: {
+        if (failedChecks > 0) {
+            const auto step = std::min<std::size_t>(std::size_t(failedChecks), timings.retries.size()) - 1;
+            return timings.retries[step];
+        }
         // Spread across [-jitter, +jitter] so devices do not check in step.
         const double unit = std::clamp(random ? random() : 0.5, 0.0, 1.0);
         const auto offset = milliseconds(qint64((unit * 2.0 - 1.0) * double(timings.jitter.count())));

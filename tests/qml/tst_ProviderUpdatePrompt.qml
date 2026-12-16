@@ -35,14 +35,17 @@ TestCase {
     }
 
     // Home with the prompt along its bottom edge, as AppShell mounts it.
+    // Small enough that its buttons sit inside the smallest CI display: a
+    // Windows runner's screen can be smaller than this window, and clicks
+    // past its edge never arrive. Screenshots size it themselves.
     Component {
         id: homeComponent
         Rectangle {
             id: home
             property alias prompt: prompt
             property int leaves: 0
-            width: testCase.width
-            height: testCase.height
+            width: 1000
+            height: 600
             color: Theme.bg
 
             Shell.ProviderUpdatePrompt {

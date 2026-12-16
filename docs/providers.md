@@ -291,29 +291,54 @@ it or report that it did not match. A host that reads it takes the newest releas
 
 `ProviderStore` checks every installed provider against where it came from
 (`ProviderUpdateSchedule`): 8 s after launch; 5 s after a return to the foreground when the last
+`ProviderStore` checks every installed provider against where it came from
+(`ProviderUpdateSchedule`): 8 s after launch; 5 s after a return to the foreground when the last
 finished check is more than an hour old; every 6 h ± 30 min while open, re-armed after each check;
-and at once from `Store.checkNow()`, which joins a check already running. Under "Only when I
-check" (`providers/updates` = `manual`) nothing is checked in the background; leaving it checks
-like a return to the foreground, and also when no check has run yet. Catalogue and feed
-requests send `If-None-Match` with the `ETag` of this process's last answer; a `304` reuses that
-answer and counts as a successful check. A bundled build schedules and requests nothing.
+and at once from `Store.checkNow()`, which joins a check already running. A check in which any
+catalogue or feed did not answer is tried again after 1, 5, 15 and then every 60 minutes until one
+fully succeeds, and a return to the foreground after it checks in 5 s. Under "Only when I check"
+(`providers/updates` = `manual`) nothing is checked in the background; leaving it checks like a
+return to the foreground, and also when no check has run yet. Catalogue and feed requests send
+`If-None-Match` with the `ETag` of this process's last answer; a `304` reuses that answer. A
+bundled build schedules and requests nothing.
 
-Installs wait while anything is playing, since installing restarts the provider's accounts, and
-run once playback stops; one the viewer asked for emits `updateWaiting(id, name)` once. An
-update from the community store or a link whose manifest adds capabilities or origins waits for
-the viewer in every policy (`review`), naming what it adds in plain sentences; `Store.approveUpdate(id)` installs that exact release, and
-`Store.update(id)` on it emits `reviewRequested` instead. Official and bundled providers never
-wait. A catalogue entry or a chosen `releases[]` element may carry `notes`: one plain line of at
-most 300 characters without links (`spool-provider.py feed --notes`); anything else is dropped.
+`official.json` and `index.json` answer for their own providers and a feed for its provider
+alone: one that does not answer leaves the others' offers alone and keeps what it offered before.
+A catalogue a page fetches with `Store.refresh()` rebuilds the offers that come from it exactly as
+a scheduled check does, installing them under "Automatic". Installs wait while anything is
+playing, since installing restarts the provider's accounts, and run once playback stops; one the
+viewer asked for emits `updateWaiting(id, name)` once.
+
+A bundled provider, or a store release replacing one, updates from the official catalogue when it
+lists the id and from the community catalogue only when the official one does not; never from a
+link or a file.
+
+An update from the community store or a link whose manifest adds capabilities or origins waits
+for the viewer in every policy (`review`), naming what it adds in plain sentences;
+`Store.approveUpdate(id)` installs that exact release, and `Store.update(id)` on it emits
+`reviewRequested` instead. Official and bundled providers never wait. A catalogue entry or a
+chosen `releases[]` element may carry `notes`: one plain line of at most 300 characters without
+links (`spool-provider.py feed --notes`); anything else is dropped.
 
 `Store.updateInfo` maps each installed provider to `{ state, installedVersion, version, notes,
 changes, installedAt, previousVersion, checkedAt, checkError }` with `state` one of `current`,
-`available`, `review`, `waiting`, `installing`, `failed`. A catalogue or feed that does not
-answer fails only the providers that update from it: their `checkError` says so and `checkedAt`
-keeps the last time it answered. `Store.dismissUpdate(id)` remembers "Not now" for the offered
-version; the update stays in `Store.updates` with `dismissed` set. When the provider was
-installed, what it replaced and the dismissed version live beside its origin in
-`providers/origins/1`. `updated(id, name, version, background)` follows every replaced release.
+`available`, `review`, `waiting`, `installing`, `failed`. A source that does not answer fails only
+the providers that update from it: their `checkError` says so and `checkedAt` keeps the last time
+it answered. `Store.dismissUpdate(id)` remembers "Not now" for the offered version; the update
+stays in `Store.updates` with `dismissed` set. When the provider was installed, what it replaced
+and the dismissed version live beside its origin in `providers/origins/1`.
+`updated(id, name, version, background)` follows every replaced release.
+
+Every check logs one `providers: update check (<trigger>), policy <policy>, official <result>,
+community <result>` line, with trigger `launch`, `foreground`, `timer`, `retry`, `policy`, `manual`
+or `catalogue refresh` and result `ok`, `unchanged`, `failed (<code>)` or `not needed`. It then
+logs `providers: <id> <installed version>: <outcome>` for each installed provider it considered:
+`up to date`, `offered <version>`, `installing <version>`, `waiting for playback`, `waiting for
+review`, `busy`, or the reason it was refused (`source not permitted`, `revision changed`, `not
+listed`, `id mismatch`, `not newer`, `invalid entry`, `incompatible format`, `catalogue failed
+(<code>)`, `feed failed (<code>)`). A background install that is refused logs its code. The
+lines carry ids, versions and codes only, never an address.
+
 
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
 `fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.

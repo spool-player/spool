@@ -150,7 +150,9 @@ public:
     // The composition root's inputs to the update schedule
     // (ProviderUpdateSchedule): the launch, the updates preference as it
     // changes, the app's foreground state, and whether anything is playing.
-    // Automatic installs wait while something plays.
+    // Installs wait while something plays. Every check, and every catalogue
+    // a page refreshes, logs one "providers:" line for itself and one per
+    // installed provider considered.
     void startUpdateSchedule();
     void setUpdatePolicy(const QString& policy);
     void setForeground(bool foreground);
@@ -221,29 +223,50 @@ private:
     bool permitsFileReplacement(const QString& id) const;
     // Where each installed provider came from; every write waits for it.
     QCoro::Task<void> loadOrigins();
-    // conditional: send the ETag of the last answer from this URL, and reuse
-    // that answer when the server says it has not changed (304).
+    // conditional: send If-None-Match with this process's last answer; a 304
+    // returns that answer and sets *unchanged.
     QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {}, std::shared_ptr<bool> cancelled = {},
-        bool conditional = false);
-    QCoro::Task<QVariantList> fetchCatalog(QString name);
+        bool conditional = false, bool *unchanged = nullptr);
+    struct CatalogAnswer {
+        QVariantList entries;
+        bool unchanged = false;
+    };
+    QCoro::Task<CatalogAnswer> fetchCatalog(QString name);
     // waitsForPlayback: an update that, when something is playing, waits
     // for it to end instead of installing (see holdForPlayback).
     QCoro::Task<void> installEntry(QVariantMap entry, Origin origin, quint64 updateRevision = 0,
         bool background = false, bool waitsForPlayback = false);
     QHash<QString, quint64> installedRevisions() const;
     Origin updateOrigin(const QString& id) const;
+    // Where a bundled (or bundled-overriding) provider updates from: the
+    // official catalogue when it lists the id, else the community catalogue
+    // when that does; never a link or a file.
+    QString bundledChannel(const QString& id) const;
     bool canUpdate(const Update& candidate) const;
+    // Why a candidate cannot be installed, as a log code, or empty.
+    QString refusal(const Update& candidate) const;
     std::optional<Update> pendingUpdate(const QString& id) const;
     QCoro::Task<void> prepareSetupAsync(QString id);
     void startUpdate(const Update& candidate, bool background = false);
     bool allows(const Origin& origin) const;
     bool permitsSource(const QString& id, const Origin& origin) const;
-    QCoro::Task<void> checkAsync();
-    void runCheck();
-    void schedule(ProviderUpdateSchedule::Trigger trigger);
-    void armPeriodicCheck();
+    QCoro::Task<void> checkAsync(QString trigger);
+    void runCheck(const QString& trigger);
+    void schedule(ProviderUpdateSchedule::Trigger trigger, const QString& name);
+    void armNextCheck();
+    // What one installed provider's source offers: a candidate, or why not.
+    // `latest` is what the source lists for it; `failure` names a source that
+    // did not answer.
+    std::optional<Update> consider(const QString& id, const Origin& origin, quint64 revision, const QVariantMap& latest,
+        const QString& failure, QString *outcome) const;
+    // Publishes the offers for `ids`, starts automatic installs and logs one
+    // line per provider; outcomes holds those already decided (refusals).
+    void publishOffers(const QStringList& ids, QList<Update> offers, QHash<QString, QString> outcomes);
+    // A catalogue a page fetched rebuilds the offers that come from it.
+    void offerFromCatalogue(const QString& name, const QString& result);
     // Starts automatic installs, or marks them waiting while playing.
     void installAutomatically();
+    QString startAutomatically(const Update& candidate);
     // Marks an update waiting for playback to end; requested is the viewer's
     // own, which installs then whatever the policy and is announced once.
     void holdForPlayback(const QString& id, const QString& name, bool requested);
@@ -308,15 +331,21 @@ private:
     QSet<QString> m_requested;
     QSet<QString> m_failed;
     QHash<QUrl, CachedAnswer> m_answers;
-    QString m_policy = QStringLiteral("auto");
+    // The composition root sets the preference before anything is checked;
+    // until then nothing installs on its own.
+    QString m_policy = QStringLiteral("ask");
     ProviderUpdateSchedule::Timings m_timings;
     QTimer m_checkTimer;
+    // What armed m_checkTimer, for the log.
+    QString m_armedBy;
     bool m_scheduleStarted = false;
     bool m_foreground = true;
     bool m_playbackActive = false;
     bool m_checking = false;
     // When the last check finished, answered or not: the schedule's clock.
     qint64 m_lastFinishedAt = 0;
+    // Checks in a row in which a catalogue or feed did not answer.
+    int m_failedChecks = 0;
     QHash<QString, CheckOutcome> m_checks;
     QString m_error;
     int m_loading = 0;
