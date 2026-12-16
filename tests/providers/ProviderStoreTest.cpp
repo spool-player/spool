@@ -1152,6 +1152,118 @@ SPOOL_TEST_MAIN("provider-store")
         waitUntil([&] { return !readyVersions.isEmpty() || !problems.isEmpty(); }, "the new provider is ready");
         require(problems.isEmpty() && readyVersions == QStringList { QStringLiteral("1.0.0") },
             "a provider from the catalogue is installed before its setup opens");
+
+        // Choosing the same provider again while the first choice is still
+        // waiting (Back, reopen, tap) joins it: one update, one setup.
+        struct Ready {
+            QString id;
+            QString version;
+        };
+        const auto prepare = [&](ProviderStore& target, QList<Ready>& ready, QStringList& failures) {
+            QObject::connect(&target, &ProviderStore::setupReady, [&](const QString& readyId) {
+                const auto *module = registry.module(readyId);
+                ready.append({ readyId, module ? module->manifest.version : QString() });
+            });
+            QObject::connect(
+                &target, &ProviderStore::problem, [&](const QString& problem) { failures.append(problem); });
+        };
+        const auto versionsFor = [](const QList<Ready>& ready, const QString& readyId) {
+            QStringList versions;
+            for (const Ready& row : ready) {
+                if (row.id == readyId)
+                    versions.append(row.version);
+            }
+            return versions;
+        };
+        {
+            const QString version = QStringLiteral("910.0.0");
+            routes.insert(path, catalog({ publish(id, QStringLiteral("store.test"), version) }));
+            ProviderStore retap(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(retap, ready, failures);
+            heldReplies.insert(path, {});
+            retap.refresh(false);
+            waitUntil([&] { return heldReplies.value(path); }, "the catalogue refresh is in flight for a re-tap");
+            retap.prepareSetup(id);
+            retap.prepareSetup(id);
+            deliver(path);
+            waitUntil([&] { return !ready.isEmpty() || !failures.isEmpty(); }, "the re-tapped provider is ready");
+            waitUntil([&] { return retap.busy().isEmpty(); }, "the re-tapped update settles");
+            settle(std::chrono::milliseconds(300));
+            require(failures.isEmpty() && versionsFor(ready, id) == QStringList { version },
+                "a repeated choice never opens setup on the release being replaced");
+        }
+
+        // Tile A, tile B, tile A again: the provider still to install is
+        // installed once, without a spurious "already being changed".
+        {
+            const QString otherId = QStringLiteral("fixture.aba");
+            routes.insert(path,
+                catalog({ publish(id, QStringLiteral("store.test"), QStringLiteral("910.0.0")),
+                    publish(otherId, QStringLiteral("store.test"), QStringLiteral("1.0.0")) }));
+            ProviderStore aba(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(aba, ready, failures);
+            heldReplies.insert(path, {});
+            aba.refresh(false);
+            waitUntil([&] { return heldReplies.value(path); }, "the catalogue refresh is in flight for A, B, A");
+            aba.prepareSetup(otherId);
+            aba.prepareSetup(id);
+            aba.prepareSetup(otherId);
+            deliver(path);
+            waitUntil([&] { return !versionsFor(ready, otherId).isEmpty() || !failures.isEmpty(); },
+                "the provider chosen twice is ready");
+            waitUntil([&] { return aba.busy().isEmpty(); }, "A, B, A settles");
+            settle(std::chrono::milliseconds(300));
+            require(failures.isEmpty() && versionsFor(ready, otherId) == QStringList { QStringLiteral("1.0.0") }
+                    && versionsFor(ready, id) == QStringList { QStringLiteral("910.0.0") },
+                "choosing A, B, A installs A once and opens each setup once");
+        }
+
+        // A background update under way when the provider is chosen decides
+        // which release is set up.
+        {
+            const QString version = QStringLiteral("920.0.0");
+            const QByteArray archivePath = "/store.test/920.0.0.tar.zst";
+            routes.insert(path, catalog({ publish(id, QStringLiteral("store.test"), version) }));
+            ProviderStore background(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(background, ready, failures);
+            checked(background);
+            require(listed(background.updates(), id), "the background update is offered");
+            heldReplies.insert(archivePath, {});
+            background.update(id);
+            waitUntil([&] { return heldReplies.value(archivePath); }, "the background update is downloading");
+            background.prepareSetup(id);
+            settle(std::chrono::milliseconds(300));
+            require(ready.isEmpty(), "a choice made during a background update waits for it");
+            deliver(archivePath);
+            waitUntil([&] { return !ready.isEmpty() || !failures.isEmpty(); }, "setup follows the background update");
+            require(failures.isEmpty() && versionsFor(ready, id) == QStringList { version },
+                "setup opens on the release the background update installed");
+        }
+
+        // An update that fails its check says so and opens nothing; the
+        // installed release stays.
+        {
+            QVariantMap bad = publish(id, QStringLiteral("store.test"), QStringLiteral("930.0.0"));
+            bad.insert(QStringLiteral("sha256"), QString(64, QLatin1Char('0')));
+            routes.insert(path, catalog({ bad }));
+            ProviderStore failing(&registry, &database, &network, storeUrl);
+            QList<Ready> ready;
+            QStringList failures;
+            prepare(failing, ready, failures);
+            failing.refresh(false);
+            failing.prepareSetup(id);
+            waitUntil([&] { return !failures.isEmpty() || !ready.isEmpty(); }, "the failing update settles");
+            settle(std::chrono::milliseconds(300));
+            require(ready.isEmpty() && failures.size() == 1 && failing.busy().isEmpty()
+                    && registry.module(id)->manifest.version == QStringLiteral("920.0.0"),
+                "a failed update opens no setup and keeps the installed release");
+        }
     }
     return 0;
 }

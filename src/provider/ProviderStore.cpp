@@ -565,23 +565,46 @@ void ProviderStore::update(const QString& id)
 
 void ProviderStore::prepareSetup(const QString& id)
 {
+    // A repeat choice, from this page or a reopened one, joins the pending
+    // one: its setupReady is the same signal.
+    if (m_preparing.contains(id))
+        return;
+    m_preparing.insert(id);
     Async::runScoped(this, prepareSetupAsync(id), [] { }, [](const std::exception_ptr&) { }, "provider setup");
 }
 
 QCoro::Task<void> ProviderStore::prepareSetupAsync(QString id)
 {
     QPointer<ProviderStore> guard(this);
+    const auto done = qScopeGuard([guard, id] {
+        if (guard)
+            guard->m_preparing.remove(id);
+    });
     co_await loadOrigins();
     if (!guard || !m_registry)
         co_return;
     // The add-account page refreshes the catalogue as it opens; a choice
     // made before it answers would otherwise set up the release it replaces.
-    const QString catalog = updateOrigin(id).channel == QStringLiteral("community") ? QStringLiteral("index.json")
-                                                                                    : QStringLiteral("official.json");
+    // An installed provider waits for the catalogue it updates from; one
+    // still to install, for whichever catalogue may list it.
+    const auto refreshing = [this, &id] {
+        if (!m_registry->module(id))
+            return !m_refreshing.isEmpty();
+        return m_refreshing.contains(updateOrigin(id).channel == QStringLiteral("community")
+                ? QStringLiteral("index.json")
+                : QStringLiteral("official.json"));
+    };
     const QDeadlineTimer deadline(kSetupCatalogWait);
-    while (m_refreshing.contains(catalog) && !deadline.hasExpired()) {
+    while (refreshing() && !deadline.hasExpired()) {
         co_await qCoro(this, &ProviderStore::catalogChanged,
             std::chrono::milliseconds(std::max<qint64>(1, deadline.remainingTime())));
+        if (!guard || !m_registry)
+            co_return;
+    }
+    // An install or update already under way, such as a background update,
+    // decides which release is set up: wait for it, then look again.
+    while (m_busy.contains(id)) {
+        co_await qCoro(this, &ProviderStore::busyChanged);
         if (!guard || !m_registry)
             co_return;
     }
@@ -595,7 +618,7 @@ QCoro::Task<void> ProviderStore::prepareSetupAsync(QString id)
             co_return;
         }
         co_await installEntry(entry, { official ? QStringLiteral("official") : QStringLiteral("community"), {} });
-    } else if (const auto candidate = pendingUpdate(id); candidate && !m_busy.contains(id)) {
+    } else if (const auto candidate = pendingUpdate(id)) {
         co_await installEntry(candidate->entry, candidate->origin, candidate->revision);
         // A failed update has already said why; it does not fall back to
         // setting up the release the viewer was about to leave.

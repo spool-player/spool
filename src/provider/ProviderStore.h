@@ -200,6 +200,7 @@ private:
     QHash<QString, std::shared_ptr<bool>> m_installations;
     QHash<QString, std::shared_ptr<bool>> m_feedChecks;
     QSet<QString> m_refreshing;
+    QSet<QString> m_preparing;
     QHash<QString, Origin> m_origins;
     QString m_error;
     int m_loading = 0;
