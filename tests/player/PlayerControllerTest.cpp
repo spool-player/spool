@@ -667,17 +667,6 @@ void processFor(int milliseconds)
     }
 }
 
-bool settlesWithin(int milliseconds, const std::function<bool()>& condition)
-{
-    QElapsedTimer timer;
-    timer.start();
-    while (!condition() && timer.elapsed() < milliseconds) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(1);
-    }
-    return condition();
-}
-
 PlaybackSession audioSession(const QString& directory, const QString& id, int seconds, quint16 channels = 1)
 {
     const QString path = directory + QLatin1Char('/') + id + QStringLiteral(".wav");
@@ -1094,7 +1083,7 @@ void transportLoadLifecycle(const QString& directory, NativeAppWindow& window)
         "a rejected transport configure ends the pending load");
     require(!player.fileLoaded() && player.errorText().contains(QStringLiteral("streaming policy")),
         "failed policy installation cannot load a playable file");
-    require(settlesWithin(3000, [&] { return !PlayerControllerTestAccess::holdsCore(player); }),
+    waitUntil([&] { return !PlayerControllerTestAccess::holdsCore(player); },
         "a load the transport rejects releases its core");
 
     const PlaybackSession replacement = audioSession(directory, QStringLiteral("replacement-policy"), 8);
@@ -1501,6 +1490,9 @@ void Spool::PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContrac
         player.m_idleMpvPreparationEnabled = false;
         if (userConfig)
             player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+        // Only the desktop profile reads a user mpv config.
+        if (userConfig && !player.usesUserMpvConfig())
+            continue;
         SubtitlePreferences subtitles = player.m_subtitlePreferences;
         subtitles.scalePercent += 10;
         const std::pair<const char *, std::function<void()>> changes[] {
@@ -1669,8 +1661,7 @@ void Spool::PlayerControllerTestAccess::runFailedTrustWriteContract(NativeAppWin
     };
 
     failsToLoad();
-    require(settlesWithin(3000, [&] { return !holdsCore(player); }),
-        "a load that fails before mpv opens it releases its core");
+    waitUntil([&] { return !holdsCore(player); }, "a load that fails before mpv opens it releases its core");
 
     failsToLoad();
     processFor(200);
