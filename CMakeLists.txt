@@ -664,6 +664,7 @@ qt_add_qml_module(spool
         qml/pages/LibraryFilters.js
         qml/pages/LibraryGridPage.qml
         qml/pages/LibraryNavigation.js
+        qml/pages/SourceChoices.js
         qml/pages/LiveTvGuide.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
@@ -1535,6 +1536,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml
             hold-navigation-controller tests/qml/tst_HoldNavigationController.qml
             library-navigation tests/qml/tst_LibraryNavigation.qml
+            source-choices tests/qml/tst_SourceChoices.qml
             library-filters tests/qml/tst_LibraryFilters.qml
             settings-navigation tests/qml/tst_SettingsNavigation.qml
             audio-filters-page tests/qml/tst_AudioFiltersPage.qml

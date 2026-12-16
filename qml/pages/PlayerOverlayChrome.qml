@@ -56,6 +56,10 @@ Item {
             overlay.showControlsFromPointer()
     }
 
+    function menuCurrentIndex() {
+        return menuList.currentIndex
+    }
+
     function resetMenu(index) {
         Qt.callLater(function () {
             menuList.currentIndex = menuList.count > 0 ? Math.min(index, menuList.count - 1) : -1
