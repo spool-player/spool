@@ -78,20 +78,35 @@ bool finish(QProcess& process, int milliseconds)
     }
     return true;
 }
+// A journey subprocess that ran and exited unsuccessfully. what() withholds its
+// output; a caller that knows the tool's diagnostics are safe to show reads the
+// standard error it asked run() to keep.
+struct SubprocessFailed : std::runtime_error {
+    SubprocessFailed(int exitCode, QByteArray standardError)
+        : std::runtime_error("journey subprocess failed (output deliberately withheld)")
+        , exitCode(exitCode)
+        , standardError(std::move(standardError))
+    {
+    }
+    int exitCode;
+    QByteArray standardError;
+};
 QByteArray run(const QString& executable, const QStringList& arguments, const QProcessEnvironment& environment,
-    const QByteArray& input = {}, int milliseconds = 15000)
+    const QByteArray& input = {}, int milliseconds = 15000, bool keepStandardError = false)
 {
     QProcess process;
     process.setProcessEnvironment(environment);
-    process.setStandardErrorFile(QProcess::nullDevice());
+    if (!keepStandardError)
+        process.setStandardErrorFile(QProcess::nullDevice());
     process.start(executable, arguments);
     require(process.waitForStarted(5000), "required journey executable could not start");
     if (!input.isEmpty())
         process.write(input);
     process.closeWriteChannel();
     require(finish(process, milliseconds), "journey subprocess exceeded its deadline");
-    require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
-        "journey subprocess failed (output deliberately withheld)");
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+        throw SubprocessFailed(process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1,
+            keepStandardError ? process.readAllStandardError() : QByteArray());
     return process.readAllStandardOutput();
 }
 QByteArray runOcr(const QString& executable, const QStringList& arguments, QProcessEnvironment environment)
@@ -685,21 +700,28 @@ public:
             "Android TV remote input requires the isolated TV emulator");
         runTool({ "shell", "input", "keyevent", key });
     }
-    void deleteScreenshot()
+    // Both return what went wrong moving the frame through adb, or nothing.
+    // adb exits non-zero on transport faults that pass (a restarted server, a
+    // closed or faulted stream), so the capture takes a new frame instead.
+    QString deleteScreenshot()
     {
-        if (kind == "android") {
-            runTool({ "shell", "-T", "run-as", bundle, "rm", "-f", "cache/journey-frame.png" });
-        } else {
-            require(!QFileInfo::exists(remoteScreenshot) || QFile::remove(remoteScreenshot),
-                "previous actual simulator screenshot could not be removed");
-        }
+        if (kind == "android")
+            return transferFrame({ "rm", "-f", "cache/journey-frame.png" }, nullptr);
+        require(!QFileInfo::exists(remoteScreenshot) || QFile::remove(remoteScreenshot),
+            "previous actual simulator screenshot could not be removed");
+        return {};
     }
-    void pullScreenshot(const QString& destination)
+    QString pullScreenshot(const QString& destination)
     {
         QByteArray bytes;
-        if (kind == "android")
-            bytes = runTool({ "shell", "-T", "run-as", bundle, "cat", "cache/journey-frame.png" });
-        else {
+        if (kind == "android") {
+            const QString failure = transferFrame({ "cat", "cache/journey-frame.png" }, &bytes);
+            if (!failure.isEmpty())
+                return failure;
+            // A stream cut short can still end in a clean exit.
+            if (!bytes.endsWith(QByteArray::fromHex("49454e44ae426082")))
+                return QStringLiteral("adb cat returned %1 bytes without the PNG's end").arg(bytes.size());
+        } else {
             QFile input(remoteScreenshot);
             require(input.open(QIODevice::ReadOnly), "actual simulator screenshot is unavailable");
             bytes = input.readAll();
@@ -707,6 +729,7 @@ public:
         QSaveFile output(destination);
         require(output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit(),
             "actual mobile GPU screenshot could not be pulled");
+        return {};
     }
 
 private:
@@ -1067,6 +1090,29 @@ private:
     {
         return run(tool, QStringList { "-s", device } + arguments, environment, {}, 30000);
     }
+    QString transferFrame(const QStringList& command, QByteArray *output)
+    {
+        try {
+            const QByteArray bytes = run(tool, QStringList { "-s", device, "shell", "-T", "run-as", bundle } + command,
+                environment, {}, 30000, true);
+            if (output)
+                *output = bytes;
+            return {};
+        } catch (const SubprocessFailed& failure) {
+            // adb and run-as speak only of the transport and the package. Keep
+            // the characters the device runner relays from this log.
+            static const QRegularExpression unrelayed(QStringLiteral("[^A-Za-z0-9 ,.:;()=_'\"-]+"));
+            const QString detail = QString::fromUtf8(failure.standardError.left(400))
+                                       .replace(unrelayed, QStringLiteral(" "))
+                                       .simplified()
+                                       .left(160);
+            return QStringLiteral("adb %1 %2: %3")
+                .arg(command.first(),
+                    failure.exitCode < 0 ? QStringLiteral("was killed")
+                                         : QStringLiteral("exited %1").arg(failure.exitCode),
+                    detail.isEmpty() ? QStringLiteral("no diagnostics") : detail);
+        }
+    }
     QString kind;
     QProcessEnvironment environment;
     QString hostDescriptor;
@@ -1367,38 +1413,55 @@ public:
     QImage capture(bool video = false)
     {
         QJsonObject result;
-        await(
-            [&] {
-                const auto window = state(true)["window"].toObject();
-                if (!window["exposed"].toBool() || window["width"].toInt() <= 0 || window["height"].toInt() <= 0)
-                    return false;
-                for (const QString& previous : { screenshotPath })
-                    require(!QFileInfo::exists(previous) || QFile::remove(previous),
-                        "previous host screenshot could not be removed");
-                if (device)
-                    device->deleteScreenshot();
-                QJsonObject response;
-                try {
-                    result = command(
-                        { "screenshot", device ? device->screenshotPath() : screenshotPath }, {}, true, {}, &response);
-                } catch (const std::exception&) {
-                    // Exposure can change between separate IPC requests while
-                    // the real platform replaces a startup/fullscreen surface.
-                    // All other failures keep the command's safe deadline/code
-                    // diagnostics rather than losing the failing capture stage.
-                    if (response["error"].toObject()["code"] != "not_exposed")
-                        throw;
-                    return false;
-                }
+        // A frame that could not be moved off the device is captured again
+        // within this deadline; only a failure that outlasts it fails.
+        QString transferFailure;
+        int transferFailures = 0;
+        const auto transferred = [&](const QString& failure) {
+            transferFailure = failure;
+            if (failure.isEmpty())
                 return true;
-            },
-            "actual product window did not expose and capture a rendered framebuffer");
+            if (++transferFailures <= 3)
+                std::cerr << "app-journey: frame transfer failed, capturing again: " << failure.toStdString() << '\n';
+            return false;
+        };
+        try {
+            await(
+                [&] {
+                    const auto window = state(true)["window"].toObject();
+                    if (!window["exposed"].toBool() || window["width"].toInt() <= 0 || window["height"].toInt() <= 0)
+                        return false;
+                    for (const QString& previous : { screenshotPath })
+                        require(!QFileInfo::exists(previous) || QFile::remove(previous),
+                            "previous host screenshot could not be removed");
+                    if (device && !transferred(device->deleteScreenshot()))
+                        return false;
+                    QJsonObject response;
+                    try {
+                        result = command({ "screenshot", device ? device->screenshotPath() : screenshotPath }, {}, true,
+                            {}, &response);
+                    } catch (const std::exception&) {
+                        // Exposure can change between separate IPC requests while
+                        // the real platform replaces a startup/fullscreen surface.
+                        // All other failures keep the command's safe deadline/code
+                        // diagnostics rather than losing the failing capture stage.
+                        if (response["error"].toObject()["code"] != "not_exposed")
+                            throw;
+                        return false;
+                    }
+                    return !device || transferred(device->pullScreenshot(screenshotPath));
+                },
+                "actual product window did not expose and capture a rendered framebuffer");
+        } catch (const std::runtime_error& error) {
+            if (transferFailure.isEmpty())
+                throw;
+            throw std::runtime_error(std::string(error.what()) + " (frame transfer failed "
+                + std::to_string(transferFailures) + " times; last: " + transferFailure.toStdString() + ")");
+        }
         require(result["frameAwaited"].toBool(), "capture did not await a rendered frame");
         if (video)
             require(result["videoIncluded"].toBool(), "capture excludes native video; cannot claim GPU frame proof");
         capturedState = result["state"].toObject();
-        if (device)
-            device->pullScreenshot(screenshotPath);
         QImage image(screenshotPath);
         require(!image.isNull(), "rendered screenshot is missing");
         if (device) {
