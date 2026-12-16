@@ -106,6 +106,11 @@ public:
     Q_INVOKABLE void addFromUrl(const QString& url);
     Q_INVOKABLE void update(const QString& id);
     Q_INVOKABLE void updateAll();
+    // The viewer chose a provider to add an account with: install it, or
+    // bring it up to the catalogue's release first, then emit setupReady.
+    // A catalogue refresh in flight is waited for, briefly; offline or on a
+    // slow store, the installed version is set up.
+    Q_INVOKABLE void prepareSetup(const QString& id);
     Q_INVOKABLE void uninstall(const QString& id);
     // At launch: check every installed provider against where it came from,
     // then install, prompt or wait according to the updates preference.
@@ -119,6 +124,7 @@ signals:
     void busyChanged();
     void inspectedPackageChanged();
     void installed(const QString& id, const QString& name);
+    void setupReady(const QString& id);
     void problem(const QString& message, bool background = false);
     void filesClassified(
         const QString& requestId, const QVariantList& packages, const QVariantList& media, const QString& error);
@@ -170,6 +176,8 @@ private:
     QHash<QString, quint64> installedRevisions() const;
     Origin updateOrigin(const QString& id) const;
     bool canUpdate(const Update& candidate) const;
+    std::optional<Update> pendingUpdate(const QString& id) const;
+    QCoro::Task<void> prepareSetupAsync(QString id);
     void startUpdate(const Update& candidate, bool background = false);
     bool allows(const Origin& origin) const;
     bool permitsSource(const QString& id, const Origin& origin) const;

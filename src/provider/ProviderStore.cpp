@@ -11,6 +11,7 @@
 #include <QCoreApplication>
 #include <QCoroFuture>
 #include <QCoroNetworkReply>
+#include <QCoroSignal>
 #include <QCoroTimer>
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
@@ -43,6 +44,8 @@ void ProviderStore::reportProblem(const QString& message, bool background)
 namespace {
     const QString kOriginsKey = QStringLiteral("providers/origins/1");
     constexpr qint64 kCatalogLimit = 2 * 1024 * 1024;
+    // How long choosing a provider to set up waits for a catalogue refresh.
+    constexpr std::chrono::seconds kSetupCatalogWait { 4 };
 
     QString text(const QVariantMap& map, const char *key)
     {
@@ -535,21 +538,73 @@ void ProviderStore::startUpdate(const Update& candidate, bool background)
         [](const std::exception_ptr&) { }, "provider update");
 }
 
-void ProviderStore::update(const QString& id)
+std::optional<ProviderStore::Update> ProviderStore::pendingUpdate(const QString& id) const
 {
-    for (const Update& candidate : std::as_const(m_updates)) {
-        if (text(candidate.entry, "id") == id && canUpdate(candidate)) {
-            startUpdate(candidate);
-            return;
-        }
+    for (const Update& candidate : m_updates) {
+        if (text(candidate.entry, "id") == id && canUpdate(candidate))
+            return candidate;
     }
     // A manual update can also come from a freshly refreshed catalogue, but
     // never substitute a catalogue for a linked or unknown origin.
     const Origin origin = updateOrigin(id);
+    std::optional<Update> candidate;
     if (origin.channel == QStringLiteral("official"))
-        startUpdate({ catalogEntry(m_official.entries, id), origin, m_official.revisions.value(id) });
+        candidate = Update { catalogEntry(m_official.entries, id), origin, m_official.revisions.value(id) };
     else if (origin.channel == QStringLiteral("community"))
-        startUpdate({ catalogEntry(m_community.entries, id), origin, m_community.revisions.value(id) });
+        candidate = Update { catalogEntry(m_community.entries, id), origin, m_community.revisions.value(id) };
+    if (candidate && canUpdate(*candidate))
+        return candidate;
+    return std::nullopt;
+}
+
+void ProviderStore::update(const QString& id)
+{
+    if (const auto candidate = pendingUpdate(id))
+        startUpdate(*candidate);
+}
+
+void ProviderStore::prepareSetup(const QString& id)
+{
+    Async::runScoped(this, prepareSetupAsync(id), [] { }, [](const std::exception_ptr&) { }, "provider setup");
+}
+
+QCoro::Task<void> ProviderStore::prepareSetupAsync(QString id)
+{
+    QPointer<ProviderStore> guard(this);
+    co_await loadOrigins();
+    if (!guard || !m_registry)
+        co_return;
+    // The add-account page refreshes the catalogue as it opens; a choice
+    // made before it answers would otherwise set up the release it replaces.
+    const QString catalog = updateOrigin(id).channel == QStringLiteral("community") ? QStringLiteral("index.json")
+                                                                                    : QStringLiteral("official.json");
+    const QDeadlineTimer deadline(kSetupCatalogWait);
+    while (m_refreshing.contains(catalog) && !deadline.hasExpired()) {
+        co_await qCoro(this, &ProviderStore::catalogChanged,
+            std::chrono::milliseconds(std::max<qint64>(1, deadline.remainingTime())));
+        if (!guard || !m_registry)
+            co_return;
+    }
+    if (!m_registry->module(id)) {
+        QVariantMap entry = catalogEntry(m_official.entries, id);
+        const bool official = !entry.isEmpty();
+        if (!official)
+            entry = catalogEntry(m_community.entries, id);
+        if (entry.isEmpty()) {
+            reportProblem(QStringLiteral("That provider isn't available right now"));
+            co_return;
+        }
+        co_await installEntry(entry, { official ? QStringLiteral("official") : QStringLiteral("community"), {} });
+    } else if (const auto candidate = pendingUpdate(id); candidate && !m_busy.contains(id)) {
+        co_await installEntry(candidate->entry, candidate->origin, candidate->revision);
+        // A failed update has already said why; it does not fall back to
+        // setting up the release the viewer was about to leave.
+        const ProviderModule *module = guard && m_registry ? m_registry->module(id) : nullptr;
+        if (!module || module->manifest.version != text(candidate->entry, "version"))
+            co_return;
+    }
+    if (guard && m_registry && m_registry->module(id))
+        emit setupReady(id);
 }
 
 void ProviderStore::updateAll()
