@@ -342,8 +342,18 @@ export function createSource(configuration) {
         hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, feedback(4, 99'000'000));
         require(hub.playback()->playbackNetworkProfile() == learnedNj,
             "delayed feedback from another media origin is not attributed to the current server");
-        resolve(local);
-        require(hub.playback()->playbackNetworkProfile().value("measured-bitrate").toLongLong() == 0,
+        // A script provider plays only granted HTTP(S) origins, so its local
+        // file is refused, and the refusal borrows no remote network capacity.
+        MovieItem localFile;
+        localFile.id = hub.scoped(local, "movie");
+        QString refusal;
+        try {
+            QCoro::waitFor(hub.playback()->resolvePlayback(localFile, false));
+        } catch (const std::exception& error) {
+            refusal = QString::fromLatin1(error.what());
+        }
+        require(refusal == "origin_denied"
+                && hub.playback()->playbackNetworkProfile().value("measured-bitrate").toLongLong() == 0,
             "local media never inherits a remote network capacity");
         resolve(melbourne);
         require(hub.playback()->playbackNetworkProfile() == learnedMelbourne,
@@ -374,19 +384,29 @@ export function createSource(configuration) {
             "a restarted app names the origin of an account's last play before its first play resolves");
         require(wantedTypes == QStringList { QStringLiteral("Audio") },
             "the player is told what kind of item the play is for");
-        const auto wantedFor = [&](const QString& account, const char *id) {
+        // Files on hosts the account was never approved for are refused once
+        // resolved (the fixture cannot be granted origins), after the play has
+        // named its origin.
+        const auto wantedFor = [&](const QString& account, const char *id, bool refused = false) {
             MovieItem next;
             next.id = hub.scoped(account, QString::fromLatin1(id));
             wanted.clear();
-            QCoro::waitFor(hub.playback()->resolvePlayback(next, false));
+            QString error;
+            try {
+                QCoro::waitFor(hub.playback()->resolvePlayback(next, false));
+            } catch (const std::exception& failure) {
+                error = QString::fromLatin1(failure.what());
+            }
+            require(error == (refused ? "origin_denied" : ""), "only an unapproved media host is refused");
             require(wanted.size() == 1, "every play names its origin once, known or not");
             return wanted.first();
         };
-        require(wantedFor(local, "movie").isEmpty(), "an account that has played from no approved origin names none");
-        require(wantedFor(melbourne, "elsewhere") == QUrl(QStringLiteral("https://melbourne.invalid")),
+        require(
+            wantedFor(local, "movie", true).isEmpty(), "an account that has played from no approved origin names none");
+        require(wantedFor(melbourne, "elsewhere", true) == QUrl(QStringLiteral("https://melbourne.invalid")),
             "an account names the origin its last play came from");
-        require(wantedFor(melbourne, "movie").isEmpty(),
-            "a host the account was not approved for is not named, though the last file came from it");
+        require(wantedFor(melbourne, "movie") == QUrl(QStringLiteral("https://melbourne.invalid")),
+            "a refused host never becomes the origin an account names");
         require(hub.playback()->playbackNetworkProfile() == learnedMelbourne,
             "actual playback learning survives registry and database restart");
         auto root = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync("providers/accounts/2")).toUtf8())

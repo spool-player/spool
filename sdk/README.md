@@ -430,6 +430,13 @@ including an unencrypted-HTTP warning. Approval updates the worker allowlist
 and persists without restarting the source; denial or stale consent grants
 nothing. Certificate trust remains separate.
 
+A playback `resolve` URL must be on an origin the account was granted. A new
+one asks the viewer the same way, and the play continues once they allow it.
+The host refuses it with `origin_denied` and does not ask when the account
+lacks `originGrants`, the URL is plain HTTP and the account has no HTTP origin,
+or the host is on the local network (loopback, private, link-local, unique-local,
+`localhost`, `.local`) and the account has no local origin.
+
 `lanProbe` is available only to a login draft after explicit
 `provider.allowLanDiscovery()` consent. `host.probeLocalHttp` probes at most
 32 targets per page with four concurrent requests, a 600 ms wall deadline and
