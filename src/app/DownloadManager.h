@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QTimer>
 #include <QVariantList>
 #include <memory>
 
@@ -103,6 +104,7 @@ private:
     void transfer(const std::shared_ptr<Job>& job, DownloadPlan plan);
     void requestTransfer(const std::shared_ptr<Job>& job, const QNetworkRequest& request);
     void consume(const std::shared_ptr<Job>& job);
+    void publishProgress();
     void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     bool persist();
@@ -127,6 +129,9 @@ private:
     mutable QVariantList m_libraryFilesSnapshot;
     mutable bool m_jobsSnapshotValid = false;
     mutable bool m_libraryFilesSnapshotValid = false;
+    // Progress alone is published at most four times a second.
+    QTimer m_progressTimer;
+    bool m_progressPending = false;
 #if defined(SPOOL_WEBOS)
     bool m_enabled = false;
 #else

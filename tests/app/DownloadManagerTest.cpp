@@ -93,6 +93,8 @@ void decodeOffline(const QString& url)
                                   .toUtf8();
     require(loaded && decoded && ended && endReason == MPV_END_FILE_REASON_EOF && endError == 0, result.constData());
 }
+
+constexpr qint64 kBulkBytes = 4 * 1024 * 1024;
 }
 
 SPOOL_TEST_MAIN("download-manager")
@@ -172,6 +174,26 @@ SPOOL_TEST_MAIN("download-manager")
                     socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: "
                         + QByteArray::number(media.size()) + "\r\nConnection: close\r\n\r\n" + media.left(64));
                     socket->disconnectFromHost();
+                    return;
+                }
+                if (request.startsWith("GET /bulk-")) {
+                    // Several MiB in 64 KiB chunks over about a second.
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: "
+                        + QByteArray::number(kBulkBytes) + "\r\nConnection: close\r\n\r\n");
+                    auto *timer = new QTimer(socket);
+                    timer->setInterval(15);
+                    QObject::connect(timer, &QTimer::timeout, socket, [socket, timer] {
+                        const qint64 sent = socket->property("offset").toLongLong();
+                        if (socket->state() != QAbstractSocket::ConnectedState || sent >= kBulkBytes) {
+                            timer->stop();
+                            socket->disconnectFromHost();
+                            return;
+                        }
+                        const qint64 count = std::min<qint64>(64 * 1024, kBulkBytes - sent);
+                        socket->write(QByteArray(count, 'b'));
+                        socket->setProperty("offset", sent + count);
+                    });
+                    timer->start();
                     return;
                 }
                 transcodeRequested |= request.startsWith("GET /converted");
@@ -676,6 +698,43 @@ export function createSource(config, sourceHost) {
                     && status.value("received").toLongLong() == 64 && restored.libraryFiles().isEmpty(),
                 "destruction releases exactly once and keeps the interrupted bytes resumable");
             restored.cancel(status.value("id").toString());
+        }
+        // A transfer of several MiB publishes its progress a few times a second
+        // rather than per network chunk, and its completion snapshot is whole.
+        {
+            const QString item = hub.scoped(account, "bulk-progress");
+            int changes = 0;
+            int progressChanges = 0;
+            bool midway = false;
+            bool whole = false;
+            QString lastState;
+            qint64 lastReceived = -1;
+            const auto watch = QObject::connect(&downloads, &DownloadManager::changed, &app, [&] {
+                const QVariantMap status = downloads.statusFor(item);
+                const QString state = status.value("state").toString();
+                const qint64 received = status.value("received").toLongLong();
+                ++changes;
+                if (state == "downloading" && lastState == "downloading" && received != lastReceived)
+                    ++progressChanges;
+                midway |= state == "downloading" && received > 0 && received < kBulkBytes;
+                if (state == "complete")
+                    whole = received == kBulkBytes && status.value("total").toLongLong() == kBulkBytes;
+                lastState = state;
+                lastReceived = received;
+            });
+            QElapsedTimer clock;
+            clock.start();
+            downloads.start(item, hub.downloadOptions(item).front().toMap());
+            waitUntil([&] { return downloads.statusFor(item).value("state").toString() == "complete"; },
+                "the bulk transfer completes");
+            const qint64 elapsedMs = clock.elapsed();
+            QObject::disconnect(watch);
+            std::cout << "download-manager: " << changes << " changed signals, " << progressChanges
+                      << " of them for progress, for a 4 MiB transfer in " << elapsedMs << " ms\n";
+            require(midway, "progress is published while the transfer runs");
+            require(progressChanges <= elapsedMs / 250 + 1, "progress is published at most four times a second");
+            require(whole, "the completion snapshot holds every byte, not the last progress tick");
+            downloads.remove(downloads.statusFor(item).value("id").toString());
         }
         // Multi-episode download deduplication and offline episode range restoration.
         {
