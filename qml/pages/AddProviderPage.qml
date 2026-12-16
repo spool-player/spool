@@ -8,8 +8,10 @@ import "../primitives"
 // Adding an account: pick the service your media is on and sign in. Whether
 // that service's provider still has to be downloaded, or updated first, is
 // Spool's business, not the viewer's -- choosing a tile does whatever it
-// takes and then opens its sign-in. Spool's own services come first, then
-// the community's; a provider shared as a link is one quiet button below.
+// takes and then opens its sign-in. A tile says when a newer release is
+// waiting, so the update on the way to sign-in is no surprise. Spool's own
+// services come first, then the community's; a provider shared as a link is
+// one quiet button below.
 FocusScope {
     id: root
 
@@ -59,6 +61,10 @@ FocusScope {
         return "ready"
     }
 
+    function pendingUpdate(entry) {
+        return entry && entry.installed && entry.updateAvailable && entry.compatible ? String(entry.version || "") : ""
+    }
+
     function accountCount(entry) {
         return Providers.accounts.filter(account => account.moduleId === entry.id).length
     }
@@ -87,21 +93,15 @@ FocusScope {
             shell.openProviderScreen(context)
     }
 
-    // One action whatever the provider's state: get it current, then sign in.
+    // One action whatever the provider's state: the store gets it current,
+    // then it opens the sign-in.
     function activateEntry(index) {
         const entry = entries[index]
         if (!entry || stateOf(entry) !== "ready")
             return
         problemText = ""
-        if (!entry.installed) {
-            pendingSetup = entry.id
-            Store.install(entry.id)
-        } else if (entry.updateAvailable && entry.compatible) {
-            pendingSetup = entry.id
-            Store.update(entry.id)
-        } else {
-            beginSetup(entry.id)
-        }
+        pendingSetup = entry.id
+        Store.prepareSetup(entry.id)
     }
 
     function openLink() {
@@ -225,7 +225,11 @@ FocusScope {
     Connections {
         target: Store
         function onInstalled(id) {
-            if (root.pendingSetup === id || root.pendingSetup === "*")
+            if (root.pendingSetup === "*")
+                root.beginSetup(id)
+        }
+        function onSetupReady(id) {
+            if (root.pendingSetup === id)
                 root.beginSetup(id)
         }
         function onProblem(message) {
@@ -332,6 +336,9 @@ FocusScope {
                     required property int index
                     required property var modelData
                     readonly property string serviceState: root.stateOf(modelData)
+                    readonly property string updateVersion: serviceState === "ready" ? root.pendingUpdate(modelData) :
+                                                                                       ""
+
                     readonly property bool current: GridView.isCurrentItem && Metrics.keyboardFocusActive
                                                     && tiles.activeFocus && root.focusArea === "grid"
 
@@ -410,15 +417,32 @@ FocusScope {
                                 verticalAlignment: Text.AlignTop
                             }
 
-                            // Not made by Spool: said once, plainly, without
-                            // turning the choice into a lecture.
-                            AppText {
-                                visible: slot.modelData.community === true
-                                text: "Community"
-                                color: Theme.textMuted
-                                font.pixelSize: Metrics.scaled(14)
-                                font.weight: Font.DemiBold
-                                font.letterSpacing: Metrics.scaled(1)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Metrics.scaled(12)
+                                visible: slot.modelData.community === true || slot.updateVersion.length > 0
+
+                                // Not made by Spool: said once, plainly, without
+                                // turning the choice into a lecture.
+                                AppText {
+                                    visible: slot.modelData.community === true
+                                    text: "Community"
+                                    color: Theme.textMuted
+                                    font.pixelSize: Metrics.scaled(14)
+                                    font.weight: Font.DemiBold
+                                    font.letterSpacing: Metrics.scaled(1)
+                                }
+                                // Choosing the tile installs it before sign-in.
+                                AppText {
+                                    Layout.fillWidth: true
+                                    visible: slot.updateVersion.length > 0
+                                    text: "Update to " + slot.updateVersion
+                                    color: Theme.accent
+                                    font.pixelSize: Metrics.scaled(14)
+                                    font.weight: Font.DemiBold
+                                    font.letterSpacing: Metrics.scaled(1)
+                                    elide: Text.ElideRight
+                                }
                             }
                         }
 
