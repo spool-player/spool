@@ -21,9 +21,13 @@ std::optional<std::chrono::milliseconds> decide(Trigger trigger, qint64 now, qin
     case Trigger::Launch:
         return timings.launchDelay;
     case Trigger::Foreground:
-        // After a failed check, coming back is worth trying again at once.
-        if (failedChecks > 0)
+        // After a failed check, coming back is worth trying again soon, but
+        // no sooner than the first retry would.
+        if (failedChecks > 0) {
+            if (now - lastFinished < timings.retries.front().count())
+                return std::nullopt;
             return timings.foregroundDelay;
+        }
         // Before any check has finished the launch check is still to come.
         if (lastFinished <= 0 || now - lastFinished <= timings.staleAfter.count())
             return std::nullopt;

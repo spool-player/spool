@@ -220,8 +220,11 @@ private:
     std::optional<Update> consider(const QString& id, const Origin& origin, quint64 revision, const QVariantMap& latest,
         const QString& failure, QString *outcome) const;
     // Publishes the offers for `ids`, starts automatic installs and logs one
-    // line per provider; outcomes holds those already decided (refusals).
-    void publishOffers(const QStringList& ids, QList<Update> offers, QHash<QString, QString> outcomes);
+    // line per provider; outcomes holds those already decided (refusals), and
+    // `unanswered` the offers kept from a source that did not answer, which
+    // stay on the list without installing.
+    void publishOffers(const QStringList& ids, QList<Update> offers, QHash<QString, QString> outcomes,
+        const QSet<QString>& unanswered = {});
     // A catalogue a page fetched rebuilds the offers that come from it.
     void offerFromCatalogue(const QString& name, const QString& result);
     // Starts automatic installs, or leaves them waiting while playing.
