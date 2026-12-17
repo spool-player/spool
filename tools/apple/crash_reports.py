@@ -377,7 +377,7 @@ def summarize(args):
             if crash is not None:
                 seen.add(path.name)
                 crashes.append(crash)
-                labels[path] = f"(captured in {path.parent.relative_to(root)})"
+                labels[path] = f"(captured in {path.parent.relative_to(root).as_posix()})"
     if crashes:
         lines, annotations = report_lines(crashes, [], (), labels)
         emit(lines)
