@@ -338,6 +338,31 @@ used. A `warning` or `error` with an action becomes the card's button and marks
 Accounts in the nav bar. Spool adds its own issues for sign-in, connection and
 failing catalogue reads, so do not repeat those.
 
+## When Play can't start
+
+When `resolve` has nothing to play and you know why, answer
+`{unavailable: AccountIssue}` instead of streams. Spool checks it exactly as it
+checks `status` issues and shows it where the viewer pressed Play: a dialog
+titled "Can't play from {source}", then the same line under the title's Play
+button, with your action as its button. An answer that fails the checks reads
+as the bare code `nothing_to_play`.
+
+```js
+resolve(args) {
+    if (onlyTorrents && !streamingServer)
+        return {unavailable: {code: 'streaming_server_required', severity: 'warning',
+            summary: 'These streams are torrents, which need a streaming server.',
+            details: ['Example Add-on'], action: 'settings', actionLabel: 'Set a streaming server'}};
+    ...
+}
+```
+
+A thrown code that equals the code of one of the account's `status` issues
+shows that issue. Spool has its own words for `http_401`, `sign_in_required`,
+`nothing_to_play`, `setup_required`, `item_not_found`, `http_404`, timeouts,
+unreachable servers and certificate failures; any other code reads "{source}
+couldn't start this." with the code underneath.
+
 ## Testing
 
 ```

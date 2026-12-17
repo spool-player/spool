@@ -100,4 +100,17 @@ std::optional<QVariantList> decodeIssues(const QVariant& value)
     return issues;
 }
 
+PlaybackUnavailable::PlaybackUnavailable(QVariantMap issue)
+    : std::runtime_error(issue.value(QStringLiteral("code")).toString().toStdString())
+    , m_issue(std::move(issue))
+{
+}
+
+void throwUnavailable(const QVariant& answer)
+{
+    if (auto issue = decodeIssue(answer))
+        throw PlaybackUnavailable(std::move(*issue));
+    throw std::runtime_error("nothing_to_play");
+}
+
 } // namespace Spool::ProviderIssue
