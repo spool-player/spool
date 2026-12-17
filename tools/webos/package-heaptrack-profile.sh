@@ -14,7 +14,6 @@ case "${1:-}" in
   *) echo "unknown option: $1" >&2; exit 2 ;;
 esac
 (( $# <= 1 )) || { echo 'unexpected extra arguments' >&2; exit 2; }
-SDK_ROOT="${WEBOS_SDK_ROOT:-$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
 HEAPTRACK_INSTALL="${HEAPTRACK_INSTALL:-$ROOT/build/webos-heaptrack/install}"
 SOURCE_STAGE="${WEBOS_STAGE_DIR:-$ROOT/build/webos/stage/app}"
 INSTALL_DIR="${WEBOS_APP_BUILD_DIR:-$ROOT/build/webos/app}/install"
@@ -30,6 +29,16 @@ if (( ! benchmark_only )); then
   export HEAPTRACK_UNWIND_FLAGS='-fasynchronous-unwind-tables -funwind-tables -fno-omit-frame-pointer -g'
 fi
 "$ROOT/build-ipk.sh"
+# The SDK the last build used: the published webOS dependency entry for this
+# worktree's inputs, else the tree's own (store off, or WEBOS_SDK_ROOT set).
+# Asked in the default shell, where build-ipk.sh built it; the shell's hooks
+# may print a line first.
+if deps="$(nix develop "$ROOT" -c "$ROOT/tools/prereq-cache.sh" path webos-deps 2>/dev/null | tail -n 1)" \
+    && [[ -d "$deps" ]]; then
+  SDK_ROOT="$deps/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot"
+else
+  SDK_ROOT="${WEBOS_SDK_ROOT:-$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
+fi
 [[ -x "$SOURCE_STAGE/bin/spool" ]] || { echo 'canonical webOS stage is missing' >&2; exit 1; }
 mkdir -p "$PROFILE_OUTPUT"
 APP_DIR="$(mktemp -d "$PROFILE_OUTPUT/stage.XXXXXX")"

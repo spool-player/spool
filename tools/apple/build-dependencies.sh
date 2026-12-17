@@ -91,7 +91,7 @@ if [[ "$phase" != mpv ]]; then
   bash "$ROOT/tools/prepare-streaming-sources.sh" --root "$ROOT" --output "$SOURCE_ROOT"
   prepare_toolchain_ffmpeg "$ROOT" "$SOURCE_ROOT/ffmpeg"
   while IFS=$'\t' read -r path url sha; do
-    archive="$ROOT/build/downloads/apple-libplacebo-${path//\//-}-$sha.archive"
+    archive="$(download_root "$ROOT")/apple-libplacebo-${path//\//-}-$sha.archive"
     download_verified "$url" "$sha" "$archive"
     extract_verified_source "$archive" "$sha" "$SOURCE_ROOT/libplacebo/$path"
   done < <(manifest_vendored_sources "$MANIFEST" libplacebo)

@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT/tools/lib/build-common.sh"
 source "$ROOT/tools/lib/manifest-sources.sh"
+# shellcheck source=tools/lib/prereq-cache.sh
+source "$ROOT/tools/lib/prereq-cache.sh"
 MPV_SRC="${MPV_SRC:-$ROOT/mpv}"
 
 PHASE="${1:-all}"
@@ -11,6 +13,16 @@ ABI="${ANDROID_ABI:-x86_64}"
 API="${ANDROID_API:-$(toolchain_field "$ROOT" android.minimumSdk)}"
 MANIFEST="${ANDROID_THIRD_PARTY_MANIFEST:-$ROOT/tools/manifests/android-third-party.json}"
 JOBS="$(recommended_parallel_jobs "${ANDROID_DEPS_MEMORY_PER_JOB_MIB:-1024}" "${ANDROID_DEPS_MEMORY_RESERVE_MIB:-2048}")"
+
+# Locally the prefix is an entry of the shared prerequisite store, built once
+# per key by running this script into it (tools/lib/prereq_cache.py). The
+# prefix bakes its path into .pc files, so the entry is built where it stays.
+android_deps_into() { ANDROID_DEPS_PREFIX="$1" bash "${BASH_SOURCE[0]}" "$PHASE"; }
+if [[ -z "${ANDROID_DEPS_PREFIX:-}" && "$PHASE" =~ ^(build|all)$ && "$MPV_SRC" -ef "$ROOT/mpv" ]] \
+    && prereq_cache_locate "android-deps-$ABI"; then
+  prereq_cache_ensure --in-place android_deps_into
+  exit 0
+fi
 
 : "${ANDROID_NDK_ROOT:?run through nix develop .#android}"
 HOST_TAG="linux-x86_64"
@@ -80,7 +92,7 @@ fetch_sources() {
   local path url sha archive
   while IFS=$'\t' read -r path url sha; do
     [[ -n "$path" ]] || continue
-    archive="$ROOT/build/android/downloads/libplacebo-${path//\//-}-$sha.archive"
+    archive="$(download_root "$ROOT")/libplacebo-${path//\//-}-$sha.archive"
     download_verified "$url" "$sha" "$archive"
     extract_verified_source "$archive" "$sha" "$SOURCE_ROOT/libplacebo/$path"
   done < <(manifest_vendored_sources "$MANIFEST" libplacebo)

@@ -53,11 +53,11 @@ QTSVG_SRC="$SRC_DIR/qtsvg-everywhere-src-$QT_VERSION"
 
 QT_BUILD_TAG="${QT_SERIES//./}"
 HOST_BUILD_ROOT="$ROOT/build/qt6-$QT_BUILD_TAG-host"
-HOST_INSTALL="$ROOT/build/qt6-$QT_BUILD_TAG-host-install"
+HOST_INSTALL="${QT6_HOST_PREFIX:-$ROOT/build/qt6-$QT_BUILD_TAG-host-install}"
 
 if [[ "$QT_STATIC" == "1" ]]; then
   TARGET_BUILD_ROOT="$ROOT/build/qt6-$QT_BUILD_TAG-target-static"
-  TARGET_STAGING="$ROOT/build/qt6-$QT_BUILD_TAG-target-static-install"
+  TARGET_STAGING="${QT6_PREFIX:-$ROOT/build/qt6-$QT_BUILD_TAG-target-static-install}"
   TARGET_PREFIX="${QT_TARGET_PREFIX:-/opt/qt6-webos-$QT_SERIES-static}"
 else
   TARGET_BUILD_ROOT="$ROOT/build/qt6-$QT_BUILD_TAG-target"
@@ -227,10 +227,10 @@ qt_module_patch_hash() {
 }
 
 extract_if_needed() {
-  local tarball="$1"
-  local src_dir="$2"
-  local module expected
-  module="$(basename "$tarball" "-everywhere-src-$QT_VERSION.tar.xz")"
+  local module="$1"
+  local tarball="$2"
+  local src_dir="$3"
+  local expected
   expected="$(toolchain_field "$ROOT" "qt.sources.$module")"
   # Patches may change without a Qt version bump. Start from pristine source
   # rather than applying a renamed/revised patch on top of its old contents.
@@ -305,9 +305,9 @@ fetch_sources() {
   modules="$(manifest_json_array "$QT_MANIFEST" modules)"
   while IFS= read -r module; do
     src="$SRC_DIR/$module-everywhere-src-$QT_VERSION"
-    archive="$src.tar.xz"
+    archive="$(download_root "$ROOT")/$module-everywhere-src-$QT_VERSION-$(toolchain_field "$ROOT" "qt.sources.$module").tar.xz"
     download_submodule "$module" "$archive"
-    extract_if_needed "$archive" "$src"
+    extract_if_needed "$module" "$archive" "$src"
   done <<<"$modules"
 
   apply_local_patches
