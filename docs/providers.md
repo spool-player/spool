@@ -113,7 +113,11 @@ not a server failure. Preparing status covers both viewer choice and negotiation
 Library grids request rendered artwork only for tiles intersecting the viewport.
 Buffered and pooled delegates do not occupy the render queue; scrolling cancels
 out-of-view loads so newly visible tiles can load without waiting for earlier rows.
-Speculative artwork prefetch remains separate from visible render requests.
+Speculative artwork prefetch runs only while no visible render waits, and skips
+images already in memory or on their way. A render whose image is already on its
+way, as a prefetch or for another tile, waits for that response rather than
+asking again; cancelling one tile's load keeps a response other tiles still
+wait for, and cancelling prefetches keeps one a visible tile waits for.
 
 ## Accounts
 

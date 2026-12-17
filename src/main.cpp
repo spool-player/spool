@@ -83,7 +83,6 @@
 #include <QMessageLogContext>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
-#include <QNetworkDiskCache>
 #include <QPointer>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1040,10 +1039,9 @@ int main(int argc, char **argv)
 
     const Spool::MemoryBudget memoryBudget = Spool::MemoryBudget::detect();
     window.setSystemMemoryBytes(memoryBudget.memTotalBytes);
-    logLine("memory budget: memTotal=%lld networkDisk=%lld qmlImageDisk=%lld artworkBytes=%d demuxer=%lld/%lld",
-        static_cast<long long>(memoryBudget.memTotalBytes), static_cast<long long>(memoryBudget.networkDiskCacheBytes),
-        static_cast<long long>(memoryBudget.qmlImageDiskCacheBytes), memoryBudget.artworkByteCacheBytes,
-        static_cast<long long>(memoryBudget.demuxerCache.forwardBytes),
+    logLine("memory budget: memTotal=%lld qmlImageDisk=%lld artworkBytes=%d demuxer=%lld/%lld",
+        static_cast<long long>(memoryBudget.memTotalBytes), static_cast<long long>(memoryBudget.qmlImageDiskCacheBytes),
+        memoryBudget.artworkByteCacheBytes, static_cast<long long>(memoryBudget.demuxerCache.forwardBytes),
         static_cast<long long>(memoryBudget.demuxerCache.backBytes));
 
     // A full volume must cost caches, never accounts and settings: free the
@@ -1052,21 +1050,18 @@ int main(int argc, char **argv)
         QStringList logs;
         for (const QString& directory : Spool::appLogDirectories(appRootPath))
             logs << QDir(directory).filePath(Spool::appLogFileName());
-        const qint64 freed
-            = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
-                                                         QDir(cachePath).filePath(QStringLiteral("network-cache")) },
-                logs);
+        Spool::StorageSpace::removeRetiredCaches(cachePath);
+        const qint64 freed = Spool::StorageSpace::removeRegenerable(
+            { QDir(cachePath).filePath(QStringLiteral("qml-image-cache")) }, logs);
         logLine("storage: under %lld MB free; removed %lld bytes of caches and old logs",
             static_cast<long long>(Spool::StorageSpace::LowThresholdBytes / (1024 * 1024)),
             static_cast<long long>(freed));
     }
+    // No disk cache: the update check and the provider store want the
+    // server's answer, never a stored one.
     auto *networkAccessManager = new QNetworkAccessManager(&app);
-    auto *diskCache = new Spool::StorageSpace::GuardedDiskCache(networkAccessManager);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
-    diskCache->setCacheDirectory(cachePath + QStringLiteral("/network-cache"));
-    diskCache->setMaximumCacheSize(memoryBudget.networkDiskCacheBytes);
-    networkAccessManager->setCache(diskCache);
     QObject *platformUpdateController = nullptr;
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // QML binds before the shell exists. Android waits for its settings;
@@ -1177,9 +1172,9 @@ int main(int argc, char **argv)
     logLine("artwork: cpu logical=%d physical=%d smt=%s source=%s decodeThreads=%d", cpuTopology.logicalCpus,
         cpuTopology.physicalCores, cpuTopology.smtDetected ? "true" : "false", qPrintable(cpuTopology.source),
         cpuTopology.artworkDecodeThreads);
-    auto artworkService = std::make_unique<Spool::ArtworkService>(qmlImageCachePath + QStringLiteral("/artwork"),
-        memoryBudget.qmlImageDiskCacheBytes, memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads,
-        &tlsTrust);
+    auto artworkService
+        = std::make_unique<Spool::ArtworkService>(qmlImageCachePath, memoryBudget.qmlImageDiskCacheBytes,
+            memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
     Spool::TrickplayService trickplay(hub.artwork(), &tlsTrust);
@@ -1724,8 +1719,14 @@ int main(int argc, char **argv)
     }
 
     QTimer::singleShot(1000, router.get(), [router = router.get()] { router->beginSession(false); });
-    QTimer::singleShot(15'000, &app,
-        [cachePath] { QThreadPool::globalInstance()->start([cachePath] { pruneStaleQmlCaches(cachePath); }); });
+    // Caches earlier releases kept go once the window is up (at once on a
+    // nearly full volume, above).
+    QTimer::singleShot(15'000, &app, [cachePath] {
+        QThreadPool::globalInstance()->start([cachePath] {
+            pruneStaleQmlCaches(cachePath);
+            Spool::StorageSpace::removeRetiredCaches(cachePath);
+        });
+    });
     Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub);
     const bool controlDisabled = app.arguments().contains(QStringLiteral("--no-local-control"));
     if (automationPort >= 0 && controlDisabled) {

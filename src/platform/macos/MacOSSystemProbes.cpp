@@ -25,8 +25,7 @@ PlatformCpuProbe platformCpuProbe(int logicalCpus)
 
 PlatformMemoryPolicy platformMemoryPolicy()
 {
-    return { sysctlInteger("hw.memsize"), 4LL * 1024LL * kMiB, 256LL * kMiB, 256LL * kMiB, 32, 24LL * kMiB,
-        96LL * kMiB };
+    return { sysctlInteger("hw.memsize"), 4LL * 1024LL * kMiB, 256LL * kMiB, 32, 24LL * kMiB, 96LL * kMiB };
 }
 
 QString platformProcessMemoryDiagnostics()
