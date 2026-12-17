@@ -87,6 +87,25 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { QStringLiteral("Host not found"), QStringLiteral("Check your connection") },
         { QStringLiteral("operation_timeout"), QStringLiteral("too long") },
         { QStringLiteral("Connection timed out"), QStringLiteral("too long") },
+        // Words providers throw as codes, where an underscore joins the word.
+        { QStringLiteral("timed_out"), QStringLiteral("too long") },
+        { QStringLiteral("etimedout"), QStringLiteral("too long") },
+        { QStringLiteral("request_timeout"), QStringLiteral("too long") },
+        { QStringLiteral("gateway_timeout"), QStringLiteral("too long") },
+        { QStringLiteral("http_408"), QStringLiteral("too long") },
+        { QStringLiteral("HTTP 504"), QStringLiteral("too long") },
+        { QStringLiteral("network_offline"), QStringLiteral("Check your connection") },
+        { QStringLiteral("provider_offline"), QStringLiteral("Check your connection") },
+        { QStringLiteral("connection_refused"), QStringLiteral("Check your connection") },
+        { QStringLiteral("connection_reset"), QStringLiteral("Check your connection") },
+        { QStringLiteral("econnrefused"), QStringLiteral("Check your connection") },
+        { QStringLiteral("econnreset"), QStringLiteral("Check your connection") },
+        { QStringLiteral("host_not_found"), QStringLiteral("Check your connection") },
+        { QStringLiteral("enotfound"), QStringLiteral("Check your connection") },
+        { QStringLiteral("eai_again"), QStringLiteral("Check your connection") },
+        { QStringLiteral("dns_error"), QStringLiteral("Check your connection") },
+        { QStringLiteral("dns_failed"), QStringLiteral("Check your connection") },
+        { QStringLiteral("dns_failure"), QStringLiteral("Check your connection") },
         { QStringLiteral("TLS handshake failed"), QStringLiteral("certificate") },
         { QStringLiteral("SSL certificate expired"), QStringLiteral("certificate") },
         { QStringLiteral("origin_denied"), QStringLiteral("not allowed to connect") },
@@ -201,7 +220,7 @@ SPOOL_TEST_MAIN("user-error-formatter")
         "the persistent error surface must still clear normally");
     // Diagnostics count each shown error by the class format() chose its
     // sentence by; text no class recognises falls back on the context.
-    using Category = UserErrorFormatter::Category;
+    using Family = UserErrorFormatter::Family;
     const struct {
         const char *detail;
         Context context;
@@ -212,6 +231,7 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { "tls_error: handshake", Context::General, "tls" },
         { "HTTP 401 Unauthorized", Context::General, "sign_in_expired" },
         { "HTTP 403 Forbidden", Context::General, "permission" },
+        { "origin_denied", Context::General, "origin_denied" },
         { "400 Bad Request", Context::General, "bad_request" },
         { "item_not_found", Context::General, "media_unavailable" },
         { "decoder_error", Context::Playback, "playback" },
@@ -224,15 +244,15 @@ SPOOL_TEST_MAIN("user-error-formatter")
     };
     for (const auto& sample : categories) {
         const QString detail = QString::fromLatin1(sample.detail);
-        require(UserErrorFormatter::categoryName(UserErrorFormatter::category(detail, sample.context))
+        require(UserErrorFormatter::familyName(UserErrorFormatter::classify(detail, sample.context))
                 == QLatin1String(sample.category),
             sample.detail);
     }
     QStringList names;
-    for (int index = 0; index < UserErrorFormatter::CategoryCount; ++index)
-        names.append(UserErrorFormatter::categoryName(Category(index)));
+    for (int index = 0; index < UserErrorFormatter::FamilyCount; ++index)
+        names.append(UserErrorFormatter::familyName(Family(index)));
     names.removeDuplicates();
-    require(names.size() == UserErrorFormatter::CategoryCount, "every category needs its own report name");
+    require(names.size() == UserErrorFormatter::FamilyCount, "every family needs its own report name");
 
     std::cout << "User error classification, redaction, bounds and cooldown checks passed\n";
     return EXIT_SUCCESS;

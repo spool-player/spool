@@ -3,129 +3,141 @@
 #include <QRegularExpression>
 
 #include <algorithm>
-#include <optional>
+#include <vector>
 
 namespace Spool {
 namespace {
-    bool matches(const QString& text, const char *pattern)
+    QRegularExpression pattern(const char *expression)
     {
-        return QRegularExpression(QString::fromLatin1(pattern), QRegularExpression::CaseInsensitiveOption)
-            .match(text)
-            .hasMatch();
+        return QRegularExpression(QString::fromLatin1(expression), QRegularExpression::CaseInsensitiveOption);
     }
 
-    bool readable(const QString& text)
+    // An HTTP status however a server or library spells it: "HTTP 401",
+    // "http_401", "status code: 401".
+#define SPOOL_STATUS(code) R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*))" code R"(\b)"
+
+    struct FamilyPattern {
+        UserErrorFormatter::Family family;
+        QRegularExpression expression;
+    };
+
+    // Checked in order: a refused permission is not an expired sign-in, and a
+    // TLS timeout is a certificate problem.
+    const std::vector<FamilyPattern>& familyPatterns()
     {
-        if (text.size() > UserErrorFormatter::MaximumLength || !text.contains(QLatin1Char(' ')))
-            return false;
-        // A response body is untrusted even if it contains a helpful-looking field.
-        // Reject the whole body rather than extracting or truncating arbitrary data.
-        if (matches(text,
-                R"([{}\[\]<>\\=:@/|`"&%_]|\b(?:token|password|secret|authorization|bearer|cookie|api.?key|stack|traceback|exception|launch\w*|payload\w*|jellyfin|nginx|apache|kestrel|http|stacktrace|sql|errno|hresult|mpv|system\.|internal server error)\b)"))
-            return false;
-        for (const QChar ch : text) {
-            if (!ch.isLetterOrNumber() && ch != QLatin1Char(' ')
-                && !QStringLiteral(".,;!?'-()\u2018\u2019\u201C\u201D\u2013\u2014\u2026").contains(ch))
-                return false;
-        }
-        // Long opaque identifiers and filenames with implementation suffixes
-        // are not understandable server explanations.
-        return !matches(text, R"(\b[a-z0-9-]{32,}\b|\.(?:cpp|qml|js|mjs|dll|so|exe)\b|\bat\s+\S+\()");
+        using Family = UserErrorFormatter::Family;
+        static const std::vector<FamilyPattern> patterns {
+            { Family::Permission,
+                pattern(SPOOL_STATUS(
+                    "403") R"(|\b403\s+forbidden\b|\b(?:permission_denied|permission denied|forbidden)\b)") },
+            { Family::SignIn,
+                pattern(SPOOL_STATUS(
+                    "401") R"(|\b401\s+unauthorized\b|\b(?:auth_required|invalid_token|invalid_config|unauthorized|authentication failed|sign.in expired|session expired|expired sign.in|expired authentication)\b)") },
+            { Family::OriginDenied, pattern(R"(\borigin_denied\b)") },
+            { Family::Certificate,
+                pattern(R"(\b(?:tls|ssl|tls_error|ssl_error|certificate|cert_verify|handshake)\b)") },
+            { Family::Timeout,
+                pattern(SPOOL_STATUS(
+                    "(?:408|504)") R"(|\b(?:timeout|timed out|timed_out|etimedout|operation_timeout|request_timeout|gateway_timeout)\b)") },
+            { Family::Unreachable,
+                pattern(
+                    R"(\b(?:offline|network_error|network_offline|provider_offline|connection_error|connection_failed|connection_refused|connection_reset|econnrefused|econnreset|server_unreachable|host_not_found|enotfound|eai_again|dns_error|dns_failed|dns_failure|connection refused|connection reset|host not found|network is unreachable|could not resolve|couldn't connect|failed to connect|network request failed|no network|not connected)\b)") },
+            { Family::BadRequest,
+                pattern(SPOOL_STATUS(
+                    "(?:400|422)") R"(|\b(?:400\s+bad request|422\s+unprocessable|bad request|validation failed|validation_error)\b)") },
+            { Family::NotFound,
+                pattern(SPOOL_STATUS(
+                    "404") R"(|\b(?:404\s+not found|media unavailable|media_unavailable|item_not_found|file not found)\b)") },
+            { Family::Media,
+                pattern(
+                    R"(\b(?:decoder|decoder_error|decoding|decode failed|decode_error|render_error|render failure|render failed|rendering failure|rendering failed|video output|audio output|unsupported codec|failed to initialize.*render)\b)") },
+            { Family::UpdateCheck,
+                pattern(
+                    R"(\b(?:update[_ -]check[_ -](?:failed|failure|error)|failed to check for updates|could not check for updates)\b)") },
+            { Family::Update,
+                pattern(R"(\b(?:update[_ -](?:failed|failure|error)|failed to update|update download failed)\b)") },
+        };
+        return patterns;
     }
+#undef SPOOL_STATUS
 } // namespace
 
-namespace {
-    using Category = UserErrorFormatter::Category;
-
-    // The classes format() recognises, in the order it tries them; none when
-    // the text matches no class.
-    std::optional<Category> recognised(const QString& text)
-    {
-        // Bound classification work as well as display length. Never truncate a raw
-        // response into something that could pass the human-readable guard.
-        const QString head = text.left(4096);
-        // A refused permission is not an expired sign-in: signing in again cannot
-        // grant access, and the registry keeps such accounts signed in.
-        if (matches(head,
-                R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)403\b|\b403\s+forbidden\b|\b(?:permission_denied|permission denied|forbidden)\b)"))
-            return Category::Permission;
-        if (matches(head,
-                R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)401\b|\b401\s+unauthorized\b|\b(?:auth_required|invalid_token|invalid_config|unauthorized|authentication failed|sign.in expired|session expired|expired sign.in|expired authentication)\b)"))
-            return Category::SignInExpired;
-        if (matches(head, R"(\borigin_denied\b)"))
-            return Category::OriginDenied;
-        if (matches(head, R"(\b(?:tls|ssl|tls_error|ssl_error|certificate|cert_verify|handshake)\b)"))
-            return Category::Tls;
-        if (matches(head, R"(\b(?:timeout|timed out|operation_timeout)\b)"))
-            return Category::Timeout;
-        if (matches(head,
-                R"(\b(?:offline|network_error|connection_error|connection_failed|server_unreachable|connection refused|connection reset|host not found|network is unreachable|could not resolve|couldn't connect|failed to connect|network request failed|no network|not connected)\b)"))
-            return Category::Unreachable;
-        if (matches(head,
-                R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)(?:400|422)\b|\b(?:400\s+bad request|422\s+unprocessable|bad request|validation failed|validation_error)\b)"))
-            return Category::BadRequest;
-        if (matches(head,
-                R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)404\b|\b(?:404\s+not found|media unavailable|media_unavailable|item_not_found|file not found)\b)"))
-            return Category::MediaUnavailable;
-        if (matches(head,
-                R"(\b(?:decoder|decoder_error|decoding|decode failed|decode_error|render_error|render failure|render failed|rendering failure|rendering failed|video output|audio output|unsupported codec|failed to initialize.*render)\b)"))
-            return Category::Playback;
-        if (matches(head,
-                R"(\b(?:update[_ -]check[_ -](?:failed|failure|error)|failed to check for updates|could not check for updates)\b)"))
-            return Category::UpdateCheck;
-        if (matches(head, R"(\b(?:update[_ -](?:failed|failure|error)|failed to update|update download failed)\b)"))
-            return Category::UpdateInstall;
-        return std::nullopt;
+bool UserErrorFormatter::readable(const QString& text)
+{
+    if (text.size() > MaximumLength || !text.contains(QLatin1Char(' ')))
+        return false;
+    // A response body is untrusted even if it contains a helpful-looking field.
+    // Reject the whole body rather than extracting or truncating arbitrary data.
+    static const QRegularExpression unsafe = pattern(
+        R"([{}\[\]<>\\=:@/|`"&%_]|\b(?:token|password|secret|authorization|bearer|cookie|api.?key|stack|traceback|exception|launch\w*|payload\w*|jellyfin|nginx|apache|kestrel|http|stacktrace|sql|errno|hresult|mpv|system\.|internal server error)\b)");
+    if (unsafe.match(text).hasMatch())
+        return false;
+    for (const QChar ch : text) {
+        if (!ch.isLetterOrNumber() && ch != QLatin1Char(' ')
+            && !QStringLiteral(".,;!?'-()\u2018\u2019\u201C\u201D\u2013\u2014\u2026").contains(ch))
+            return false;
     }
+    // Long opaque identifiers and filenames with implementation suffixes
+    // are not understandable server explanations.
+    static const QRegularExpression opaque
+        = pattern(R"(\b[a-z0-9-]{32,}\b|\.(?:cpp|qml|js|mjs|dll|so|exe)\b|\bat\s+\S+\()");
+    return !opaque.match(text).hasMatch();
+}
 
-    Category contextCategory(UserErrorFormatter::Context context)
-    {
-        switch (context) {
-        case UserErrorFormatter::Context::Playback:
-            return Category::Playback;
-        case UserErrorFormatter::Context::Update:
-            return Category::UpdateInstall;
-        case UserErrorFormatter::Context::General:
-            break;
-        }
-        return Category::Other;
+UserErrorFormatter::Family UserErrorFormatter::classify(const QString& detail, Context context)
+{
+    // Bound classification work as well as display length.
+    const QString head = detail.trimmed().left(4096);
+    for (const FamilyPattern& entry : familyPatterns()) {
+        if (entry.expression.match(head).hasMatch())
+            return entry.family;
     }
-} // namespace
+    switch (context) {
+    case Context::Playback:
+        return Family::Media;
+    case Context::Update:
+        return Family::Update;
+    case Context::General:
+        break;
+    }
+    return Family::Other;
+}
 
 QString UserErrorFormatter::format(const QString& detail, Context context)
 {
     const QString text = detail.trimmed();
     if (text.isEmpty())
         return {};
-    if (const auto found = recognised(text)) {
-        switch (*found) {
-        case Category::Permission:
-            return QStringLiteral("This account doesn't have permission to do that.");
-        case Category::SignInExpired:
-            return QStringLiteral("Your sign-in has expired. Sign in again in Spool.");
-        case Category::OriginDenied:
-            return QStringLiteral("Spool was not allowed to connect to that server.");
-        case Category::Tls:
-            return QStringLiteral(
-                "Spool could not verify the server's certificate. Check the server's security settings.");
-        case Category::Timeout:
-            return QStringLiteral("The server took too long to respond. Check your connection and try again.");
-        case Category::Unreachable:
-            return QStringLiteral("Spool could not reach the server. Check your connection and try again.");
-        case Category::BadRequest:
-            return QStringLiteral("The server could not accept this request. Check your choices and try again.");
-        case Category::MediaUnavailable:
-            return QStringLiteral("This media is no longer available. Try another item or refresh your library.");
-        case Category::Playback:
-            return QStringLiteral("Spool could not play this media. Try another quality or open the item again.");
-        case Category::UpdateCheck:
-            return QStringLiteral("Spool could not check for updates. Try again later.");
-        case Category::UpdateInstall:
-            return QStringLiteral("Spool could not complete the update. Try again later.");
-        case Category::Other:
-            break;
-        }
+    switch (classify(text)) {
+    case Family::Permission:
+        // Signing in again cannot grant access, and the registry keeps such
+        // accounts signed in.
+        return QStringLiteral("This account doesn't have permission to do that.");
+    case Family::SignIn:
+        return QStringLiteral("Your sign-in has expired. Sign in again in Spool.");
+    case Family::OriginDenied:
+        return QStringLiteral("Spool was not allowed to connect to that server.");
+    case Family::Certificate:
+        return QStringLiteral("Spool could not verify the server's certificate. Check the server's security settings.");
+    case Family::Timeout:
+        return QStringLiteral("The server took too long to respond. Check your connection and try again.");
+    case Family::Unreachable:
+        return QStringLiteral("Spool could not reach the server. Check your connection and try again.");
+    case Family::BadRequest:
+        return QStringLiteral("The server could not accept this request. Check your choices and try again.");
+    case Family::NotFound:
+        return QStringLiteral("This media is no longer available. Try another item or refresh your library.");
+    case Family::Media:
+        return QStringLiteral("Spool could not play this media. Try another quality or open the item again.");
+    case Family::UpdateCheck:
+        return QStringLiteral("Spool could not check for updates. Try again later.");
+    case Family::Update:
+        return QStringLiteral("Spool could not complete the update. Try again later.");
+    case Family::Other:
+        break;
     }
+    // Never truncate a raw response into something that could pass the
+    // human-readable guard.
     if (readable(text))
         return text;
     switch (context) {
@@ -139,37 +151,32 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
     return {};
 }
 
-UserErrorFormatter::Category UserErrorFormatter::category(const QString& detail, Context context)
+QString UserErrorFormatter::familyName(Family family)
 {
-    return recognised(detail.trimmed()).value_or(contextCategory(context));
-}
-
-QString UserErrorFormatter::categoryName(Category category)
-{
-    switch (category) {
-    case Category::Timeout:
-        return QStringLiteral("timeout");
-    case Category::Unreachable:
-        return QStringLiteral("unreachable");
-    case Category::Tls:
-        return QStringLiteral("tls");
-    case Category::SignInExpired:
-        return QStringLiteral("sign_in_expired");
-    case Category::Permission:
+    switch (family) {
+    case Family::Permission:
         return QStringLiteral("permission");
-    case Category::OriginDenied:
+    case Family::SignIn:
+        return QStringLiteral("sign_in_expired");
+    case Family::OriginDenied:
         return QStringLiteral("origin_denied");
-    case Category::BadRequest:
+    case Family::Certificate:
+        return QStringLiteral("tls");
+    case Family::Timeout:
+        return QStringLiteral("timeout");
+    case Family::Unreachable:
+        return QStringLiteral("unreachable");
+    case Family::BadRequest:
         return QStringLiteral("bad_request");
-    case Category::MediaUnavailable:
+    case Family::NotFound:
         return QStringLiteral("media_unavailable");
-    case Category::Playback:
+    case Family::Media:
         return QStringLiteral("playback");
-    case Category::UpdateCheck:
+    case Family::UpdateCheck:
         return QStringLiteral("update_check");
-    case Category::UpdateInstall:
+    case Family::Update:
         return QStringLiteral("update_install");
-    case Category::Other:
+    case Family::Other:
         break;
     }
     return QStringLiteral("other");
