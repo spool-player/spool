@@ -189,6 +189,11 @@ qint64 LibraryPrefetchController::pageAgeMs(const QString& cacheKey) const
     return std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - it.value());
 }
 
+void LibraryPrefetchController::expirePage(const QString& cacheKey)
+{
+    m_pageStoredAtMs.remove(cacheKey);
+}
+
 void LibraryPrefetchController::prefetchPosters(
     const std::vector<MovieItem>& items, int firstIndex, int visibleCount, ImageKind imageKind, bool retarget)
 {

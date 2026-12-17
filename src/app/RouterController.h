@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -50,7 +51,8 @@ signals:
 private:
     QVariantMap frame(const QString& route, const QVariantMap& args) const;
     void setFrame(const QString& route, const QVariantMap& args, const QString& previousRoute);
-    void persistSnapshot() const;
+    // Writes the recovery snapshot now, folding in any checkpoint still waiting.
+    void persistSnapshot();
     bool restoreSnapshot();
 
     QString m_route = QStringLiteral("login");
@@ -61,6 +63,9 @@ private:
     bool m_sessionStarted = false;
     bool m_recoveryPending = false;
     bool m_recoveryRequested = false;
+    // Focus checkpoints wait here and are written together; route changes
+    // are written at once.
+    QTimer m_checkpointTimer;
 };
 
 } // namespace Spool

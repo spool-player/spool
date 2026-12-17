@@ -382,8 +382,6 @@ public slots:
         m_platform->insert(QStringLiteral("hasSystemFonts"), capabilities.hasSystemFonts);
         m_platform->insert(QStringLiteral("hasDesktopPointer"), capabilities.hasDesktopPointer);
         m_platform->insert(QStringLiteral("hasPointer"), capabilities.hasPointer);
-        m_platform->insert(QStringLiteral("supportsMpvConfig"), capabilities.supportsMpvConfig);
-        m_platform->insert(QStringLiteral("usesPerOutputAudioDelay"), capabilities.usesPerOutputAudioDelay);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", m_platform);
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });

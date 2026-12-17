@@ -1,5 +1,6 @@
 #include "RouterController.h"
 
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaType>
@@ -14,6 +15,11 @@ namespace {
     constexpr auto kRestoreNextLaunchKey = "uiSession/restoreNextLaunch";
     constexpr auto kRestoreReasonKey = "uiSession/restoreReason";
     constexpr auto kSnapshotKey = "uiSession/snapshot";
+    // A grid checkpoints its focus every time it settles on a row, and each
+    // write of the settings file costs two fsyncs and a rename on the GUI
+    // thread. Focus checkpoints are written together at most this often; a
+    // crash loses no more than this much focus, never the route.
+    constexpr int kCheckpointWriteDelayMs = 2000;
 
     bool recoverableRoute(const QString& route)
     {
@@ -57,7 +63,7 @@ namespace {
 } // namespace
 
 RouterController::RouterController(QObject *parent)
-    : QObject(parent)
+    : RouterController(QStringLiteral("login"), parent)
 {
 }
 
@@ -65,6 +71,17 @@ RouterController::RouterController(const QString& startRoute, QObject *parent)
     : QObject(parent)
     , m_route(startRoute)
 {
+    m_checkpointTimer.setSingleShot(true);
+    m_checkpointTimer.setInterval(kCheckpointWriteDelayMs);
+    connect(&m_checkpointTimer, &QTimer::timeout, this, &RouterController::persistSnapshot);
+    // A suspended app can be killed without another word, so it keeps no
+    // checkpoint back.
+    if (auto *application = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state != Qt::ApplicationActive && m_checkpointTimer.isActive())
+                persistSnapshot();
+        });
+    }
 }
 
 QString RouterController::route() const
@@ -223,7 +240,8 @@ void RouterController::checkpoint(const QVariantMap& args)
     const QVariantMap safe = recoverableArgs(args);
     for (auto it = safe.cbegin(); it != safe.cend(); ++it)
         m_args.insert(it.key(), it.value());
-    persistSnapshot();
+    if (m_sessionStarted && !m_checkpointTimer.isActive())
+        m_checkpointTimer.start();
 }
 
 void RouterController::finishRecovery()
@@ -238,8 +256,9 @@ void RouterController::finishRecovery()
     settings.sync();
 }
 
-void RouterController::persistSnapshot() const
+void RouterController::persistSnapshot()
 {
+    m_checkpointTimer.stop();
     if (!m_sessionStarted || !recoverableRoute(m_route))
         return;
 
@@ -254,8 +273,14 @@ void RouterController::persistSnapshot() const
         { QStringLiteral("previousRoute"),
             recoverableRoute(m_previousRoute) ? m_previousRoute : QStringLiteral("home") },
         { QStringLiteral("args"), recoverableArgs(m_args) }, { QStringLiteral("stack"), safeStack } };
+    const QByteArray encoded = QJsonDocument::fromVariant(snapshot).toJson(QJsonDocument::Compact);
+    // An unchanged snapshot is not rewritten. It is compared with what the
+    // file holds, not a copy kept here, so nothing that changes the key
+    // behind the router's back can make it skip a write it needs.
     QSettings settings;
-    settings.setValue(QLatin1String(kSnapshotKey), QJsonDocument::fromVariant(snapshot).toJson(QJsonDocument::Compact));
+    if (settings.value(QLatin1String(kSnapshotKey)).toByteArray() == encoded)
+        return;
+    settings.setValue(QLatin1String(kSnapshotKey), encoded);
 }
 
 bool RouterController::restoreSnapshot()
