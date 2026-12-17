@@ -267,6 +267,7 @@ private:
         const QSet<QString>& unanswered = {});
     // A catalogue a page fetched rebuilds the offers that come from it.
     void offerFromCatalogue(const QString& name, const QString& result);
+    void offerFromChannel(const QString& channel);
     // Starts automatic installs, or marks them waiting while playing.
     void installAutomatically();
     QString startAutomatically(const Update& candidate);

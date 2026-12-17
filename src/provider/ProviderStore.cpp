@@ -1807,9 +1807,23 @@ void ProviderStore::offerFromCatalogue(const QString& name, const QString& resul
     const QString channel = official ? QStringLiteral("official") : QStringLiteral("community");
     qInfo("providers: update check (catalogue refresh), policy %s, %s %s", qPrintable(m_policy), qPrintable(channel),
         qPrintable(result));
-    if (result.startsWith(QStringLiteral("failed")) || !m_registry || !m_originsLoaded || m_checking)
+    if (result.startsWith(QStringLiteral("failed")))
         return;
-    const Catalog& catalog = official ? m_official : m_community;
+    // A catalogue can answer before the origins are read; it waits for them.
+    if (!m_originsLoaded) {
+        Async::runScoped(
+            this, loadOrigins(), [this, channel] { offerFromChannel(channel); }, [](const std::exception_ptr&) {},
+            "provider origins");
+        return;
+    }
+    offerFromChannel(channel);
+}
+
+void ProviderStore::offerFromChannel(const QString& channel)
+{
+    if (!m_registry || !m_originsLoaded || m_checking)
+        return;
+    const Catalog& catalog = channel == QStringLiteral("official") ? m_official : m_community;
     QStringList ids;
     QList<Update> offers;
     QHash<QString, QString> outcomes;
