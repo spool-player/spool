@@ -1,5 +1,7 @@
 #include "ScriptBridge.h"
+
 #include "LanProbe.h"
+#include "MediaDomain.h"
 #include "ProviderLogging.h"
 #include "SpeedTest.h"
 #include "common/HttpRequest.h"
@@ -395,6 +397,8 @@ bool ScriptAccess::allows(const QUrl& url) const
         && scheme != QStringLiteral("ws"))
         return false;
     const auto matches = [&url](const QUrl& origin) {
+        if (const QString domain = grantedDomain(origin); !domain.isEmpty())
+            return domainCovers(domain, url);
         return origin.toString() == QStringLiteral("*")
             || (secure(origin.scheme()) == secure(url.scheme()) && origin.host() == url.host()
                 && defaultPort(origin) == defaultPort(url));

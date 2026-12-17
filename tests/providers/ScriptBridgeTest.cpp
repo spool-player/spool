@@ -1,6 +1,7 @@
 #include "provider/ScriptBridge.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "provider/MediaDomain.h"
 
 #include <QCoreApplication>
 #include <QLoggingCategory>
@@ -161,6 +162,43 @@ SPOOL_TEST_MAIN("script-bridge")
     require(!access.allows(QUrl("https://staged.invalid")), "staged origin is denied before approval");
     approval->store(true);
     require(access.allows(QUrl("https://staged.invalid/x")), "approval unlocks the staged origin");
+
+    // A media-host grant covers a registrable domain and its servers, over
+    // HTTPS and WSS on any port, and nothing that only resembles it.
+    access.origins.append(domainGrant(QStringLiteral("example-media.net")));
+    for (const QString& url : QStringList { "https://example-media.net/x", "https://edge7.cdn.example-media.net:443/x",
+             "wss://live.example-media.net/feed", "https://EDGE.Example-Media.net./x" })
+        require(access.allows(QUrl(url)), "a domain grant covers the domain and every server under it");
+    for (const QString& url : QStringList { "http://edge.example-media.net/x", "https://example-media.net.evil.test/x",
+             "https://notexample-media.net/x", "https://user:secret@edge.example-media.net/x",
+             "https://edge7.cdn.example-media.net:8443/x", "wss://live.example-media.net:8080/feed" })
+        require(
+            !access.allows(QUrl(url)), "a domain grant covers neither plain HTTP, another port nor look-alike hosts");
+    const auto domainOf = [](const char *url) { return registrableDomain(QUrl(QString::fromLatin1(url))); };
+    require(domainOf("https://edge7.cdn.example-media.net/film.mp4") == "example-media.net"
+            && domainOf("https://a.b.example.co.uk/x") == "example.co.uk"
+            && domainOf("https://addon.vercel.app/x") == "addon.vercel.app",
+        "a registrable domain is the longest public suffix plus one label");
+    // `*.kawasaki.jp` makes every child a public suffix except `!city.kawasaki.jp`.
+    require(domainOf("https://city.kawasaki.jp/x") == "city.kawasaki.jp"
+            && domainOf("https://a.city.kawasaki.jp/x") == "city.kawasaki.jp"
+            && domainOf("https://shop.ward.kawasaki.jp/x") == "shop.ward.kawasaki.jp",
+        "an exception rule makes its own name the registrable domain, not its parent");
+    require(!domainCovers(QStringLiteral("kawasaki.jp"), QUrl("https://shop.ward.kawasaki.jp/x"))
+            && !domainCovers(QStringLiteral("kawasaki.jp"), QUrl("https://city.kawasaki.jp/x"))
+            && !domainCovers(QStringLiteral("co.uk"), QUrl("https://bank.co.uk/x"))
+            && !domainCovers(QStringLiteral("vercel.app"), QUrl("https://addon.vercel.app/x"))
+            && domainCovers(QStringLiteral("city.kawasaki.jp"), QUrl("https://a.city.kawasaki.jp/x")),
+        "a domain grant never reaches a name registered separately beneath it");
+    for (const char *url : { "https://vercel.app/x", "https://co.uk/x", "http://edge.example-media.net/x",
+             "https://192.0.2.7/x", "https://[2001:db8::7]/x", "https://media.example.invalid/x", "https://nas.local/x",
+             "https://cdn.example.com/x", "https://host.test/x", "https://router.internal/x",
+             "https://192-168-1-20.0123abcd.plex.direct/x", "https://10-0-0-7.nip.io/x", "https://nip.io/x",
+             "https://1-2-3-4.sslip.io/x", "https://a.xip.io/x", "https://a.traefik.me/x", "https://a.localtest.me/x",
+             "https://a.lvh.me/x" })
+        require(domainOf(url).isEmpty(),
+            "a public suffix, plain HTTP, an address, a special-use name or a shared namespace only ever gets an exact "
+            "grant");
 
     ScriptRequests requests(&access, nullptr);
     const auto denied = [&](const QString& url, const QVariantMap& options, const char *code) {

@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
+#include "MediaDomain.h"
 #include "PortableProvider.h"
 #include "ProviderCapabilityContract.h"
 #include "ProviderExtensionData.h"
@@ -1885,6 +1886,11 @@ bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl
     for (const QUrl& approved : running->origins) {
         if (approved.toString() == QStringLiteral("*"))
             continue;
+        if (const QString domain = grantedDomain(approved); !domain.isEmpty()) {
+            if (domainCovers(domain, candidate))
+                return true;
+            continue;
+        }
         try {
             if (candidate == grantOrigin(approved))
                 return true;
@@ -2221,6 +2227,7 @@ QCoro::Task<bool> ProviderRegistry::requestNetworkConsent(QString sourceId, QStr
         { QStringLiteral("provider"), owner ? owner->manifest.name : running->module },
         { QStringLiteral("account"), entry ? plainLine(entry->label) : QString() },
         { QStringLiteral("origin"), origin.toString(QUrl::FullyEncoded) },
+        { QStringLiteral("domain"), grantedDomain(origin) },
         { QStringLiteral("unencrypted"), origin.scheme() == QStringLiteral("http") } };
     emit networkConsentChanged();
     co_return co_await qCoro(future).result();
@@ -2268,23 +2275,31 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
     if ((localHost(origin) && !lan) || (origin.scheme() == QStringLiteral("http") && !plain)
         || !hasCapability(accountId, QStringLiteral("originGrants")))
         throw std::runtime_error("origin_denied");
-    co_await requestAccountOrigin(std::move(accountId), origin);
+    co_await requestAccountOrigin(std::move(accountId), url, {}, true);
 }
 
-QCoro::Task<void> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl url, QString scope)
+QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl url, QString scope, bool domain)
 {
-    const QUrl origin = grantOrigin(url);
+    QUrl origin = grantOrigin(url);
     const auto running = m_running.constFind(accountId);
     if (running == m_running.cend() || running->draft || !running->provider
         || !hasCapability(accountId, QStringLiteral("originGrants")))
         throw std::runtime_error("unsupported_capability");
-    if (running->origins.contains(origin))
-        co_return;
+    // A registrable domain and its servers where one exists: never a bare
+    // public suffix, an address, plain HTTP or a local-network name.
+    if (const QString registrable = domain && !localHost(origin) ? registrableDomain(origin) : QString();
+        !registrable.isEmpty())
+        origin = domainGrant(registrable);
+    // A domain request is settled only by the domain's own entry: an exact
+    // grant for this host must not pass for the domain.
+    if (running->origins.contains(origin) || (grantedDomain(origin).isEmpty() && accountOriginAllowed(accountId, url)))
+        co_return origin;
     const quint64 generation = running->generation;
     const quint64 revision = running->networkRevision;
     const quint64 capabilityRevision = running->capabilityRevisions.value(QStringLiteral("originGrants"));
     QPointer<ProviderRegistry> guard(this);
-    if (!co_await requestNetworkConsent(accountId, scope, QStringLiteral("origin"), origin))
+    const QString kind = grantedDomain(origin).isEmpty() ? QStringLiteral("origin") : QStringLiteral("domain");
+    if (!co_await requestNetworkConsent(accountId, scope, kind, origin))
         throw std::runtime_error("origin_denied");
     if (!guard || m_running.value(accountId).generation != generation
         || m_running.value(accountId).networkRevision != revision)
@@ -2313,6 +2328,7 @@ QCoro::Task<void> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl
     if (!m_running[accountId].origins.contains(origin))
         m_running[accountId].origins.append(origin);
     persist();
+    co_return origin;
 }
 
 QCoro::Task<void> ProviderRegistry::allowLanDiscovery(QString draftId, QString scope)
