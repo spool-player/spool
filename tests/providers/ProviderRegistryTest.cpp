@@ -733,7 +733,7 @@ void savedAccountDetailFollowsDescribe()
           };
     const QString email = QStringLiteral("alex@example.com");
     const QString longLine = QString(300, QLatin1Char('x'));
-    const QString multiLine = QStringLiteral("  alex@example.com\n2 add-ons\t(2 skipped)\r\n");
+    const QString multiLine = QStringLiteral("  alex@example.com\n2 add-ons\t(2\u202E skipped)\a\r\n");
     QString alex;
     QString lengthy;
     QString wrapped;
@@ -761,7 +761,7 @@ void savedAccountDetailFollowsDescribe()
         wrapped = signIn(QStringLiteral("wrapped"), multiLine, { { QStringLiteral("token"), QStringLiteral("w") } });
         require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')), "a sign-in's line is bounded");
         require(detailOf(registry, wrapped) == QStringLiteral("alex@example.com 2 add-ons (2 skipped)"),
-            "a sign-in's line is one line");
+            "a sign-in's line is one line, without control or bidi characters");
 
         bool reconnected = false;
         const auto connection = QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished,

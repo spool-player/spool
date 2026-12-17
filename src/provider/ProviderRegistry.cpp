@@ -49,9 +49,13 @@ namespace {
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
     // The line under an account's name, from sign-in or from describe(): one
-    // line, bounded, so both sources always store the same text.
-    QString accountDetail(const QString& value)
+    // line, bounded, without control or bidi characters that could make it
+    // read as something else, so both sources always store the same text.
+    QString accountDetail(QString value)
     {
+        value.removeIf([](QChar c) {
+            return !c.isSpace() && (c.category() == QChar::Other_Control || c.category() == QChar::Other_Format);
+        });
         return value.simplified().left(256);
     }
 
