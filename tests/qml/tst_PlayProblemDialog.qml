@@ -47,8 +47,10 @@ TestCase {
             busy = true
             startingPlayItemId = itemId
         }
-        function playItemIdFrom(itemId) {
-            playItemId(itemId, false)
+        function playItemIdFrom(itemId, positionTicks, runtimeTicks) {
+            testCase.record("playFrom", [itemId, positionTicks, runtimeTicks])
+            busy = true
+            startingPlayItemId = itemId
         }
         function playFromModel(model, index) {
             testCase.record("playFromModel", index)
@@ -359,10 +361,12 @@ TestCase {
     function focusedButton() {
         return visibleButtons().find(name => button(name).activeFocus) || ""
     }
+    // Open, and past the moment in which it ignores OK and taps.
     function openDialog(problem) {
         app.playProblem = problem
-        tryVerify(() => dialog() !== null && (!ThemeModule.Metrics.keyboardFocusActive || focusedButton().length > 0),
-        2000, "the dialog opens, with a button focused for a remote")
+        tryVerify(() => dialog() !== null && !dialog().acceptHeld && (!ThemeModule.Metrics.keyboardFocusActive
+                                                                      || focusedButton().length > 0), 2000,
+        "the dialog opens and takes presses, with a button focused for a remote")
     }
     function findText(root, text) {
         if (!root)
@@ -400,7 +404,14 @@ TestCase {
         useProfile(data.remote ? "tv" : "fold")
         openPage(film())
         const play = control(page, "detailPrimaryAction")
-        const press = () => data.remote ? keyClick(Qt.Key_Return) : tap(play)
+        // Every press is the same press: OK on a remote, a tap where Play was
+        // and then where the dialog's first button is.
+        const press = () => {
+            if (data.remote)
+                keyClick(Qt.Key_Return)
+            else
+                tap(dialog() ? button("playProblemAction") : play)
+        }
         if (data.remote) {
             page.focusDefaultAction()
             tryVerify(() => play.activeFocus)
@@ -409,43 +420,55 @@ TestCase {
         compare(called("play"), ["den:film"])
         // While the source is asked, Play spins and ignores presses.
         verify(control(play, "detailActionSpinner").visible)
-        for (let i = 0; i < 3; ++i)
-            press()
+        press()
+        press()
         compare(called("play").length, 1, "presses while Play starts do nothing")
 
+        // The answer arrives with presses still on their way: they land on
+        // the dialog as it appears and must not answer it unread.
+        app.fail(torrents())
+        tryVerify(() => dialog() !== null && (data.remote ? focusedButton() === "playProblemAction" : button(
+                                                                "playProblemAction").width > 0), 2000,
+        "the dialog is ready for the presses on their way")
+        verify(dialog().acceptHeld, "the dialog opens holding OK and taps")
+        verify(!control(play, "detailActionSpinner").visible)
+        for (let i = 0; i < 4; ++i)
+            press()
+        verify(dialog().acceptHeld, "the presses landed while the dialog held them")
+        compare(called("play").length, 1, "one press of Play is one attempt")
+        compare(called("issueAction"), [], "a press on its way does not run the fix")
+        compare(called("other"), [], "a press on its way does not play another copy")
+        compare(called("retry"), [], "a press on its way does not try again")
+        compare(called("dismiss"), [], "a press on its way does not close the dialog")
+        compare(called("toast"), [], "no toast")
+        compare(control(dialog(), "playProblemTitle").text, "Can't play from Den Plex")
+        // Back closes at once.
+        keyClick(Qt.Key_Back)
+        tryVerify(() => dialog() === null)
+        compare(called("dismiss").length, 1, "Back closes while OK is held")
+
+        // Once the moment has passed, a press answers it.
         app.fail(torrents())
         tryVerify(() => dialog() !== null)
-        waitForRendering(host)
-        verify(!control(play, "detailActionSpinner").visible)
-        // The dialog is modal: the rest of the presses land on it.
-        for (let i = 0; i < 3; ++i) {
-            if (data.remote)
-                keyClick(Qt.Key_Down)
-            else
-                tap(play)
-        }
-        compare(called("play").length, 1, "presses behind the dialog do nothing")
-        compare(called("toast"), [], "no toast")
-        compare(called("dismiss"), [])
-        compare(control(dialog(), "playProblemTitle").text, "Can't play from Den Plex")
-
+        tryVerify(() => !dialog().acceptHeld, 2000, "the dialog takes presses a moment after it opens")
         if (data.remote)
-            keyClick(Qt.Key_Back)
-        else
-            tap(button("playProblemClose"))
+            tryVerify(() => focusedButton() === "playProblemAction")
+        press()
+        compare(called("issueAction"), [["settings", "den"]], "a later press runs the fix")
         tryVerify(() => dialog() === null)
         waitForRendering(host)
-        compare(called("dismiss").length, 1)
         const line = control(page, "detailPlayProblem")
         verify(line.visible)
         compare(control(line, "issueText:streaming_server_required").text,
-                "Den Plex: these streams are torrents, which need a streaming server.")
+                "Den Plex: These streams are torrents, which need a streaming server.")
         const fix = control(page, "detailPlayProblemAction")
         verify(fix.visible)
         compare(fix.text, "Set a streaming server")
         tryVerify(() => fix.mapToItem(page, 0, 0).y > play.mapToItem(page, 0, 0).y + play.height / 2, 2000,
         "the line sits under Play")
         if (data.remote) {
+            page.focusDefaultAction()
+            tryVerify(() => play.activeFocus)
             keyClick(Qt.Key_Down)
             tryVerify(() => fix.activeFocus, 2000, "Down from Play reaches the line's fix")
             keyClick(Qt.Key_Return)
@@ -453,6 +476,25 @@ TestCase {
             tap(fix)
         }
         compare(called("runPlayIssue"), [["settings", "den"]])
+    }
+
+    // The provider's sentence is kept as written, after the source's name.
+    function test_theLineKeepsTheSentenceAsWritten() {
+        app.playProblems = {
+            "den:film": torrents({
+                                     "issue": {
+                                         "code": "addon_silent",
+                                         "severity": "warning",
+                                         "summary": "Example Add-on did not answer.",
+                                         "details": [],
+                                         "action": "",
+                                         "actionLabel": ""
+                                     }
+                                 })
+        }
+        openPage(film())
+        compare(control(page, "issueText:addon_silent").text, "Den Plex: Example Add-on did not answer.")
+        verify(!control(page, "detailPlayProblemAction").visible, "no fix, no button")
     }
 
     function test_theLineGoesWithTheRememberedProblem() {
@@ -619,8 +661,7 @@ TestCase {
                                 "actionLabel": ""
                             }
                         ],
-                        "code": "no_stream_addons",
-                        "text": "No add-on on this account provides streams."
+                        "accountIssue": "No add-on on this account provides streams."
                     },
                     {
                         "tag": "without one",
@@ -634,8 +675,7 @@ TestCase {
                                 "actionLabel": ""
                             }
                         ],
-                        "code": "lookup_only",
-                        "text": "Den Plex only lists this title. None of its sources can play it."
+                        "accountIssue": ""
                     }
                 ]
     }
@@ -654,13 +694,26 @@ TestCase {
         verify(!control(page, "detailPrimaryAction").visible, "no Play")
         verify(!control(page, "detailRestartAction").visible, "no Restart")
         verify(control(page, "detailLookupReason").visible)
-        compare(control(page, "issueText:" + data.code).text, data.text)
+        // The source and the reason, always first.
+        const reason = control(page, "detailLookupIssue")
+        compare(reason.severity, "info")
+        compare(control(reason, "issueText:lookup_only").text,
+                "Den Plex lists this title but has nothing to play for it.")
+        const accountLine = control(page, "detailLookupAccountIssue")
+        compare(accountLine.visible, data.accountIssue.length > 0, "the account's warning, when it has one")
+        if (data.accountIssue.length > 0) {
+            compare(control(accountLine, "issueText:no_stream_addons").text, data.accountIssue)
+            verify(!accountLine.inline, "the account's warning is a line of its own")
+            verify(reason.mapToItem(page, 0, 0).y < accountLine.mapToItem(page, 0, 0).y,
+                   "the source's line comes first")
+
+        }
         const fix = control(page, "detailLookupAction")
         const other = control(page, "detailLookupOtherSource")
         compare(other.text, "Play from media")
         verify(other.visible)
         page.focusDefaultAction()
-        if (data.code === "lookup_only") {
+        if (data.accountIssue.length === 0) {
             verify(!fix.visible, "Spool's own sentence has no fix")
             tryVerify(() => other.activeFocus, 2000, "another copy is first in the focus order")
         } else {
@@ -675,8 +728,12 @@ TestCase {
         verify(control(page, "detailLookupReason").mapToItem(page, 0, 0).y < other.mapToItem(page, 0, 0).y + 1,
                "the reason comes first")
         keyClick(Qt.Key_Return)
-        compare(called("other"), ["den:film"])
-        verify(control(other, "detailActionSpinner").visible === false)
+        // As with the source menu, the progress the page shows is where the
+        // other copy resumes.
+        compare(called("playFrom"), [["loft:film", 15000000000, 60000000000]])
+        verify(control(other, "detailActionSpinner").visible, "the pressed button spins while its Play starts")
+        keyClick(Qt.Key_Return)
+        compare(called("playFrom").length, 1, "one press, one attempt")
     }
 
     function test_aTitleItsSourceOnlyListsByTouch() {
@@ -699,6 +756,18 @@ TestCase {
         tap(control(page, "detailLookupAction"))
         compare(called("runPlayIssue"), [["signIn", "den"]])
         compare(called("play"), [])
+        // With no progress shown, the other copy plays as a plain Play.
+        sources.other = {
+            "itemId": "loft:film",
+            "name": "media"
+        }
+        openPage(film({
+                          "playable": false,
+                          "lookupOnly": true
+                      }))
+        tap(control(page, "detailLookupOtherSource"))
+        compare(called("play"), ["loft:film"])
+        compare(called("playFrom"), [])
     }
 
     // Offscreen pictures for review, at each profile.

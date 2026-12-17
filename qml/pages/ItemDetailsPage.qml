@@ -101,12 +101,16 @@ FocusScope {
                                                                                                                      pageItemId)
                                                                                                                  || "") : ""
     readonly property var playProblemLine: playProblem ? PlayProblem.lineIssue(playProblem) : ({})
-    readonly property var lookupIssue: {
+    // A title its source only lists: the source and why, always; then the
+    // account's own warning, when it has one, with its fix.
+    readonly property var lookupLine: lookupOnly ? PlayProblem.lookupLine(PlayProblem.sourceName(Sources.originOf(
+                                                                                                     pageItemId))) : (
+                                                       {})
+    readonly property var lookupAccountIssue: {
         if (!lookupOnly)
-            return ({})
+            return null
         const account = (Providers.accounts || []).find(entry => entry.id === pageAccountId)
-        return PlayProblem.lookupIssue(account ? account.issues : [], PlayProblem.sourceName(Sources.originOf(
-                                                                                                 pageItemId)))
+        return PlayProblem.lookupAccountIssue(account ? account.issues : [])
     }
     // The first other copy ranked playable; ranks change as copies answer.
     readonly property var otherSource: {
@@ -1174,10 +1178,16 @@ FocusScope {
     }
 
     function playOtherCopy() {
-        if (App.busy)
+        const other = String(otherSource.itemId || "")
+        if (App.busy || other.length <= 0)
             return
         pressedAction = lookupOtherAction
-        App.playOtherSource(pageItemId)
+        // As in selectSource: the progress the page shows is where the other
+        // copy resumes.
+        if (hasProgress)
+            App.playItemIdFrom(other, Number(item.resumeTicks), Number(item.runtimeTicks))
+        else
+            App.playItemId(other, false)
     }
 
     function closeSourcePicker() {
@@ -1704,7 +1714,7 @@ FocusScope {
             else if (action === restartAction)
                 activatePrimary(true)
             else if (action === lookupFixAction)
-                runIssueAction(lookupIssue, false)
+                runIssueAction(lookupAccountIssue, false)
             else if (action === lookupOtherAction)
                 playOtherCopy()
             else if (action === problemFixAction)
@@ -2255,7 +2265,15 @@ FocusScope {
                         IssueLine {
                             objectName: "detailLookupIssue"
                             Layout.fillWidth: true
-                            issue: root.lookupIssue
+                            issue: root.lookupLine
+                            inline: false
+                        }
+
+                        IssueLine {
+                            objectName: "detailLookupAccountIssue"
+                            Layout.fillWidth: true
+                            visible: root.lookupAccountIssue !== null
+                            issue: root.lookupAccountIssue || ({})
                             inline: false
                         }
 
@@ -2267,12 +2285,13 @@ FocusScope {
                             DetailAction {
                                 id: lookupFixAction
                                 objectName: "detailLookupAction"
-                                label: String(root.lookupIssue.actionLabel || "")
+                                label: String(root.lookupAccountIssue && root.lookupAccountIssue.actionLabel || "")
                                 primary: true
-                                visible: root.lookupOnly && String(root.lookupIssue.action || "").length > 0
+                                visible: root.lookupOnly && String(root.lookupAccountIssue
+                                                                   && root.lookupAccountIssue.action || "").length > 0
                                 focus: root.routeActive && root.focusZone === "actions" && root.actionIndex === 0
                                        && Metrics.keyboardFocusActive && visible
-                                onActivated: root.runIssueAction(root.lookupIssue, false)
+                                onActivated: root.runIssueAction(root.lookupAccountIssue, false)
                             }
 
                             DetailAction {

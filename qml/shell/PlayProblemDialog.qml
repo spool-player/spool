@@ -20,6 +20,11 @@ FocusScope {
     readonly property var otherSource: problem.otherSource || ({})
     readonly property var buttons: [actionButton, otherButton, retryButton, closeButton].filter(button
                                                                                                 => button.visible)
+    // A press of Play already on its way, or a tap that lands as the dialog
+    // appears, must not answer it unread: for a moment after it opens OK and
+    // its buttons do nothing. Back closes at once. The key router activates
+    // only on a fresh press, so a key repeat never counts.
+    readonly property bool acceptHeld: acceptGuard.running
 
     anchors.fill: parent
     focus: true
@@ -41,6 +46,8 @@ FocusScope {
     }
 
     function activate() {
+        if (acceptHeld)
+            return
         const focused = buttons.find(button => button.activeFocus)
         if (focused)
             focused.clicked()
@@ -55,6 +62,12 @@ FocusScope {
         App.dismissPlayProblem()
     }
 
+    // Every button goes through here, so the guard covers taps too.
+    function press(run) {
+        if (!acceptHeld)
+            run()
+    }
+
     function runAction() {
         if (action === "retry") {
             App.retryPlay()
@@ -65,9 +78,17 @@ FocusScope {
         App.dismissPlayProblem()
     }
 
-    Component.onCompleted: Qt.callLater(function () {
-        InputKeys.focus(root.buttons[0])
-    })
+    Component.onCompleted: {
+        acceptGuard.start()
+        Qt.callLater(function () {
+            InputKeys.focus(root.buttons[0])
+        })
+    }
+
+    Timer {
+        id: acceptGuard
+        interval: 700
+    }
 
     // Swallows every press and wheel turn meant for the page behind.
     Rectangle {
@@ -128,7 +149,7 @@ FocusScope {
                     visible: root.action.length > 0
                     kind: "primary"
                     text: String(root.issue.actionLabel || "")
-                    onClicked: root.runAction()
+                    onClicked: root.press(root.runAction)
                 }
                 ActionButton {
                     id: otherButton
@@ -137,7 +158,7 @@ FocusScope {
                     visible: String(root.otherSource.itemId || "").length > 0
                     kind: root.action.length > 0 ? "secondary" : "primary"
                     text: "Play from " + String(root.otherSource.name || "")
-                    onClicked: App.playOtherSource()
+                    onClicked: root.press(() => App.playOtherSource())
                 }
                 ActionButton {
                     id: retryButton
@@ -145,14 +166,14 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: Boolean(root.problem.retry) && root.action !== "retry"
                     text: "Try again"
-                    onClicked: App.retryPlay()
+                    onClicked: root.press(() => App.retryPlay())
                 }
                 ActionButton {
                     id: closeButton
                     objectName: "playProblemClose"
                     Layout.fillWidth: true
                     text: "Close"
-                    onClicked: root.close()
+                    onClicked: root.press(root.close)
                 }
             }
         }
