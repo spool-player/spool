@@ -52,30 +52,45 @@ namespace {
             [&host](const QString& name) { return host == name || host.endsWith(QLatin1Char('.') + name); });
     }
 
+    QString normalHost(const QUrl& url)
+    {
+        QString host = url.host(QUrl::FullyEncoded).toLower();
+        if (host.endsWith(QLatin1Char('.')))
+            host.chop(1);
+        return host;
+    }
+
+    QString registrableHost(const QString& host)
+    {
+        if (host.isEmpty() || QHostAddress(host).protocol() != QAbstractSocket::UnknownNetworkLayerProtocol
+            || specialUse(host) || sharedNamespace(host))
+            return {};
+        static const SuffixCheck check;
+        // Without the list Qt takes any dotless name for a suffix, and co.uk not.
+        static const bool available = check.publicSuffix(QStringLiteral("co.uk"));
+        const QStringList labels = host.split(QLatin1Char('.'));
+        if (!available || labels.size() < 2 || labels.contains(QString()) || check.publicSuffix(host))
+            return {};
+        // The longest public suffix wins; the registrable domain is one label
+        // more. Under an exception rule (`!city.kawasaki.jp` beside
+        // `*.kawasaki.jp`) the parent is no public suffix itself, but its
+        // wildcard, seen through a probe label, makes the excepted name the
+        // registrable one.
+        for (qsizetype first = 1; first < labels.size(); ++first) {
+            const QString suffix = labels.mid(first).join(QLatin1Char('.'));
+            if (check.publicSuffix(suffix) || check.publicSuffix(QStringLiteral("spool-psl-probe.") + suffix))
+                return labels.mid(first - 1).join(QLatin1Char('.'));
+        }
+        return {};
+    }
+
 } // namespace
 
 QString registrableDomain(const QUrl& url)
 {
     if (url.scheme() != QStringLiteral("https"))
         return {};
-    QString host = url.host(QUrl::FullyEncoded).toLower();
-    if (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
-    if (host.isEmpty() || QHostAddress(host).protocol() != QAbstractSocket::UnknownNetworkLayerProtocol
-        || specialUse(host) || sharedNamespace(host))
-        return {};
-    static const SuffixCheck check;
-    // Without the list Qt takes any dotless name for a suffix, and co.uk not.
-    static const bool available = check.publicSuffix(QStringLiteral("co.uk"));
-    const QStringList labels = host.split(QLatin1Char('.'));
-    if (!available || labels.size() < 2 || labels.contains(QString()) || check.publicSuffix(host))
-        return {};
-    // The longest public suffix wins; the registrable domain is one label more.
-    for (qsizetype first = 1; first < labels.size(); ++first) {
-        if (check.publicSuffix(labels.mid(first).join(QLatin1Char('.'))))
-            return labels.mid(first - 1).join(QLatin1Char('.'));
-    }
-    return {};
+    return registrableHost(normalHost(url));
 }
 
 QString grantedDomain(const QUrl& entry)
@@ -97,10 +112,10 @@ bool domainCovers(const QString& domain, const QUrl& url)
     if (domain.isEmpty() || !url.userInfo().isEmpty() || url.port(443) != 443
         || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("wss")))
         return false;
-    QString host = url.host(QUrl::FullyEncoded).toLower();
-    if (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
-    return host == domain || host.endsWith(QLatin1Char('.') + domain);
+    // A host whose own registrable domain differs belongs to someone else even
+    // when its name ends in `domain`: a name registered under a wildcard rule,
+    // or a subdomain a later list made a public suffix.
+    return registrableHost(normalHost(url)) == domain;
 }
 
 } // namespace Spool

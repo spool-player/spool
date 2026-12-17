@@ -179,6 +179,17 @@ SPOOL_TEST_MAIN("script-bridge")
             && domainOf("https://a.b.example.co.uk/x") == "example.co.uk"
             && domainOf("https://addon.vercel.app/x") == "addon.vercel.app",
         "a registrable domain is the longest public suffix plus one label");
+    // `*.kawasaki.jp` makes every child a public suffix except `!city.kawasaki.jp`.
+    require(domainOf("https://city.kawasaki.jp/x") == "city.kawasaki.jp"
+            && domainOf("https://a.city.kawasaki.jp/x") == "city.kawasaki.jp"
+            && domainOf("https://shop.ward.kawasaki.jp/x") == "shop.ward.kawasaki.jp",
+        "an exception rule makes its own name the registrable domain, not its parent");
+    require(!domainCovers(QStringLiteral("kawasaki.jp"), QUrl("https://shop.ward.kawasaki.jp/x"))
+            && !domainCovers(QStringLiteral("kawasaki.jp"), QUrl("https://city.kawasaki.jp/x"))
+            && !domainCovers(QStringLiteral("co.uk"), QUrl("https://bank.co.uk/x"))
+            && !domainCovers(QStringLiteral("vercel.app"), QUrl("https://addon.vercel.app/x"))
+            && domainCovers(QStringLiteral("city.kawasaki.jp"), QUrl("https://a.city.kawasaki.jp/x")),
+        "a domain grant never reaches a name registered separately beneath it");
     for (const char *url : { "https://vercel.app/x", "https://co.uk/x", "http://edge.example-media.net/x",
              "https://192.0.2.7/x", "https://[2001:db8::7]/x", "https://media.example.invalid/x", "https://nas.local/x",
              "https://cdn.example.com/x", "https://host.test/x", "https://router.internal/x",
