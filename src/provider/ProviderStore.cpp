@@ -349,8 +349,15 @@ QUrl ProviderStore::feedUrlFor(const QString& input)
 QCoro::Task<QByteArray> ProviderStore::fetch(
     QUrl url, qint64 limit, QString transferId, std::shared_ptr<bool> cancelled, bool conditional, bool *unchanged)
 {
+    // Every way a download gives up says so in words and numbers, never the
+    // address: the check's own line says what was being fetched.
+    const auto giveUp = [](const char *why, int error, int status, int attempts, const char *code = "download_failed") {
+        qWarning("providers: download failed: %s, error %d, status %d, %d attempt%s", why, error, status, attempts,
+            attempts == 1 ? "" : "s");
+        return std::runtime_error(code);
+    };
     if (!m_network || !Http::validUrl(url))
-        throw std::runtime_error("download_failed");
+        throw giveUp("invalid address", 0, 0, 0);
     QPointer<ProviderStore> guard(this);
     QNetworkRequest initial(url);
     initial.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Spool"));
@@ -367,7 +374,7 @@ QCoro::Task<QByteArray> ProviderStore::fetch(
     QDeadlineTimer deadline(20000, Qt::PreciseTimer);
     while (guard && m_network && (!cancelled || !*cancelled)) {
         if (deadline.hasExpired())
-            throw std::runtime_error("download_failed");
+            throw giveUp("deadline", 0, 0, attempt);
         QNetworkReply *reply = m_network->get(request);
         m_activeReplies.insert(reply, transferId);
         const auto shutdown = connect(this, &QObject::destroyed, reply, [reply] { reply->abort(); });
@@ -411,7 +418,7 @@ QCoro::Task<QByteArray> ProviderStore::fetch(
             break;
         m_activeReplies.remove(reply);
         if (!pending)
-            throw std::runtime_error("download_failed");
+            throw giveUp("no reply", 0, 0, attempt + 1);
         if (cancelled && *cancelled)
             break;
         take();
@@ -440,12 +447,17 @@ QCoro::Task<QByteArray> ProviderStore::fetch(
                         continue;
                     }
                 }
-                throw std::runtime_error("download_failed");
+                throw giveUp("redirect refused", 0, status, attempt + 1);
             }
         }
         const auto delay = bytes.size() <= limit ? Http::retryDelay(reply, attempt) : std::nullopt;
-        if (!delay)
-            throw std::runtime_error(status == 404 ? "not_found" : "download_failed");
+        if (!delay) {
+            const char *why = bytes.size() > limit                                                 ? "too large"
+                : reply->error() == QNetworkReply::OperationCanceledError && deadline.hasExpired() ? "deadline"
+                                                                                                   : "network";
+            throw giveUp(
+                why, int(reply->error()), status, attempt + 1, status == 404 ? "not_found" : "download_failed");
+        }
         // Installations and feed lookups keep their cancellation token during backoff.
         co_await QCoro::sleepFor(std::chrono::milliseconds(*delay));
         request = initial;
@@ -729,14 +741,24 @@ ProviderStore::Origin ProviderStore::updateOrigin(const QString& id) const
         return {};
     // The embedded package itself establishes its provenance; a package on
     // disk without a recorded origin must not be treated as official.
-    if (module->bundled || module->overridesBundled)
+    if (module->bundled && !module->overridesBundled)
         return { bundledChannel(id), {} };
-    return m_origins.value(id);
+    // A store release over a bundled provider follows the same rule, so it
+    // can move between catalogues; anything else keeps its recorded origin.
+    const Origin recorded = m_origins.value(id);
+    if (module->overridesBundled
+        && (recorded.channel == QStringLiteral("official") || recorded.channel == QStringLiteral("community")))
+        return { bundledChannel(id), {} };
+    return recorded;
 }
 
 QString ProviderStore::bundledChannel(const QString& id) const
 {
-    if (catalogEntry(m_official.entries, id).isEmpty() && !catalogEntry(m_community.entries, id).isEmpty())
+    // The index lists official providers too; only its own rows count.
+    if (!catalogEntry(m_official.entries, id).isEmpty())
+        return QStringLiteral("official");
+    const QVariantMap listed = catalogEntry(m_community.entries, id);
+    if (!listed.isEmpty() && !listed.value(QStringLiteral("official")).toBool())
         return QStringLiteral("community");
     return QStringLiteral("official");
 }
@@ -1738,7 +1760,8 @@ std::optional<ProviderStore::Update> ProviderStore::consider(const QString& id, 
     return candidate;
 }
 
-void ProviderStore::publishOffers(const QStringList& ids, QList<Update> offers, QHash<QString, QString> outcomes)
+void ProviderStore::publishOffers(
+    const QStringList& ids, QList<Update> offers, QHash<QString, QString> outcomes, const QSet<QString>& unanswered)
 {
     // Earlier results may have gone stale while a later source was in flight.
     offers.removeIf([this, &outcomes](const Update& candidate) {
@@ -1763,8 +1786,12 @@ void ProviderStore::publishOffers(const QStringList& ids, QList<Update> offers, 
     emit catalogChanged();
     const bool automatic = m_policy == QStringLiteral("auto");
     for (const Update& candidate : std::as_const(offers)) {
-        const QString state
-            = automatic ? startAutomatically(candidate) : QStringLiteral("offered ") + text(candidate.entry, "version");
+        // Installing from a source that just failed would only fail again;
+        // a pass in which it answers installs it.
+        const QString state = unanswered.contains(text(candidate.entry, "id"))
+            ? QStringLiteral("offered %1 (source did not answer)").arg(text(candidate.entry, "version"))
+            : automatic ? startAutomatically(candidate)
+                        : QStringLiteral("offered ") + text(candidate.entry, "version");
         outcomes.insert(text(candidate.entry, "id"), outcomes.value(text(candidate.entry, "id"), state));
     }
     for (const QString& id : ids) {
@@ -1846,7 +1873,7 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
     }) || std::any_of(ids.cbegin(), ids.cend(), [this](const QString& id) {
         const ProviderModule *module = m_registry->module(id);
         return module && !module->native && (module->bundled || module->overridesBundled)
-            && catalogEntry(m_official.entries, id).isEmpty();
+            && updateOrigin(id).channel == QStringLiteral("official") && catalogEntry(m_official.entries, id).isEmpty();
     });
     QString communityResult = QStringLiteral("not needed");
     QString communityFailure;
@@ -1871,10 +1898,13 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
     QStringList considered;
     QList<Update> offers;
     QHash<QString, QString> outcomes;
-    const auto keepOffering = [this, &offers](const QString& id) {
+    QSet<QString> unanswered;
+    const auto keepOffering = [this, &offers, &unanswered](const QString& id) {
         for (const Update& known : std::as_const(m_updates)) {
-            if (text(known.entry, "id") == id)
+            if (text(known.entry, "id") == id) {
                 offers.append(known);
+                unanswered.insert(id);
+            }
         }
     };
     for (const QString& id : ids) {
@@ -1928,7 +1958,8 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
         QString outcome;
         auto candidate = consider(id, origin, revision, latest, failure, &outcome);
         if (!failure.isEmpty() && outcome == failure) {
-            // What a source that did not answer offered before stays on offer.
+            // What a source that did not answer offered before stays on
+            // offer; it says why, unless it is still on offer.
             m_checks[id].error = unreachable;
             keepOffering(id);
         } else if (candidate
@@ -1937,10 +1968,10 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
         }
         if (candidate)
             offers.append(std::move(*candidate));
-        else
+        else if (!unanswered.contains(id))
             outcomes.insert(id, outcome);
     }
-    publishOffers(considered, std::move(offers), std::move(outcomes));
+    publishOffers(considered, std::move(offers), std::move(outcomes), unanswered);
 }
 
 void ProviderStore::saveOrigins()

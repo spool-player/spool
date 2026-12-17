@@ -75,8 +75,10 @@ SPOOL_TEST_MAIN("provider-update-schedule")
             "a failed check is retried on the ladder");
     }
     require(decide(Trigger::Periodic, kNow, kNow, ask, middle, {}, 0) == hours(6), "success resets the ladder");
-    require(decide(Trigger::Foreground, kNow, kNow - kMinute, ask, untouched, {}, 1) == milliseconds(5000),
-        "a return after a failed check checks 5 s later whatever its age");
+    require(decide(Trigger::Foreground, kNow, kNow - 2 * kMinute, ask, untouched, {}, 1) == milliseconds(5000),
+        "a return a while after a failed check checks 5 s later, however recent the check");
+    require(!decide(Trigger::Foreground, kNow, kNow - kMinute / 2, ask, untouched, {}, 1),
+        "a return sooner than the first retry after a failed check leaves it to the retry");
     require(decide(Trigger::Resume, kNow, kNow - kMinute, ask, untouched, {}, 1) == milliseconds(5000),
         "leaving manual after a failed check checks 5 s later");
     require(!decide(Trigger::Periodic, kNow, kNow, manual, untouched, {}, 1)

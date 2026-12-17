@@ -313,11 +313,13 @@ TestCase {
                 fakeStore.updates = shot.updates
                 waitForRendering(home)
                 const card = findChild(home, "providerUpdatePrompt")
-                Screenshots.save(testCase, home, "home-prompt-" + shot.name + "-" + size.name)
-                verify(card.x >= 0 && card.x + card.width <= home.width, "the prompt fits across")
                 const accept = findChild(home, "providerUpdateAccept")
-                const right = accept.mapToItem(home, accept.width, 0).x
-                verify(right <= card.x + card.width, "its buttons stay on the card")
+                // The resize lays the card out again over the next frames.
+                tryVerify(() => card.x >= 0 && card.x + card.width <= home.width, 5000, "the prompt fits across")
+                tryVerify(() => accept.mapToItem(home, accept.width, 0).x <= card.x + card.width, 5000,
+                "its buttons stay on the card")
+                waitForRendering(home)
+                Screenshots.save(testCase, home, "home-prompt-" + shot.name + "-" + size.name)
                 home.visible = false
             }
         }

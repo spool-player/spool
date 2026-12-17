@@ -15,6 +15,7 @@
 #include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -64,15 +65,42 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
     require(SpoolTests::waitForEvent(condition), message);
 }
 
+// A request written to a connection the system already closed: it fails at
+// once, in transport, with no status.
+class DeadConnectionReply final : public QNetworkReply {
+public:
+    explicit DeadConnectionReply(const QNetworkRequest& request)
+    {
+        setRequest(request);
+        setUrl(request.url());
+        setOperation(QNetworkAccessManager::GetOperation);
+        setError(QNetworkReply::UnknownNetworkError, {});
+        open(QIODevice::ReadOnly);
+        setFinished(true);
+    }
+    void abort() override { }
+
+protected:
+    qint64 readData(char *, qint64) override
+    {
+        return -1;
+    }
+};
+
 // The store only follows https links; this sends every one of them to the
 // local fixture server instead, as http://127.0.0.1:<port>/<host><path>.
 class LocalNetwork final : public QNetworkAccessManager {
 public:
     quint16 port = 0;
+    // Host and path ("checks.test/official.json") whose next request meets a
+    // dead connection.
+    QSet<QString> deadOnce;
 
 protected:
     QNetworkReply *createRequest(Operation operation, const QNetworkRequest& request, QIODevice *data) override
     {
+        if (deadOnce.remove(request.url().host() + request.url().path()))
+            return new DeadConnectionReply(request);
         QNetworkRequest local(request);
         QUrl url = request.url();
         url.setPath(QLatin1Char('/') + url.host() + url.path());
@@ -1776,7 +1804,10 @@ SPOOL_TEST_MAIN("provider-store")
             require(offered(store, official) == "1.3.0" && offered(store, linked) == "1.1.0"
                     && offered(store, community) == "1.1.0",
                 "a failing community catalogue leaves the others alone and its own offer standing");
-            require(logged(QStringLiteral("providers: fixture.listed 1.0.0: catalogue failed (not_found)"))
+            // The failed download says what happened, without the address.
+            require(logged(QStringLiteral("providers: download failed: network, error 203, status 404, 1 attempt")),
+                "a failed download says how it failed");
+            require(logged(QStringLiteral("providers: fixture.listed 1.0.0: offered 1.1.0 (source did not answer)"))
                     && logged(QStringLiteral("providers: fixture.checked 1.2.0: offered 1.3.0")),
                 "and the log says which");
             publish("index.json", { release(community, QStringLiteral("1.1.0")) });
@@ -1788,9 +1819,24 @@ SPOOL_TEST_MAIN("provider-store")
             routes.remove("/fed.test/spool-provider.json");
             checkOnce(store, QStringLiteral("ask"));
             require(offered(store, official) == "1.3.0" && offered(store, linked) == "1.1.0"
-                    && logged(QStringLiteral("providers: fixture.fed 1.0.0: feed failed (not_found)")),
+                    && logged(QStringLiteral("providers: fixture.fed 1.0.0: offered 1.1.0 (source did not answer)")),
                 "a failing feed affects its own provider alone");
             feed(QStringLiteral("1.1.0"));
+            // Under Automatic, an offer kept from a source that did not
+            // answer waits for a check in which it does.
+            withdraw("official.json");
+            checkOnce(store, QStringLiteral("auto"));
+            waitUntil(
+                [&] {
+                    return version(community) == QStringLiteral("1.1.0") && version(linked) == QStringLiteral("1.1.0")
+                        && store.busy().isEmpty();
+                },
+                "what answered installs");
+            require(version(official) == QStringLiteral("1.2.0") && offered(store, official) == "1.3.0"
+                    && logged(
+                        QStringLiteral("providers: fixture.checked 1.2.0: offered 1.3.0 (source did not answer)")),
+                "what did not answer stays offered and is not downloaded");
+            publish("official.json", { release(official, QStringLiteral("1.3.0")) });
         }
 
         // 4. A catalogue a page fetches rebuilds the offers and, under
@@ -1850,6 +1896,55 @@ SPOOL_TEST_MAIN("provider-store")
         // 7. A bundled provider updates from the official catalogue when it
         // lists the id, else from the community catalogue; never both.
         require(registry.module(bundled) && registry.module(bundled)->bundled, "the bundled provider is present");
+        const QString bundledVersion = version(bundled);
+        // The index lists official providers too: a row marked official is
+        // not a community listing, whichever catalogue arrives first.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            store.setUpdatePolicy(QStringLiteral("auto"));
+            QVariantMap officialRow = release(bundled, QStringLiteral("905.0.0"));
+            officialRow.insert(QStringLiteral("official"), true);
+            publish("official.json", { release(official, QStringLiteral("1.5.0")) });
+            publish("index.json", { release(community, QStringLiteral("1.1.0")), officialRow });
+            heldReplies.insert("/checks.test/official.json", {});
+            store.refresh(true);
+            waitUntil(
+                [&] {
+                    return logged(
+                        QStringLiteral("providers: update check (catalogue refresh), policy auto, community ok"));
+                },
+                "the index arrives before the official catalogue");
+            require(version(bundled) == bundledVersion && offered(store, bundled).isEmpty() && store.busy().isEmpty(),
+                "a bundled first-party provider is not offered from the index");
+            waitUntil(
+                [&] { return heldReplies.value("/checks.test/official.json"); }, "the official catalogue is asked");
+            deliver("/checks.test/official.json");
+            waitUntil([&] { return !store.loading(); }, "the official catalogue arrives");
+            withdraw("official.json");
+            checkOnce(store, QStringLiteral("auto"));
+            require(version(bundled) == bundledVersion && offered(store, bundled).isEmpty() && store.busy().isEmpty()
+                    && logged(
+                        QStringLiteral("providers: %1 %2: catalogue failed (not_found)").arg(bundled, bundledVersion)),
+                "with the official catalogue failing, it waits for that catalogue");
+        }
+        // A package that replaced a bundled provider outside the store keeps
+        // to itself: no catalogue updates it.
+        {
+            QCoro::waitFor(registry.install(ProviderFixture::package(bundled, QStringLiteral("904.0.0"))));
+            require(registry.module(bundled)->overridesBundled, "a package outside the store replaces the bundled one");
+            ProviderStore store(&registry, &database, &network, base);
+            publish("official.json",
+                { release(official, QStringLiteral("1.5.0")), release(bundled, QStringLiteral("906.0.0")) });
+            checkOnce(store, QStringLiteral("auto"));
+            QElapsedTimer quiet;
+            quiet.start();
+            waitUntil([&] { return quiet.elapsed() > 100; }, "a quiet moment passes");
+            require(version(bundled) == QStringLiteral("904.0.0") && offered(store, bundled).isEmpty()
+                    && !logged(QStringLiteral("providers: %1 904.0.0: installing 906.0.0").arg(bundled)),
+                "it is neither offered nor installed");
+            QCoro::waitFor(registry.uninstall(bundled));
+            require(version(bundled) == bundledVersion, "the bundled copy is back");
+        }
         {
             ProviderStore store(&registry, &database, &network, base);
             publish("official.json", { release(official, QStringLiteral("1.5.0")) });
@@ -1893,6 +1988,24 @@ SPOOL_TEST_MAIN("provider-store")
             require(offered(store, bundled) == "903.0.0", "and takes the official release");
             QCoro::waitFor(registry.uninstall(bundled));
             require(registry.module(bundled) && registry.module(bundled)->bundled, "the bundled copy is back");
+        }
+
+        // A catalogue request that meets a connection the system closed
+        // while the app was away is tried again, and the check succeeds.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            const qsizetype before = [] {
+                const QMutexLocker lock(&g_providerLinesMutex);
+                return g_providerLines.size();
+            }();
+            network.deadOnce.insert(QStringLiteral("checks.test/official.json"));
+            checkOnce(store, QStringLiteral("ask"));
+            const QMutexLocker lock(&g_providerLinesMutex);
+            const QStringList lines = g_providerLines.mid(before);
+            require(network.deadOnce.isEmpty() && lines.filter(QStringLiteral("download failed")).isEmpty()
+                    && !lines.filter(QStringLiteral("providers: update check (manual), policy ask, official ok"))
+                        .isEmpty(),
+                "a dead connection is retried and the official catalogue answers");
         }
 
         // 6. The log carries ids, versions and codes, never an address.
