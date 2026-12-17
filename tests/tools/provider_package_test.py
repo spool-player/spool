@@ -152,7 +152,10 @@ class PackageTest(unittest.TestCase):
         entry = tool.feed(package, "https://example.org/p.tar.zst", "  Fixes add-on skipping.  ")
         self.assertEqual(entry["notes"], "Fixes add-on skipping.")
         self.assertEqual(len(tool.feed(package, "https://example.org/p.tar.zst", "a" * 300)["notes"]), 300)
-        for notes in ("", "a" * 301, "One\nTwo", "See https://example.org"):
+        # The app counts UTF-16 units after trimming, so 150 emoji fill the 300.
+        emoji = "\U0001f3ac"
+        self.assertEqual(tool.feed(package, "https://example.org/p.tar.zst", f" {emoji * 150} ")["notes"], emoji * 150)
+        for notes in ("", "a" * 301, emoji * 151, "One\nTwo", "See https://example.org"):
             with self.subTest(notes=notes), self.assertRaises(ValueError):
                 tool.feed(package, "https://example.org/p.tar.zst", notes)
 

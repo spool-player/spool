@@ -251,7 +251,8 @@ MAX_NOTES = 300
 def release_notes(text: str) -> str:
     """Spool shows notes verbatim, so they are plain text on one line."""
     notes = text.strip()
-    if not notes or len(notes) > MAX_NOTES:
+    # The app counts UTF-16 units, so a character outside the basic plane counts twice.
+    if not notes or len(notes.encode("utf-16-le")) // 2 > MAX_NOTES:
         raise ValueError(f"--notes must be 1 to {MAX_NOTES} characters")
     if any(ord(c) < 0x20 or 0x7f <= ord(c) < 0xa0 for c in notes) or "://" in notes:
         raise ValueError("--notes must be one line of plain text without links")
