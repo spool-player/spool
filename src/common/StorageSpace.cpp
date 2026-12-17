@@ -56,6 +56,15 @@ qint64 removeRegenerable(const QStringList& directories, const QStringList& logs
     return removed;
 }
 
+void removeRetiredCaches(const QString& cacheRoot)
+{
+    if (cacheRoot.isEmpty())
+        return;
+    for (const QString& retired :
+        { QStringLiteral("network-cache"), QStringLiteral("qml-image-cache/artwork/local-thumbnails-v1") })
+        QDir(QDir(cacheRoot).filePath(retired)).removeRecursively();
+}
+
 LowSpaceProbe::LowSpaceProbe(QString path)
     : m_path(std::move(path))
 {

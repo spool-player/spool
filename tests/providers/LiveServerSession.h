@@ -10,6 +10,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -19,6 +20,7 @@
 #include <QCoroNetworkReply>
 #include <QCoroTask>
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -147,6 +149,64 @@ public:
         reply->deleteLater();
         return reply->readAll();
     }
+
+    // Jellyfin's library tasks as GET /ScheduledTasks reports them: whether
+    // one is running, and when the library scan's last run started and how it
+    // ended.
+    struct LibraryTasks {
+        bool known = false;
+        bool running = false;
+        QString lastScan;
+        QString lastScanStatus;
+    };
+    LibraryTasks libraryTasks()
+    {
+        LibraryTasks tasks;
+        for (const QJsonValue& value :
+            QJsonDocument::fromJson(call("GET", QStringLiteral("/ScheduledTasks"))).array()) {
+            const QJsonObject task = value.toObject();
+            if (task.value(QStringLiteral("Category")).toString() != QStringLiteral("Library"))
+                continue;
+            tasks.running = tasks.running || task.value(QStringLiteral("State")).toString() != QStringLiteral("Idle");
+            if (task.value(QStringLiteral("Key")).toString() == QStringLiteral("RefreshLibrary")) {
+                const QJsonObject last = task.value(QStringLiteral("LastExecutionResult")).toObject();
+                tasks.known = true;
+                tasks.lastScan = last.value(QStringLiteral("StartTimeUtc")).toString();
+                tasks.lastScanStatus = last.value(QStringLiteral("Status")).toString();
+            }
+        }
+        return tasks;
+    }
+
+    // Jellyfin's library scan saves the items it read, so a change a client
+    // makes while one runs is undone when it ends: a renamed collection gets
+    // its old name back. Waits until no library task runs and, given the
+    // scan's last run from before something that starts one, until a later
+    // run has completed. A cancelled run is followed by the one it made way for.
+    void waitForLibraryTasks(const char *message, const std::optional<QString>& scanBefore = std::nullopt)
+    {
+        waitUntil(
+            [&] {
+                const LibraryTasks tasks = libraryTasks();
+                const bool settled = tasks.known && !tasks.running
+                    && (!scanBefore
+                        || (tasks.lastScan != *scanBefore && tasks.lastScanStatus == QStringLiteral("Completed")));
+                if (!settled)
+                    QThread::msleep(100);
+                return settled;
+            },
+            message, 60000);
+    }
+
+    bool hasLibrary(const QString& collectionType)
+    {
+        const QJsonArray folders
+            = QJsonDocument::fromJson(call("GET", QStringLiteral("/Library/VirtualFolders"))).array();
+        return std::any_of(folders.begin(), folders.end(), [&](const QJsonValue& folder) {
+            return folder.toObject().value(QStringLiteral("CollectionType")).toString() == collectionType;
+        });
+    }
+
     QString userId;
 
 private:

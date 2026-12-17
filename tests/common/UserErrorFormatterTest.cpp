@@ -199,6 +199,41 @@ SPOOL_TEST_MAIN("user-error-formatter")
     hub.errorOccurred({});
     require(controller.property("errorText").toString().isEmpty(),
         "the persistent error surface must still clear normally");
+    // Diagnostics count each shown error by the class format() chose its
+    // sentence by; text no class recognises falls back on the context.
+    using Category = UserErrorFormatter::Category;
+    const struct {
+        const char *detail;
+        Context context;
+        const char *category;
+    } categories[] = {
+        { "operation_timeout", Context::General, "timeout" },
+        { "connection refused", Context::General, "unreachable" },
+        { "tls_error: handshake", Context::General, "tls" },
+        { "HTTP 401 Unauthorized", Context::General, "sign_in_expired" },
+        { "HTTP 403 Forbidden", Context::General, "permission" },
+        { "400 Bad Request", Context::General, "bad_request" },
+        { "item_not_found", Context::General, "media_unavailable" },
+        { "decoder_error", Context::Playback, "playback" },
+        { "update_check_failed", Context::Update, "update_check" },
+        { "update download failed", Context::Update, "update_install" },
+        { "the gremlins ate it", Context::General, "other" },
+        { "internal_error", Context::General, "other" },
+        { "internal_error", Context::Playback, "playback" },
+        { "internal_error", Context::Update, "update_install" },
+    };
+    for (const auto& sample : categories) {
+        const QString detail = QString::fromLatin1(sample.detail);
+        require(UserErrorFormatter::categoryName(UserErrorFormatter::category(detail, sample.context))
+                == QLatin1String(sample.category),
+            sample.detail);
+    }
+    QStringList names;
+    for (int index = 0; index < UserErrorFormatter::CategoryCount; ++index)
+        names.append(UserErrorFormatter::categoryName(Category(index)));
+    names.removeDuplicates();
+    require(names.size() == UserErrorFormatter::CategoryCount, "every category needs its own report name");
+
     std::cout << "User error classification, redaction, bounds and cooldown checks passed\n";
     return EXIT_SUCCESS;
 }

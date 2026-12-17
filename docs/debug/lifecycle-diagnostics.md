@@ -16,6 +16,18 @@ Generated files:
 - `proc/*.json`: self and matching process `/proc` snapshots.
 - `stackdump/*.gdb.txt`: optional gdb thread backtraces.
 
+Support report (every build, no opt-in): Settings > Export diagnostics shows the
+whole `Spool-Diagnostics` file before it is saved or shared. Schema 2 holds
+uptime from process start, `errorCategories` (the class of each error shown to
+the viewer, up to 16), `providerErrors` (provider id and a sanitised
+`[a-z][a-z0-9_]` code, up to 24, least recent dropped), `providers` (id,
+version, channel, `ok`/`stopped`, and account counts), `updates` (policy and
+pending count) and `accountIssues` (issue codes and severities, at most four per
+account). `Diagnostics::Report` tallies these in memory, sanitised when
+recorded, and the composition root supplies the provider sections; nothing is
+written until the viewer exports, and the file still carries no account, media,
+server, network, path, credential, cookie or header data.
+
 webOS helpers:
 
 - `tools/webos/diagnose.sh root@tv.local` discovers the running executable's

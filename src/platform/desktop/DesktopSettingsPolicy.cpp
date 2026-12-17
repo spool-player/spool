@@ -4,25 +4,34 @@
 
 #include <QFontDatabase>
 
+#include <iterator>
+
 namespace Spool {
 namespace {
-    // macOS and Windows share every policy but the name of the native audio API.
+    // The desktops share every policy but the names of their native audio APIs.
 #if defined(Q_OS_MACOS)
     constexpr SettingChoice kChoices[] = { { "auto", "Automatic" }, { "coreaudio", "CoreAudio" } };
-#else
+#elif defined(Q_OS_WIN)
     constexpr SettingChoice kChoices[] = { { "auto", "Automatic" }, { "wasapi", "WASAPI" } };
+#else
+    constexpr SettingChoice kChoices[]
+        = { { "auto", "Automatic" }, { "pipewire", "PipeWire" }, { "pulse", "PulseAudio" }, { "alsa", "ALSA" } };
 #endif
 }
 
 const PlatformAudioOutputPolicy& platformAudioOutputPolicy()
 {
-    static const PlatformAudioOutputPolicy policy { kChoices, 2, "auto" };
+    static const PlatformAudioOutputPolicy policy { kChoices, qsizetype(std::size(kChoices)), "auto" };
     return policy;
 }
 
 QString normalizedPlatformAudioOutputMode(const QString& mode)
 {
-    return mode == QLatin1StringView(kChoices[1].value) ? mode : QStringLiteral("auto");
+    for (const SettingChoice& choice : kChoices) {
+        if (mode == QLatin1StringView(choice.value))
+            return mode;
+    }
+    return QStringLiteral("auto");
 }
 
 QStringList platformSystemSubtitleFonts()
