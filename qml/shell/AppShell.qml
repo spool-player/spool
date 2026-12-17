@@ -192,9 +192,10 @@ KeyRouter {
     readonly property bool otherOverlayInputOwned: startupFailurePending || Providers.startupChoicePending
                                                    || startupSplash.visible || updateDialog.open || tlsTrustPending
                                                    || networkConsentPending || remoteGroupConfirmationPending
-                                                   || providerOverlay !== null || Downloads.opened || itemMenuOpen
-                                                   || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
-                                                       videoSurface.active && videoSurface.modalInputActive)
+                                                   || providerOverlay !== null || playProblemPending
+                                                   || Downloads.opened || itemMenuOpen || mediaInfoVisible
+                                                   || navBar.menuOpen || pageInputOwned || (videoSurface.active
+                                                                                            && videoSurface.modalInputActive)
     readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || overlayInputOwned
                                                     || shortcutsHelpOpen
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
@@ -205,6 +206,8 @@ KeyRouter {
     readonly property var networkConsent: Providers.networkConsent || ({})
     readonly property bool networkConsentPending: Boolean(networkConsent.id)
     readonly property bool remoteGroupConfirmationPending: RemoteTargets.groupLeaveConfirmationPending
+    // A Play the viewer asked for could not start.
+    readonly property bool playProblemPending: Boolean(App.playProblem && App.playProblem.itemId)
     shortcutsHelp: shortcutsHelpDialog
     shortcutsHelpAvailable: desktopFilesAvailable && !Platform.isMobile && !overlayInputOwned &&
                             !providerInstallDialog.visible && !(fileDropDialog && fileDropDialog.visible)
@@ -242,18 +245,20 @@ KeyRouter {
                                                                                                   ? remoteGroupConfirmationLoader.item :
                                                                                                     providerOverlay
                                                                                                     ? providerOverlayLoader.item :
-                                                                                                      Downloads.opened
-                                                                                                      ? downloadsDialogLoader.item :
-                                                                                                        itemMenuOpen
-                                                                                                        ? itemContextMenuLoader.item :
-                                                                                                          mediaInfoVisible
-                                                                                                          ? mediaInfoOverlayLoader.item :
-                                                                                                            playerExpanded
-                                                                                                            ? videoSurface :
-                                                                                                              providerReviewLoader.item
-                                                                                                              ? providerReviewLoader.item :
-                                                                                                                conflictPrompt.item
-                                                                                                                || navigationTarget
+                                                                                                      playProblemPending
+                                                                                                      ? playProblemLoader.item :
+                                                                                                        Downloads.opened
+                                                                                                        ? downloadsDialogLoader.item :
+                                                                                                          itemMenuOpen
+                                                                                                          ? itemContextMenuLoader.item :
+                                                                                                            mediaInfoVisible
+                                                                                                            ? mediaInfoOverlayLoader.item :
+                                                                                                              playerExpanded
+                                                                                                              ? videoSurface :
+                                                                                                                providerReviewLoader.item
+                                                                                                                ? providerReviewLoader.item :
+                                                                                                                  conflictPrompt.item
+                                                                                                                  || navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -852,6 +857,22 @@ KeyRouter {
         }
     }
 
+    // The fix a play problem offers: the account's settings or its reconnect.
+    function runPlayIssue(action, accountId) {
+        if (action === "settings") {
+            const context = Providers.openSettings(accountId)
+            if (context)
+                openProviderScreen(context)
+            else
+                App.showErrorToast("This account's settings aren't available until it's open.")
+        } else if (action === "signIn") {
+            const account = (Providers.accounts || []).find(entry => entry.id === accountId)
+            const context = account ? Providers.beginSetup(account.moduleId, accountId, "reconnect") : null
+            if (context)
+                openProviderScreen(context)
+        }
+    }
+
     function openProviderScreen(context) {
         if (context)
             pushRoute("providerScreen", {
@@ -921,6 +942,10 @@ KeyRouter {
             return providerReviewLoader.item.back()
         if (providerOverlay) {
             providerOverlay.close()
+            return true
+        }
+        if (playProblemPending) {
+            App.dismissPlayProblem()
             return true
         }
         if (Downloads.opened) {
@@ -1572,6 +1597,19 @@ KeyRouter {
                     InputKeys.focus(root.activeTarget)
                 }
             }
+        }
+
+        Loader {
+            id: playProblemLoader
+            anchors.fill: parent
+            z: 61
+            active: root.playProblemPending
+            sourceComponent: PlayProblemDialog {
+                problem: App.playProblem
+                onIssueAction: (action, accountId) => root.runPlayIssue(action, accountId)
+            }
+            onActiveChanged: if (!active && !root.overlayInputOwned)
+                                 Qt.callLater(root.focusContent)
         }
 
         Loader {

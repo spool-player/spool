@@ -809,6 +809,7 @@ qt_add_qml_module(spool
         qml/shell/OverlayDialog.qml
         qml/shell/SettingsConflictPrompt.qml
         qml/shell/ShortcutsHelpDialog.qml
+        qml/shell/PlayProblemDialog.qml
         qml/shell/ProviderSurface.qml
         qml/shell/ServerLogin.qml
         qml/shell/ServerIdentityRow.qml
