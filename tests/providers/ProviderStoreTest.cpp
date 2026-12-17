@@ -15,6 +15,7 @@
 #include <QMutex>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -64,15 +65,42 @@ void waitUntil(const std::function<bool()>& condition, const char *message)
     require(SpoolTests::waitForEvent(condition), message);
 }
 
+// A request written to a connection the system already closed: it fails at
+// once, in transport, with no status.
+class DeadConnectionReply final : public QNetworkReply {
+public:
+    explicit DeadConnectionReply(const QNetworkRequest& request)
+    {
+        setRequest(request);
+        setUrl(request.url());
+        setOperation(QNetworkAccessManager::GetOperation);
+        setError(QNetworkReply::UnknownNetworkError, {});
+        open(QIODevice::ReadOnly);
+        setFinished(true);
+    }
+    void abort() override { }
+
+protected:
+    qint64 readData(char *, qint64) override
+    {
+        return -1;
+    }
+};
+
 // The store only follows https links; this sends every one of them to the
 // local fixture server instead, as http://127.0.0.1:<port>/<host><path>.
 class LocalNetwork final : public QNetworkAccessManager {
 public:
     quint16 port = 0;
+    // Host and path ("checks.test/official.json") whose next request meets a
+    // dead connection.
+    QSet<QString> deadOnce;
 
 protected:
     QNetworkReply *createRequest(Operation operation, const QNetworkRequest& request, QIODevice *data) override
     {
+        if (deadOnce.remove(request.url().host() + request.url().path()))
+            return new DeadConnectionReply(request);
         QNetworkRequest local(request);
         QUrl url = request.url();
         url.setPath(QLatin1Char('/') + url.host() + url.path());
@@ -1628,6 +1656,24 @@ SPOOL_TEST_MAIN("provider-store")
             require(offered(store, bundled) == "903.0.0", "and takes the official release");
             QCoro::waitFor(registry.uninstall(bundled));
             require(registry.module(bundled) && registry.module(bundled)->bundled, "the bundled copy is back");
+        }
+
+        // A catalogue request that meets a connection the system closed
+        // while the app was away is tried again, and the check succeeds.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            const qsizetype before = [] {
+                const QMutexLocker lock(&g_providerLinesMutex);
+                return g_providerLines.size();
+            }();
+            network.deadOnce.insert(QStringLiteral("checks.test/official.json"));
+            checkOnce(store, QStringLiteral("ask"));
+            const QMutexLocker lock(&g_providerLinesMutex);
+            const QStringList lines = g_providerLines.mid(before);
+            require(network.deadOnce.isEmpty() && lines.filter(QStringLiteral("download failed")).isEmpty()
+                    && !lines.filter(QStringLiteral("providers: update check (manual), policy ask, official ok"))
+                        .isEmpty(),
+                "a dead connection is retried and the official catalogue answers");
         }
 
         // 6. The log carries ids, versions and codes, never an address.

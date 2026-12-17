@@ -1061,6 +1061,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tls-trust tests/common/TlsTrustTest.cpp
         openssl-provider-pin tests/common/OpenSslProviderPinTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
+        http-retry tests/common/HttpRetryTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
