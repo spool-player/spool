@@ -41,6 +41,14 @@ export function createSource(config, sourceHost) {
             });
             return {count: samples.length};
         },
+        codes: function(args, host) {
+            host.log('info', 'Stremio operation failed', {addon: 'Classic Films', code: 'http_404', operation: 'browse'});
+            host.log('info', 'Picker failed code=redirect_origin_not_allowed', {reason: 'network_error', status: 302});
+            host.log('info', 'link', {code: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6', status: 1});
+            host.log('info', 'pin', {code: '7KQ2', pin: 'http_404', status: 2});
+            host.log('info', 'quick connect', {Code: '123456', status: 3});
+            return {count: 5};
+        },
         safety: function(args, host) {
             host.log('info', 'credentials ' + config.token + ' ' + config.refreshToken +
                 ' password="two word password" URL=https://private.example/stream?token=url-secret\n' +

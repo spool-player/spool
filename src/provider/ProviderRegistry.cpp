@@ -18,10 +18,12 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QUuid>
@@ -270,6 +272,44 @@ namespace {
         if (origin.port() == (origin.scheme() == QStringLiteral("https") ? 443 : 80))
             origin.setPort(-1);
         return origin;
+    }
+
+    // A host only the local network can reach, by its literal name: loopback,
+    // private, link-local, unique-local and carrier-grade NAT (Tailscale)
+    // addresses, also inside IPv4-mapped and NAT64 addresses, `localhost` and
+    // mDNS `.local` names. A DNS name that resolves to one is not recognised.
+    bool localHost(const QUrl& url)
+    {
+        QString host = url.host().toLower();
+        if (host.endsWith(QLatin1Char('.')))
+            host.chop(1);
+        if (host == QStringLiteral("localhost") || host.endsWith(QStringLiteral(".localhost"))
+            || host.endsWith(QStringLiteral(".local")))
+            return true;
+        QHostAddress address;
+        if (!address.setAddress(host))
+            return false;
+        bool mapped = false;
+        if (const quint32 ipv4 = address.toIPv4Address(&mapped); mapped)
+            address.setAddress(ipv4);
+        else if (address.isInSubnet(QHostAddress(QStringLiteral("64:ff9b::")), 96)) {
+            const Q_IPV6ADDR bytes = address.toIPv6Address();
+            address.setAddress(
+                quint32(bytes[12]) << 24 | quint32(bytes[13]) << 16 | quint32(bytes[14]) << 8 | bytes[15]);
+        }
+        return address.isLoopback() || address.isPrivateUse() || address.isLinkLocal() || address.isSiteLocal()
+            || address.isUniqueLocalUnicast() || address.isMulticast() || address.isBroadcast()
+            || address.isInSubnet(QHostAddress(QStringLiteral("100.64.0.0")), 10) || address == QHostAddress::AnyIPv4
+            || address == QHostAddress::AnyIPv6;
+    }
+
+    // A label a provider supplied, safe to show on one line inside host copy:
+    // control, line-separator and bidirectional-override characters go.
+    QString plainLine(const QString& text)
+    {
+        static const QRegularExpression controls(
+            QStringLiteral(R"([\p{Cc}\p{Zl}\p{Zp}\x{061c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}])"));
+        return QString(text).replace(controls, QStringLiteral(" ")).simplified();
     }
 
     QJsonObject toJson(const ProviderAccount& account)
@@ -2179,7 +2219,7 @@ QCoro::Task<bool> ProviderRegistry::requestNetworkConsent(QString sourceId, QStr
     m_networkConsent = { { QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces) },
         { QStringLiteral("kind"), kind },
         { QStringLiteral("provider"), owner ? owner->manifest.name : running->module },
-        { QStringLiteral("account"), entry ? entry->label : QString() },
+        { QStringLiteral("account"), entry ? plainLine(entry->label) : QString() },
         { QStringLiteral("origin"), origin.toString(QUrl::FullyEncoded) },
         { QStringLiteral("unencrypted"), origin.scheme() == QStringLiteral("http") } };
     emit networkConsentChanged();
@@ -2203,6 +2243,32 @@ void ProviderRegistry::cancelNetworkConsent(const QString& sourceId, const QStri
 {
     if (m_consentPromise && m_consentSource == sourceId && (scope.isEmpty() || m_consentScope == scope))
         resolveNetworkConsent(m_networkConsent.value(QStringLiteral("id")).toString(), false);
+}
+
+QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl url)
+{
+    const QUrl origin = grantOrigin(url);
+    const auto running = m_running.constFind(accountId);
+    if (running == m_running.cend() || running->draft || !running->provider)
+        throw std::runtime_error("source_unavailable");
+    // A provider allowed any origin at install (`*`) plays from public HTTPS
+    // hosts. Never asked: a local-network host for an account whose own server
+    // is not on one, plain HTTP for an account that only speaks HTTPS, or any
+    // origin for a provider that cannot be granted one.
+    bool any = false;
+    bool lan = false;
+    bool plain = false;
+    for (const QUrl& approved : running->origins) {
+        any = any || approved.toString() == QStringLiteral("*");
+        lan = lan || localHost(approved);
+        plain = plain || approved.scheme() == QStringLiteral("http");
+    }
+    if (any && origin.scheme() == QStringLiteral("https") && !localHost(origin))
+        co_return;
+    if ((localHost(origin) && !lan) || (origin.scheme() == QStringLiteral("http") && !plain)
+        || !hasCapability(accountId, QStringLiteral("originGrants")))
+        throw std::runtime_error("origin_denied");
+    co_await requestAccountOrigin(std::move(accountId), origin);
 }
 
 QCoro::Task<void> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl url, QString scope)
@@ -2320,7 +2386,7 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     candidate.module = moduleId;
     candidate.key = key;
     candidate.group = result.value(QStringLiteral("group")).toString().left(256);
-    candidate.label = result.value(QStringLiteral("label")).toString().left(128);
+    candidate.label = plainLine(result.value(QStringLiteral("label")).toString()).left(128);
     candidate.detail = result.value(QStringLiteral("detail")).toString().left(256);
     candidate.configuration = result.value(QStringLiteral("configuration")).toMap();
     candidate.configuration.insert(draft.pendingConfiguration);

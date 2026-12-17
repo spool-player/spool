@@ -284,6 +284,25 @@ public:
         session.trickplay.url = trickplay.value(QStringLiteral("url")).toString();
         session.trickplay.headers = headerLines(trickplay.value(QStringLiteral("headers")).toMap());
 
+        // Spool plays only origins the account was granted. A new one (a
+        // provider resolving a stream onto another media host) asks the viewer,
+        // naming the host, and the play goes on once they allow it.
+        const QUrl media(session.url, QUrl::StrictMode);
+        if (!m_owner->m_registry->accountOriginAllowed(m_owner->m_accountId, media)) {
+            QByteArray refused;
+            try {
+                co_await m_owner->m_registry->requestMediaOrigin(m_owner->m_accountId, media);
+            } catch (const std::exception& error) {
+                refused = error.what();
+            }
+            if (guard && (!refused.isEmpty() || generation != m_resolveGeneration))
+                co_await closeSuperseded(item, result);
+            if (!guard || generation != m_resolveGeneration)
+                throw std::runtime_error("source_changed");
+            if (!refused.isEmpty())
+                throw std::runtime_error(refused.toStdString());
+        }
+
         const QByteArray headers = headerLines(result.value(QStringLiteral("headers")).toMap());
         const QUrl origin = QUrl(session.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
         m_owner->m_registry->rememberPlaybackOrigin(m_owner->m_accountId, origin);

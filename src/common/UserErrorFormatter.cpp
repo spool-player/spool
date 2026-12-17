@@ -49,6 +49,8 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
     if (matches(head,
             R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)401\b|\b401\s+unauthorized\b|\b(?:auth_required|invalid_token|invalid_config|unauthorized|authentication failed|sign.in expired|session expired|expired sign.in|expired authentication)\b)"))
         return QStringLiteral("Your sign-in has expired. Sign in again in Spool.");
+    if (matches(head, R"(\borigin_denied\b)"))
+        return QStringLiteral("Spool was not allowed to connect to that server.");
     if (matches(head, R"(\b(?:tls|ssl|tls_error|ssl_error|certificate|cert_verify|handshake)\b)"))
         return QStringLiteral("Spool could not verify the server's certificate. Check the server's security settings.");
     if (matches(head, R"(\b(?:timeout|timed out|operation_timeout)\b)"))

@@ -89,6 +89,8 @@ SPOOL_TEST_MAIN("portable-provider")
     QJsonObject manifest = QJsonDocument::fromJson(package.files.value("manifest.json")).object();
     manifest["capabilities"]
         = QJsonArray { "search", "userState", "reporting", "downloads", "suggestions", "segments" };
+    // Spool plays only approved origins: the fixture's media host is its own.
+    manifest["origins"] = QJsonArray { "https://fixture.invalid" };
     package.files["manifest.json"] = QJsonDocument(manifest).toJson();
     package.manifest = *ProviderManifest::parse(package.files.value("manifest.json"));
     const QString installs = directory.filePath("providers");
