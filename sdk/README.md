@@ -557,6 +557,12 @@ host commits that private configuration only after successful activation.
 `ServerLogin.setupContextOperation` can name a provider operation returning
 `{server}` to skip address entry while preserving provider-owned base paths.
 
+`describe()` may return `detail`, the line Spool shows under the account's
+name. When a saved account starts, a string `detail` replaces the one sign-in
+gave, cleaned the same way (one line, at most 256 characters), so a release can
+correct it without the viewer signing in again. Omit it to keep the stored line.
+A sign-in or reconnect keeps the `detail` its own result gave.
+
 `remoteTargets` supplies the shared device dropdown's target, state, command
 and queue data. Set a target's `customControls` when it also needs provider-owned
 QML. The host mounts `ui.picker` with `{kind: "remoteControls", targetId}` as a
