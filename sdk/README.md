@@ -434,11 +434,14 @@ nothing. Certificate trust remains separate.
 `provider.allowOrigin(url, { domain: true })` asks instead for the URL's
 registrable domain and its servers: "Allow real-debrid.com and its servers?".
 Approval lets the account reach that domain and every subdomain over HTTPS and
-WSS on any port, from `host.http`, sockets and the player. The registrable
+WSS on port 443, from `host.http`, sockets and the player; another port needs
+its own exact grant. The registrable
 domain comes from the Public Suffix List. A host that is itself a public suffix
-(`github.io`, `vercel.app`), an IP address, plain HTTP, a local-network name or
-a special-use name (`.test`, `.invalid`, `.onion`, `.internal`, `example.com`)
-gets the exact-origin prompt instead. The promise resolves `{ domain }` when a
+(`github.io`, `vercel.app`), an IP address, plain HTTP, a local-network name, a
+special-use name (`.test`, `.invalid`, `.onion`, `.internal`, `example.com`) or
+a wildcard-DNS or per-user namespace (`nip.io`, `sslip.io`, `xip.io`,
+`traefik.me`, `localtest.me`, `lvh.me`, `plex.direct`) gets the exact-origin
+prompt instead. The promise resolves `{ domain }` when a
 domain was granted and `{ origin }` otherwise; without the option it resolves
 `{ origin }`. Grants stay per account.
 

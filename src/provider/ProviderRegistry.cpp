@@ -2290,7 +2290,9 @@ QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl
     if (const QString registrable = domain && !localHost(origin) ? registrableDomain(origin) : QString();
         !registrable.isEmpty())
         origin = domainGrant(registrable);
-    if (running->origins.contains(origin) || accountOriginAllowed(accountId, url))
+    // A domain request is settled only by the domain's own entry: an exact
+    // grant for this host must not pass for the domain.
+    if (running->origins.contains(origin) || (grantedDomain(origin).isEmpty() && accountOriginAllowed(accountId, url)))
         co_return origin;
     const quint64 generation = running->generation;
     const quint64 revision = running->networkRevision;

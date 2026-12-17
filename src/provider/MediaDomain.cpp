@@ -13,6 +13,8 @@ namespace {
 
     // Qt keeps the Public Suffix List behind QNetworkCookieJar, which refuses
     // a cookie set on a public suffix by any host beneath it.
+    // An IDN host under a TLD Qt shows decoded never matches the ACE cookie
+    // domain, so it reads as a suffix and gets an exact grant: safe.
     class SuffixCheck : public QNetworkCookieJar {
     public:
         bool publicSuffix(const QString& domain) const
@@ -38,6 +40,18 @@ namespace {
         });
     }
 
+    // Names whose servers are other people's or any address at all, by
+    // wildcard DNS (10-0-0-7.nip.io) or per-user certificates (Plex): one
+    // grant must never cover them all, so each server is granted exactly.
+    bool sharedNamespace(const QString& host)
+    {
+        static const QStringList names { QStringLiteral("plex.direct"), QStringLiteral("nip.io"),
+            QStringLiteral("sslip.io"), QStringLiteral("xip.io"), QStringLiteral("traefik.me"),
+            QStringLiteral("localtest.me"), QStringLiteral("lvh.me") };
+        return std::any_of(names.cbegin(), names.cend(),
+            [&host](const QString& name) { return host == name || host.endsWith(QLatin1Char('.') + name); });
+    }
+
 } // namespace
 
 QString registrableDomain(const QUrl& url)
@@ -48,11 +62,11 @@ QString registrableDomain(const QUrl& url)
     if (host.endsWith(QLatin1Char('.')))
         host.chop(1);
     if (host.isEmpty() || QHostAddress(host).protocol() != QAbstractSocket::UnknownNetworkLayerProtocol
-        || specialUse(host))
+        || specialUse(host) || sharedNamespace(host))
         return {};
     static const SuffixCheck check;
-    // Without the list every name would pass as registrable.
-    static const bool available = check.publicSuffix(QStringLiteral("com"));
+    // Without the list Qt takes any dotless name for a suffix, and co.uk not.
+    static const bool available = check.publicSuffix(QStringLiteral("co.uk"));
     const QStringList labels = host.split(QLatin1Char('.'));
     if (!available || labels.size() < 2 || labels.contains(QString()) || check.publicSuffix(host))
         return {};
@@ -80,7 +94,7 @@ QUrl domainGrant(const QString& domain)
 
 bool domainCovers(const QString& domain, const QUrl& url)
 {
-    if (domain.isEmpty() || !url.userInfo().isEmpty()
+    if (domain.isEmpty() || !url.userInfo().isEmpty() || url.port(443) != 443
         || (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("wss")))
         return false;
     QString host = url.host(QUrl::FullyEncoded).toLower();

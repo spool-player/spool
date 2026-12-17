@@ -1246,6 +1246,19 @@ export function createSource(config, sourceHost) {
     const QVariantMap suffixConsent = askDomain("https://vercel.app/x");
     require(suffixConsent.value("kind") == "origin" && grantedEntry == QUrl("https://vercel.app"),
         "a domain request for a bare public suffix asks for and grants only the exact origin");
+    const QVariantMap plexConsent = askDomain("https://192-168-1-20.0123abcd.plex.direct:32400/library");
+    require(plexConsent.value("kind") == "origin"
+            && grantedEntry == QUrl("https://192-168-1-20.0123abcd.plex.direct:32400")
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://10-0-0-7.0123abcd.plex.direct:32400/x")),
+        "a per-user or wildcard-DNS namespace is granted one server at a time");
+    // An exact grant for the host does not settle a later domain request.
+    askOrigin(QUrl("https://media.example-exact.net/x"));
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return consentSettled; }, "the exact grant settles");
+    const QVariantMap upgradeConsent = askDomain("https://media.example-exact.net/x");
+    require(upgradeConsent.value("kind") == "domain" && grantedEntry == QUrl("https://example-exact.net/*")
+            && registry.accountOriginAllowed(extendedAlice, QUrl("https://other.example-exact.net/x")),
+        "a domain request on an exactly granted host still asks for and stores the domain");
 
     stage("playback on a media origin the account was not granted");
     // Offers follow the configured label: Dora can be granted origins, and
