@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QSet>
 #include <QSslConfiguration>
 #include <QTcpServer>
@@ -769,20 +770,31 @@ SPOOL_TEST_MAIN("script-runtime")
         // worker's dispatcher runs after it has stopped the watchdog to sleep.
         QWebSocketServer server(QStringLiteral("spin"), QWebSocketServer::NonSecureMode);
         require(server.listen(QHostAddress::LocalHost), "listen for the socket fixture");
-        QObject::connect(&server, &QWebSocketServer::newConnection, &server, [&server] {
-            while (QWebSocket *peer = server.nextPendingConnection())
-                peer->sendTextMessage(QStringLiteral("spin"));
-        });
         ScriptRuntime runaway(entry, QVariantMap {});
-        bool interrupted = false;
-        QObject::connect(&runaway, &ScriptRuntime::interrupted, &app, [&interrupted] { interrupted = true; });
         QCoro::waitFor(runaway.addSource("a", {}, { QUrl(QStringLiteral("*")) }));
-        QCoro::waitFor(runaway.call(
-            "a", "socketSpin", { { "url", QStringLiteral("ws://127.0.0.1:%1").arg(server.serverPort()) } }));
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (!interrupted && elapsed.elapsed() < 10000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        const auto opened = awaitCall("socketSpin setup",
+            runaway.call(
+                "a", "socketSpin", { { "url", QStringLiteral("ws://127.0.0.1:%1").arg(server.serverPort()) } }));
+        require(opened.value("opened").toBool(), "socket setup completes");
+
+        // The handshake can finish before the setup Promise settles. Hold the
+        // message until setup returns so the watchdog only interrupts the callback.
+        QEventLoop loop;
+        bool interrupted = false;
+        QObject::connect(&runaway, &ScriptRuntime::interrupted, &loop, [&] {
+            interrupted = true;
+            loop.quit();
+        });
+        const auto sendSpin = [&server] {
+            if (QWebSocket *peer = server.nextPendingConnection()) {
+                peer->setParent(&server);
+                require(peer->sendTextMessage(QStringLiteral("spin")) > 0, "send the runaway socket message");
+            }
+        };
+        QObject::connect(&server, &QWebSocketServer::newConnection, &loop, sendSpin);
+        sendSpin();
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        loop.exec();
         require(interrupted, "runaway JS in a socket callback is interrupted");
         rejects(runaway.call("a", "state"), "a module interrupted in a socket callback is disabled");
     }
