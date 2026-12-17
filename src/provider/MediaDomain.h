@@ -25,7 +25,8 @@ QString grantedDomain(const QUrl& entry);
 // A grant entry for `domain`.
 QUrl domainGrant(const QString& domain);
 
-// Whether `url` is HTTPS or WSS on `domain` or one of its subdomains.
+// Whether `url` is HTTPS or WSS on `domain` or a subdomain whose registrable
+// domain is still `domain`.
 bool domainCovers(const QString& domain, const QUrl& url);
 
 } // namespace Spool
