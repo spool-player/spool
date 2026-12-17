@@ -12,7 +12,14 @@ namespace Spool {
 void AppController::connectPlayProblems()
 {
     // A changed note or a restart may be the very fix the problem asked for.
+    // Not while the dialog is up: nothing can have been fixed behind it, and
+    // a provider often reports the cause just as the failed Play returns.
     connect(m_provider, &SourceHub::homeProvidersChanged, this, [this] {
+        if (const auto shown = m_playProblems.find(m_playProblemItem); shown != m_playProblems.end())
+            shown->accountIssues
+                = m_provider->accountHealth(shown->problem.value(QStringLiteral("accountId")).toString())
+                      .value(QStringLiteral("issues"))
+                      .toList();
         forgetPlayProblems([this](const QString& accountId, const QVariantList& issues) {
             return m_provider->accountHealth(accountId).value(QStringLiteral("issues")).toList() != issues;
         });
@@ -36,10 +43,11 @@ QVariantMap AppController::playProblems() const
     return problems;
 }
 
-void AppController::beginViewerPlay(const QString& itemId, bool fromStart)
+void AppController::beginViewerPlay(
+    const QString& itemId, bool fromStart, std::function<void()> replay, std::optional<CarriedPosition> carried)
 {
     const bool changed = m_viewerPlay.itemId != itemId;
-    m_viewerPlay = { itemId, fromStart };
+    m_viewerPlay = { itemId, fromStart, carried, std::move(replay) };
     if (changed)
         emit startingPlayItemIdChanged();
 }
@@ -59,7 +67,7 @@ bool AppController::viewerPlayFailed(const QString& itemId, const std::exception
     const QString code = exceptionMessage(error);
     if (PlayProblem::cancelled(code))
         return false;
-    const bool fromStart = m_viewerPlay.fromStart;
+    const ViewerPlay play = m_viewerPlay;
     endViewerPlay();
     std::optional<QVariantMap> answer;
     try {
@@ -77,7 +85,7 @@ bool AppController::viewerPlayFailed(const QString& itemId, const std::exception
         { QStringLiteral("sourceName"), account.sourceName }, { QStringLiteral("issue"), reason.issue },
         { QStringLiteral("retry"), reason.retry },
         { QStringLiteral("otherSource"), m_provider->otherPlayableSource(itemId) } };
-    m_playProblems.insert(itemId, { problem, account.issues, fromStart });
+    m_playProblems.insert(itemId, { problem, account.issues, play });
     m_playProblemItem = itemId;
     emit playProblemChanged();
     return true;
@@ -125,10 +133,13 @@ void AppController::retryPlay(const QString& requested)
     const QString itemId = requested.isEmpty() ? m_playProblemItem : requested;
     if (itemId.isEmpty())
         return;
-    const bool fromStart = m_playProblems.value(itemId).fromStart;
+    // Exactly the request that failed: its row, position or history account.
+    const std::function<void()> replay = m_playProblems.value(itemId).play.replay;
     dismissPlayProblem();
-    beginViewerPlay(itemId, fromStart);
-    fetchPlayItem(itemId, fromStart, userPlayDestination());
+    if (replay)
+        replay();
+    else
+        playItemId(itemId);
 }
 
 void AppController::playOtherSource(const QString& requested)
@@ -137,8 +148,13 @@ void AppController::playOtherSource(const QString& requested)
     const QString other = m_provider->otherPlayableSource(itemId).value(QStringLiteral("itemId")).toString();
     if (other.isEmpty())
         return;
+    // Restart stays a restart and a carried position stays where it was.
+    const ViewerPlay play = m_playProblems.value(itemId).play;
     dismissPlayProblem();
-    playItemId(other);
+    if (play.carried)
+        playItemIdFrom(other, play.carried->positionTicks, play.carried->runtimeTicks);
+    else
+        playItemId(other, play.fromStart);
 }
 
 } // namespace Spool

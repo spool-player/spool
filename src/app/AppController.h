@@ -434,7 +434,6 @@ private:
     void playRemoteItems(const QString& accountId, const QVariantMap& command);
     void queueRemoteItems(const QStringList& itemIds, bool next);
     // Folder-like containers open their child listing; everything else plays directly.
-    void playOrOpen(const MovieItem& item, bool fromStart = false);
     void handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
         quint64 reportId, bool autoAdvanceAllowed);
 
@@ -453,7 +452,10 @@ private:
     // AppControllerPlayProblem.cpp. A Play the viewer asked for, of one title.
     // Its failure opens a dialog instead of a toast; any other play's failure
     // (queue steps, remote commands, launches) still toasts.
-    void beginViewerPlay(const QString& itemId, bool fromStart);
+    // `replay` makes exactly this request again, for Try again; a position
+    // carried from another copy goes on to the copy "Play from" picks.
+    void beginViewerPlay(const QString& itemId, bool fromStart, std::function<void()> replay,
+        std::optional<CarriedPosition> carried = {});
     void endViewerPlay();
     // True when the failure was the viewer's Play and is now a problem; it is
     // logged as showFailure logs it, without the toast.
@@ -523,12 +525,15 @@ private:
     struct ViewerPlay {
         QString itemId;
         bool fromStart = false;
+        std::optional<CarriedPosition> carried;
+        std::function<void()> replay;
     };
     ViewerPlay m_viewerPlay;
     struct RememberedProblem {
         QVariantMap problem;
-        QVariantList accountIssues; // when it failed
-        bool fromStart = false;
+        // When it failed, or when the dialog last saw them change.
+        QVariantList accountIssues;
+        ViewerPlay play;
     };
     QHash<QString, RememberedProblem> m_playProblems; // by item ID
     QString m_playProblemItem; // the one the dialog shows

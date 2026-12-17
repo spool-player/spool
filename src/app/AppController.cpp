@@ -824,19 +824,9 @@ bool AppController::openLibraryById(const QString& libraryId)
     return true;
 }
 
-void AppController::playOrOpen(const MovieItem& item, bool fromStart)
-{
-    if (item.id.isEmpty())
-        return;
-    if (m_browse->enterItem(item)) {
-        beginBrowse();
-    } else {
-        playQueuedItem(item, fromStart, userPlayDestination());
-    }
-}
 void AppController::playItemId(const QString& itemId, bool fromStart)
 {
-    beginViewerPlay(itemId, fromStart);
+    beginViewerPlay(itemId, fromStart, [this, itemId, fromStart] { playItemId(itemId, fromStart); });
     fetchPlayItem(itemId, fromStart, userPlayDestination());
 }
 
@@ -848,8 +838,11 @@ void AppController::playLocalItemId(const QString& itemId, bool fromStart, bool 
 
 void AppController::playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks)
 {
-    beginViewerPlay(itemId, false);
-    fetchPlayItem(itemId, false, userPlayDestination(), {}, false, CarriedPosition { positionTicks, runtimeTicks });
+    const CarriedPosition carried { positionTicks, runtimeTicks };
+    beginViewerPlay(
+        itemId, false,
+        [this, itemId, positionTicks, runtimeTicks] { playItemIdFrom(itemId, positionTicks, runtimeTicks); }, carried);
+    fetchPlayItem(itemId, false, userPlayDestination(), {}, false, carried);
 }
 
 void AppController::playFromHistory(const QString& accountId, const QString& itemId)
@@ -864,7 +857,7 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
         return;
     }
     // Local history never relays a position or play request to a remote device.
-    beginViewerPlay(itemId, false);
+    beginViewerPlay(itemId, false, [this, accountId, itemId] { playFromHistory(accountId, itemId); });
     fetchPlayItem(itemId, false, std::nullopt, accountId);
 }
 
@@ -962,9 +955,22 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
         return;
     }
     const MovieItem item = movieModel->movieAt(index);
-    beginViewerPlay(item.id, fromStart);
+    // A container that opens plays nothing, so it starts no Play.
+    if (isBrowseContainer(item) && m_browse->enterItem(item)) {
+        beginBrowse();
+        return;
+    }
+    // Try again starts the list at the same row while it still holds the
+    // title, else the title alone.
+    beginViewerPlay(
+        item.id, fromStart, [this, list = QPointer<MovieGridModel>(movieModel), index, id = item.id, fromStart] {
+            if (list && list->movieAt(index).id == id)
+                playFromModel(list, index, fromStart);
+            else
+                playItemId(id, fromStart);
+        });
     if (isBrowseContainer(item))
-        playOrOpen(item, fromStart);
+        playQueuedItem(item, fromStart, destination);
     else if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty())
         playQueuedItem(item, fromStart, destination);
     else if (item.itemType == QStringLiteral("Audio") && !item.albumId.isEmpty() && !modelIsOrderedList(movieModel))
