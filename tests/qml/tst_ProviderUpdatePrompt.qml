@@ -190,14 +190,32 @@ TestCase {
         tryVerify(() => !home.prompt.acceptHeld, 2000, "the prompt accepts OK a moment after it took focus")
     }
 
+    // Runs `act` in the very turn the prompt starts holding OK back, however
+    // slow that turn was, and returns what it recorded once it has run.
+    function whenGuardStarts(home, act) {
+        const seen = {
+            "record": null
+        }
+        const started = () => {
+            if (!home.prompt.acceptHeld || seen.record !== null)
+                return
+            home.prompt.acceptHeldChanged.disconnect(started)
+            seen.record = act()
+        }
+        home.prompt.acceptHeldChanged.connect(started)
+        return seen
+    }
+
     // The prompt can appear just as an OK press meant for Home arrives.
     function test_anOkPressOnItsWayDoesNotAnswer() {
         const home = createHome()
+        const early = whenGuardStarts(home, () => {
+            home.prompt.activate()
+            return fakeStore.calls.slice()
+        })
         fakeStore.updates = [entry("example.addon", "Example Add-on")]
-        tryVerify(() => findChild(home, "providerUpdateAccept").activeFocus)
-        verify(home.prompt.acceptHeld)
-        home.prompt.activate()
-        compare(fakeStore.calls, [], "OK right after the prompt took focus does nothing")
+        tryVerify(() => early.record !== null && findChild(home, "providerUpdateAccept").activeFocus)
+        compare(early.record, [], "OK right after the prompt took focus does nothing")
         verify(home.prompt.routeKey(Qt.Key_Left, "press", false))
         verify(findChild(home, "providerUpdateNotNow").activeFocus, "direction keys work at once")
         verify(home.prompt.routeKey(Qt.Key_Right, "press", false))
@@ -208,12 +226,16 @@ TestCase {
 
     function test_backWorksAtOnce() {
         const home = createHome()
+        const early = whenGuardStarts(home, () => ({
+            "handled": home.prompt.back(),
+            "visible": home.prompt.visible,
+            "calls": fakeStore.calls.slice()
+        }))
         fakeStore.updates = [entry("example.addon", "Example Add-on")]
-        tryVerify(() => home.prompt.activeFocus)
-        verify(home.prompt.acceptHeld)
-        verify(home.prompt.back())
-        verify(!home.prompt.visible)
-        compare(fakeStore.calls, [])
+        tryVerify(() => early.record !== null)
+        verify(early.record.handled, "Back is handled while OK is held back")
+        verify(!early.record.visible, "and closes the prompt")
+        compare(early.record.calls, [])
     }
 
     Component {
