@@ -43,9 +43,10 @@ function supportsWatchedState(type) {
 }
 
 // Whether the play queue takes this item. One from a model says so itself;
-// a stand-in for an item still loading is judged by its type.
+// a stand-in for an item still loading is judged by its type. A title its
+// source only lists has nothing to play.
 function isPlayable(item) {
-    if (!item)
+    if (!item || item.lookupOnly)
         return false
     if (item.playable !== undefined)
         return Boolean(item.playable)

@@ -529,6 +529,29 @@ TestCase {
         verify(option("played"))
     }
 
+    function test_aTitleItsSourceOnlyListsOffersNothingToQueue() {
+        // A playable kind whose source has nothing to play: no queue or
+        // download entries, while opening it and marking it still work.
+        downloads.supported = true
+        downloads.enabled = true
+        sources.canDownload = true
+        open({
+                 movieId: "fixture-lookup",
+                 title: "Listed only",
+                 itemType: "Movie",
+                 playable: true,
+                 lookupOnly: true
+             }, {
+                 source: "resumeItems"
+             })
+        settle()
+        verify(!option("playNext"))
+        verify(!option("addQueue"))
+        verify(!option("download"))
+        verify(option("details"))
+        verify(option("favorite"))
+    }
+
     function test_rowActionsAreOfferedAndRun() {
         let ran = 0
         open(undefined, {
