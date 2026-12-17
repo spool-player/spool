@@ -733,7 +733,9 @@ void savedAccountDetailFollowsDescribe()
           };
     const QString email = QStringLiteral("alex@example.com");
     const QString longLine = QString(300, QLatin1Char('x'));
-    const QString multiLine = QStringLiteral("  alex@example.com\n2 add-ons\t(2\u202E skipped)\a\r\n");
+    // Joiners stay: Persian and Indic words and joined emoji need them.
+    const QString multiLine = QStringLiteral("  alex@e\u200Dxample.com\n2 add\u200C-ons\t(2\u202E skipped)\a\r\n");
+    const QString oneLine = QStringLiteral("alex@e\u200Dxample.com 2 add\u200C-ons (2 skipped)");
     QString alex;
     QString lengthy;
     QString wrapped;
@@ -760,8 +762,8 @@ void savedAccountDetailFollowsDescribe()
         lengthy = signIn(QStringLiteral("lengthy"), longLine, { { QStringLiteral("token"), QStringLiteral("l") } });
         wrapped = signIn(QStringLiteral("wrapped"), multiLine, { { QStringLiteral("token"), QStringLiteral("w") } });
         require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')), "a sign-in's line is bounded");
-        require(detailOf(registry, wrapped) == QStringLiteral("alex@example.com 2 add-ons (2 skipped)"),
-            "a sign-in's line is one line, without control or bidi characters");
+        require(detailOf(registry, wrapped) == oneLine,
+            "a sign-in's line is one line, without control or bidi characters, keeping joiners");
 
         bool reconnected = false;
         const auto connection = QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished,
@@ -791,8 +793,7 @@ void savedAccountDetailFollowsDescribe()
             },
             "the saved accounts start");
         require(detailOf(registry, alex) == email, "a saved account shows the line its provider describes now");
-        require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x'))
-                && detailOf(registry, wrapped) == QStringLiteral("alex@example.com 2 add-ons (2 skipped)"),
+        require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')) && detailOf(registry, wrapped) == oneLine,
             "an account whose provider describes no line keeps the stored one");
 
         // Each restart reports how many account-list notices it sent.

@@ -49,12 +49,17 @@ namespace {
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
     // The line under an account's name, from sign-in or from describe(): one
-    // line, bounded, without control or bidi characters that could make it
-    // read as something else, so both sources always store the same text.
+    // line, bounded, without control or bidi control characters that could
+    // make it read as something else, so both sources always store the same
+    // text. Joiners (U+200C, U+200D) stay: Persian and Indic words and joined
+    // emoji need them.
     QString accountDetail(QString value)
     {
         value.removeIf([](QChar c) {
-            return !c.isSpace() && (c.category() == QChar::Other_Control || c.category() == QChar::Other_Format);
+            if (c.isSpace())
+                return false;
+            return c.category() == QChar::Other_Control
+                || (c.category() == QChar::Other_Format && c != QChar(0x200C) && c != QChar(0x200D));
         });
         return value.simplified().left(256);
     }
