@@ -5,6 +5,7 @@
 #include "cache/DatabaseManager.h"
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
+#include "provider/ProviderUiContext.h"
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -246,6 +247,51 @@ SPOOL_TEST_MAIN("portable-provider")
             && provider->playback()->mediaRequestHeaders() == "Authorization: fixture-only\n",
         "partial resolve defaults safely, filters injected headers and excludes cross-origin credential-bearing "
         "subtitles");
+
+    // Pickers chain: a stream, then consent for the origin it redirects to.
+    QStringList shown;
+    QString dismiss;
+    const auto picker = QObject::connect(&registry, &ProviderRegistry::componentRequested, &app, [&](QObject *object) {
+        auto *screen = qobject_cast<ProviderUiContext *>(object);
+        require(screen && screen->role() == "picker", "a pick opens the provider picker");
+        const QString kind = screen->arguments().value("kind").toString();
+        shown.append(kind);
+        if (kind == dismiss)
+            screen->close();
+        else
+            screen->complete({ { kind, kind + "-answer" } });
+    });
+    const QVariantList chain { QVariantMap { { "kind", "stream" } }, QVariantMap { { "kind", "consent" } } };
+    configure(
+        "resolve", { { "chain", chain }, { "result", QVariantMap { { "url", "https://fixture.invalid/cdn" } } } });
+    const auto chained = QCoro::waitFor(provider->playback()->resolvePlayback(film, false));
+    const QVariantMap lastResolve
+        = QCoro::waitFor(provider->call("state")).value("calls").toList().last().toMap().value("args").toMap();
+    require(chained.url == "https://fixture.invalid/cdn" && shown == QStringList { "stream", "consent" }
+            && lastResolve.value("stream") == "stream-answer" && lastResolve.value("consent") == "consent-answer"
+            && lastResolve.value("itemId") == "film",
+        "chained picks resolve again with every answer until the provider returns a stream");
+    shown.clear();
+    dismiss = "consent";
+    rejects(provider->playback()->resolvePlayback(film, false), "playback_cancelled");
+    require(shown == QStringList { "stream", "consent" }, "dismissing a later picker cancels playback");
+    shown.clear();
+    dismiss.clear();
+    configure("resolve", { { "result", QVariantMap { { "pick", QVariantMap { { "kind", "again" } } } } } });
+    rejects(provider->playback()->resolvePlayback(film, false), "pick_limit");
+    require(shown.size() == 4, "a provider that keeps asking stops after four pickers");
+    shown.clear();
+    configure(
+        "download", { { "chain", chain }, { "result", QVariantMap { { "url", "https://fixture.invalid/cdn" } } } });
+    require(
+        QCoro::waitFor(provider->negotiateDownload({ "film" }, "download")).url == QUrl("https://fixture.invalid/cdn")
+            && shown == QStringList { "stream", "consent" },
+        "downloads follow chained picks too");
+    shown.clear();
+    configure("download", { { "result", QVariantMap { { "pick", QVariantMap { { "kind", "again" } } } } } });
+    rejects(provider->negotiateDownload({ "film" }, "download"), "pick_limit");
+    require(shown.size() == 4, "a download that keeps asking stops after four pickers");
+    QObject::disconnect(picker);
 
     ArtworkSource::ImageRequest image;
     image.tag = "file:///private";
