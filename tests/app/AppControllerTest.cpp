@@ -23,6 +23,7 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <functional>
 #include <iostream>
 
 using namespace Spool;
@@ -61,8 +62,14 @@ export function createSource(configuration, sourceHost) {
     const items = {};
     for (let i = 0; i < 20; ++i)
         items['m' + i] = {id: 'm' + i, title: 'Movie ' + i, type: 'Movie', runtimeTicks: '600000000'};
-    // Negotiating 'slow' takes a while.
-    items.slow = {id: 'slow', title: 'Slow', type: 'Movie', runtimeTicks: '600000000'};
+    // Replies the test holds back, by call ('items:m1', 'resolve:m1'), so it
+    // decides which of two requests finishes first.
+    const held = {};
+    function gated(call, reply) {
+        if (!held[call])
+            return reply();
+        return new Promise(function(resume) { held[call].push(resume); }).then(reply);
+    }
     const browses = [];
     const remoteCommands = [];
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
@@ -71,7 +78,7 @@ export function createSource(configuration, sourceHost) {
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
-            const all = Object.keys(items).filter(id => id !== 'slow').map(id => items[id]);
+            const all = Object.keys(items).map(id => items[id]);
             const start = Number(args.startIndex || 0);
             const limit = Number(args.limit || 100);
             return {items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length};
@@ -83,15 +90,28 @@ export function createSource(configuration, sourceHost) {
             return {};
         },
         rename(args) { items[args.id].title = args.title; return {}; },
-        stats() { return {browses: browses, remoteCommands: remoteCommands}; },
+        hold(args) { held[args.call] = held[args.call] || []; return {}; },
+        release(args) {
+            const waiting = held[args.call] || [];
+            delete held[args.call];
+            waiting.forEach(resume => resume());
+            return {};
+        },
+        stats() {
+            const waiting = {};
+            for (const call in held)
+                waiting[call] = held[call].length;
+            return {browses: browses, remoteCommands: remoteCommands, held: waiting};
+        },
         details(args) { return {item: items[args.itemId]}; },
-        items(args) { return {items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}; },
-        resolve(args, host) {
+        items(args) {
+            return gated('items:' + args.ids.join(','),
+                () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
+        },
+        resolve(args) {
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
-            return host.delay(args.itemId === 'slow' ? 1500 : 0).then(function() {
-                throw new Error('playback_unavailable');
-            });
+            return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
         },
         itemActions() { return {actions: [{id: 'remove', label: 'Remove'}]}; },
         runItemAction(args) {
@@ -152,6 +172,23 @@ export function createSource(configuration, sourceHost) {
     qsizetype browses()
     {
         return stats().value(QStringLiteral("browses")).toList().size();
+    }
+
+    // Until release(call), the provider keeps its reply to `call` back.
+    void hold(const QString& call)
+    {
+        QCoro::waitFor(hub->call(account, QStringLiteral("hold"), { { QStringLiteral("call"), call } }));
+    }
+
+    void release(const QString& call)
+    {
+        QCoro::waitFor(hub->call(account, QStringLiteral("release"), { { QStringLiteral("call"), call } }));
+    }
+
+    // How many requests for `call` the provider is holding.
+    int heldCalls(const QString& call)
+    {
+        return stats().value(QStringLiteral("held")).toMap().value(call).toInt();
     }
 
     void remotePlay(const QStringList& ids, const QString& mode)
@@ -285,33 +322,59 @@ void shuffleToRemoteKeepsLocalQueue()
 }
 
 // A remote client adding to the queue cancels nothing this device is
-// starting: not a play still negotiating, not a remote "play now" still being
-// looked up.
+// starting: a play still negotiating keeps going, with the append after it.
 void remoteAppendKeepsPendingPlays()
 {
-    {
-        Fixture f;
-        f.app->playItemId(f.scoped(QStringLiteral("slow")));
-        waitUntil([&] { return f.busy(); }, "the slow play starts");
-        turn(300);
-        f.remotePlay({ QStringLiteral("m1") }, QStringLiteral("last"));
-        waitUntil([&] { return f.queue() == QStringList({ QStringLiteral("slow"), QStringLiteral("m1") }); },
-            "the remote append is queued after the play");
-        require(f.errorToasts == 0, "the slow play is still negotiating");
-        // Its negotiation fails, so its outcome reaching the viewer shows the
-        // append left the request alive.
-        waitUntil([&] { return f.errorToasts > 0; }, "a remote add-to-queue leaves the local play negotiating");
-        require(f.current() == QStringLiteral("slow"), "the play the viewer started is still the current item");
-    }
-    {
-        Fixture f;
-        f.remotePlay({ QStringLiteral("m2") }, QStringLiteral("now"));
-        f.remotePlay({ QStringLiteral("m3") }, QStringLiteral("last"));
-        waitUntil([&] { return f.errorToasts > 0; }, "the remote play is negotiated");
-        require(f.queue() == QStringList({ QStringLiteral("m2"), QStringLiteral("m3") })
-                && f.current() == QStringLiteral("m2"),
-            "remote play-now then add-to-queue starts the first item with the second queued after it");
-    }
+    Fixture f;
+    f.hold(QStringLiteral("resolve:m0"));
+    f.app->playItemId(f.scoped(QStringLiteral("m0")));
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m0")) == 1; }, "the local play is negotiating");
+    f.remotePlay({ QStringLiteral("m1") }, QStringLiteral("last"));
+    waitUntil([&] { return f.queue() == QStringList({ QStringLiteral("m0"), QStringLiteral("m1") }); },
+        "the remote append is queued after the play");
+    // Its negotiation fails, so its outcome reaching the viewer shows the
+    // append left the request alive.
+    f.release(QStringLiteral("resolve:m0"));
+    waitUntil([&] { return f.errorToasts > 0; }, "a remote add-to-queue leaves the local play negotiating");
+    require(f.current() == QStringLiteral("m0"), "the play the viewer started is still the current item");
+}
+
+// A remote "play now" then "add to queue" start the first item with the
+// second queued after it, whichever of the provider's replies comes back
+// last: the play's lookup, its negotiation, or the append's lookup. The
+// provider holds `last` back until `before` shows everything else is done.
+void remotePlayThenAppend(const QString& last, const std::function<bool(Fixture&)>& before, const char *reached)
+{
+    Fixture f;
+    f.hold(last);
+    f.remotePlay({ QStringLiteral("m2") }, QStringLiteral("now"));
+    f.remotePlay({ QStringLiteral("m3") }, QStringLiteral("last"));
+    waitUntil([&] { return f.heldCalls(last) == 1 && before(f); }, reached);
+    f.release(last);
+    waitUntil(
+        [&] { return f.errorToasts > 0 && f.queue() == QStringList({ QStringLiteral("m2"), QStringLiteral("m3") }); },
+        "the remote play negotiates with the appended item queued after it");
+    require(f.current() == QStringLiteral("m2") && f.errorToasts == 1,
+        "remote play-now then add-to-queue starts the first item with the second queued after it");
+}
+
+void remotePlayThenAppendInAnyReplyOrder()
+{
+    // The append is looked up after the play, so it waits behind a slow
+    // lookup rather than landing first and being replaced.
+    remotePlayThenAppend(
+        QStringLiteral("items:m2"), [](Fixture& f) { return f.queue().isEmpty(); }, "the play's lookup is held");
+    remotePlayThenAppend(
+        QStringLiteral("resolve:m2"),
+        [](Fixture& f) {
+            return f.errorToasts == 0 && f.queue() == QStringList({ QStringLiteral("m2"), QStringLiteral("m3") });
+        },
+        "the append lands while the play negotiates");
+    // The order the Android emulators ran it in.
+    remotePlayThenAppend(
+        QStringLiteral("items:m3"),
+        [](Fixture& f) { return f.errorToasts == 1 && f.queue() == QStringList({ QStringLiteral("m2") }); },
+        "the play's negotiation ends before the append's lookup does");
 }
 
 // A server reports one item's change at a time (Jellyfin and Emby per
@@ -379,6 +442,7 @@ SPOOL_TEST_MAIN("app-controller")
     shuffleStartsAnywhere();
     shuffleToRemoteKeepsLocalQueue();
     remoteAppendKeepsPendingPlays();
+    remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
     std::cout << "app-controller: shuffle, remote queueing and browse refresh passed\n";
     return 0;

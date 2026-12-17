@@ -14,7 +14,6 @@ MemoryBudget MemoryBudget::detect()
     const qint64 effectiveMem = budget.memTotalBytes > 0 ? budget.memTotalBytes : policy.fallbackBytes;
     const bool lowMemory = effectiveMem < policy.lowMemoryBytes;
 
-    budget.networkDiskCacheBytes = lowMemory ? policy.baseNetworkDiskCacheBytes / 2 : policy.baseNetworkDiskCacheBytes;
     budget.qmlImageDiskCacheBytes
         = lowMemory ? policy.baseQmlImageDiskCacheBytes / 2 : policy.baseQmlImageDiskCacheBytes;
     budget.artworkByteCacheBytes = static_cast<int>(

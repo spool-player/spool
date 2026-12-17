@@ -1,13 +1,25 @@
 #include "app/ArtworkService.h"
 #include "TestMain.h"
+#include "TestWait.h"
 #include "app/ArtworkScheduling.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
+#include <QHash>
 #include <QHttp1Configuration>
+#include <QImage>
+#include <QPointer>
+#include <QQuickImageResponse>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -241,6 +253,258 @@ void credentialPolicy()
         "origin scheduling ignores path, query, fragment and credentials but keeps port");
 }
 
+constexpr int kLatencyMs = 100;
+
+// A slow image server: it answers each GET after a delay, or holds it until
+// released, and counts the GETs per image. "missing-*" images are 404s that
+// still carry an image, as servers sending a placeholder do.
+class ImageServer final : public QObject {
+public:
+    explicit ImageServer(bool cacheable = false)
+        : m_cacheable(cacheable)
+    {
+        QImage image(32, 18, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QBuffer buffer(&m_png);
+        buffer.open(QIODevice::WriteOnly);
+        image.save(&buffer, "PNG");
+        require(m_server.listen(QHostAddress::LocalHost), "image server listens");
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                connect(socket, &QTcpSocket::readyRead, socket, [this, socket] { read(socket); });
+            }
+        });
+    }
+    QString url(const QString& name) const
+    {
+        return QStringLiteral("http://127.0.0.1:%1/%2.png").arg(m_server.serverPort()).arg(name);
+    }
+    int gets(const QString& name) const
+    {
+        return m_gets.value(name);
+    }
+    int total() const
+    {
+        int sum = 0;
+        for (int count : m_gets)
+            sum += count;
+        return sum;
+    }
+    // Answers every held GET at once, flushed to the socket before returning.
+    void release()
+    {
+        hold = false;
+        for (const auto& [socket, name] : std::exchange(m_held, {})) {
+            if (socket)
+                respond(socket, name);
+        }
+    }
+    bool hold = false;
+
+private:
+    void read(QTcpSocket *socket)
+    {
+        QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+        for (qsizetype end = request.indexOf("\r\n\r\n"); end >= 0; end = request.indexOf("\r\n\r\n")) {
+            QString name = QString::fromLatin1(request.left(end).split(' ').value(1)).mid(1);
+            name.chop(4);
+            request.remove(0, end + 4);
+            ++m_gets[name];
+            if (hold)
+                m_held.push_back({ socket, name });
+            else
+                QTimer::singleShot(kLatencyMs, socket, [this, socket, name] { respond(socket, name); });
+        }
+        socket->setProperty("request", request);
+    }
+    void respond(QTcpSocket *socket, const QString& name)
+    {
+        const QByteArray status = name.startsWith(QLatin1String("missing")) ? QByteArrayLiteral("404 Not Found")
+                                                                            : QByteArrayLiteral("200 OK");
+        const QByteArray response = "HTTP/1.1 " + status
+            + "\r\nContent-Type: image/png\r\nContent-Length: " + QByteArray::number(m_png.size()) + "\r\n"
+            + (m_cacheable ? "Cache-Control: public, max-age=31536000\r\n" : "Cache-Control: no-store\r\n") + "\r\n"
+            + m_png;
+        socket->write(response);
+        socket->flush();
+    }
+
+    QTcpServer m_server;
+    QByteArray m_png;
+    bool m_cacheable;
+    QHash<QString, int> m_gets;
+    std::vector<std::pair<QPointer<QTcpSocket>, QString>> m_held;
+};
+
+void pump(int ms)
+{
+    SpoolTests::waitForEvent([] { return false; }, ms);
+}
+
+struct Responses {
+    std::vector<QQuickImageResponse *> list;
+    std::shared_ptr<int> finished = std::make_shared<int>(0);
+    QQuickImageResponse *operator[](size_t index) const
+    {
+        return list[index];
+    }
+};
+
+Responses request(ArtworkService& service, const QStringList& urls)
+{
+    Responses responses;
+    for (const QString& url : urls) {
+        QQuickImageResponse *response = service.requestImageResponse(url, QSize(32, 18));
+        QObject::connect(
+            response, &QQuickImageResponse::finished, response, [finished = responses.finished] { ++*finished; });
+        responses.list.push_back(response);
+    }
+    return responses;
+}
+
+// Waits for every response, then returns their errors and frees them.
+QStringList finish(const Responses& responses)
+{
+    require(SpoolTests::waitForEvent([&] { return *responses.finished == static_cast<int>(responses.list.size()); }),
+        "every artwork response finishes");
+    QStringList errors;
+    for (QQuickImageResponse *response : responses.list) {
+        errors.push_back(response->errorString());
+        delete response;
+    }
+    return errors;
+}
+
+// Returns once the worker has been idle for a while: nothing open, no GET arriving.
+void settle(ArtworkService& service, const ImageServer& server)
+{
+    for (int seen = -1; seen != server.total();) {
+        seen = server.total();
+        require(SpoolTests::waitForEvent([&] { return !service.fetching(); }), "artwork fetching settles");
+        pump(3 * kLatencyMs);
+    }
+}
+
+// A page load: the controller prefetches the first screen, and its delegates
+// ask for the same posters while those prefetches are on their way.
+void pageLoadFetchesOnce(bool diskCache)
+{
+    QTemporaryDir directory;
+    ImageServer server(diskCache);
+    ArtworkService service(directory.path(), diskCache ? 8 * 1024 * 1024 : 0, 4 * 1024 * 1024, 1, nullptr);
+    QStringList page;
+    for (int index = 0; index < 10; ++index)
+        page << server.url(QStringLiteral("page-%1").arg(index));
+    service.prefetch(page);
+    require(SpoolTests::waitForEvent([&] { return server.total() > 0; }), "the first screen is prefetched");
+    const QStringList errors = finish(request(service, page));
+    require(errors.count(QString()) == page.size(), "every poster on the page renders");
+    settle(service, server);
+    std::cout << "artwork-service: page load with the disk cache " << (diskCache ? "on" : "off") << ": "
+              << server.total() << " GETs for 10 posters\n";
+    require(server.total() == page.size(), "a page load fetches each poster once, though prefetch and render ask");
+}
+
+// On the TV ImageCard sets `cache: false`, so Qt's pixmap cache does not
+// merge two delegates showing one poster: both requests reach the service.
+void twinsShareOneFetch()
+{
+    ImageServer server;
+    server.hold = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    const QString url = server.url(QStringLiteral("twin"));
+    const auto responses = request(service, { url, url, url });
+    require(SpoolTests::waitForEvent([&] { return server.total() > 0 && service.outstandingRequests() == 3; }),
+        "the poster is requested");
+    pump(kLatencyMs);
+    responses[0]->cancel();
+    pump(kLatencyMs);
+    server.release();
+    const QStringList errors = finish(responses);
+    require(errors[1].isEmpty() && errors[2].isEmpty(), "cancelling one waiter keeps the response the others share");
+    require(server.gets(QStringLiteral("twin")) == 1, "one poster shown three times at once is fetched once");
+}
+
+// Tiles sharing a fetch that fails all hear of the failure, from one GET.
+void twinsShareOneFailure()
+{
+    ImageServer server;
+    server.hold = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    const QString url = server.url(QStringLiteral("missing-twin"));
+    const auto responses = request(service, { url, url, url });
+    require(SpoolTests::waitForEvent([&] { return server.total() > 0 && service.outstandingRequests() == 3; }),
+        "the missing poster is requested");
+    server.release();
+    const QStringList errors = finish(responses);
+    require(errors.count(QString()) == 0, "every tile waiting on a failed fetch hears of the failure");
+    require(server.gets(QStringLiteral("missing-twin")) == 1, "a missing poster shown three times is fetched once");
+}
+
+// A tile that joins a prefetch and then goes away gives its download slot
+// back: with one download at a time, the next tile does not wait for a
+// prefetch nobody is looking at.
+void cancelledJoinReleasesItsSlot()
+{
+    ImageServer server;
+    server.hold = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    service.setDownloadLimit(1);
+    const QString prefetched = server.url(QStringLiteral("prefetched"));
+    service.prefetch({ prefetched });
+    require(SpoolTests::waitForEvent([&] { return server.total() == 1; }), "the poster is prefetched");
+    const auto joined = request(service, { prefetched });
+    require(SpoolTests::waitForEvent([&] { return service.outstandingRequests() == 1; }), "a tile joins the prefetch");
+    joined[0]->cancel();
+    finish(joined);
+    const auto next = request(service, { server.url(QStringLiteral("next")) });
+    require(SpoolTests::waitForEvent([&] { return server.gets(QStringLiteral("next")) == 1; }, 10000),
+        "a cancelled tile's slot goes to the next tile, not to the prefetch it had joined");
+    server.release();
+    require(finish(next)[0].isEmpty(), "the next tile renders");
+}
+
+// A tile that becomes visible while its poster is being prefetched waits for
+// that prefetch, and keeps it when the other prefetches are cancelled.
+void renderJoinsPrefetch()
+{
+    ImageServer server;
+    server.hold = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    const QString url = server.url(QStringLiteral("visible"));
+    service.prefetch({ url });
+    require(SpoolTests::waitForEvent([&] { return server.total() == 1; }), "the poster is prefetched");
+    const auto responses = request(service, { url });
+    require(SpoolTests::waitForEvent([&] { return service.outstandingRequests() == 1; }), "the tile asks for it");
+    service.cancelPrefetches();
+    pump(kLatencyMs);
+    server.release();
+    const QStringList errors = finish(responses);
+    require(errors[0].isEmpty(), "cancelling prefetches keeps the one a visible tile waits for");
+    require(server.gets(QStringLiteral("visible")) == 1, "the tile uses its prefetch rather than fetching again");
+}
+
+// The tile is cancelled before the worker hears of it, while the response is
+// arriving: what arrived is kept for when the tile returns, if it is an image.
+int getsAfterLateCancel(const QString& name)
+{
+    ImageServer server;
+    server.hold = true;
+    ArtworkService service(QString(), 0, 4 * 1024 * 1024, 1, nullptr);
+    const QString url = server.url(name);
+    const auto responses = request(service, { url });
+    require(SpoolTests::waitForEvent([&] { return server.total() == 1; }), "the poster is requested");
+    responses[0]->cancel();
+    server.release();
+    // The GUI thread does not run meanwhile, so the cancellation stays queued
+    // while the worker receives the response.
+    QThread::msleep(1000);
+    finish(responses);
+    finish(request(service, { url }));
+    return server.gets(name);
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("artwork-service")
@@ -251,7 +515,15 @@ SPOOL_TEST_MAIN("artwork-service")
     prefetchWindow();
     deliveryTicks();
     credentialPolicy();
-    std::cout << "artwork-service: cancellation, FIFO fairness, bounded prefetch, delivery ticks and credential policy "
-                 "passed\n";
+    pageLoadFetchesOnce(false);
+    pageLoadFetchesOnce(true);
+    twinsShareOneFetch();
+    renderJoinsPrefetch();
+    twinsShareOneFailure();
+    cancelledJoinReleasesItsSlot();
+    require(getsAfterLateCancel(QStringLiteral("late")) == 1, "bytes fetched for a cancelled tile are kept");
+    require(getsAfterLateCancel(QStringLiteral("missing-late")) == 2, "a failed fetch leaves nothing cached");
+    std::cout << "artwork-service: cancellation, FIFO fairness, bounded prefetch, delivery ticks, credential policy "
+                 "and one fetch per poster passed\n";
     return 0;
 }

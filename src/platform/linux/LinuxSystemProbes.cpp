@@ -72,7 +72,7 @@ qint64 effectiveLinuxMemoryBytes(
 
 PlatformMemoryPolicy platformMemoryPolicy()
 {
-    return { totalMemoryBytes(), 1024LL * kMiB, 256LL * kMiB, 256LL * kMiB, 32, 24LL * kMiB, 96LL * kMiB };
+    return { totalMemoryBytes(), 1024LL * kMiB, 256LL * kMiB, 32, 24LL * kMiB, 96LL * kMiB };
 }
 
 QString platformProcessMemoryDiagnostics()

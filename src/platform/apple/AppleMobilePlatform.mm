@@ -105,7 +105,7 @@ PlatformCpuProbe platformCpuProbe(int logicalCpus)
 PlatformMemoryPolicy platformMemoryPolicy()
 {
     constexpr qint64 mib = 1024LL * 1024LL;
-    return { physicalMemory(), 2048 * mib, 96 * mib, 96 * mib, 24, 16 * mib, 64 * mib };
+    return { physicalMemory(), 2048 * mib, 96 * mib, 24, 16 * mib, 64 * mib };
 }
 QString platformProcessMemoryDiagnostics()
 {

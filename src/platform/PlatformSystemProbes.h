@@ -17,7 +17,6 @@ struct PlatformCpuProbe {
 struct PlatformMemoryPolicy {
     qint64 totalBytes = 0;
     qint64 fallbackBytes = 0;
-    qint64 baseNetworkDiskCacheBytes = 0;
     qint64 baseQmlImageDiskCacheBytes = 0;
     int artworkDivisor = 32;
     qint64 minimumArtworkBytes = 0;
