@@ -161,6 +161,37 @@ TestCase {
         compare(navSpy.count, 1)
     }
 
+    // An on-screen keyboard holds the word it is building outside the field's
+    // text until the word is finished; what the viewer sees is what is
+    // searched, and the page never writes its own edit back over the field.
+    function test_keyboardWordIsSearchedWhileComposed() {
+        verify(SurfaceFixture.compose("mat"))
+        compare(field.text, "")
+        compare(Search.query, "mat")
+        verify(SurfaceFixture.compose("matrix"))
+        tryCompare(requestSpy, "count", 1)
+        compare(requestSpy.signalArguments[0][0], "matrix")
+        verify(SurfaceFixture.compose("", "matrix "))
+        compare(field.text, "matrix ")
+        verify(SurfaceFixture.compose("re"))
+        compare(field.displayText, "matrix re")
+        compare(Search.query, "matrix re")
+    }
+
+    function test_reopenedWordIsNotWrittenOver() {
+        keyClick("x")
+        keyClick(Qt.Key_Space)
+        compare(field.text, "x ")
+        // The keyboard takes the finished word back to edit it, as Android's
+        // input context does: "x" is replaced by the unfinished "xy", which Qt
+        // places at the cursor. The field's text is now only the space, and
+        // the page must not write its trimmed query over the word.
+        verify(SurfaceFixture.compose("xy", "", -2, 1))
+        compare(field.text, " ")
+        compare(field.displayText, " xy")
+        compare(Search.query, "xy")
+    }
+
     function test_staleResponseDoesNotReplaceNewQuery() {
         start("old")
         Search.setQuery("new")
