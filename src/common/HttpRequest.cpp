@@ -169,20 +169,53 @@ QString failure(const QNetworkReply *reply)
     return QStringLiteral("Network request failed (%1).").arg(int(reply->error()));
 }
 
+namespace {
+
+    // Transport failures another attempt will not change.
+    bool permanentTransportError(QNetworkReply::NetworkError error)
+    {
+        switch (error) {
+        case QNetworkReply::SslHandshakeFailedError: // never retry a trust failure
+        case QNetworkReply::HostNotFoundError:
+        case QNetworkReply::ProxyConnectionRefusedError:
+        case QNetworkReply::ProxyConnectionClosedError:
+        case QNetworkReply::ProxyNotFoundError:
+        case QNetworkReply::ProxyTimeoutError:
+        case QNetworkReply::ProxyAuthenticationRequiredError:
+        case QNetworkReply::UnknownProxyError:
+        case QNetworkReply::BackgroundRequestNotAllowedError:
+        case QNetworkReply::InsecureRedirectError:
+        case QNetworkReply::TooManyRedirectsError:
+        case QNetworkReply::ProtocolUnknownError:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+} // namespace
+
 std::optional<int> retryDelay(const QNetworkReply *reply, int attempt)
 {
     if (attempt >= 2)
         return std::nullopt;
     const int code = status(reply);
     const auto error = reply->error();
-    if (error == QNetworkReply::OperationCanceledError && !reply->property(kTimedOut).toBool())
+    const bool timedOut = reply->property(kTimedOut).toBool();
+    if (error == QNetworkReply::OperationCanceledError && !timedOut)
         return std::nullopt;
     const bool transientStatus = code == 408 || code == 429 || code == 502 || code == 503 || code == 504;
-    const bool transientError = error == QNetworkReply::TimeoutError || error == QNetworkReply::RemoteHostClosedError
-        || error == QNetworkReply::TemporaryNetworkFailureError || error == QNetworkReply::ConnectionRefusedError
-        || reply->property(kTimedOut).toBool();
-    if (!transientStatus && ((code != 0 && (code < 200 || code >= 300)) || !transientError))
+    if (code != 0) {
+        const bool transientError = error == QNetworkReply::TimeoutError
+            || error == QNetworkReply::RemoteHostClosedError || error == QNetworkReply::TemporaryNetworkFailureError
+            || error == QNetworkReply::ConnectionRefusedError || timedOut;
+        if (!transientStatus && (code < 200 || code >= 300 || !transientError))
+            return std::nullopt;
+    } else if (error == QNetworkReply::NoError || permanentTransportError(error)) {
         return std::nullopt;
+    }
+    // A reply that died in transport, with no status, is worth a fresh try:
+    // a keep-alive connection the system closed underneath us fails at once.
 
     // Respect a server's requested pause if it fits an interactive retry.
     // Longer pauses are left to the next user or periodic refresh.
