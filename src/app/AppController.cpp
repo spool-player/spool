@@ -1950,14 +1950,10 @@ void AppController::clearLogs()
     emit clearLogsRequested();
     showToast(QStringLiteral("Logs cleared."));
 }
+// The export dialog says how the file leaves the device; this is the file.
 QString AppController::diagnosticsPreview() const
 {
-#ifdef SPOOL_ANDROID
-    return QStringLiteral("Creates a ZIP containing this system report and opens Android’s share menu.\n\n%1")
-        .arg(Diagnostics::supportReportPreview());
-#else
     return Diagnostics::supportReportPreview();
-#endif
 }
 
 QString AppController::saveDiagnosticsReport()

@@ -380,6 +380,10 @@ public slots:
         m_platform->insert(QStringLiteral("hasDesktopPointer"), capabilities.hasDesktopPointer);
         m_platform->insert(QStringLiteral("hasPointer"), capabilities.hasPointer);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", m_platform);
+        // Where TestScreenshot.qml saves review screenshots; empty, so inert, unless set.
+        auto *screenshots = QQmlPropertyMap::create(this);
+        screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
+        qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");
