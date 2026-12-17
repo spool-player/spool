@@ -18,7 +18,6 @@ TestCase {
     readonly property real fitWidth: Math.min(width, Window.width > 0 ? Window.width : width)
     readonly property real fitHeight: Math.min(height, Window.height > 0 ? Window.height : height)
     visible: true
-    when: windowShown
 
     property var page: null
 
@@ -48,7 +47,14 @@ TestCase {
         }
     }
 
+    // Not `when: windowShown`: Qt sets that only if the window is exposed
+    // within a few seconds of showing it, and the first window of a cold CI
+    // compositor can take longer, which hangs the whole selector. A grab
+    // completes only once the window renders, so wait for one instead.
     function initTestCase() {
+        let rendered = false
+        testCase.grabToImage(() => rendered = true)
+        tryVerify(() => rendered, 60000, "the test window is exposed and renders")
         fixture.install(SurfaceFixture)
     }
 
