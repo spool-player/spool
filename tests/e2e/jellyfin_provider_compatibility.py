@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as etree
 
+from compatibility_receipt import echo_tail, selector_result
 from jellyfin_latency_e2e import JellyfinTestServer, generate_high_bitrate_movie
 
 IMAGE_REPOSITORY = 'docker.io/jellyfin/jellyfin'
@@ -105,12 +106,21 @@ def main():
                     'NO_PROXY': '127.0.0.1,localhost',
                     'no_proxy': '127.0.0.1,localhost',
                 }
-                # The selector and the server may log authenticated traffic. Publish
-                # only the phase and exit status, with no raw process output.
-                result = subprocess.run([str(args.spool_tests.resolve()), 'live-jellyfin'], env=env,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
-                report['selectorExitCode'] = result.returncode
-                report['passed'] = result.returncode == 0
+                # The selector may log authenticated traffic: a failure prints
+                # only a redacted tail of its output, and the report its first
+                # failed requirement.
+                try:
+                    result = subprocess.run([str(args.spool_tests.resolve()), 'live-jellyfin'], env=env,
+                                            capture_output=True, text=True, errors='replace', timeout=90)
+                except subprocess.TimeoutExpired as timeout:
+                    print('live-jellyfin: selector timed out')
+                    for label, output in (('stdout', timeout.stdout), ('stderr', timeout.stderr)):
+                        text = output.decode(errors='replace') if isinstance(output, bytes) else output or ''
+                        echo_tail(f'live-jellyfin {label}', text.splitlines())
+                    raise
+                report.update(selector_result('live-jellyfin', result))
+                if result.returncode != 0:
+                    echo_tail('live-jellyfin stdout', result.stdout.splitlines())
             finally:
                 server.stop()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
