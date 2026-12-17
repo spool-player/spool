@@ -25,6 +25,8 @@ FocusScope {
     // its buttons do nothing. Back closes at once. The key router activates
     // only on a fresh press, so a key repeat never counts.
     readonly property bool acceptHeld: acceptGuard.running
+    // How long the hold lasts. Only tests change it, to hold past any stall.
+    property int acceptHoldMs: 700
 
     anchors.fill: parent
     focus: true
@@ -87,7 +89,7 @@ FocusScope {
 
     Timer {
         id: acceptGuard
-        interval: 700
+        interval: root.acceptHoldMs
     }
 
     // Swallows every press and wheel turn meant for the page behind.

@@ -21,6 +21,9 @@ TestCase {
 
     property var page: null
     property var calls: []
+    // The dialog's hold, so presses that must land inside it can hold it
+    // past any stall of a starved runner.
+    property int holdMs: 700
 
     function record(name, value) {
         calls = calls.concat([[name, value]])
@@ -219,6 +222,7 @@ TestCase {
                 active: Boolean(app.playProblem && app.playProblem.itemId)
                 sourceComponent: Shell.PlayProblemDialog {
                     problem: app.playProblem
+                    acceptHoldMs: testCase.holdMs
                     onIssueAction: (action, accountId) => testCase.record("issueAction", [action, accountId])
                 }
                 // AppShell gives the page its focus back the same way.
@@ -226,6 +230,11 @@ TestCase {
                                      testCase.page.forceActiveFocus()
             }
         }
+    }
+
+    Component {
+        id: bareDialog
+        Shell.PlayProblemDialog {}
     }
 
     Component {
@@ -273,6 +282,7 @@ TestCase {
         failOnWarning(/.*/)
         ThemeModule.Theme.reducedMotion = true
         calls = []
+        holdMs = 700
         app.busy = false
         app.startingPlayItemId = ""
         app.playProblem = ({})
@@ -425,7 +435,9 @@ TestCase {
         compare(called("play").length, 1, "presses while Play starts do nothing")
 
         // The answer arrives with presses still on their way: they land on
-        // the dialog as it appears and must not answer it unread.
+        // the dialog as it appears and must not answer it unread. The hold
+        // outlasts any pause here, so only the guard decides.
+        holdMs = 60000
         app.fail(torrents())
         tryVerify(() => dialog() !== null && (data.remote ? focusedButton() === "playProblemAction" : button(
                                                                 "playProblemAction").width > 0), 2000,
@@ -448,6 +460,7 @@ TestCase {
         compare(called("dismiss").length, 1, "Back closes while OK is held")
 
         // Once the moment has passed, a press answers it.
+        holdMs = 700
         app.fail(torrents())
         tryVerify(() => dialog() !== null)
         tryVerify(() => !dialog().acceptHeld, 2000, "the dialog takes presses a moment after it opens")
@@ -476,6 +489,16 @@ TestCase {
             tap(fix)
         }
         compare(called("runPlayIssue"), [["settings", "den"]])
+    }
+
+    // As shipped, the dialog holds OK and taps for 700 ms.
+    function test_theHoldLasts700Milliseconds() {
+        const shipped = createTemporaryObject(bareDialog, host, {
+                                                  "problem": torrents()
+                                              })
+        verify(shipped)
+        compare(shipped.acceptHoldMs, 700)
+        verify(shipped.acceptHeld, "it holds from the moment it opens")
     }
 
     // The provider's sentence is kept as written, after the source's name.
