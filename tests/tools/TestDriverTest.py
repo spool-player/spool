@@ -1847,7 +1847,7 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
             ips = sim_crash / "Spool-2026-12-07-000000.ips"
             ips.write_text('{"bug_type":"309"}\n{"pid":44722}\n')
             container = root / "container"
-            log_dir = container / "Library/Caches/logs"
+            log_dir = container / "Library/Caches/spool/Spool/logs"
             log_dir.mkdir(parents=True)
             (log_dir / "spool.log").write_text(
                 "[    100 ms] [qt:fatal] test abort reason https://media.private.example:8096/Items?api_key=secret\n"
@@ -2008,7 +2008,7 @@ class TestAppleStartupAbortDiagnostics(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             container = root / "container"
-            cache = container / "Library/Caches"
+            cache = container / "Library/Caches/spool/Spool"
             cache.mkdir(parents=True)
             marker = cache / "launch-test-result.json"
             # Direct contract tests on verify_launch_test_marker.

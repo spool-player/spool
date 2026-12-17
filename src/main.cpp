@@ -320,7 +320,8 @@ FILE *openAppLogFile(const QString& appRootPath)
 // Through 0.8 the app was "Spool for Jellyfin" from "spool-jellyfin". Its data,
 // cache and settings follow it to the new name once, so the rename signs
 // nobody out. Android keys storage to the package and has nothing to move.
-// Graphics startup reads the settings store, so this runs before it.
+// The log, the cache root and graphics startup's settings read all resolve
+// under these names, so this runs before any of them.
 void setIdentity()
 {
     if (qEnvironmentVariableIsSet("SPOOL_DATA_HOME")) {
@@ -389,7 +390,11 @@ void configurePersistentStartupCaches(const QString& cacheRoot)
 
     // Qt snapshots these locations during platform and renderer setup. Keep
     // shader caches in app-owned persistent storage and never clear them.
+#ifdef SPOOL_WEBOS
+    // $HOME is not app storage on webOS, so Mesa and fontconfig follow the
+    // app's cache too. Desktop libraries and children keep the user's own.
     qputenv("XDG_CACHE_HOME", QFile::encodeName(cacheRoot));
+#endif
     qputenv("QT_SHADER_CACHE_PATH", QFile::encodeName(qtShaderCache));
     qputenv("QML_DISK_CACHE_PATH", QFile::encodeName(qmlDiskCache));
 }
@@ -829,6 +834,11 @@ int main(int argc, char **argv)
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDirectory);
     }
 
+    // Qt appends these names to the desktop and Apple log, data and cache
+    // locations, so name the app before opening the log or resolving the root.
+    setIdentity();
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(kAppVersion));
+
     const QString appRootPath = Spool::resolveAppRoot(argv[0]);
     if (appRootPath.isEmpty())
         return 1;
@@ -880,7 +890,7 @@ int main(int argc, char **argv)
     if (!qgetenv("QSG_RENDER_LOOP").isEmpty())
         logLine("QSG_RENDER_LOOP=%s", qgetenv("QSG_RENDER_LOOP").constData());
 
-    const QString cachePath = Spool::startupCacheRoot(appRootPath);
+    const QString cachePath = Spool::pinStartupCacheRoot(appRootPath);
     configurePersistentStartupCaches(cachePath);
     if (launchTest)
         writeLaunchTestMarker(cachePath, launchTestNonce, "starting", false);
@@ -896,11 +906,6 @@ int main(int argc, char **argv)
     // reads QT_LOGGING_RULES once on first creation, so SPOOL_VERBOSE_QT and
     // webOS's unsetenv("QT_LOGGING_RULES") must run first.
     QLoggingCategory::setFilterRules(QStringLiteral("qt.*.debug=false\nqt.*.info=false"));
-
-    // Graphics startup reads the persisted backend before QGuiApplication.
-    // Establish the settings-store identity first; these setters are static.
-    setIdentity();
-    QCoreApplication::setApplicationVersion(QString::fromLatin1(kAppVersion));
 
     const auto graphicsApi = Spool::GraphicsStartup::configureBeforeApplication(launchTest);
 
@@ -1044,8 +1049,7 @@ int main(int argc, char **argv)
     if (Spool::StorageSpace::isLow(Spool::persistentDataRoot()) || Spool::StorageSpace::isLow(cachePath)) {
         QStringList logs;
         for (const QString& directory : Spool::appLogDirectories(appRootPath))
-            logs << QDir(directory).filePath(QStringLiteral("spool-mpv.log"))
-                 << QDir(directory).filePath(Spool::appLogFileName());
+            logs << QDir(directory).filePath(Spool::appLogFileName());
         Spool::StorageSpace::removeRetiredCaches(cachePath);
         const qint64 freed = Spool::StorageSpace::removeRegenerable(
             { QDir(cachePath).filePath(QStringLiteral("qml-image-cache")) }, logs);
@@ -1498,11 +1502,8 @@ int main(int argc, char **argv)
     platformInfo->insert(QStringLiteral("hasSystemFonts"), capabilities.hasSystemFonts);
     platformInfo->insert(QStringLiteral("hasDesktopPointer"), capabilities.hasDesktopPointer);
     platformInfo->insert(QStringLiteral("hasPointer"), capabilities.hasPointer);
-    platformInfo->insert(QStringLiteral("supportsMpvConfig"), capabilities.supportsMpvConfig);
-    platformInfo->insert(QStringLiteral("usesPerOutputAudioDelay"), capabilities.usesPerOutputAudioDelay);
     platformInfo->insert(QStringLiteral("deviceName"), capabilities.deviceName);
     platformInfo->insert(QStringLiteral("updateController"), QVariant::fromValue(platformUpdateController));
-    platformInfo->insert(QStringLiteral("rendererName"), capabilities.rendererName);
     // The launch screen's geometry, alongside the context properties the
     // pre-shell frame reads. The shell reaches it through this singleton
     // instead, because that is what reliably resolves from a component the

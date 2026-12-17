@@ -10,8 +10,8 @@
 #if defined(Q_OS_ANDROID) || defined(SPOOL_APPLE_MOBILE)
 #include <QFontDatabase>
 #include <QGuiApplication>
-#include <QStandardPaths>
 #endif
+#include <QStandardPaths>
 #include <QtGlobal>
 
 #include <cstdlib>
@@ -73,6 +73,27 @@ SPOOL_TEST_MAIN("platform-paths")
     require(Spool::bundledFontsPath(appRoot) == QDir(appRoot).filePath(QStringLiteral("fonts")),
         "desktop bundled fonts must resolve to the appRoot/fonts directory");
 #endif
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE) && !defined(SPOOL_WEBOS) && !defined(Q_OS_WIN)
+    // Desktop Qt appends the app's names to CacheLocation and honours
+    // XDG_CACHE_HOME itself. The cache root is that directory either way, so
+    // the caches start-up places agree with every CacheLocation user.
+    QCoreApplication::setOrganizationName(QStringLiteral("spool"));
+    QCoreApplication::setApplicationName(QStringLiteral("Spool"));
+    qunsetenv("SPOOL_CACHE_HOME");
+#ifdef Q_OS_LINUX
+    const QString xdgCache = QDir::cleanPath(QDir::temp().filePath(QStringLiteral("spool-xdg-cache")));
+    qputenv("XDG_CACHE_HOME", QFile::encodeName(xdgCache));
+    require(Spool::startupCacheRoot(appRoot) == QDir(xdgCache).filePath(QStringLiteral("spool/Spool")),
+        "with XDG_CACHE_HOME set, the cache root must be XDG_CACHE_HOME/spool/Spool");
+    require(Spool::startupCacheRoot(appRoot) == QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
+        "with XDG_CACHE_HOME set, the cache root must be CacheLocation");
+    qunsetenv("XDG_CACHE_HOME");
+    require(Spool::startupCacheRoot(appRoot) == QDir::home().filePath(QStringLiteral(".cache/spool/Spool")),
+        "with XDG_CACHE_HOME unset, the cache root must be ~/.cache/spool/Spool, never ~/.cache itself");
+#endif
+    require(Spool::startupCacheRoot(appRoot) == QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
+        "the desktop cache root must be CacheLocation");
+#endif
 #ifdef Q_OS_WIN
     const QString localAppData = QDir::cleanPath(QDir::temp().filePath(QStringLiteral("spool-local-app-data")));
     qputenv("LOCALAPPDATA", QFile::encodeName(localAppData));
@@ -85,5 +106,14 @@ SPOOL_TEST_MAIN("platform-paths")
     require(Spool::appLogDirectories(appRoot) == QStringList { QDir(spoolRoot).filePath(QStringLiteral("logs")) },
         "Windows logs must use LOCALAPPDATA/spool-jellyfin/logs");
 #endif
+    // Start-up changes the environment after it resolves the root (webOS
+    // points XDG_CACHE_HOME at it). Later callers, such as the player's shader
+    // and TLS trust caches, must still get the same directory.
+    const QString pinned = Spool::pinStartupCacheRoot(appRoot);
+    require(!pinned.isEmpty(), "start-up must resolve a cache root");
+    qputenv("XDG_CACHE_HOME", QFile::encodeName(pinned));
+    qputenv("LOCALAPPDATA", QFile::encodeName(QDir::temp().filePath(QStringLiteral("spool-other-local-app-data"))));
+    require(Spool::startupCacheRoot({}) == pinned,
+        "a later call must return the pinned cache root after start-up changes the environment");
     return EXIT_SUCCESS;
 }

@@ -124,7 +124,6 @@ const PlatformCapabilities& platformCapabilities()
         qInfo() << "android: form factor" << (television ? "television" : "handset");
         PlatformCapabilities probed {
             .deviceName = androidDeviceName(),
-            .rendererName = QStringLiteral("libmpv OpenGL ES"),
             .isTV = television,
             .isAndroid = true,
             .isMobile = !television,
