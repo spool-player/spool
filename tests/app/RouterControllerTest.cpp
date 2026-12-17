@@ -2,24 +2,62 @@
 
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 
-#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QVariantMap>
 
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 
 namespace {
 
 using SpoolTests::require;
+using SpoolTests::waitUntil;
+
+QVariantMap storedSnapshot()
+{
+    return QJsonDocument::fromJson(QSettings().value(QStringLiteral("uiSession/snapshot")).toByteArray())
+        .object()
+        .toVariantMap();
+}
+
+int storedFocus()
+{
+    return storedSnapshot().value(QStringLiteral("args")).toMap().value(QStringLiteral("focusIndex"), -1).toInt();
+}
+
+// What a new launch restores after `crash` ran and the process died without a
+// clean shutdown.
+QVariantMap restoredAfterCrash(const std::function<void(Spool::RouterController&)>& crash)
+{
+    {
+        Spool::RouterController crashed;
+        crashed.beginSession(false);
+        crash(crashed);
+    }
+    Spool::RouterController restarted;
+    restarted.beginSession(true);
+    const QVariantMap restored { { QStringLiteral("pending"), restarted.recoveryPending() },
+        { QStringLiteral("route"), restarted.route() }, { QStringLiteral("args"), restarted.args() } };
+    restarted.finishRecovery();
+    restarted.markCleanShutdown();
+    return restored;
+}
 
 } // namespace
 
 SPOOL_TEST_MAIN("router-controller")
 {
-    QCoreApplication app(argc, argv);
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+#endif
+    QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("spool-tests"));
     QCoreApplication::setApplicationName(QStringLiteral("router-controller"));
     QTemporaryDir settingsDir;
@@ -138,6 +176,59 @@ SPOOL_TEST_MAIN("router-controller")
         "a recovered source page keeps its provider and its source");
     recoveredDetails.finishRecovery();
     recoveredDetails.markCleanShutdown();
+
+    {
+        // A grid checkpoints its focus each time it settles; each write of the
+        // settings file costs two fsyncs and a rename on the GUI thread.
+        Spool::RouterController browsing;
+        browsing.beginSession(false);
+        browsing.reset(QStringLiteral("home"));
+        browsing.push(QStringLiteral("libraryGrid"), { { QStringLiteral("libraryId"), QStringLiteral("library-2") } });
+        require(storedSnapshot().value(QStringLiteral("route")) == QStringLiteral("libraryGrid") && storedFocus() < 0,
+            "a pushed route is written at once");
+        for (int focus = 0; focus < 50; ++focus)
+            browsing.checkpoint({ { QStringLiteral("focusIndex"), focus } });
+        require(storedFocus() < 0, "a run of focus checkpoints is not written one by one");
+        waitUntil([] { return storedFocus() == 49; }, "the run is written together, with its last focus");
+
+        QSettings().setValue(QStringLiteral("uiSession/snapshot"), QByteArrayLiteral("{}"));
+        browsing.checkpoint({ { QStringLiteral("focusIndex"), 49 } });
+        emit qGuiApp->applicationStateChanged(Qt::ApplicationSuspended);
+        require(storedFocus() == 49,
+            "suspending writes a waiting checkpoint, even one equal to the last written after the key changed");
+
+        browsing.checkpoint({ { QStringLiteral("focusIndex"), 50 } });
+        browsing.markCleanShutdown();
+        require(storedFocus() == 50, "a clean shutdown writes a waiting checkpoint");
+    }
+
+    // Focus may lag after a crash; the route may not.
+    const QVariantMap pushed = restoredAfterCrash([](Spool::RouterController& router) {
+        router.reset(QStringLiteral("home"));
+        router.push(
+            QStringLiteral("libraryGrid"), { { QStringLiteral("libraryId"), QStringLiteral("crash-library") } });
+        router.checkpoint({ { QStringLiteral("focusIndex"), 12 } });
+    });
+    require(pushed.value(QStringLiteral("pending")).toBool()
+            && pushed.value(QStringLiteral("route")) == QStringLiteral("libraryGrid")
+            && pushed.value(QStringLiteral("args")).toMap().value(QStringLiteral("libraryId"))
+                == QStringLiteral("crash-library"),
+        "a crash right after a push restores the pushed route");
+    const QVariantMap popped = restoredAfterCrash([](Spool::RouterController& router) {
+        router.reset(QStringLiteral("home"));
+        router.push(
+            QStringLiteral("libraryGrid"), { { QStringLiteral("libraryId"), QStringLiteral("crash-library") } });
+        router.push(QStringLiteral("itemDetails"), { { QStringLiteral("itemId"), QStringLiteral("m1") } });
+        router.pop();
+    });
+    require(popped.value(QStringLiteral("route")) == QStringLiteral("libraryGrid"),
+        "a crash right after Back restores the route Back went to");
+    const QVariantMap replaced = restoredAfterCrash([](Spool::RouterController& router) {
+        router.reset(QStringLiteral("home"));
+        router.replace(QStringLiteral("search"));
+    });
+    require(replaced.value(QStringLiteral("route")) == QStringLiteral("search"),
+        "a crash right after a replace restores the new route");
 
     return 0;
 }

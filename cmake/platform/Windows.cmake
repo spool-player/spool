@@ -49,7 +49,7 @@ function(spool_configure_windows_targets native_target core_target)
     target_sources(${native_target} PRIVATE
         src/platform/windows/WindowsApplicationServices.cpp
         src/platform/windows/WindowsLocalMediaSession.cpp
-        src/platform/windows/WindowsPlatformCapabilities.cpp
+        src/platform/desktop/DesktopPlatformCapabilities.cpp
         src/platform/windows/WindowsScreenSaverInhibitor.cpp
         src/platform/windows/WindowsPlatformStartup.cpp
         src/platform/windows/WindowsProcessIntegration.cpp

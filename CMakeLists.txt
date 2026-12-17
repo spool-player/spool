@@ -186,6 +186,7 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/PlatformLocalMediaSession.h
     src/platform/PlatformRemoteMediaSession.h
     src/platform/PlatformPaths.h
+    src/platform/common/PlatformPaths.cpp
     src/platform/PlatformPerformanceSampler.h
     src/platform/PlatformPlaybackRuntime.h
     src/platform/PlatformPlaybackSurface.h
@@ -1033,6 +1034,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         home-model-controller tests/app/HomeModelControllerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
+        app-controller tests/app/AppControllerTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp

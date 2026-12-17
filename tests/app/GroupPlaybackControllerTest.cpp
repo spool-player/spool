@@ -467,6 +467,27 @@ void appRoutesRepeatAndSuppressesSleep()
     app.setSleepTimerMinutes(0);
 }
 
+// A remote client's "add to queue" in a group asks the group, as the app's
+// own Add to queue does, and the local queue waits for the group's broadcast.
+void appRemoteAppendGoesToGroup()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
+    waitUntil([&] { return app.group()->enabled(); }, "app group joins");
+    emit f.hub->accountEvent(f.account, QStringLiteral("remote"),
+        { { QStringLiteral("command"), QStringLiteral("play") },
+            { QStringLiteral("itemIds"), QVariantList { QStringLiteral("b") } },
+            { QStringLiteral("mode"), QStringLiteral("last") } });
+    waitUntil([&] { return f.actionCount(QStringLiteral("queue")) == 1; }, "the remote append reaches the group");
+    const QStringList queued = f.lastAction(QStringLiteral("queue")).value(QStringLiteral("itemIds")).toStringList();
+    require(queued.size() == 1 && SourceHub::rawId(queued.first()) == QStringLiteral("b")
+            && !f.lastAction(QStringLiteral("queue")).value(QStringLiteral("next")).toBool()
+            && app.playQueue()->count() == 0,
+        "a remote add-to-queue in a group is the group's to apply");
+}
+
 void lateQueueAndDestruction()
 {
     Fixture f;
@@ -509,6 +530,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     groupPolicyAndEndOfItem();
     appRoutesRepeatAndSuppressesSleep();
     groupRestartOfThePlayingItem();
+    appRemoteAppendGoesToGroup();
     lateQueueAndDestruction();
     std::cout
         << "group-playback-controller: lifecycle, commands, queues, drift, group policy and local policy passed\n";

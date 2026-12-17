@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../common/QrCode.h"
 #include "../diagnostics/InputLatencyMonitor.h"
+#include "../platform/PlatformPaths.h"
 #include "../platform/PlatformSettingsPolicy.h"
 #include "../player/MpvOptionProfile.h"
 #include "../player/PlayerController.h"
@@ -22,10 +23,10 @@
 #include <QClipboard>
 #endif
 #include <QCryptographicHash>
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
-#include <QStandardPaths>
 #include <QUuid>
 #include <stdexcept>
 
@@ -1344,8 +1345,7 @@ void SettingsController::browseAudioFilterCatalog()
 {
     if (!m_filterCatalog) {
         m_filterCatalog = new FilterCatalog(
-            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"),
-            FilterCatalog::indexUrl(), this);
+            QDir(startupCacheRoot({})).filePath(QStringLiteral("audio-chains")), FilterCatalog::indexUrl(), this);
         connect(
             m_filterCatalog, &FilterCatalog::finished, this, [this](const QVariantList& chains, const QString& error) {
                 m_audioFilterCatalog = chains;
