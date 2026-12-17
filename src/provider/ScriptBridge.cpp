@@ -19,6 +19,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QUdpSocket>
 #include <QWebSocket>
 
@@ -96,6 +97,7 @@ namespace {
     constexpr qsizetype kMaxResponseBytes = 8 * 1024 * 1024;
     constexpr qsizetype kMaxRequestBytes = 1024 * 1024;
     constexpr int kMaxConcurrentRequests = 4;
+    constexpr qsizetype kMaxQueuedRequests = 64;
     constexpr int kMaxTimers = 16;
     constexpr int kMaxSockets = 4;
     constexpr int kMaxDiscoveryReplies = 64;
@@ -486,6 +488,7 @@ void ScriptRequests::release()
         reply->deleteLater();
     }
     qDeleteAll(std::exchange(m_httpRetries, {}));
+    m_queuedHttp.clear();
     qDeleteAll(std::exchange(m_pending, {}));
 }
 
@@ -493,9 +496,10 @@ void ScriptRequests::http(const QString& address, const QVariantMap& options, QJ
 {
     QJSEngine *engine = m_access->engine;
     const QUrl url(address);
-    if (!Http::validUrl(url) || !m_access->allows(url) || m_speedTest
-        || m_replies.size() + m_httpRetries.size() >= kMaxConcurrentRequests)
+    if (!Http::validUrl(url) || !m_access->allows(url) || m_speedTest)
         return rejectWith(engine, reject, "request_denied");
+    if (qsizetype(m_queuedHttp.size()) >= kMaxQueuedRequests)
+        return rejectWith(engine, reject, "request_limit");
     const QByteArray method = options.value(QStringLiteral("method"), QStringLiteral("GET")).toString().toLatin1();
     if (method != "GET" && method != "POST" && method != "DELETE" && method != "PUT" && method != "PATCH"
         && method != "HEAD")
@@ -536,8 +540,21 @@ void ScriptRequests::http(const QString& address, const QVariantMap& options, QJ
         request.setRawHeader(name, value);
     }
     const bool replayable = body.isEmpty() && (method == "GET" || method == "HEAD");
-    sendHttp(std::make_shared<HttpCall>(HttpCall { std::move(request), method, body, std::move(requestedHeaders),
-        std::move(resolve), std::move(reject), QDeadlineTimer(10000), 0, replayable }));
+    // Past the cap a request waits its turn rather than failing; its own
+    // deadline starts when it is sent.
+    m_queuedHttp.push_back(std::make_shared<HttpCall>(HttpCall { std::move(request), method, body,
+        std::move(requestedHeaders), std::move(resolve), std::move(reject), QDeadlineTimer(10000), 0, replayable }));
+    startQueuedHttp();
+}
+
+void ScriptRequests::startQueuedHttp()
+{
+    while (!m_queuedHttp.empty() && m_replies.size() + m_httpRetries.size() < kMaxConcurrentRequests) {
+        const std::shared_ptr<HttpCall> call = std::move(m_queuedHttp.front());
+        m_queuedHttp.pop_front();
+        call->deadline = QDeadlineTimer(10000);
+        sendHttp(call);
+    }
 }
 
 void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
@@ -581,6 +598,12 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
     connect(reply, &QNetworkReply::finished, this, [this, reply, take, buffer, call] {
         m_replies.remove(reply);
         reply->deleteLater();
+        // The freed slot goes to the oldest waiting request once this one has
+        // settled or scheduled its retry, ahead of any the callback adds.
+        const auto next = qScopeGuard([guard = QPointer(this)] {
+            if (guard)
+                guard->startQueuedHttp();
+        });
         QJSEngine *engine = m_access->engine;
         if (!take()) {
             emit overflowed();
@@ -596,6 +619,7 @@ void ScriptRequests::sendHttp(const std::shared_ptr<HttpCall>& call)
                 m_httpRetries.remove(timer);
                 timer->deleteLater();
                 sendHttp(call);
+                startQueuedHttp();
             });
             timer->start(*delay);
             return;
@@ -639,7 +663,8 @@ void ScriptRequests::speedTest(const QVariantMap& options, QJSValue resolve, QJS
 {
     if (!m_access->capabilities.value(QStringLiteral("speedTest")).toBool())
         return rejectWith(m_access->engine, reject, "unsupported_capability");
-    if (m_speedTest || !m_replies.isEmpty() || !m_httpRetries.isEmpty() || m_pending.size() >= kMaxTimers)
+    if (m_speedTest || !m_replies.isEmpty() || !m_httpRetries.isEmpty() || !m_queuedHttp.empty()
+        || m_pending.size() >= kMaxTimers)
         return rejectWith(m_access->engine, reject, "request_denied");
     auto *test = new SpeedTest(
         m_access,

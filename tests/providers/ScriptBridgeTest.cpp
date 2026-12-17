@@ -234,9 +234,12 @@ SPOOL_TEST_MAIN("script-bridge")
             && sent.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt()
                 == QNetworkRequest::ManualRedirectPolicy,
         "explicit credentials stay on the request with automatic cookies and redirects disabled");
-    denied("https://allowed.invalid", {}, "request_denied");
+    requests.http("https://allowed.invalid/queued", {}, ok, fail);
+    require(network.created == 4 && js("rejected.length").toInt() == 0 && js("resolved.length").toInt() == 0,
+        "a fifth request waits for a slot instead of failing");
     requests.release();
-    require(network.aborted == 4, "release aborts every live reply");
+    require(
+        network.aborted == 4 && network.created == 4, "release aborts every live reply and drops queued ones unsent");
     requests.release();
     require(network.aborted == 4, "repeated release cannot abort a reply twice");
     flushDeletes();
