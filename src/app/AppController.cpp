@@ -955,6 +955,9 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
         return;
     }
     const MovieItem item = movieModel->movieAt(index);
+    // A container row without an ID neither opens nor plays.
+    if (isBrowseContainer(item) && item.id.isEmpty())
+        return;
     // A container that opens plays nothing, so it starts no Play.
     if (isBrowseContainer(item) && m_browse->enterItem(item)) {
         beginBrowse();
