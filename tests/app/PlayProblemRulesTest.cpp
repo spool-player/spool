@@ -5,7 +5,7 @@
 #include <iostream>
 
 // Spool's own words for the codes every provider shares, as the table in the
-// accounts redesign gives them. The provider's answer, standing issues and
+// accounts redesign gives them, and for the words a toast recognised. The provider's answer, standing issues and
 // nothing_to_play are covered end to end by play-problem.
 using namespace Spool;
 
@@ -31,10 +31,29 @@ SPOOL_TEST_MAIN("play-problem-rules")
             {} },
         { "item_not_found", "Den Plex no longer has this title.", "", false, {} },
         { "http_404", "Den Plex no longer has this title.", "", false, {} },
+        // Each family through a word that is not the exact code, as the
+        // toast it replaces recognised them.
+        { "auth_required", "Den Plex needs you to sign in again.", "signIn", false, {} },
+        { "invalid_token", "Den Plex needs you to sign in again.", "signIn", false, {} },
+        { "unauthorized", "Den Plex needs you to sign in again.", "signIn", false, {} },
+        { "Authentication failed for this profile", "Den Plex needs you to sign in again.", "signIn", false, {} },
+        { "http_403", "Den Plex doesn't allow this account to play this title.", "", false, {} },
+        { "permission_denied", "Den Plex doesn't allow this account to play this title.", "", false, {} },
+        { "media_unavailable", "Den Plex no longer has this title.", "", false, {} },
+        { "Connection timed out", "Den Plex took too long to respond. Check your connection and try again.", "", true,
+            {} },
+        { "econnrefused", "Spool could not reach Den Plex. Check your connection and try again.", "", true, {} },
+        { "SSL certificate expired",
+            "Spool could not verify Den Plex's certificate. Check the server's security settings.", "", true, {} },
         { "provider_error", "Den Plex couldn't start this.", "", true,
             { QStringLiteral("Reason code: provider_error") } },
-        // Free text a native source put in its error is never shown.
+        // A readable sentence from the server is what the toast showed; it
+        // stays as the detail.
+        { "This title is only available in another region.", "Den Plex couldn't start this.", "", true,
+            { QStringLiteral("This title is only available in another region.") } },
+        // Free text that is not safe to show never is.
         { "The server said: /library/42 failed", "Den Plex couldn't start this.", "", true, {} },
+        { "See https://media.example/help for more", "Den Plex couldn't start this.", "", true, {} },
     };
     for (const Row& row : rows) {
         const auto reason = PlayProblem::reasonFor(QLatin1String(row.code), std::nullopt, den);
