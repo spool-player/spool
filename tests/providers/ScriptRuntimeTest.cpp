@@ -308,6 +308,10 @@ SPOOL_TEST_MAIN("script-runtime")
     QList<QTcpSocket *> failingRound;
     int speedActive = 0;
     int speedMaximum = 0;
+    int burstActive = 0;
+    int burstPeak = 0;
+    int burstServed = 0;
+    int heldRequests = 0;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (QTcpSocket *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -329,6 +333,20 @@ SPOOL_TEST_MAIN("script-runtime")
                     || target.path() == QStringLiteral("/closed-after-body")) {
                     ++droppedPosts;
                     socket->disconnectFromHost();
+                    return;
+                }
+                if (target.path() == QStringLiteral("/burst")) {
+                    burstPeak = std::max(burstPeak, ++burstActive);
+                    ++burstServed;
+                    QTimer::singleShot(30, socket, [socket, &burstActive] {
+                        --burstActive;
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                    });
+                    return;
+                }
+                if (target.path() == QStringLiteral("/held")) {
+                    ++heldRequests;
                     return;
                 }
                 if (target.path().startsWith(QStringLiteral("/range"))) {
@@ -558,6 +576,15 @@ SPOOL_TEST_MAIN("script-runtime")
     rejects(
         runtime->call("a", "delay", { { "milliseconds", 4294967296.0 } }), "timer values cannot wrap native integers");
     rejects(runtime->call("a", "denied", { { "url", "http://127.0.0.1:1/private" } }), "unauthorised origin rejected");
+    // Requests past the four in flight wait their turn instead of failing.
+    const auto burst = QCoro::waitFor(runtime->call("a", "burst", { { "count", 8 }, { "path", "burst" } }));
+    require(burst.value("statuses").toList() == QVariantList(8, 200) && burstServed == 8 && burstPeak <= 4,
+        "an operation's fifth to eighth requests queue behind the four in flight and all complete");
+    QCoro::waitFor(runtime->call("a", "burst", { { "count", 8 }, { "path", "held" }, { "abandon", true } }));
+    require(QCoro::waitFor(runtime->call("a", "burst", { { "count", 69 }, { "path", "held" } })).value("error")
+            == "request_limit",
+        "a bounded queue refuses with its own code once full");
+    require(heldRequests <= 8, "queued requests never start after their operation settles");
     rejects(runtime->call("a", "throws"), "synchronous exceptions settle operations");
     rejects(runtime->call("a", "cycle"), "cyclic results fail bounded conversion");
     rejects(runtime->call("a", "largeInteger"), "unsafe integer results rejected");
