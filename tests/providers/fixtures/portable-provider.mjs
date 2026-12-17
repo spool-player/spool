@@ -23,6 +23,9 @@ export function createSource(config) {
             const rule = rules[operation] || {};
             if (rule.error) throw new Error(rule.error);
             if (rule.reject) return Promise.reject(rule.reject);
+            // Chained pickers: ask for each step until its answer arrives.
+            const step = (rule.chain || []).find(next => args[next.kind] === undefined);
+            if (step) return {pick: step};
             const result = rule.result === undefined ? {items: [], exhausted: true} : rule.result;
             if (rule.block) return new Promise(resolve => pending.push(() => resolve(result)));
             return result;

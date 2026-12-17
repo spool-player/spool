@@ -253,7 +253,7 @@ headers. Do not put credentials in filenames or metadata.
 
 A provider-owned release/file picker can return `PickRequest`; the host repeats
 `download` with the submitted choice merged in, preserving the selected item,
-mode and quality ceilings. A `cleanup` object is opaque and lives only in memory.
+mode and quality ceilings. Picks may chain, as for playback. A `cleanup` object is opaque and lives only in memory.
 Implement `downloadRelease({cleanup}, host)` when server-session cleanup is needed;
 it is called on completion, cancellation and failure. Interrupted downloads are
 shown as retryable failures after restart, not silently resumed with stale URLs.
@@ -573,8 +573,10 @@ be short or empty when their wall deadline expires: follow each new cursor until
 
 Provider QML is contextual. A playback `pick` result opens `ui.picker` over the
 current details page with a dimmed background and returns its completed arguments
-to resolution. Closing cancels the pending choice; it does not replace the details
-route. Providers can compose sections within their screens (for example, an inline
+to resolution. Picks may chain (a stream, then a file, then origin consent): each
+answer accumulates into the next resolve, and a fifth `pick` in one resolution
+fails with `pick_limit`. Closing cancels the pending choice; it does not replace
+the details route. Providers can compose sections within their screens (for example, an inline
 Quick Connect code underneath password sign-in).
 
 When Add profile or Sign in again targets a saved account, login QML receives
