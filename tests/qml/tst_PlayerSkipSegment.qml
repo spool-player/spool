@@ -24,8 +24,14 @@ TestCase {
         readonly property var player: playerStub
         readonly property bool hasPlayer: true
         readonly property bool directionRelease: true
-        readonly property bool segmentPromptVisible: player.activeSegmentType !== "" && !scrubbing
+        readonly property bool skipPromptVisible: player.activeSegmentType !== "" && !scrubbing
+        readonly property bool sourcePromptVisible: String(appStub.bufferingPrompt.itemId || "") !== "" &&
+                                                    !skipPromptVisible && !scrubbing
+        readonly property bool segmentPromptVisible: skipPromptVisible || sourcePromptVisible
+        readonly property string sourcePromptMessage: String(appStub.bufferingPrompt.message || "")
         property bool scrubbing: false
+        property int switches: 0
+        property int sourceDismissals: 0
         property bool controlsVisible: false
         property string focusZone: "timeline"
         property int skips: 0
@@ -50,20 +56,39 @@ TestCase {
         function activate() {
             input.activateSegment()
         }
+        function acceptPrompt() {
+            if (skipPromptVisible)
+                return skipActiveSegment()
+            if (!sourcePromptVisible)
+                return false
+            ++switches
+            appStub.bufferingPrompt = {}
+            return true
+        }
         function skipActiveSegment() {
-            if (!segmentPromptVisible)
+            if (!skipPromptVisible)
                 return false
             ++skips
             player.activeSegmentType = ""
             return true
         }
         function dismissActiveSegment() {
-            if (!segmentPromptVisible)
+            if (sourcePromptVisible) {
+                ++sourceDismissals
+                appStub.bufferingPrompt = {}
+                return true
+            }
+            if (!skipPromptVisible)
                 return false
             ++dismissals
             player.activeSegmentType = ""
             return true
         }
+    }
+
+    QtObject {
+        id: appStub
+        property var bufferingPrompt: ({})
     }
 
     Pages.PlayerOverlayInput {
@@ -83,6 +108,9 @@ TestCase {
 
     function init() {
         failOnWarning(/.*/)
+        appStub.bufferingPrompt = {}
+        overlayStub.switches = 0
+        overlayStub.sourceDismissals = 0
         overlayStub.controlsVisible = false
         overlayStub.focusZone = "timeline"
         overlayStub.skips = 0
@@ -146,6 +174,62 @@ TestCase {
         const dismiss = findChild(pill, "dismissSegmentButton")
         tap(dismiss)
         compare(overlayStub.dismissals, 1)
+        verify(!pill.visible)
+    }
+
+    function offerSource() {
+        appStub.bufferingPrompt = {
+            "itemId": "b:1",
+            "name": "Den",
+            "quality": "1080p",
+            "message": "Buffering a lot. Switch to Den (1080p)?"
+        }
+    }
+
+    function test_sourceOfferSharesTheCardWithoutTakingFocus() {
+        offerSource()
+        verify(pill.visible)
+        compare(pill.label, "Switch")
+        compare(findChild(pill, "sourcePromptText").text, "Buffering a lot. Switch to Den (1080p)?")
+        verify(!overlayStub.controlsVisible)
+        compare(overlayStub.focusZone, "timeline")
+        verify(!findChild(pill, "skipSegmentButton").selected)
+        // A skip prompt takes the card back while it lasts.
+        playerStub.activeSegmentType = "Intro"
+        compare(pill.label, "Skip intro")
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Return)
+        compare(overlayStub.skips, 1)
+        compare(overlayStub.switches, 0)
+        verify(pill.visible)
+        compare(pill.label, "Switch")
+    }
+
+    function test_remoteSwitchesOrDismissesSourceOffer() {
+        offerSource()
+        keyClick(Qt.Key_Up)
+        compare(overlayStub.focusZone, "skip")
+        verify(findChild(pill, "skipSegmentButton").selected)
+        keyClick(Qt.Key_Return)
+        compare(overlayStub.switches, 1)
+        verify(!pill.visible)
+
+        overlayStub.controlsVisible = false
+        overlayStub.focusZone = "timeline"
+        offerSource()
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Right)
+        compare(overlayStub.focusZone, "skipDismiss")
+        keyClick(Qt.Key_Return)
+        compare(overlayStub.sourceDismissals, 1)
+        compare(overlayStub.switches, 1)
+        verify(!pill.visible)
+    }
+
+    function test_touchSwitchesSourceOffer() {
+        offerSource()
+        tap(findChild(pill, "skipSegmentButton"))
+        compare(overlayStub.switches, 1)
         verify(!pill.visible)
     }
 }

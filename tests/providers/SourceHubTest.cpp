@@ -16,6 +16,8 @@
 #include "providers/local/LocalProvider.h"
 
 #include <QCoreApplication>
+#include <QFile>
+#include <QJsonObject>
 #include <QPersistentModelIndex>
 #include <QTemporaryDir>
 
@@ -495,7 +497,10 @@ SPOOL_TEST_MAIN("source-hub")
             {"id":"identified-episode","title":"One episode","type":"Episode","year":2008,"externalIds":{"Tvdb":"900"}},
             {"id":"unknown-year","title":"Undated","type":"Movie"},
             {"id":"bridge-tmdb","title":"First translation","type":"Movie","year":2009,"externalIds":{"Tmdb":"600"}},
-            {"id":"bridge-imdb","title":"Second translation","type":"Movie","year":2009,"externalIds":{"Imdb":"tt600"}}
+            {"id":"bridge-imdb","title":"Second translation","type":"Movie","year":2009,"externalIds":{"Imdb":"tt600"}},
+            {"id":"lonely","title":"Only a lookup","type":"Movie","year":2012,"externalIds":{"Imdb":"tt800"},"playable":false},
+            {"id":"two-parter","title":"Two parter","type":"Episode","year":2008,"seriesName":"Three","season":1,"episode":1,"episodeEnd":2,"externalIds":{"Tvdb":"901"}},
+            {"id":"lookup","title":"Lookup film","type":"Movie","year":2011,"externalIds":{"Imdb":"tt700"},"playable":false}
         ])JSON");
         const QVariantList right = rows(R"JSON([
             {"id":"imdb-copy","title":"Translated title","type":"Movie","year":2000,"externalIds":{"imdb":"imdb://tt123"},"posterTag":"right"},
@@ -509,23 +514,41 @@ SPOOL_TEST_MAIN("source-hub")
             {"id":"episode-other","title":"Pilot","type":"Episode","year":2008,"seriesName":"Two","season":1,"episode":1},
             {"id":"identified-episode-copy","title":"Renamed episode","type":"Episode","year":2008,"externalIds":{"Tvdb":"900"}},
             {"id":"unknown-year-other","title":"Undated","type":"Movie"},
-            {"id":"bridge","title":"Third translation","type":"Movie","year":2009,"externalIds":{"Tmdb":"600","Imdb":"tt600"}}
+            {"id":"bridge","title":"Third translation","type":"Movie","year":2009,"externalIds":{"Tmdb":"600","Imdb":"tt600"}},
+            {"id":"part-one","title":"Two parter","type":"Episode","year":2008,"seriesName":"Three","season":1,"episode":1,"externalIds":{"Tvdb":"901"}},
+            {"id":"playable-copy","title":"The lookup film extended","type":"Movie","year":2011,"externalIds":{"Imdb":"tt700"}}
         ])JSON");
-        const auto identityAccount = [&](const QString& key, const QString& detail, const QVariantList& items) {
+        const auto identityAccount = [&](const QString& key, const QString& detail, const QVariantList& items,
+                                         const QVariantMap& variants = {}, const QVariantMap& detailsDelays = {}) {
             const QString account = identityRegistry.finishSetup({},
                 { { QStringLiteral("module"), QStringLiteral("fixture.test") }, { QStringLiteral("account"), key },
                     { QStringLiteral("group"), key }, { QStringLiteral("label"), QStringLiteral("Private username") },
                     { QStringLiteral("detail"), detail },
                     { QStringLiteral("configuration"),
                         QVariantMap { { QStringLiteral("searchItems"), items },
+                            { QStringLiteral("variants"), variants },
+                            { QStringLiteral("detailsDelays"), detailsDelays },
                             { QStringLiteral("server"),
                                 QStringLiteral("https://media.example:32400/private?token=secret") } } } });
             identityRegistry.useAccount(account);
             waitUntil([&] { return identityHub.source(account) != nullptr; }, "identity source joins");
             return account;
         };
-        const QString first = identityAccount(QStringLiteral("identity-a"), QStringLiteral("d3fb29df803f"), left);
-        const QString second = identityAccount(QStringLiteral("identity-b"), QStringLiteral("media"), right);
+        const QVariantMap leftVariants = QJsonDocument::fromJson(R"JSON({"imdb":[{"id":"v","sizeBytes":9000000000,
+            "bitrate":10000000,"streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}],
+            "fallback":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1280,"height":720}]}]})JSON")
+                                             .object()
+                                             .toVariantMap();
+        const QVariantMap rightVariants = QJsonDocument::fromJson(R"JSON({"imdb-copy":[{"id":"v","bitrate":40000000,
+            "streams":[{"index":0,"type":"Video","codec":"hevc","width":3840,"height":1600,"rangeType":"HDR10"}]}],
+            "fallback-copy":[{"id":"v","streams":[{"index":0,"type":"Video","codec":"h264","width":1920,"height":1080}]}]})JSON")
+                                              .object()
+                                              .toVariantMap();
+        const QString first
+            = identityAccount(QStringLiteral("identity-a"), QStringLiteral("d3fb29df803f"), left, leftVariants);
+        // One copy's details are slow, as from a server that is struggling.
+        const QString second = identityAccount(QStringLiteral("identity-b"), QStringLiteral("media"), right,
+            rightVariants, { { QStringLiteral("fallback-copy"), 1500 } });
         for (const QString& account : { first, second }) {
             const QVariantMap origin = identityHub.originOf(identityHub.scoped(account, QStringLiteral("lib")));
             require(origin.value(QStringLiteral("serverName")).toString() == QStringLiteral("media.example:32400"),
@@ -544,13 +567,136 @@ SPOOL_TEST_MAIN("source-hub")
                     QStringLiteral("accent"), QStringLiteral("accent-other"), QStringLiteral("punctuation"),
                     QStringLiteral("punctuation-other"), QStringLiteral("episode"), QStringLiteral("episode-other"),
                     QStringLiteral("identified-episode"), QStringLiteral("unknown-year"),
-                    QStringLiteral("unknown-year-other"), QStringLiteral("bridge-tmdb") },
-            "database identities merge across servers, conflicts/types/remakes stay separate, and fallback is exact");
+                    QStringLiteral("unknown-year-other"), QStringLiteral("bridge-tmdb"), QStringLiteral("two-parter"),
+                    QStringLiteral("part-one"), QStringLiteral("playable-copy"), QStringLiteral("lonely") },
+            "database identities merge across servers, conflicts/types/remakes stay separate, and fallback is exact; "
+            "a two-episode file is not another copy of its first episode");
+        // A merged title shows its playable copy even when a lookup ranked
+        // above it, and a lone lookup follows playable answers as close to the query.
+        const auto playableCopy = std::find_if(results.begin(), results.end(),
+            [](const MovieItem& item) { return SourceHub::rawId(item.id) == QStringLiteral("playable-copy"); });
+        require(playableCopy != results.end()
+                && identityHub.alternatesOf(playableCopy->id)
+                    == QStringList({ playableCopy->id, identityHub.scoped(first, QStringLiteral("lookup")) }),
+            "a merged title is shown from the copy that can play, with the lookup last among its copies");
+        require(SourceHub::rawId(results.back().id) == QStringLiteral("lonely"),
+            "a lookup with no playable copy still shows, after playable answers as close to the query");
+        const auto closer = QCoro::waitFor(identityHub.searchItems(QStringLiteral("lookup film"), 80));
+        require(!closer.empty() && SourceHub::rawId(closer.front().id) == QStringLiteral("playable-copy"),
+            "a title whose lookup matches the query best is still shown from its playable copy");
+        const auto lookupChoices = QCoro::waitFor(identityHub.sourceChoices(playableCopy->id));
+        require(lookupChoices.size() == 2 && lookupChoices[1].candidate.lookupOnly
+                && lookupChoices[1].problem == QStringLiteral("Nothing to play from here"),
+            "the source menu ranks the lookup last with its reason");
         const auto winner = std::find_if(results.begin(), results.end(),
             [](const MovieItem& item) { return SourceHub::rawId(item.id) == QStringLiteral("imdb"); });
         require(winner != results.end() && identityHub.accountOf(winner->id) == first
                 && winner->posterTag == QStringLiteral("left"),
             "the stable search-plan winner retains its owning account and artwork");
+        // The merged result keeps every copy, best-ranked first, under any member.
+        const QString copy = identityHub.scoped(second, QStringLiteral("imdb-copy"));
+        require(identityHub.alternatesOf(winner->id) == QStringList({ winner->id, copy })
+                && identityHub.alternatesOf(copy) == identityHub.alternatesOf(winner->id),
+            "a merged title keeps its other copies in ranked order");
+        require(identityHub.alternatesOf(identityHub.scoped(first, QStringLiteral("conflict"))).isEmpty(),
+            "a title on one source has no alternates");
+        require(identityHub.alternatesOf(identityHub.scoped(first, QStringLiteral("bridge-tmdb"))).size() == 3,
+            "copies joined through a bridging ID are all kept");
+        auto choices = QCoro::waitFor(identityHub.sourceChoices(winner->id));
+        require(choices.size() == 2 && choices[0].candidate.itemId == copy && choices[0].problem.isEmpty()
+                && choices[0].quality == QStringLiteral("4K · HDR10 · HEVC · 40 Mbps")
+                && choices[1].quality == QStringLiteral("1080p · H.264 · 9.0 GB") && choices[1].problem.isEmpty(),
+            "the copies rank by quality from their details; unknown bandwidth deranks nothing");
+        identityHub.setVideoCodecs({ QStringLiteral("h264") }, true);
+        choices = QCoro::waitFor(identityHub.sourceChoices(copy));
+        require(choices.size() == 2 && choices[0].candidate.itemId == winner->id
+                && choices[1].problem == QStringLiteral("This device can't play HEVC"),
+            "a copy this device can't decode ranks last with a reason");
+        identityHub.setVideoCodecs({}, false);
+        identityHub.noteHeavyBuffering(copy);
+        choices = QCoro::waitFor(identityHub.sourceChoices(copy));
+        require(choices.size() == 2 && choices[0].candidate.itemId == winner->id && !choices[1].problem.isEmpty(),
+            "a copy that buffered heavily ranks below one that should play");
+        int choicesRequest = 0;
+        QVariantList menuRows;
+        QObject::connect(
+            &identityHub, &SourceHub::sourceChoicesReady, [&](int request, const QString&, const QVariantList& answer) {
+                if (request == choicesRequest)
+                    menuRows = answer;
+            });
+        choicesRequest = identityHub.requestSourceChoices(winner->id);
+        waitUntil([&] { return !menuRows.isEmpty(); }, "source menu rows arrive");
+        require(menuRows.size() == 2
+                && menuRows[0].toMap().value(QStringLiteral("name")).toString() == QStringLiteral("media.example:32400")
+                && menuRows[0].toMap().value(QStringLiteral("playable")).toBool()
+                && !menuRows[1].toMap().value(QStringLiteral("playable")).toBool()
+                && !menuRows[1].toMap().value(QStringLiteral("problem")).toString().isEmpty(),
+            "source menu rows name the server and carry quality and reason");
+        const QVariantList names = identityHub.sourceNames(copy);
+        require(names.size() == 2 && names[0].toMap().value(QStringLiteral("itemId")).toString() == winner->id
+                && names[1].toMap().value(QStringLiteral("name")).toString() == QStringLiteral("media.example:32400")
+                && names[1].toMap().value(QStringLiteral("quality")).toString().isEmpty(),
+            "before any details the menu lists the copies by name in search order");
+        // A slow copy holds back only its own row: the others' quality shows
+        // as soon as their details arrive.
+        const QString quick = identityHub.scoped(first, QStringLiteral("fallback"));
+        const QString slow = identityHub.scoped(second, QStringLiteral("fallback-copy"));
+        require(identityHub.alternatesOf(quick).size() == 2, "the exact-title fallback copies are one title");
+        std::vector<QHash<QString, QString>> answers;
+        QObject::connect(
+            &identityHub, &SourceHub::sourceChoicesReady, [&](int request, const QString&, const QVariantList& answer) {
+                if (request != choicesRequest)
+                    return;
+                QHash<QString, QString> quality;
+                for (const QVariant& row : answer)
+                    quality.insert(row.toMap().value(QStringLiteral("itemId")).toString(),
+                        row.toMap().value(QStringLiteral("quality")).toString());
+                answers.push_back(quality);
+            });
+        choicesRequest = identityHub.requestSourceChoices(quick);
+        waitUntil([&] { return !answers.empty() && !answers.back().value(slow).isEmpty(); },
+            "the slow copy's quality arrives last");
+        const auto quickFirst = std::find_if(
+            answers.begin(), answers.end(), [&](const auto& answer) { return !answer.value(quick).isEmpty(); });
+        require(quickFirst != answers.end() && quickFirst->value(slow).isEmpty()
+                && quickFirst->value(quick) == QStringLiteral("720p · H.264")
+                && answers.back().value(slow) == QStringLiteral("1080p · H.264"),
+            "each copy's row fills in when its own details arrive, before a slow copy answers");
+
+        // A downloaded copy merges by title and year. It is on this device:
+        // named, never offline, and ahead of the servers.
+        const QString downloadPath = identityDirectory + QStringLiteral("/Original title.mkv");
+        {
+            QFile file(downloadPath);
+            require(file.open(QIODevice::WriteOnly) && file.write("x") == 1, "download fixture writes");
+        }
+        LocalProvider downloads(QStringLiteral("spool-downloads"), {}, nullptr,
+            { QVariantMap { { QStringLiteral("path"), downloadPath }, { QStringLiteral("size"), 1 },
+                { QStringLiteral("metadata"),
+                    QVariantMap { { QStringLiteral("title"), QStringLiteral("Original title") },
+                        { QStringLiteral("year"), 2000 }, { QStringLiteral("type"), QStringLiteral("Movie") } } } } },
+            identityDirectory + QStringLiteral("/offline-state"));
+        bool scanned = false;
+        QObject::connect(&downloads, &Provider::contentChanged, [&scanned] { scanned = true; });
+        identityHub.addSource(&downloads);
+        waitUntil([&] { return scanned && downloads.ready(); }, "the downloads finish their first scan");
+        const auto withDownload = QCoro::waitFor(identityHub.searchItems(QStringLiteral("original title"), 80));
+        const auto film = std::find_if(withDownload.begin(), withDownload.end(),
+            [&](const MovieItem& item) { return identityHub.alternatesOf(item.id).size() == 3; });
+        require(film != withDownload.end(), "a downloaded copy joins the server copies of its title");
+        const QStringList copies = identityHub.alternatesOf(film->id);
+        const auto local = std::find_if(copies.begin(), copies.end(),
+            [&](const QString& id) { return identityHub.accountOf(id) == QStringLiteral("spool-downloads"); });
+        require(local != copies.end(), "the downloaded copy is one of them");
+        choices = QCoro::waitFor(identityHub.sourceChoices(film->id));
+        require(choices.size() == 3 && choices[0].candidate.itemId == *local && choices[0].problem.isEmpty(),
+            "the downloaded copy ranks first and is not offline");
+        bool named = false;
+        for (const QVariant& row : identityHub.sourceNames(film->id))
+            named |= row.toMap().value(QStringLiteral("itemId")).toString() == *local
+                && row.toMap().value(QStringLiteral("name")).toString() == downloads.displayName();
+        require(named, "the downloaded copy is named after its source");
+        identityHub.removeSource(QStringLiteral("spool-downloads"));
         ArtworkSource::ImageRequest request;
         request.itemId = winner->id;
         request.imageType = QStringLiteral("Primary");

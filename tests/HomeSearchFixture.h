@@ -59,6 +59,10 @@ public:
     {
         return {};
     }
+    Q_INVOKABLE QStringList alternatesOf(const QString&) const
+    {
+        return {};
+    }
 
     void expose(QQmlEngine *engine)
     {

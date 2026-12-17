@@ -486,6 +486,7 @@ AppController::AppController(
         if (m_player->fileLoaded())
             m_qualityFallbackBitrate = -1;
     });
+    connectSourceSwitching();
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
         if (m_player->visible())
             setPlaybackTransition(false);
@@ -754,6 +755,11 @@ void AppController::playLocalItemId(const QString& itemId, bool fromStart, bool 
     fetchPlayItem(itemId, fromStart, std::nullopt, {}, muted);
 }
 
+void AppController::playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks)
+{
+    fetchPlayItem(itemId, false, userPlayDestination(), {}, false, CarriedPosition { positionTicks, runtimeTicks });
+}
+
 void AppController::playFromHistory(const QString& accountId, const QString& itemId)
 {
     if (!m_watchHistory.resumePosition(accountId, itemId) || m_provider->accountOf(itemId) != accountId
@@ -769,8 +775,8 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
     fetchPlayItem(itemId, false, std::nullopt, accountId);
 }
 
-void AppController::fetchPlayItem(
-    const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount, bool muted)
+void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination,
+    const QString& historyAccount, bool muted, std::optional<CarriedPosition> carried)
 {
     if (itemId.isEmpty() || !m_catalog || m_shuttingDown)
         return;
@@ -786,12 +792,12 @@ void AppController::fetchPlayItem(
     // Do not enter the player's render-surface handoff on the input stack.
     QMetaObject::invokeMethod(
         this,
-        [this, itemId, fromStart, destination, historyAccount, generation, muted] {
+        [this, itemId, fromStart, destination, historyAccount, generation, muted, carried] {
             if (m_shuttingDown || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             Async::runLatest(
                 this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-                [this, itemId, fromStart, destination, historyAccount, muted](const MovieItem& item) {
+                [this, itemId, fromStart, destination, historyAccount, muted, carried](const MovieItem& item) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
@@ -807,6 +813,11 @@ void AppController::fetchPlayItem(
                             || inGroup())
                             return;
                         position = normalizedResumeTicks(*position, item.runtimeTicks);
+                    }
+                    if (carried) {
+                        position = normalizedResumeTicks(SourceRanking::mapPosition(carried->positionTicks,
+                                                             carried->runtimeTicks, item.runtimeTicks),
+                            item.runtimeTicks);
                     }
                     playQueuedItem(item, fromStart, destination, position, muted);
                 },
@@ -1767,7 +1778,8 @@ QCoro::Task<void> AppController::releaseLiveStream()
 }
 
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
-    int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute)
+    int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute,
+    std::optional<SeriesTrackPreferences> carriedTracks)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -1821,6 +1833,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         if (!m_settings->value(QString::fromLatin1(kRememberSeriesAudioTrackKey)).toBool())
             session.seriesTrackPreferences.audio.reset();
     }
+    // Another copy of the same title: stream indexes differ between files,
+    // languages do not.
+    if (carriedTracks)
+        session.seriesTrackPreferences = *carriedTracks;
     if (restartActive) {
         // Stop/navigation during negotiation must not resurrect this stream.
         if (!m_player->sessionActive() || m_activePlaybackItem.id != playItem.id) {
@@ -1883,6 +1899,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
     m_playingAccountId = m_provider->accountOf(session.itemId);
+    emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
     m_historyPlaybackItem = playItem;
     if (restartActive) {
