@@ -1,0 +1,144 @@
+// Why a Play the viewer asked for could not start: a dialog that names the
+// source, the reason and the fix, and the same sentence kept for the title's
+// page afterwards, instead of a toast that is gone in two seconds.
+#include "AppController.h"
+
+#include "../provider/ProviderIssue.h"
+#include "../provider/SourceHub.h"
+#include "PlayProblem.h"
+
+namespace Spool {
+
+void AppController::connectPlayProblems()
+{
+    // A changed note or a restart may be the very fix the problem asked for.
+    connect(m_provider, &SourceHub::homeProvidersChanged, this, [this] {
+        forgetPlayProblems([this](const QString& accountId, const QVariantList& issues) {
+            return m_provider->accountHealth(accountId).value(QStringLiteral("issues")).toList() != issues;
+        });
+    });
+    connect(m_provider, &SourceHub::sourceAvailable, this, [this](const QString& restarted) {
+        forgetPlayProblems(
+            [&restarted](const QString& accountId, const QVariantList&) { return accountId == restarted; });
+    });
+}
+
+QVariantMap AppController::playProblem() const
+{
+    return m_playProblems.value(m_playProblemItem).problem;
+}
+
+QVariantMap AppController::playProblems() const
+{
+    QVariantMap problems;
+    for (auto it = m_playProblems.cbegin(); it != m_playProblems.cend(); ++it)
+        problems.insert(it.key(), it->problem);
+    return problems;
+}
+
+void AppController::beginViewerPlay(const QString& itemId, bool fromStart)
+{
+    const bool changed = m_viewerPlay.itemId != itemId;
+    m_viewerPlay = { itemId, fromStart };
+    if (changed)
+        emit startingPlayItemIdChanged();
+}
+
+void AppController::endViewerPlay()
+{
+    if (m_viewerPlay.itemId.isEmpty())
+        return;
+    m_viewerPlay = {};
+    emit startingPlayItemIdChanged();
+}
+
+bool AppController::viewerPlayFailed(const QString& itemId, const std::exception_ptr& error)
+{
+    if (itemId.isEmpty() || m_viewerPlay.itemId != itemId)
+        return false;
+    const QString code = exceptionMessage(error);
+    if (PlayProblem::cancelled(code))
+        return false;
+    const bool fromStart = m_viewerPlay.fromStart;
+    endViewerPlay();
+    std::optional<QVariantMap> answer;
+    try {
+        std::rethrow_exception(error);
+    } catch (const ProviderIssue::PlaybackUnavailable& unavailable) {
+        answer = unavailable.issue();
+    } catch (...) {
+    }
+    const QString accountId = m_provider->accountOf(itemId);
+    const QVariantMap health = m_provider->accountHealth(accountId);
+    PlayProblem::Account account { m_provider->sourceNameOf(itemId), health.value(QStringLiteral("issues")).toList(),
+        health.value(QStringLiteral("hasSettings")).toBool() };
+    const PlayProblem::Reason reason = PlayProblem::reasonFor(code, answer, account);
+    const QVariantMap problem { { QStringLiteral("itemId"), itemId }, { QStringLiteral("accountId"), accountId },
+        { QStringLiteral("sourceName"), account.sourceName }, { QStringLiteral("issue"), reason.issue },
+        { QStringLiteral("retry"), reason.retry },
+        { QStringLiteral("otherSource"), m_provider->otherPlayableSource(itemId) } };
+    m_playProblems.insert(itemId, { problem, account.issues, fromStart });
+    m_playProblemItem = itemId;
+    emit playProblemChanged();
+    return true;
+}
+
+void AppController::playStarted(const QString& itemId)
+{
+    if (m_viewerPlay.itemId == itemId)
+        endViewerPlay();
+    if (!m_playProblems.remove(itemId))
+        return;
+    if (m_playProblemItem == itemId)
+        m_playProblemItem.clear();
+    emit playProblemChanged();
+}
+
+void AppController::forgetPlayProblems(
+    const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale)
+{
+    bool changed = false;
+    for (auto it = m_playProblems.begin(); it != m_playProblems.end();) {
+        if (stale(it->problem.value(QStringLiteral("accountId")).toString(), it->accountIssues)) {
+            if (m_playProblemItem == it.key())
+                m_playProblemItem.clear();
+            it = m_playProblems.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (changed)
+        emit playProblemChanged();
+}
+
+void AppController::dismissPlayProblem()
+{
+    if (m_playProblemItem.isEmpty())
+        return;
+    m_playProblemItem.clear();
+    emit playProblemChanged();
+}
+
+void AppController::retryPlay(const QString& requested)
+{
+    const QString itemId = requested.isEmpty() ? m_playProblemItem : requested;
+    if (itemId.isEmpty())
+        return;
+    const bool fromStart = m_playProblems.value(itemId).fromStart;
+    dismissPlayProblem();
+    beginViewerPlay(itemId, fromStart);
+    fetchPlayItem(itemId, fromStart, userPlayDestination());
+}
+
+void AppController::playOtherSource(const QString& requested)
+{
+    const QString itemId = requested.isEmpty() ? m_playProblemItem : requested;
+    const QString other = m_provider->otherPlayableSource(itemId).value(QStringLiteral("itemId")).toString();
+    if (other.isEmpty())
+        return;
+    dismissPlayProblem();
+    playItemId(other);
+}
+
+} // namespace Spool

@@ -291,6 +291,7 @@ namespace {
 
 void AppController::playRemoteItems(const QString& accountId, const QVariantMap& command)
 {
+    endViewerPlay();
     QStringList itemIds;
     for (const QVariant& id : command.value(QStringLiteral("itemIds")).toList())
         itemIds.append(m_provider->scoped(accountId, id.toString()));

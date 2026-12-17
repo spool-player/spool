@@ -273,6 +273,13 @@ public:
     void returnPlaybackTo(const QString& scopedId);
     // Ranks a copy that stalled heavily this session below the others.
     void noteHeavyBuffering(const QString& scopedId);
+    // When Play can't start: the copy's name as the source menu shows it;
+    // the first other copy ranked playable as {itemId, name}, empty without
+    // one; and its account's health as Providers lists it, {issues,
+    // hasSettings}.
+    QString sourceNameOf(const QString& scopedId) const;
+    Q_INVOKABLE QVariantMap otherPlayableSource(const QString& scopedId) const;
+    QVariantMap accountHealth(const QString& accountId) const;
 
     // SearchSource: the selected viewer on every independent server, ranked
     // together as the answers arrive.

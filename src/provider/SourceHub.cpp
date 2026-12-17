@@ -2503,6 +2503,36 @@ QVariantList SourceHub::sourceNames(const QString& scopedId) const
     return rows;
 }
 
+QString SourceHub::sourceNameOf(const QString& scopedId) const
+{
+    RankedSource unranked;
+    unranked.candidate.itemId = scopedId;
+    return sourceChoiceRow(unranked, sourceOrigin(scopedId)).value(QStringLiteral("name")).toString();
+}
+
+QVariantMap SourceHub::otherPlayableSource(const QString& scopedId) const
+{
+    if (scopedId.isEmpty())
+        return {};
+    for (const RankedSource& source : rankChoices(choiceIds(scopedId))) {
+        const QString& id = source.candidate.itemId;
+        if (id != scopedId && source.problem.isEmpty())
+            return { { QStringLiteral("itemId"), id }, { QStringLiteral("name"), sourceNameOf(id) } };
+    }
+    return {};
+}
+
+QVariantMap SourceHub::accountHealth(const QString& accountId) const
+{
+    for (const QVariant& value : m_registry->accounts()) {
+        const QVariantMap account = value.toMap();
+        if (!accountId.isEmpty() && account.value(QStringLiteral("id")).toString() == accountId)
+            return { { QStringLiteral("issues"), account.value(QStringLiteral("issues")) },
+                { QStringLiteral("hasSettings"), account.value(QStringLiteral("hasSettings")) } };
+    }
+    return {};
+}
+
 void SourceHub::returnPlaybackTo(const QString& scopedId)
 {
     m_playback->point(accountOf(scopedId));

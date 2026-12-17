@@ -188,6 +188,21 @@ dropped), cleared when the account stops. An `info` issue never asks for
 anything; `error` and `warning` issues with an action become the card's action
 and light the Accounts dot in the nav bar.
 
+A Play the viewer asked for that cannot start becomes one play problem
+(`AppController.playProblem`: `{itemId, accountId, sourceName, issue, retry,
+otherSource}`) instead of a toast. The issue is, first match wins: `resolve`'s
+own `{unavailable: AccountIssue}` answer (decoded like a `status` issue; an
+invalid one is the code `nothing_to_play`), the account's standing issue with
+the thrown code, or Spool's words for the shared codes (sign-in, nothing to play,
+setup, not found, timeout, unreachable, certificate, else the code itself).
+`otherSource` is the first other copy `SourceHub` ranks as playable. The shell's
+`PlayProblemDialog` shows it; the title page keeps it under Play
+(`playProblems`) until a Play of the title starts, the account's issues change or
+it restarts. Queue steps, remote commands and launches from outside still toast.
+A playable kind of item whose source sends `playable: false`
+(`MovieItem.lookupOnly`) shows the account's first warning or error in place of
+Play and Restart, and the item menu offers no Play or queue entries for it.
+
 A card's status names one short state (Watching as …, Opening…, PIN needed,
 Can't connect, Sign in needed, Removing…), and so does each person's tile. Activation
 failures appear beside their profile as an accessible alert. A failed operation

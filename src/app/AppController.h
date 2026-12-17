@@ -24,6 +24,7 @@
 
 #include <QCoroTask>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonObject>
 #include <QLockFile>
 #include <QObject>
@@ -32,6 +33,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -83,6 +85,15 @@ class AppController final : public QObject {
     // {itemId, name, quality, message} while a better copy is offered after
     // heavy buffering; empty otherwise.
     Q_PROPERTY(QVariantMap bufferingPrompt READ bufferingPrompt NOTIFY bufferingPromptChanged)
+    // AppControllerPlayProblem.cpp. Why a Play the viewer asked for could not
+    // start, while its dialog is up: {itemId, accountId, sourceName, issue,
+    // retry, otherSource}; empty otherwise.
+    Q_PROPERTY(QVariantMap playProblem READ playProblem NOTIFY playProblemChanged)
+    // The last such problem of each title, by item ID, until a Play of it
+    // starts, its account's issues change or the account restarts.
+    Q_PROPERTY(QVariantMap playProblems READ playProblems NOTIFY playProblemChanged)
+    // The title a Play the viewer asked for is starting, while busy says it is.
+    Q_PROPERTY(QString startingPlayItemId READ startingPlayItemId NOTIFY startingPlayItemIdChanged)
 
 public:
     AppController(DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player,
@@ -290,6 +301,20 @@ public:
     Q_INVOKABLE void acceptBufferingPrompt();
     Q_INVOKABLE void dismissBufferingPrompt();
 
+    // AppControllerPlayProblem.cpp.
+    QVariantMap playProblem() const;
+    QVariantMap playProblems() const;
+    QString startingPlayItemId() const
+    {
+        return m_viewerPlay.itemId;
+    }
+    // Closes the dialog; the title's page keeps the problem.
+    Q_INVOKABLE void dismissPlayProblem();
+    // Plays the title again, or the dialog's title when none is named.
+    Q_INVOKABLE void retryPlay(const QString& itemId = {});
+    // Plays the first other copy ranked playable, if there is one.
+    Q_INVOKABLE void playOtherSource(const QString& itemId = {});
+
 signals:
     void busyChanged();
     void playbackTransitionChanged();
@@ -299,6 +324,8 @@ signals:
     void streamingQualityChanged();
     void playbackSourcesChanged();
     void bufferingPromptChanged();
+    void playProblemChanged();
+    void startingPlayItemIdChanged();
     void errorTextChanged();
     void startupErrorChanged();
     void initializedChanged();
@@ -377,8 +404,9 @@ private:
     void setPlaybackTransition(bool transition);
     // Its saved position is asked for again before the queue resumes it.
     void markQueueItemStale(const QString& itemId);
-    void playbackStartFailed(const std::exception_ptr& error);
+    void playbackStartFailed(const std::exception_ptr& error, const QString& itemId = {});
     void showPlaybackFailure(const QString& message);
+    void endPlaybackStart(const QString& message);
     // Whether the end of the playing item may move the queue on, and whether
     // it will, to an item already in the queue.
     bool mayAdvanceAtEnd(bool autoAdvanceAllowed) const;
@@ -421,6 +449,18 @@ private:
     void observeBuffering();
     void offerBetterSource(const QString& itemId);
     void setBufferingPrompt(const QVariantMap& prompt);
+
+    // AppControllerPlayProblem.cpp. A Play the viewer asked for, of one title.
+    // Its failure opens a dialog instead of a toast; any other play's failure
+    // (queue steps, remote commands, launches) still toasts.
+    void beginViewerPlay(const QString& itemId, bool fromStart);
+    void endViewerPlay();
+    // True when the failure was the viewer's Play and is now a problem; it is
+    // logged as showFailure logs it, without the toast.
+    bool viewerPlayFailed(const QString& itemId, const std::exception_ptr& error);
+    void playStarted(const QString& itemId);
+    void connectPlayProblems();
+    void forgetPlayProblems(const std::function<bool(const QString& accountId, const QVariantList& issues)>& stale);
 
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;
@@ -480,6 +520,18 @@ private:
     QVariantMap m_bufferingPrompt;
     QTimer m_bufferingPromptExpiry;
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
+    struct ViewerPlay {
+        QString itemId;
+        bool fromStart = false;
+    };
+    ViewerPlay m_viewerPlay;
+    struct RememberedProblem {
+        QVariantMap problem;
+        QVariantList accountIssues; // when it failed
+        bool fromStart = false;
+    };
+    QHash<QString, RememberedProblem> m_playProblems; // by item ID
+    QString m_playProblemItem; // the one the dialog shows
     bool m_busy = false;
     bool m_playbackTransition = false;
     quint64 m_playbackTransitionGeneration = 0;

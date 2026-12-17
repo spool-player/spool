@@ -361,6 +361,9 @@ set(SPOOL_SHELL_SOURCES
     src/app/AppController.h
     src/app/AppControllerRemote.cpp
     src/app/AppControllerSources.cpp
+    src/app/AppControllerPlayProblem.cpp
+    src/app/PlayProblem.cpp
+    src/app/PlayProblem.h
     src/app/RebufferMonitor.cpp
     src/app/RebufferMonitor.h
     src/app/GroupClock.cpp
@@ -1088,6 +1091,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         live-tv-app tests/app/LiveTvAppTest.cpp
         app-controller tests/app/AppControllerTest.cpp
         playback-source-switch tests/app/PlaybackSourceSwitchTest.cpp
+        play-problem tests/app/PlayProblemTest.cpp
+        play-problem-rules tests/app/PlayProblemRulesTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp

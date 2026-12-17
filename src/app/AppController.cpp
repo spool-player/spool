@@ -577,6 +577,7 @@ AppController::AppController(
             m_qualityFallbackBitrate = -1;
     });
     connectSourceSwitching();
+    connectPlayProblems();
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
         if (m_player->visible())
             setPlaybackTransition(false);
@@ -835,16 +836,19 @@ void AppController::playOrOpen(const MovieItem& item, bool fromStart)
 }
 void AppController::playItemId(const QString& itemId, bool fromStart)
 {
+    beginViewerPlay(itemId, fromStart);
     fetchPlayItem(itemId, fromStart, userPlayDestination());
 }
 
 void AppController::playLocalItemId(const QString& itemId, bool fromStart, bool muted)
 {
+    endViewerPlay();
     fetchPlayItem(itemId, fromStart, std::nullopt, {}, muted);
 }
 
 void AppController::playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks)
 {
+    beginViewerPlay(itemId, false);
     fetchPlayItem(itemId, false, userPlayDestination(), {}, false, CarriedPosition { positionTicks, runtimeTicks });
 }
 
@@ -860,6 +864,7 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
         return;
     }
     // Local history never relays a position or play request to a remote device.
+    beginViewerPlay(itemId, false);
     fetchPlayItem(itemId, false, std::nullopt, accountId);
 }
 
@@ -909,12 +914,14 @@ void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDes
                     }
                     playQueuedItem(item, fromStart, destination, position, muted);
                 },
-                [this, destination](const std::exception_ptr& error) {
+                [this, itemId, destination](const std::exception_ptr& error) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
                         return;
-                    showFailure(exceptionMessage(error));
+                    const QString message = Diagnostics::userError(exceptionMessage(error));
+                    if (!viewerPlayFailed(itemId, error))
+                        showErrorToast(message);
                 },
                 "play item by id");
         },
@@ -923,6 +930,7 @@ void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDes
 
 void AppController::playFromModel(QObject *model, int index, bool fromStart)
 {
+    endViewerPlay();
     if (!model)
         return;
     const auto destination = userPlayDestination();
@@ -954,6 +962,7 @@ void AppController::playFromModel(QObject *model, int index, bool fromStart)
         return;
     }
     const MovieItem item = movieModel->movieAt(index);
+    beginViewerPlay(item.id, fromStart);
     if (isBrowseContainer(item))
         playOrOpen(item, fromStart);
     else if (item.itemType == QStringLiteral("Episode") && !item.seriesId.isEmpty())
@@ -1061,6 +1070,7 @@ RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cance
 
 void AppController::stopPlayback()
 {
+    endViewerPlay();
     m_player->stop();
 }
 
@@ -1126,6 +1136,7 @@ void AppController::stepLocalPlaybackQueue(int direction)
 
 void AppController::playQueueNext()
 {
+    endViewerPlay();
     if (m_player->localPlaylist()) {
         m_player->stepLocalPlaylist(1);
         return;
@@ -1155,6 +1166,7 @@ void AppController::playLocalQueueNext(PlayDestination destination)
 
 void AppController::playQueuePrevious()
 {
+    endViewerPlay();
     if (m_player->localPlaylist()) {
         m_player->stepLocalPlaylist(-1);
         return;
@@ -1184,6 +1196,7 @@ void AppController::playLocalQueuePrevious(PlayDestination destination)
 
 void AppController::playQueueItem(int index)
 {
+    endViewerPlay();
     if (m_player->localPlaylist()) {
         m_player->selectLocalPlaylistEntry(queueEntryId(index));
         return;
@@ -1550,6 +1563,7 @@ int AppController::randomPlayableIndex(const std::vector<MovieItem>& items)
 
 void AppController::playModel(MovieGridModel *model, bool shuffled)
 {
+    endViewerPlay();
     if (!model)
         return;
     const std::vector<MovieItem>& items = model->movies();
@@ -1610,6 +1624,7 @@ void AppController::queueEpisodicContainer(const QString& seriesId, const QStrin
 
 void AppController::playEpisodicContainer(const QString& seriesId, const QString& seasonId)
 {
+    endViewerPlay();
     if (seriesId.isEmpty())
         return;
     cancelPendingPlaybackRequests();
@@ -1854,7 +1869,8 @@ void AppController::playQueueCurrent(
         this,
         startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt, {},
             !fromStart && !explicitPositionTicks, autoAdvance),
-        []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback startup");
+        []() {}, [this, itemId = item.id](const std::exception_ptr& error) { playbackStartFailed(error, itemId); },
+        "playback startup");
 }
 
 QCoro::Task<void> AppController::releaseLiveStream()
@@ -2001,6 +2017,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     m_player->play(session, startPaused, restartActive);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
+    playStarted(playItem.id);
     m_playingAccountId = m_provider->accountOf(session.itemId);
     emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
@@ -2179,17 +2196,26 @@ void AppController::showPageFailure(const QString& detail, UserErrorFormatter::C
 
 // A play that failed before it reached the player ends every loading state,
 // a queue step's included, and leaves the player showing the error.
-void AppController::playbackStartFailed(const std::exception_ptr& error)
+// A play the viewer asked for is explained by its problem instead of a toast.
+void AppController::playbackStartFailed(const std::exception_ptr& error, const QString& itemId)
 {
-    showPlaybackFailure(Diagnostics::userError(exceptionMessage(error)));
+    const QString message = Diagnostics::userError(exceptionMessage(error));
+    endPlaybackStart(message);
+    if (!viewerPlayFailed(itemId, error))
+        showErrorToast(message);
 }
 
 void AppController::showPlaybackFailure(const QString& message)
 {
+    endPlaybackStart(message);
+    showErrorToast(message);
+}
+
+void AppController::endPlaybackStart(const QString& message)
+{
     setPlaybackTransition(false);
     setBusy(false);
     m_player->reportStartFailure(message);
-    showErrorToast(message);
 }
 
 void AppController::showProblem(const QString& message, bool background)
