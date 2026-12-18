@@ -188,6 +188,8 @@ public:
     bool updateResumeTicks(const QString& itemId, qint64 resumeTicks);
     bool updatePlayed(const QString& itemId, bool played);
     bool updatePeople(const QString& itemId, const QList<PersonItem>& people);
+    // Another copy of the playing title takes its place in the queue.
+    bool replaceCurrent(const MovieItem& item);
 
 signals:
     void queueChanged();

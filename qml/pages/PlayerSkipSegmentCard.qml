@@ -9,7 +9,10 @@ Row {
 
     required property var overlay
     readonly property int targetSize: Math.max(Metrics.touchTargetPx, overlay.dp(56))
+    readonly property bool sourcePrompt: overlay.sourcePromptVisible
     readonly property string label: {
+        if (sourcePrompt)
+            return qsTr("Switch")
         switch (overlay.player.activeSegmentType) {
         case "Intro":
             return qsTr("Skip intro")
@@ -29,6 +32,32 @@ Row {
     visible: overlay.segmentPromptVisible
     spacing: overlay.dp(8)
     z: 30
+
+    Rectangle {
+        visible: root.sourcePrompt
+        height: root.targetSize
+        width: Math.min(promptText.implicitWidth + root.overlay.dp(36), root.overlay.dp(520))
+        radius: height / 2
+        color: Theme.overlayScrimStrong
+        border.color: Theme.borderStrong
+        border.width: Theme.hoverBorderWidth
+
+        AppText {
+            id: promptText
+            objectName: "sourcePromptText"
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: root.overlay.dp(18)
+            anchors.rightMargin: root.overlay.dp(18)
+            text: root.sourcePrompt ? root.overlay.sourcePromptMessage : ""
+            color: Theme.textPrimary
+            font.pixelSize: root.overlay.dp(16)
+            maximumLineCount: 2
+            wrapMode: Text.Wrap
+            elide: Text.ElideRight
+        }
+    }
 
     component SegmentButton: Rectangle {
         id: button
@@ -68,7 +97,7 @@ Row {
         buttonName: root.label
         zone: "skip"
         width: Math.max(height, content.implicitWidth + root.overlay.dp(36))
-        onTriggered: root.overlay.skipActiveSegment()
+        onTriggered: root.overlay.acceptPrompt()
 
         Row {
             id: content
@@ -77,7 +106,7 @@ Row {
 
             MaterialIcon {
                 anchors.verticalCenter: parent.verticalCenter
-                name: "skip_next"
+                name: root.sourcePrompt ? "swap_horiz" : "skip_next"
                 iconColor: Theme.textPrimary
                 iconSize: root.overlay.dp(24)
                 Accessible.ignored: true
@@ -96,7 +125,7 @@ Row {
 
     SegmentButton {
         objectName: "dismissSegmentButton"
-        buttonName: qsTr("Dismiss skip prompt")
+        buttonName: root.sourcePrompt ? qsTr("Dismiss source prompt") : qsTr("Dismiss skip prompt")
         zone: "skipDismiss"
         width: height
         onTriggered: root.overlay.dismissActiveSegment()

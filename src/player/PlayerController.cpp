@@ -1215,7 +1215,8 @@ void PlayerController::observeMpvProperties(mpv_handle *handle)
     mpv_observe_property(handle, 0, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "video-bitrate", MPV_FORMAT_DOUBLE);
     mpv_observe_property(handle, 0, "audio-bitrate", MPV_FORMAT_DOUBLE);
-    for (const char *name : { "current-vo", "current-ao", "video-codec", "video-dec-params/pixelformat" })
+    // current-ao is observed once, above: refreshAudioFilterOutputs logs it.
+    for (const char *name : { "current-vo", "video-codec", "video-dec-params/pixelformat" })
         mpv_observe_property(handle, kOutputDiagnosticObservation, name, MPV_FORMAT_STRING);
     if (platformMpvOptionProfile() == MpvOptionProfile::Platform::Desktop) {
         mpv_observe_property(handle, kOutputDiagnosticObservation, "current-gpu-context", MPV_FORMAT_STRING);
@@ -1422,6 +1423,11 @@ int PlayerController::selectedAudioIndex() const
     return m_tracks.selectedAudioIndex();
 }
 
+SeriesTrackPreferences PlayerController::selectedTrackPreferences() const
+{
+    return m_tracks.selectedTrackPreferences();
+}
+
 bool PlayerController::backAllowed() const
 {
     return m_backAllowed;
@@ -1577,6 +1583,17 @@ void PlayerController::discardPreparedMpvForOptionChange(const char *reason)
     }
 }
 
+void PlayerController::discardPreparedMpvForRuntimeOptionChange(const char *reason)
+{
+    // Adoption compares these options with the prepared core's snapshot and
+    // re-applies any that changed before it loads (completePlaySessionLoad),
+    // so the prepared core stays. A user's mpv.conf is parsed after options
+    // set before initialization and adoption leaves them to it: that core is
+    // built again with the new value.
+    if (usesUserMpvConfig())
+        discardPreparedMpvForOptionChange(reason);
+}
+
 bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_handle *handle, bool preserveTrackSelection,
     const SubtitlePreferences *previousPreferences)
 {
@@ -1639,6 +1656,14 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     if (!handle)
         return false;
     const bool idlePrepared = true;
+    const auto fail = [this, handle](const QString& message) {
+        destroyMpvOffThread(handle);
+        m_adoptedMpvMetadata.reset();
+        m_appliedRequestHeaders.clear();
+        m_errorText = message;
+        emit playbackStateChanged();
+        return false;
+    };
 
     // The preparation worker owns its snapshot until this handoff. Reuse
     // matching pre-initialized options and queue only what changed.
@@ -1652,12 +1677,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
             m_demuxerCacheReplies = 0;
             m_appliedDemuxerTarget = m_activeDemuxerTarget;
         } else if (!applyInitialDemuxerCacheTarget(handle)) {
-            destroyMpvOffThread(handle);
-            m_adoptedMpvMetadata.reset();
-            m_appliedRequestHeaders.clear();
-            m_errorText = QStringLiteral("libmpv rejected the cache limits.");
-            emit playbackStateChanged();
-            return false;
+            return fail(QStringLiteral("libmpv rejected the cache limits."));
         }
     }
 
@@ -1670,24 +1690,12 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         && (!adopted.has_value() || adopted->userConfig != userConfig || !adopted->muteApplied
             || adopted->muted != currentMuted);
     if ((needVolumeUpdate && !setAsyncMpvProperty(handle, "volume", QByteArray::number(currentVolume).constData()))
-        || (needMuteUpdate && !setAsyncMpvProperty(handle, "mute", currentMuted ? "yes" : "no"))) {
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = QStringLiteral("Failed to restore the playback volume.");
-        emit playbackStateChanged();
-        return false;
-    }
+        || (needMuteUpdate && !setAsyncMpvProperty(handle, "mute", currentMuted ? "yes" : "no")))
+        return fail(QStringLiteral("Failed to restore the playback volume."));
 
     QString surfaceError;
-    if (!configurePlatformMpvSurface(handle, *m_window, needsVideoSurface, embeddedVideo, surfaceError)) {
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = surfaceError;
-        emit playbackStateChanged();
-        return false;
-    }
+    if (!configurePlatformMpvSurface(handle, *m_window, needsVideoSurface, embeddedVideo, surfaceError))
+        return fail(surfaceError);
 
     // A runtime change can arrive while the idle core is being prepared.
     mpv_request_log_messages(handle, m_mpvLogLevel.constData());
@@ -1705,13 +1713,8 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
     if (!attachPlatformMpvSurface(
             handle, needsVideoSurface, embeddedVideo, *this,
             [this](const QString& message) { handleVideoRenderError(message); }, attachmentError)) {
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = attachmentError;
         m_statusText = QStringLiteral("Playback unavailable");
-        emit playbackStateChanged();
-        return false;
+        return fail(attachmentError);
     }
 
     const bool embeddedVideoOutput = needsVideoSurface && embeddedVideo;
@@ -1724,12 +1727,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         if (needsVideoSurface)
             releasePlatformMpvSurface(m_embeddedVideoOutput);
         m_embeddedVideoOutput = false;
-        destroyMpvOffThread(handle);
-        m_adoptedMpvMetadata.reset();
-        m_appliedRequestHeaders.clear();
-        m_errorText = QStringLiteral("Failed to start the libmpv event loop.");
-        emit playbackStateChanged();
-        return false;
+        return fail(QStringLiteral("Failed to start the libmpv event loop."));
     }
     if (embeddedChanged)
         emit playbackStateChanged();
@@ -2047,12 +2045,8 @@ void PlayerController::completePlaySessionLoad(
             && qFuzzyCompare(adopted->playbackSpeed + 1.0, effectivePlaybackSpeed() + 1.0)
             && adopted->subtitlePreferences == m_subtitlePreferences
             && adopted->subtitlesEnabled == m_tracks.subtitlesEnabled() && adopted->hdrPlayback == m_hdrPlayback;
-        if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle)) {
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText = QStringLiteral("libmpv rejected the playback settings.");
-            stopProgressReporting(true);
-            return;
-        }
+        if (!runtimeMatches && !applyMpvRuntimeOptions(MpvOptionApplyMode::Runtime, handle))
+            return failLoad(QStringLiteral("libmpv rejected the playback settings."));
     }
 
     m_mpvLifecycle.beginFileLoad();
@@ -2061,39 +2055,23 @@ void PlayerController::completePlaySessionLoad(
     // timeline before the server's scheduled Unpause command. Set pause on
     // the idle mpv core before loadfile so even the first decoded frame is
     // held. Ordinary playback explicitly clears any inherited pause state.
-    if (!setAsyncMpvProperty(handle, "pause", m_paused ? "yes" : "no")) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = QStringLiteral("libmpv rejected the initial playback state.");
-        stopProgressReporting(true);
-        return;
-    }
+    if (!setAsyncMpvProperty(handle, "pause", m_paused ? "yes" : "no"))
+        return failLoad(QStringLiteral("libmpv rejected the initial playback state."));
 
     QString subtitlePreloadError;
-    if (!applyPlatformSubtitlePreload(handle, session, m_subtitlePreferences.language, subtitlePreloadError)) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = subtitlePreloadError;
-        stopProgressReporting(true);
-        return;
-    }
+    if (!applyPlatformSubtitlePreload(handle, session, m_subtitlePreferences.language, subtitlePreloadError))
+        return failLoad(subtitlePreloadError);
 
     QByteArray urlBytes = session.url.toUtf8();
     if (usesUserMpvConfig() || m_sessionRequestHeaders != m_appliedRequestHeaders) {
-        if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders, true)) {
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText = QStringLiteral("libmpv rejected the authenticated media request.");
-            stopProgressReporting(true);
-            return;
-        }
+        if (!MpvOptionProfile::applyRequestHeaders(handle, m_sessionRequestHeaders, true))
+            return failLoad(QStringLiteral("libmpv rejected the authenticated media request."));
         m_appliedRequestHeaders = m_sessionRequestHeaders;
     }
     // The core was prepared with tls-verify=yes, ahead of any user config.
     // This re-asserts it against a user script that lowered it since.
-    if (!setAsyncMpvProperty(handle, "tls-verify", "yes")) {
-        m_mpvLifecycle.cancelFileLoad();
-        m_errorText = QStringLiteral("libmpv could not enable secure certificate verification.");
-        stopProgressReporting(true);
-        return;
-    }
+    if (!setAsyncMpvProperty(handle, "tls-verify", "yes"))
+        return failLoad(QStringLiteral("libmpv could not enable secure certificate verification."));
     if (!m_localPlaylist && m_api && m_tlsTrust) {
         const QSslCertificate& certificate = m_sessionTrustCertificate;
         if (!certificate.isNull()) {
@@ -2105,20 +2083,12 @@ void PlayerController::completePlaySessionLoad(
             QFile trustFile(trustPath);
             if ((!trustFile.exists() || trustFile.size() == 0)
                 && (!trustFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
-                    || trustFile.write(certificatePem) != certificatePem.size())) {
-                m_mpvLifecycle.cancelFileLoad();
-                m_errorText = QStringLiteral("The trusted server certificate could not be prepared for playback.");
-                stopProgressReporting(true);
-                return;
-            }
+                    || trustFile.write(certificatePem) != certificatePem.size()))
+                return failLoad(QStringLiteral("The trusted server certificate could not be prepared for playback."));
             trustFile.close();
             const QByteArray encodedTrustPath = QFile::encodeName(trustPath);
-            if (!setAsyncMpvProperty(handle, "tls-ca-file", encodedTrustPath.constData())) {
-                m_mpvLifecycle.cancelFileLoad();
-                m_errorText = QStringLiteral("libmpv rejected the trusted server certificate.");
-                stopProgressReporting(true);
-                return;
-            }
+            if (!setAsyncMpvProperty(handle, "tls-ca-file", encodedTrustPath.constData()))
+                return failLoad(QStringLiteral("libmpv rejected the trusted server certificate."));
         }
     }
     const double startSeconds
@@ -2126,12 +2096,8 @@ void PlayerController::completePlaySessionLoad(
     const double streamStartSeconds = m_timeline.streamSeconds(startSeconds);
     if (streamStartSeconds >= 0.001) {
         const QByteArray startValue = QByteArray::number(streamStartSeconds, 'f', 3);
-        if (!setAsyncMpvProperty(handle, "start", startValue.constData())) {
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText = QStringLiteral("libmpv rejected the resume position.");
-            stopProgressReporting(true);
-            return;
-        }
+        if (!setAsyncMpvProperty(handle, "start", startValue.constData()))
+            return failLoad(QStringLiteral("libmpv rejected the resume position."));
         qInfo() << "player: resume source seconds=" << startSeconds << "stream seconds=" << streamStartSeconds;
     }
 #ifdef Q_OS_ANDROID
@@ -2139,37 +2105,21 @@ void PlayerController::completePlaySessionLoad(
     if (contentUrl.scheme() == QLatin1String("content")) {
         m_contentPlaybackFile.setFileName(contentUrl.toString(QUrl::FullyEncoded));
         if (!m_contentPlaybackFile.open(QIODevice::ReadOnly) || m_contentPlaybackFile.handle() < 0
-            || lseek(m_contentPlaybackFile.handle(), 0, SEEK_SET) == static_cast<off_t>(-1)) {
-            m_contentPlaybackFile.close();
-            m_mpvLifecycle.cancelFileLoad();
-            m_errorText
-                = QStringLiteral("The downloaded file could not be opened for seekable playback. Check folder access.");
-            stopProgressReporting(true);
-            return;
-        }
+            || lseek(m_contentPlaybackFile.handle(), 0, SEEK_SET) == static_cast<off_t>(-1))
+            return failLoad(
+                QStringLiteral("The downloaded file could not be opened for seekable playback. Check folder access."));
         urlBytes = QByteArrayLiteral("fd://") + QByteArray::number(m_contentPlaybackFile.handle());
     }
 #endif
     if (m_localPlaylist) {
-        if (!loadLocalFiles(localFiles)) {
-            m_errorText = QStringLiteral("mpv could not open the local playlist or files.");
-            stopProgressReporting(true);
-            scheduleMpvTeardown();
-            return;
-        }
+        if (!loadLocalFiles(localFiles))
+            return failLoad(QStringLiteral("mpv could not open the local playlist or files."));
         int64_t playlistCount = 0;
-        if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0) {
-            m_errorText = QStringLiteral("The local playlist contains no playable entries.");
-            stopProgressReporting(true);
-            scheduleMpvTeardown();
-            return;
-        }
+        if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0)
+            return failLoad(QStringLiteral("The local playlist contains no playable entries."));
         const char *start[] = { "playlist-play-index", "0", nullptr };
-        if (mpv_command(handle, start) < 0) {
-            m_errorText = QStringLiteral("mpv could not start the local playlist.");
-            stopProgressReporting(true);
-            scheduleMpvTeardown();
-        }
+        if (mpv_command(handle, start) < 0)
+            failLoad(QStringLiteral("mpv could not start the local playlist."));
         return;
     }
     QByteArray loadFileOptions = MpvOptionProfile::loadFileOptions(session);
@@ -2229,13 +2179,24 @@ void PlayerController::submitTransportLoad(quint64 serial)
 
 void PlayerController::failTransportLoad(bool configuration)
 {
+    failLoad(configuration ? QStringLiteral("libmpv rejected the streaming policy.")
+                           : QStringLiteral("libmpv rejected the playback URL."));
+}
+
+void PlayerController::failLoad(const QString& message)
+{
     m_mpvLifecycle.cancelFileLoad();
-    m_errorText = configuration ? QStringLiteral("libmpv rejected the streaming policy.")
-                                : QStringLiteral("libmpv rejected the playback URL.");
+    m_errorText = message;
 #ifdef Q_OS_ANDROID
-    if (m_contentPlaybackFile.isOpen())
-        scheduleMpvTeardown();
+    // mpv never opened fd:// for a load that failed before or at loadfile, so
+    // the descriptor can close now and the core can still retire off the GUI
+    // thread: teardownMpv destroys it synchronously while the file is open.
+    m_contentPlaybackFile.close();
 #endif
+    // The END_FILE order: the stop report may synchronously start a successor,
+    // so the teardown is scheduled against this core before it goes out. A
+    // successor retires the core itself, and the timer then finds it gone.
+    scheduleMpvTeardown();
     stopProgressReporting(true);
 }
 
@@ -3041,6 +3002,9 @@ void PlayerController::refreshAudioFilterOutputs()
         || (!driverName.isEmpty() && !device.startsWith(driverName + u'/')))
         device.clear();
     mpv_free(driver);
+    if (m_mpvAudioDriver != driverName)
+        qInfo().noquote() << "player: output diagnostic current-ao"
+                          << (driverName.isEmpty() ? QStringLiteral("unavailable") : driverName);
     if (m_mpvAudioDevice == device && m_mpvAudioDevices == devices && m_mpvAudioDriver == driverName)
         return;
     m_mpvAudioDevice = std::move(device);
@@ -3182,7 +3146,7 @@ void PlayerController::setToneMappingVisualizationEnabled(bool enabled)
     if (auto *handle = m_mpvLifecycle.handle()) {
         applyMpvRuntimeOption(MpvRuntimeOption::ToneMappingVisualization, MpvOptionApplyMode::Runtime, handle);
     } else {
-        discardPreparedMpvForOptionChange("tone mapping visualization change");
+        discardPreparedMpvForRuntimeOptionChange("tone mapping visualization change");
     }
 
     emit toneMappingVisualizationEnabledChanged();
@@ -3203,7 +3167,7 @@ void PlayerController::setAudioDelayMs(int delayMs)
         applyMpvRuntimeOption(MpvRuntimeOption::AudioDelay, MpvOptionApplyMode::Runtime, handle);
     } else {
         qInfo() << "player: audio delay stored without active mpv";
-        discardPreparedMpvForOptionChange("audio delay change");
+        discardPreparedMpvForRuntimeOptionChange("audio delay change");
     }
 
     emit audioDelayMsChanged();
@@ -3218,7 +3182,7 @@ void PlayerController::setFileAudioDelayMs(int delayMs)
     if (auto *handle = m_mpvLifecycle.handle())
         applyMpvRuntimeOption(MpvRuntimeOption::AudioDelay, MpvOptionApplyMode::Runtime, handle);
     else
-        discardPreparedMpvForOptionChange("file audio delay change");
+        discardPreparedMpvForRuntimeOptionChange("file audio delay change");
     emit fileAudioDelayMsChanged();
     emit effectiveAudioDelayMsChanged();
 }
@@ -3231,7 +3195,7 @@ void PlayerController::setSubtitleDelayMs(int delayMs)
     if (auto *handle = m_mpvLifecycle.handle())
         applyMpvRuntimeOption(MpvRuntimeOption::SubtitleDelay, MpvOptionApplyMode::Runtime, handle);
     else
-        discardPreparedMpvForOptionChange("subtitle delay change");
+        discardPreparedMpvForRuntimeOptionChange("subtitle delay change");
     emit subtitleDelayMsChanged();
 }
 
@@ -3378,7 +3342,7 @@ void PlayerController::changePlaybackSpeed(double speed, bool syncOverride, bool
         if (auto *handle = m_mpvLifecycle.handle()) {
             applyMpvRuntimeOption(MpvRuntimeOption::PlaybackSpeed, MpvOptionApplyMode::Runtime, handle);
         } else {
-            discardPreparedMpvForOptionChange("playback speed change");
+            discardPreparedMpvForRuntimeOptionChange("playback speed change");
         }
         emit effectivePlaybackSpeedChanged();
     }
@@ -3412,7 +3376,7 @@ void PlayerController::setSubtitlePreferences(const SubtitlePreferences& prefere
         applyMpvSubtitleOptions(MpvOptionApplyMode::Runtime, handle, preserveTrackSelection,
             preserveTrackSelection || usesUserMpvConfig() ? &previousPreferences : nullptr);
     } else {
-        discardPreparedMpvForOptionChange("subtitle preferences change");
+        discardPreparedMpvForRuntimeOptionChange("subtitle preferences change");
     }
 }
 

@@ -418,6 +418,12 @@ Server-bound group and remote-play queues reject foreign account IDs with `mixed
 before invoking the provider. Media/container IDs, `mediaFileId`, and `coveredItemIds` are account-scoped; playlist entry IDs remain
 opaque within their container.
 
+Search merges one title found on several accounts (shared IMDb/TMDb/TVDB IDs, or the same
+title and year) into one result that keeps every copy. The details page and the player's
+Source menu rank the copies by quality from each copy's `details`; downloads lead, and copies
+that probably won't play (over the measured link, a codec this device can't decode, offline,
+heavy buffering, or `playable: false`) follow with a reason.
+
 Multi-episode files can be represented in two ways: a single `Episode` item with `episode` and an
 inclusive `episodeEnd` (e.g. Jellyfin/Emby `IndexNumber` + `IndexNumberEnd`), or separate `Episode`
 items sharing an opaque `mediaFileId` (e.g. Plex items backed by the same `Part.file`, hashed so

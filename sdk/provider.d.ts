@@ -209,6 +209,11 @@ export interface Item {
     links?: { name: string; url: string }[];
     people?: { id: string; name: string; type?: string; role?: string; imageTag?: string }[];
     variants?: Variant[];
+    /** False when this source only describes the title and has nothing to play for it, such as a
+     *  catalogue entry with no stream source behind it. Absent or true: playable. Search shows a
+     *  title found on several sources from a playable copy, ranks lookups after playable answers
+     *  as close to the query, and lists them last in the source menu. */
+    playable?: boolean;
     /** TvChannel: the number viewers tune by, such as "7" or "7.1". */
     channelNumber?: string;
     /** TvChannel: an audio-only station. */
@@ -446,6 +451,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
      * Missing capabilities means no offers; undeclared flags cannot enable features.
      */
     describe(): { artwork?: string; capabilities?: Capabilities;
+        /** Replaces the line sign-in gave; omit to keep it. */
+        detail?: string;
         activation?: { familyId: string; identityId: string } };
 
     libraries?: Operation<{}, { items: { id: string; title: string; collectionType?: string; posterTag?: string;

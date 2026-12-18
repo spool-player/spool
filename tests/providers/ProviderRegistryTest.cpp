@@ -697,6 +697,136 @@ void failedAccountSaveKeepsTheCredential()
 }
 #endif
 
+// describe().detail lets a provider correct the line under a saved account's
+// name that sign-in stored, without the viewer signing in again. A sign-in or
+// reconnect keeps the line its own result gave.
+void savedAccountDetailFollowsDescribe()
+{
+    stage("account detail: sign-in, reconnect and describe()");
+    QTemporaryDir directory;
+    require(directory.isValid(), "account detail temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    require(
+        ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "account detail fixture installs");
+    const auto open = [&](DatabaseManager& database, ProviderRegistry& registry) {
+        require(database.initialize(cachePath), "account detail database opens");
+        QCoro::waitFor(database.schemaVersionAsync());
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+    };
+    const auto detailOf = [](const ProviderRegistry& registry, const QString& id) {
+        for (const ProviderAccount& account : registry.accountList()) {
+            if (account.id == id)
+                return account.detail;
+        }
+        return QStringLiteral("<missing>");
+    };
+    const auto complete
+        = [](ProviderUiContext *login, const QString& key, const QString& detail, const QVariantMap& configuration) {
+              require(login, "the login context opens");
+              login->complete({ { QStringLiteral("account"), key }, { QStringLiteral("label"), key },
+                  { QStringLiteral("group"), key }, { QStringLiteral("detail"), detail },
+                  { QStringLiteral("configuration"), configuration } });
+          };
+    const QString email = QStringLiteral("alex@example.com");
+    const QString longLine = QString(300, QLatin1Char('x'));
+    // Joiners stay: Persian and Indic words and joined emoji need them.
+    const QString multiLine = QStringLiteral("  alex@e\u200Dxample.com\n2 add\u200C-ons\t(2\u202E skipped)\a\r\n");
+    const QString oneLine = QStringLiteral("alex@e\u200Dxample.com 2 add\u200C-ons (2 skipped)");
+    QString alex;
+    QString lengthy;
+    QString wrapped;
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        const auto signIn = [&](const QString& key, const QString& detail, const QVariantMap& configuration) {
+            QString added;
+            const auto connection = QObject::connect(
+                &registry, &ProviderRegistry::accountAdded, [&added](const QString& id) { added = id; });
+            complete(qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test"))), key,
+                detail, configuration);
+            waitUntil(
+                [&] { return !added.isEmpty() && registry.sourceRunning(added); }, "the signed-in account starts");
+            QObject::disconnect(connection);
+            return added;
+        };
+        alex = signIn(QStringLiteral("alex"), QStringLiteral("alex@example.com · 2 add-ons (2 skipped)"),
+            { { QStringLiteral("token"), QStringLiteral("alex-secret") },
+                { QStringLiteral("describeDetail"), email } });
+        require(detailOf(registry, alex) == QStringLiteral("alex@example.com · 2 add-ons (2 skipped)"),
+            "a sign-in keeps the line its own result gave, whatever its account describes");
+        lengthy = signIn(QStringLiteral("lengthy"), longLine, { { QStringLiteral("token"), QStringLiteral("l") } });
+        wrapped = signIn(QStringLiteral("wrapped"), multiLine, { { QStringLiteral("token"), QStringLiteral("w") } });
+        require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')), "a sign-in's line is bounded");
+        require(detailOf(registry, wrapped) == oneLine,
+            "a sign-in's line is one line, without control or bidi characters, keeping joiners");
+
+        bool reconnected = false;
+        const auto connection = QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished,
+            [&](const QString& id, bool selected) { reconnected = id == alex && selected; });
+        complete(qobject_cast<ProviderUiContext *>(
+                     registry.beginSetup(QStringLiteral("fixture.test"), alex, QStringLiteral("reconnect"))),
+            QStringLiteral("alex"), QStringLiteral("Reconnected line"),
+            { { QStringLiteral("token"), QStringLiteral("alex-renewed") },
+                { QStringLiteral("describeDetail"), email } });
+        waitUntil([&] { return reconnected; }, "the reconnected account starts again");
+        QObject::disconnect(connection);
+        require(detailOf(registry, alex) == QStringLiteral("Reconnected line"),
+            "a reconnect keeps the line its own result gave, whatever its account describes");
+    }
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        int changes = 0;
+        QObject::connect(&registry, &ProviderRegistry::accountsChanged, &registry, [&] { ++changes; });
+        int started = 0;
+        QObject::connect(&registry, &ProviderRegistry::sourceStarted, &registry, [&] { ++started; });
+        open(database, registry);
+        waitUntil(
+            [&] {
+                return registry.sourceRunning(alex) && registry.sourceRunning(lengthy)
+                    && registry.sourceRunning(wrapped);
+            },
+            "the saved accounts start");
+        require(detailOf(registry, alex) == email, "a saved account shows the line its provider describes now");
+        require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')) && detailOf(registry, wrapped) == oneLine,
+            "an account whose provider describes no line keeps the stored one");
+
+        // Each restart reports how many account-list notices it sent.
+        const auto restart = [&](const QVariant& detail) {
+            const int before = started;
+            changes = 0;
+            registry.restartAccount(alex, { { QStringLiteral("describeDetail"), detail } });
+            waitUntil([&] { return started > before && registry.sourceRunning(alex); }, "the account restarts");
+            return changes;
+        };
+        restart(longLine);
+        require(detailOf(registry, alex) == detailOf(registry, lengthy),
+            "an over-long described line is bounded exactly as at sign-in");
+        restart(multiLine);
+        require(detailOf(registry, alex) == detailOf(registry, wrapped),
+            "a multi-line described line is cleaned exactly as at sign-in");
+        restart(email);
+        require(detailOf(registry, alex) == email, "a restarted account takes its provider's new line");
+        const int unchanged = restart(email);
+        const int unnamed = restart(42);
+        require(detailOf(registry, alex) == email, "a line that is not a string leaves the stored one");
+        require(unchanged == unnamed, "an unchanged line sends no notice beyond the start's own");
+    }
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        waitUntil([&] { return registry.sourceRunning(alex); }, "the saved account starts once more");
+        require(detailOf(registry, alex) == email,
+            "the described line was saved: it stays when the provider no longer names one");
+    }
+}
+
 SPOOL_TEST_MAIN("provider-registry")
 {
     QCoreApplication app(argc, argv);
@@ -735,6 +865,7 @@ SPOOL_TEST_MAIN("provider-registry")
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
     deviceNameForLaterRuntimes();
+    savedAccountDetailFollowsDescribe();
     stage("legacy migration, sign-in and source calls");
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");

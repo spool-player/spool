@@ -93,9 +93,13 @@ export function createSource(config, sourceHost) {
                 throw new Error(config.describeFailure);
             if (config.describeDelay)
                 return sourceHost.delay(config.describeDelay).then(function() { return {}; });
-            return {artwork: 'https://img.invalid/{itemId}/{type}?w={width}',
+            const description = {artwork: 'https://img.invalid/{itemId}/{type}?w={width}',
                 capabilities: {search: true, reporting: true, groupPlayback: true,
                     suggestions: !!config.catalogueCapabilities, playbackQueueReporting: !!config.catalogueCapabilities}};
+            // The line under the account's name, any type, as a provider might answer it.
+            if ('describeDetail' in config)
+                description.detail = config.describeDetail;
+            return description;
         },
         suggestions: function(args) {
             return {items: [item('suggestion')].slice(0, args.limit), cursor: null, exhausted: true};
@@ -153,7 +157,10 @@ export function createSource(config, sourceHost) {
         },
         details: function(args, host) {
             const result = {item: item(args.itemId)};
-            return config.delayedReads ? host.delay(20).then(function() { return result; }) : result;
+            if (config.variants && config.variants[args.itemId])
+                result.item.variants = config.variants[args.itemId];
+            const delay = config.delayedReads ? 20 : (config.detailsDelays || {})[args.itemId];
+            return delay ? host.delay(delay).then(function() { return result; }) : result;
         },
         items: function(args, host) {
             failing();
