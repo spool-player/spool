@@ -7,9 +7,11 @@ Item {
     id: root
     property string message: ""
     property bool isError: false
+    property bool pageScoped: false
     property var pending: []
     property string actionText: ""
     property var actionCallback: null
+    property var app: typeof App !== "undefined" ? App : null
     property var router: typeof Router !== "undefined" ? Router : null
     property var browse: typeof Browse !== "undefined" ? Browse : null
     property var liveTv: typeof LiveTv !== "undefined" ? LiveTv : null
@@ -25,30 +27,33 @@ Item {
     readonly property int defaultDurationMs: 2400
     readonly property int briefDurationMs: 1100
 
-    function display(text, duration, assertive, error) {
+    function display(text, duration, assertive, error, scoped) {
         message = text
         isError = Boolean(error)
+        pageScoped = Boolean(scoped)
         timer.interval = duration
         timer.restart()
         Accessible.announce(text, assertive ? Accessible.Assertive : Accessible.Polite)
     }
 
-    function show(text, durationMs, isError) {
+    function show(text, durationMs, isError, pageScoped) {
         const normalized = String(text || "")
         if (normalized.length === 0)
             return
         const duration = durationMs > 0 ? durationMs : defaultDurationMs
         const errorFlag = Boolean(isError)
+        const scopedFlag = Boolean(pageScoped)
         if (message.length === 0) {
             clearAction()
-            display(normalized, duration, errorFlag, errorFlag)
+            display(normalized, duration, errorFlag, errorFlag, scopedFlag)
             return
         }
         const next = pending.slice()
         next.push({
                       "text": normalized,
                       "duration": duration,
-                      "isError": errorFlag
+                      "isError": errorFlag,
+                      "pageScoped": scopedFlag
                   })
         while (next.length > 2)
             next.shift()
@@ -80,21 +85,32 @@ Item {
         if (pending.length === 0) {
             message = ""
             isError = false
+            pageScoped = false
             return
         }
         const next = pending.slice()
         const entry = next.shift()
         pending = next
-        display(entry.text, entry.duration, entry.isError, entry.isError)
+        display(entry.text, entry.duration, entry.isError, entry.isError, entry.pageScoped)
     }
 
-    function dismissErrors() {
-        pending = pending.filter(entry => !entry.isError)
-        if (message.length > 0 && isError) {
+    function dismissPageErrors() {
+        pending = pending.filter(entry => !entry.pageScoped)
+        if (message.length > 0 && pageScoped) {
             timer.stop()
             message = ""
             isError = false
+            pageScoped = false
             showNext()
+        }
+    }
+
+    Connections {
+        target: root.app
+        enabled: root.app !== null && root.app !== undefined
+        ignoreUnknownSignals: true
+        function onPageErrorToast(message) {
+            root.show(message, 0, true, true)
         }
     }
 
@@ -103,7 +119,7 @@ Item {
         enabled: root.router !== null && root.router !== undefined
         ignoreUnknownSignals: true
         function onRouteChanged() {
-            root.dismissErrors()
+            root.dismissPageErrors()
         }
     }
 
@@ -113,7 +129,7 @@ Item {
         ignoreUnknownSignals: true
         function onLoadErrorChanged() {
             if (root.browse && root.browse.loadFailed)
-                root.dismissErrors()
+                root.dismissPageErrors()
         }
     }
 
@@ -123,7 +139,7 @@ Item {
         ignoreUnknownSignals: true
         function onLoadErrorChanged() {
             if (root.liveTv && root.liveTv.loadFailed)
-                root.dismissErrors()
+                root.dismissPageErrors()
         }
     }
 
