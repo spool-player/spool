@@ -17,6 +17,15 @@ public:
     QStringList subtitleTracks() const;
     bool subtitlesEnabled() const;
     int selectedSubtitleIndex() const;
+    int secondarySubtitleIndex() const
+    {
+        return m_secondarySubtitleIndex;
+    }
+    std::optional<QByteArrayList> secondarySubtitleCommand(int index) const;
+    void applySecondarySubtitleSelection(int index)
+    {
+        m_secondarySubtitleIndex = index;
+    }
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
     QVariantList chapters() const;
@@ -57,6 +66,7 @@ private:
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
     int m_selectedSubtitleIndex = 0;
+    int m_secondarySubtitleIndex = 0;
     bool m_subtitlesEnabled = true;
     QStringList m_audioTracks;
     QList<int> m_audioIds;

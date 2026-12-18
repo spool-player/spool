@@ -116,6 +116,7 @@ struct PlayerControllerTestAccess {
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
     static void runRuntimeOptionsKeepPreparedCoreContract(NativeAppWindow& window, const QString& configDirectory);
+    static void runPlayerOptionsContract(NativeAppWindow& window, const QString& directory);
     static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
@@ -1525,6 +1526,75 @@ void Spool::PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContrac
     }
 }
 
+void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+    player.play(audioSession(directory, QStringLiteral("options"), 30), true);
+    waitUntil([&] { return player.fileLoaded(); }, "the silent options fixture loads");
+    require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Direct play"),
+        "direct audio has no picture controls");
+    player.m_session.playMethod = QStringLiteral("DirectStream");
+    require(player.playbackMethod() == QStringLiteral("Remux"), "direct stream label");
+    player.m_session.playMethod = QStringLiteral("Transcode");
+    require(player.playbackMethod() == QStringLiteral("Transcode"), "transcode without a known reason");
+    player.m_session.codecFallback = true;
+    require(player.playbackMethod() == QStringLiteral("Transcode (codec fallback)"), "known transcode reason");
+
+    // Exercise libmpv's option parser without opening a video window or hardware plane.
+    player.m_mediaKind = QStringLiteral("video");
+    require(!player.pictureModeAvailable(), "a direct Surface cannot apply mpv geometry");
+    player.m_starfishVideoOutput = true;
+    require(player.pictureModeAvailable(), "Starfish exports mpv crop regions");
+    player.setPictureMode(QStringLiteral("fill"));
+    waitUntil([&] { return mpvProperty(player, "panscan").toDouble() == 1; }, "fill crops in mpv");
+    player.setPictureMode(QStringLiteral("stretch"));
+    waitUntil([&] { return mpvProperty(player, "keepaspect") == "no"; }, "stretch ignores aspect");
+    player.setPictureMode(QStringLiteral("2.35:1"));
+    waitUntil([&] { return qAbs(mpvProperty(player, "video-aspect-override").toDouble() - 2.35) < 0.001; },
+        "mpv accepted the cinema ratio");
+    player.setPictureMode(QStringLiteral("fit"));
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "keepaspect") == "yes" && mpvProperty(player, "panscan").toDouble() == 0
+                && mpvProperty(player, "video-aspect-override").toDouble() < 0;
+        },
+        "fit restores original geometry");
+    player.m_starfishVideoOutput = false;
+    player.m_mediaKind = QStringLiteral("audio");
+
+    for (const auto& name : { QStringLiteral("first"), QStringLiteral("second") }) {
+        QFile file(directory + QLatin1Char('/') + name + QStringLiteral(".srt"));
+        require(file.open(QIODevice::WriteOnly) && file.write("1\n00:00:00,000 --> 00:00:05,000\nHello\n\n") > 0,
+            "subtitle fixture writes");
+        file.close();
+        require(player.mpvCommand({ "sub-add", QFile::encodeName(file.fileName()), "auto" }), "add sidecar");
+    }
+    waitUntil([&] { return player.subtitleTracks().size() == 3; }, "both tracks are available");
+    player.selectSubtitle(1);
+    player.setSubtitleDelayMs(-250);
+    player.selectSecondarySubtitle(2);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "secondary-sid") == "2"
+                && mpvProperty(player, "secondary-sub-delay").toDouble() == -0.25;
+        },
+        "second track inherits sync");
+    player.setSubtitleDelayMs(500);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "secondary-sub-delay").toDouble() == 0.5
+                && mpvProperty(player, "sub-delay").toDouble() == 0.5;
+        },
+        "sync changes affect both tracks");
+    player.selectSubtitle(2);
+    waitUntil([&] { return mpvProperty(player, "secondary-sid") == "no" && mpvProperty(player, "sid") == "2"; },
+        "promoting the second track frees it before selecting it");
+    player.stop();
+    player.teardownMpv();
+}
+
 // A quality or track change restarts the item, and the app restores the
 // file's audio and subtitle delays straight after (AppController's
 // startPlayback), while the restart still waits for its core. That core is the
@@ -1884,6 +1954,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());
+    PlayerControllerTestAccess::runPlayerOptionsContract(window, directory.path());
     PlayerControllerTestAccess::runRestartDelaysContract(window, directory.path());
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());

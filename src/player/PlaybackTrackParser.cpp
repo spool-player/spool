@@ -193,8 +193,13 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
             result.subtitleLabels.push_back(label);
             result.subtitleIds.push_back(id);
             appendTrackPreference(result.subtitlePreferences, track, nodeFlag(mapValue(track, "forced")));
-            if (nodeFlag(mapValue(track, "selected")))
-                result.selectedSubtitleIndex = result.subtitleIds.size() - 1;
+            if (nodeFlag(mapValue(track, "selected"))) {
+                // Both tracks are selected. Their order in the file is unrelated to their role.
+                if (nodeInt(mapValue(track, "main-selection")) == 1)
+                    result.secondarySubtitleIndex = result.subtitleIds.size() - 1;
+                else
+                    result.selectedSubtitleIndex = result.subtitleIds.size() - 1;
+            }
         } else if (type == QStringLiteral("audio")) {
             const QString language = prettyLanguage(nodeString(mapValue(track, "lang")));
             const QString title = cleanTrackTitle(nodeString(mapValue(track, "title")));

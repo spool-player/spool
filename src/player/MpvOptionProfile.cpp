@@ -801,8 +801,19 @@ SubtitleTextStyle MpvOptionProfile::subtitleTextStyle(const SubtitlePreferences&
     };
 }
 
+std::vector<MpvOption> MpvOptionProfile::pictureOptions(const QString& mode)
+{
+    const bool forced
+        = mode == QLatin1String("4:3") || mode == QLatin1String("16:9") || mode == QLatin1String("2.35:1");
+    if (!forced && mode != QLatin1String("fit") && mode != QLatin1String("fill") && mode != QLatin1String("stretch"))
+        return {};
+    return { { "keepaspect", mode == QLatin1String("stretch") ? "no" : "yes" },
+        { "panscan", mode == QLatin1String("fill") ? "1" : "0" },
+        { "video-aspect-override", forced ? mode.toLatin1() : QByteArrayLiteral("no") } };
+}
+
 std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
-    const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback)
+    const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback, bool dual)
 {
     const SubtitlePreferences& prefs = preferences;
     const QString subtitleMode = prefs.mode.isEmpty() ? QStringLiteral("Default") : prefs.mode;
@@ -838,7 +849,12 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "subs-fallback", mpvBool(!noSubtitles && !onlyForced && !smart) },
         { "subs-fallback-forced", "yes" },
         { "sub-ass", "yes" },
-        { "sub-ass-override", assOverride },
+        // With two languages, authored ASS positioning and image signs can occupy
+        // the opposite edge. Reserve the top for the translation until it is off.
+        { "sub-ass-override", dual ? QByteArrayLiteral("strip") : assOverride },
+        { "secondary-sub-ass-override", "strip" },
+        { "secondary-sub-pos", "0" },
+        { "secondary-sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) },
         { "sub-ass-override-colors", mpvBool(prefs.overrideTextColor) },
         { "sub-scale-signs", mpvBool(overrideGeometry) },
         { "sub-use-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
@@ -866,7 +882,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-sdf-shadow-dither", mpvBool(prefs.bitmapShadowDither) },
         { "sub-bold", mpvBool(prefs.textWeight == QStringLiteral("bold")) },
         { "sub-italic", mpvBool(prefs.textItalic) },
-        { "sub-pos", QByteArray::number(style.verticalPosition) },
+        { "sub-pos", QByteArray::number(dual ? qMax(75, style.verticalPosition) : style.verticalPosition) },
         // A zero default aligns the text baseline with the bitmap ink box.
         { "sub-margin-y", QByteArray::number(style.textMargin) },
         { "sub-color", style.textColor },
@@ -878,7 +894,8 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-image-color", recolorImages ? style.textColor : disabledColor },
         { "sub-image-color-mode", "replace" },
         { "sub-image-outline-color", recolorImages ? QByteArrayLiteral("#FF000000") : disabledColor },
-        { "sub-image-position", overrideGeometry ? QByteArrayLiteral("all") : QByteArrayLiteral("bottom-block") },
+        { "sub-image-position",
+            dual || overrideGeometry ? QByteArrayLiteral("all") : QByteArrayLiteral("bottom-block") },
     };
 }
 

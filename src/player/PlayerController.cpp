@@ -1542,6 +1542,9 @@ bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionA
         break;
     }
 
+    if (option == MpvRuntimeOption::SubtitleDelay && secondarySubtitleIndex() > 0
+        && mode == MpvOptionApplyMode::Runtime)
+        setAsyncMpvDoubleProperty(handle, "secondary-sub-delay", doubleValue);
     const bool numericOption = option == MpvRuntimeOption::AudioDelay || option == MpvRuntimeOption::SubtitleDelay
         || option == MpvRuntimeOption::PlaybackSpeed;
     const bool ok = mode == MpvOptionApplyMode::Initial ? setOption(handle, name, value.constData())
@@ -1610,9 +1613,11 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
     const auto& preferences = mode == MpvOptionApplyMode::Runtime && m_previewSubtitlePreferences
         ? *m_previewSubtitlePreferences
         : m_subtitlePreferences;
-    const auto options = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback);
+    const bool dual = secondarySubtitleIndex() > 0;
+    const auto options
+        = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual);
     const auto previousOptions = previousPreferences
-        ? MpvOptionProfile::subtitleOptions(*previousPreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback)
+        ? MpvOptionProfile::subtitleOptions(*previousPreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual)
         : std::vector<MpvOption> {};
     for (const MpvOption& option : options) {
         const auto previous = std::find_if(previousOptions.begin(), previousOptions.end(),
@@ -1826,6 +1831,8 @@ void PlayerController::playSession(
         }
     }
     const bool restartingSession = restartActive && m_sessionActive && m_session.itemId == session.itemId;
+    if (!restartingSession)
+        m_pictureMode = QStringLiteral("fit");
     if (restartingSession) {
         // A pause can arrive while the old render context is being released.
         // Carry the latest intent into the replacement's initial property.
@@ -2049,6 +2056,8 @@ void PlayerController::completePlaySessionLoad(
             return failLoad(QStringLiteral("libmpv rejected the playback settings."));
     }
 
+    if (pictureModeAvailable() && m_pictureMode != QLatin1String("fit"))
+        setPictureMode(m_pictureMode);
     m_mpvLifecycle.beginFileLoad();
 
     // SyncPlay queue preparation must never emit audio or advance the
@@ -2293,6 +2302,8 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_seeking = false;
     m_buffering = false;
     m_errorText.clear();
+    if (secondarySubtitleIndex() > 0)
+        selectSecondarySubtitle(0);
     m_tracks.resetForPlayback();
     m_fileAudioDelayMs = 0;
     m_subtitleDelayMs = 0;
@@ -2636,6 +2647,64 @@ void PlayerController::cycleAudio()
         selectAudio(*target);
 }
 
+QString PlayerController::playbackMethod() const
+{
+    if (m_session.playMethod == QLatin1String("DirectStream"))
+        return tr("Remux");
+    if (m_session.playMethod == QLatin1String("Transcode"))
+        return m_session.codecFallback ? tr("Transcode (codec fallback)") : tr("Transcode");
+    return m_session.playMethod == QLatin1String("DirectPlay") ? tr("Direct play") : QString {};
+}
+
+bool PlayerController::pictureModeAvailable() const
+{
+    // Starfish forwards mpv's source and destination rectangles to the plane.
+    // MediaCodec's direct Surface only uses those rectangles for the OSD.
+    return m_mediaKind == QLatin1String("video") && (m_embeddedVideoOutput || m_starfishVideoOutput);
+}
+
+void PlayerController::setPictureMode(const QString& mode)
+{
+    auto *handle = m_mpvLifecycle.handle();
+    if (!handle || !pictureModeAvailable())
+        return;
+    const auto options = MpvOptionProfile::pictureOptions(mode);
+    if (options.empty() || !applyAsyncOptions(handle, options))
+        return;
+    if (m_pictureMode != mode) {
+        m_pictureMode = mode;
+        emit playbackStateChanged();
+    }
+}
+
+void PlayerController::selectSecondarySubtitle(int index)
+{
+    const auto command = m_tracks.secondarySubtitleCommand(index);
+    if (!command || !mpvCommand(*command))
+        return;
+    const bool wasDual = secondarySubtitleIndex() > 0;
+    m_tracks.applySecondarySubtitleSelection(index);
+    auto *handle = m_mpvLifecycle.handle();
+    if (wasDual != (index > 0)) {
+        // Only change layout. Reapplying the entire profile here would overwrite
+        // unrelated settings from a personal mpv.conf.
+        const auto& prefs = m_previewSubtitlePreferences ? *m_previewSubtitlePreferences : m_subtitlePreferences;
+        for (const auto& option : MpvOptionProfile::subtitleOptions(prefs, true, m_hdrPlayback, index > 0)) {
+            if (option.name == "sub-ass-override" || option.name == "sub-image-position" || option.name == "sub-pos"
+                || (index > 0 && option.name.startsWith("secondary-sub-")))
+                setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
+        }
+        // mpv's forced-event filter is shared, even for a manually chosen translation.
+        if (prefs.mode == QLatin1String("OnlyForced") && !m_tracks.explicitlySelected(TrackKind::Subtitle))
+            setAsyncMpvProperty(handle, "sub-forced-events-only", index > 0 ? "no" : "yes");
+    }
+    if (index > 0) {
+        setAsyncMpvProperty(handle, "secondary-sub-visibility", "yes");
+        setAsyncMpvDoubleProperty(handle, "secondary-sub-delay", subtitleDelayMs() / 1000.0);
+    }
+    emit tracksChanged();
+}
+
 void PlayerController::selectSubtitle(int index)
 {
     selectTrack(TrackKind::Subtitle, index);
@@ -2688,6 +2757,9 @@ void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
 
 bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults)
 {
+    if (kind == TrackKind::Subtitle && secondarySubtitleIndex() > 0
+        && (index == 0 || index == secondarySubtitleIndex()))
+        selectSecondarySubtitle(0);
     const auto command = kind == TrackKind::Audio ? m_tracks.audioCommand(index) : m_tracks.subtitleCommand(index);
     if (!command || !mpvCommand(*command))
         return false;

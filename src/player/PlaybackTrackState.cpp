@@ -54,6 +54,7 @@ void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferen
     m_subtitleTracks = { QStringLiteral("Off") };
     m_subtitleIds = { -1 };
     m_selectedSubtitleIndex = 0;
+    m_secondarySubtitleIndex = 0;
     m_subtitlesEnabled = true;
     m_audioTracks.clear();
     m_audioIds.clear();
@@ -119,6 +120,7 @@ void PlaybackTrackState::applyParsedTracks(const ParsedPlaybackTracks& tracks)
     m_subtitleIds = tracks.subtitleIds;
     m_subtitlePreferences = tracks.subtitlePreferences;
     m_selectedSubtitleIndex = tracks.selectedSubtitleIndex;
+    m_secondarySubtitleIndex = tracks.secondarySubtitleIndex;
     m_subtitlesEnabled = tracks.selectedSubtitleIndex > 0;
     m_audioTracks = tracks.audioLabels;
     m_audioIds = tracks.audioIds;
@@ -175,6 +177,16 @@ std::optional<QByteArrayList> PlaybackTrackState::subtitleCommand(int index) con
     const int trackId = m_subtitleIds[index];
     return QByteArrayList { QByteArrayLiteral("no-osd"), QByteArrayLiteral("set"), QByteArrayLiteral("sid"),
         trackId < 0 ? QByteArrayLiteral("no") : QByteArray::number(trackId) };
+}
+
+std::optional<QByteArrayList> PlaybackTrackState::secondarySubtitleCommand(int index) const
+{
+    if (index != 0 && (m_selectedSubtitleIndex <= 0 || index == m_selectedSubtitleIndex))
+        return std::nullopt;
+    auto command = subtitleCommand(index);
+    if (command)
+        (*command)[2] = QByteArrayLiteral("secondary-sid");
+    return command;
 }
 
 std::optional<QByteArrayList> PlaybackTrackState::audioCommand(int index) const

@@ -78,6 +78,10 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool subtitlesEnabled READ subtitlesEnabled NOTIFY tracksChanged)
     Q_PROPERTY(QStringList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
+    Q_PROPERTY(int secondarySubtitleIndex READ secondarySubtitleIndex NOTIFY tracksChanged)
+    Q_PROPERTY(QString pictureMode READ pictureMode NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool pictureModeAvailable READ pictureModeAvailable NOTIFY playbackStateChanged)
+    Q_PROPERTY(QString playbackMethod READ playbackMethod NOTIFY playbackStateChanged)
     Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
@@ -291,6 +295,18 @@ public:
     Q_INVOKABLE void cycleSubtitles();
     Q_INVOKABLE void enableSubtitles();
     Q_INVOKABLE void selectSubtitle(int index);
+    int secondarySubtitleIndex() const
+    {
+        return m_tracks.secondarySubtitleIndex();
+    }
+    Q_INVOKABLE void selectSecondarySubtitle(int index);
+    QString pictureMode() const
+    {
+        return m_pictureMode;
+    }
+    bool pictureModeAvailable() const;
+    Q_INVOKABLE void setPictureMode(const QString& mode);
+    QString playbackMethod() const;
     Q_INVOKABLE void selectSubtitleStreamIndex(int streamIndex);
     Q_INVOKABLE void cycleAudio();
     Q_INVOKABLE void selectAudio(int index);
@@ -726,6 +742,7 @@ private:
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     PlaybackTrackState m_tracks;
+    QString m_pictureMode = QStringLiteral("fit");
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;
     int m_initialSubtitleAdds = 0;
