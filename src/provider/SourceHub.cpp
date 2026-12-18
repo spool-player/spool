@@ -1012,6 +1012,15 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
                 lists.push_back(collapseMultiEpisodeItems(scopedItems(std::move(items), request.accountId)));
         } catch (const std::exception&) {
             qWarning() << "hub: Home feed unavailable from one selected account";
+            if (!guard)
+                co_return {};
+            if (query.failedAccounts)
+                query.failedAccounts->insert(request.accountId);
+            auto& retained = lists.emplace_back();
+            for (const auto& item : query.previous) {
+                if (accountOf(item.id) == request.accountId)
+                    retained.push_back(item);
+            }
         }
     }
     if (!guard)

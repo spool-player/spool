@@ -79,7 +79,7 @@ namespace {
     // the same pause.
     constexpr double kSamePauseSeconds = 0.5;
 
-    constexpr uint64_t kTimePosRefreshReply = 0x6a666e7074730001ULL;
+    constexpr uint64_t kTimePosRefreshReply = 0x6a66000000000000ULL;
     constexpr uint64_t kInitialTrackListReply = 0x747261636b730001ULL;
     constexpr uint64_t kInitialSubtitleAddReply = 0x747261636b730002ULL;
     constexpr uint64_t kNetworkMetricsReply = 0x6375726c73746174ULL;
@@ -590,14 +590,13 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         qInfo() << "player: clearing stale seek state";
         m_seeking = false;
         m_positionTracker.abandonSeeks();
-        requestMpvPositionRefresh("seek watchdog");
+        refreshPositionThenReport("seek watchdog");
         notifyPlaybackStateChanged();
     });
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {
-        if (!m_sessionActive)
-            return;
-
-        sendProgressReport(m_paused);
+        // The pending read will report the frozen clock and checkpoint it.
+        if (m_sessionActive && !(m_paused && m_reportAfterPositionRefresh))
+            sendProgressReport(m_paused);
     });
     connect(&m_playerStatsTimer, &QTimer::timeout, this, [this] {
         qInfo() << "player: stats" << "positionSeconds=" << m_positionTracker.position() << "paused=" << m_paused
@@ -1810,13 +1809,13 @@ void PlayerController::playSession(
     m_backgroundTeardownTimer.stop();
     if (m_sessionActive && !m_localPlaylist) {
         const auto previous = m_session;
-        const qint64 position = playbackPositionTicks(m_positionTracker.position());
+        const qint64 position = playbackPositionTicks(m_positionTracker.confirmedPosition());
         emitPlaybackCheckpoint(position, false);
         const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed());
         emit playbackStopped(previous.itemId, position, false, false, reportId, false);
     } else if (m_localPlaylist && m_localEntryId >= 0) {
         emit localEntryEnded(
-            QString::number(m_localEntryId), playbackPositionTicks(m_positionTracker.position()), false);
+            QString::number(m_localEntryId), playbackPositionTicks(m_positionTracker.confirmedPosition()), false);
     }
     if (generation != m_playGeneration)
         return;
@@ -2462,6 +2461,10 @@ void PlayerController::applyMpvPauseState(bool paused)
         return;
     qInfo() << "player: pause state changed" << paused;
     m_paused = paused;
+    if (!paused)
+        m_checkpointSeconds.reset();
+    if (m_progressTimer.isActive())
+        m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
     // A pause freezes the UI estimate. Read the final playback position even
     // when mpv has no later frames to trigger a time-pos observation.
     refreshPositionThenReport(paused ? "pause" : "unpause");
@@ -2472,11 +2475,6 @@ void PlayerController::reportForBackground()
 {
     // A pause asked for on the way out may not have reached mpv yet.
     reportProgressNow(mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused, true);
-}
-
-bool PlayerController::stopReportInFlight() const
-{
-    return m_reporter.stopInFlight();
 }
 
 void PlayerController::prepareForBackground()
@@ -2877,8 +2875,8 @@ quint64 PlayerController::releaseLiveStream()
     m_uiPositionTimer.stop();
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
-    const quint64 reportId
-        = m_reporter.stop(playbackPositionTicks(m_positionTracker.position()), false, effectivePlaybackSpeed());
+    const quint64 reportId = m_reporter.stop(
+        playbackPositionTicks(m_positionTracker.confirmedPosition()), false, effectivePlaybackSpeed());
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
@@ -3628,6 +3626,7 @@ void PlayerController::startProgressReporting()
         return;
     m_reportAfterPositionRefresh = false;
     m_pausedReportSeconds.reset();
+    m_checkpointSeconds.reset();
     m_progressTimer.start(m_paused ? kPausedReportMs : kPlayingReportMs);
 
     if (!m_initialTrackSelectionPending)
@@ -3640,7 +3639,7 @@ void PlayerController::startProgressReporting()
 
 void PlayerController::sendProgressReport(bool paused)
 {
-    const double position = m_positionTracker.position();
+    const double position = m_positionTracker.confirmedPosition();
     m_pausedReportSeconds = paused ? std::optional(position) : std::nullopt;
     m_reporter.reportProgress(
         playbackPositionTicks(position), paused, effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
@@ -3651,19 +3650,22 @@ void PlayerController::reportProgressNow(bool paused, bool checkpoint)
     // The timer runs exactly while this session has reports to make.
     if (!m_sessionActive || !m_progressTimer.isActive())
         return;
-    const double position = m_positionTracker.position();
-    if (paused && m_pausedReportSeconds && std::abs(*m_pausedReportSeconds - position) < kSamePauseSeconds)
-        return;
+    const double position = m_positionTracker.confirmedPosition();
     m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
-    sendProgressReport(paused);
-    if (checkpoint)
+    if (m_reporter.retryingProgress() || !paused || !m_pausedReportSeconds
+        || std::abs(*m_pausedReportSeconds - position) >= kSamePauseSeconds)
+        sendProgressReport(paused);
+    if (checkpoint && sampledPositionSeconds()
+        && (!m_checkpointSeconds || std::abs(*m_checkpointSeconds - position) >= kSamePauseSeconds)) {
+        m_checkpointSeconds = position;
         emitPlaybackCheckpoint(playbackPositionTicks(position), false);
+    }
 }
 
 void PlayerController::refreshPositionThenReport(const char *reason)
 {
     m_reportAfterPositionRefresh = requestMpvPositionRefresh(reason);
-    if (!m_reportAfterPositionRefresh)
+    if (!m_reportAfterPositionRefresh && sampledPositionSeconds())
         reportProgressNow(m_paused, m_paused);
 }
 
@@ -3713,7 +3715,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
                 m_positionTracker.duration(), m_watchedThresholdPercent));
     const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0
         ? session.runtimeTicks
-        : playbackPositionTicks(m_positionTracker.position());
+        : playbackPositionTicks(m_positionTracker.confirmedPosition());
     emitPlaybackCheckpoint(positionTicks, watched);
     quint64 reportId = 0;
     if (!m_localPlaylist)
@@ -4248,18 +4250,16 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         // EOF can make time-pos unavailable while an unpause refresh is queued.
         // An error reply can still carry a zero-filled DOUBLE payload.
-        if (event->reply_userdata != kTimePosRefreshReply)
+        if ((event->reply_userdata & kMpvReplyKindMask) != kTimePosRefreshReply)
             break;
 
         std::optional<double> seconds;
         if (const auto *property = static_cast<mpv_event_property *>(event->data);
             event->error >= 0 && property && property->data && property->format == MPV_FORMAT_DOUBLE)
             seconds = *static_cast<double *>(property->data);
-        postMpvEvent(generation, [this, seconds]() {
-            if (seconds)
+        postMpvEvent(generation, [this, seconds, serial = event->reply_userdata & kMpvReplySerialMask]() {
+            if (serial == m_positionRefreshSerial && seconds)
                 setPositionSeconds(*seconds, true);
-            if (std::exchange(m_reportAfterPositionRefresh, false))
-                reportProgressNow(m_paused, m_paused);
         });
         break;
     }
@@ -4536,7 +4536,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                         m_errorText = QStringLiteral("Playback failed: %1")
                                           .arg(QString::fromUtf8(mpv_error_string(endFileError)));
                     emit localEntryEnded(QString::number(m_localEntryId),
-                        playbackPositionTicks(m_positionTracker.position()), completed);
+                        playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
                 }
                 if (generation != m_mpvEventGeneration)
                     return;
@@ -4575,7 +4575,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                            << "url=" << sanitizedDiagnosticUrl(m_session.url);
             }
             const QString failedItemId = m_session.itemId;
-            const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.position());
+            const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.confirmedPosition());
             const QString failureMessage = m_errorText;
             const int audioStreamIndex = m_session.audioStreamIndex;
             const int subtitleStreamIndex = m_session.subtitleStreamIndex;
@@ -4692,7 +4692,9 @@ bool PlayerController::requestMpvPositionRefresh(const char *reason)
     if (!m_sessionActive || !handle)
         return false;
 
-    const int error = mpv_get_property_async(handle, kTimePosRefreshReply, "time-pos", MPV_FORMAT_DOUBLE);
+    m_positionRefreshSerial = (m_positionRefreshSerial + 1) & kMpvReplySerialMask;
+    const int error
+        = mpv_get_property_async(handle, kTimePosRefreshReply | m_positionRefreshSerial, "time-pos", MPV_FORMAT_DOUBLE);
     if (error < 0)
         qWarning() << "player: async time-pos refresh failed" << (reason ? reason : "unknown")
                    << mpv_error_string(error);
@@ -4735,6 +4737,8 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
         m_segmentTracker.noteSeek(*m_segmentSeekFrom, m_positionTracker.position());
         m_segmentSeekFrom.reset();
     }
+    if (!m_seeking && std::exchange(m_reportAfterPositionRefresh, false) && !m_scrubbing)
+        reportProgressNow(m_paused, m_paused);
     updateMediaSegment();
 }
 

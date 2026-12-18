@@ -289,7 +289,10 @@ public:
     // Call after anything that pauses on the way out: the platform may cut the
     // network or kill the app soon, so the position goes out now.
     void reportForBackground();
-    bool stopReportInFlight() const;
+    PlaybackReporter *reporter()
+    {
+        return &m_reporter;
+    }
     Q_INVOKABLE void toggleDebugOsd();
     Q_INVOKABLE void toggleSubtitles();
     Q_INVOKABLE void cycleSubtitles();
@@ -623,6 +626,8 @@ private:
     std::shared_future<void> m_retiringMpv;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
+    quint64 m_positionRefreshSerial = 0;
+    std::optional<double> m_checkpointSeconds;
     bool m_reportAfterPositionRefresh = false;
     // Where the last report said playback is paused.
     std::optional<double> m_pausedReportSeconds;

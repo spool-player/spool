@@ -116,7 +116,8 @@ public:
     void updateFavorite(const QString& itemId, bool favorite);
     void updatePlayed(const QString& itemId, bool played);
     void advanceNextUp(const MovieItem& completed, const MovieItem& successor);
-    void refreshPlaybackRows();
+    using Release = std::function<void(const std::function<bool(const QString&)>&)>;
+    void refreshPlaybackRows(Release release = {});
     // Stops holding these items to what this session last did with them.
     void releaseLocalState(const std::function<bool(const QString&)>& released);
     void invalidate(const std::function<bool(const QString&)>& isAvailable = {});
@@ -146,14 +147,14 @@ private:
     QCoro::Task<void> loadCachedPayloadAsync();
     QString payloadCacheKey() const;
     void saveCachedPayload(const QJsonObject& payload);
-    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation);
+    QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation, Release release);
     void reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp);
 
     void updateProviderScope();
     void setHiddenProviderIds(QStringList moduleIds);
     void storeHiddenProviderIds(const QStringList& moduleIds);
-    QCoro::Task<std::vector<MovieItem>> fetchResumeItems();
-    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes();
+    QCoro::Task<std::vector<MovieItem>> fetchResumeItems(std::shared_ptr<QSet<QString>> failed = {});
+    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(std::shared_ptr<QSet<QString>> failed = {});
     DatabaseManager *m_database = nullptr;
     Catalog *m_api = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;

@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -201,8 +202,8 @@ AppController::AppController(
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
-    m_itemState
-        = new UserItemStateController(provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this);
+    m_itemState = new UserItemStateController(
+        provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
     m_libraryRetry.setSingleShot(true);
     connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
         if (!m_shuttingDown)
@@ -223,6 +224,17 @@ AppController::AppController(
     // Changes made elsewhere while the app was away may never be announced: a
     // closed socket replays nothing and some sources have none.
     if (auto *application = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        connect(application, &QCoreApplication::aboutToQuit, this, [this] {
+            shutdown();
+            finishReports(1500);
+        });
+        // Install after platform setup so a mobile video pause is already pending.
+        QTimer::singleShot(0, this, [this, application] {
+            connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                    m_player->reportForBackground();
+            });
+        });
         connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             if (state != Qt::ApplicationActive) {
@@ -232,6 +244,8 @@ AppController::AppController(
             }
             const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
             if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
+                for (const auto& entry : m_playQueue->nowPlayingQueue())
+                    m_staleQueueItems.insert(entry.itemId);
                 m_itemState->refreshFromSource();
                 m_browse->noteContentChanged();
             }
@@ -376,6 +390,11 @@ AppController::AppController(
         // or an edit. Servers send one per item, so the grid refreshes once a
         // burst while it is on screen and once on its return otherwise.
         if (!changedItemId.isEmpty()) {
+            for (int row = 0; row < m_playQueue->count(); ++row) {
+                const auto item = m_playQueue->itemAt(row);
+                if (itemCoversId(item, changedItemId))
+                    m_staleQueueItems.insert(item.id);
+            }
             m_itemState->noteSourceChange(changedItemId);
             m_browse->noteContentChanged();
             return;
@@ -685,6 +704,7 @@ void AppController::resetVisibleModels()
     m_home->reset();
     m_content->reset();
     m_search->reset();
+    m_staleQueueItems.clear();
     m_itemState->reset();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
@@ -1787,7 +1807,10 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
     }
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
-        this, startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt), []() {},
+        this,
+        startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt, {},
+            !fromStart && !explicitPositionTicks),
+        []() {},
         [this](const std::exception_ptr& error) {
             setBusy(false);
             showFailure(exceptionMessage(error));
@@ -1805,7 +1828,7 @@ QCoro::Task<void> AppController::releaseLiveStream()
 
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
     int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute,
-    std::optional<SeriesTrackPreferences> carriedTracks)
+    std::optional<SeriesTrackPreferences> carriedTracks, bool resumeQueueItem)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -1835,6 +1858,18 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_return;
             session = std::move(*opened);
         } else {
+            if (resumeQueueItem && m_staleQueueItems.contains(playItem.id)) {
+                auto rows = co_await m_catalog->fetchItemsByIds(itemCoveredIds(playItem));
+                if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+                    co_return;
+                if (rows.empty())
+                    throw std::runtime_error("source_unavailable");
+                const auto fresh = collapseMultiEpisodeItems(std::move(rows)).front();
+                playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
+                m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
+                m_staleQueueItems.remove(playItem.id);
+                m_playQueue->updateResumeTicks(playItem.id, playItem.resumeTicks);
+            }
             session = co_await m_playback->resolvePlayback(playItem, forceTranscode);
         }
     } catch (const std::exception&) {
@@ -1985,7 +2020,7 @@ void AppController::shutdown()
 
 void AppController::finishReports(int timeoutMs)
 {
-    const auto busy = [this] { return m_player->stopReportInFlight() || m_itemState->writesPending(); };
+    const auto busy = [this] { return m_player->reporter()->stopInFlight() || m_itemState->writesPending(); };
     if (!busy())
         return;
     QEventLoop loop;

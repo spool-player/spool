@@ -1506,13 +1506,6 @@ int main(int argc, char **argv)
         &downloads, &Spool::DownloadManager::toastRequested, controller.get(), &Spool::AppController::showToast);
     Spool::PlatformApplicationServices platformServices(app, window, applicationHooks, *router);
     platformServices.start();
-    // Connected after the platform's own handler, which pauses video on its
-    // way out, so that the report carries the pause.
-    QObject::connect(&app, &QGuiApplication::applicationStateChanged, player.get(),
-        [player = player.get()](Qt::ApplicationState state) {
-            if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
-                player->reportForBackground();
-        });
     QQmlPropertyMap *platformInfo = QQmlPropertyMap::create(&app);
     platformInfo->insert(QStringLiteral("isTV"), capabilities.isTV);
     platformInfo->insert(QStringLiteral("isWebOS"), capabilities.isWebOS);
@@ -1785,7 +1778,6 @@ int main(int argc, char **argv)
     logLine("startup: entering event loop at %lld ms", static_cast<long long>(startupTimer.elapsed()));
     const int exitCode = app.exec();
     logLine("app.exec returned: %d", exitCode);
-    controller->finishReports(1500);
     Spool::Diagnostics::setInstanceState(
         QStringLiteral("app_exec_returned"), { { QStringLiteral("exitCode"), exitCode } });
     Spool::Diagnostics::shutdown();

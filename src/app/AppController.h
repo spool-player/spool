@@ -328,7 +328,8 @@ private:
     QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
-        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {});
+        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
+        bool resumeQueueItem = false);
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -408,6 +409,7 @@ private:
     ArtworkService *m_artwork = nullptr;
     PlayerController *m_player = nullptr;
     PlayQueueController *m_playQueue = nullptr;
+    QSet<QString> m_staleQueueItems;
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;

@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QtTypes>
 
+#include <functional>
 #include <memory>
 
 namespace Spool {
@@ -22,12 +23,18 @@ public:
     void start(const PlaybackSession& session, double playbackRate, int volume, bool muted);
     bool setStreamIndexes(int audioStreamIndex, int subtitleStreamIndex);
     void reportProgress(qint64 positionTicks, bool paused, double playbackRate, int volume, bool muted);
+    bool retryingProgress() const
+    {
+        return m_progressRetryTimer.isActive();
+    }
     // Queue, repeat and shuffle stay truthful across progress reports; group
     // playback reports an empty repeat mode.
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false);
     // A stop report is on its way. One waiting to be retried does not count.
     bool stopInFlight() const;
+    // Wait for a sent stop, or retire its retry before a newer write.
+    bool deferUntilStopped(const QString& itemId, std::function<void()> write);
 
 signals:
     void reportFailed(const QString& operation, const QString& message);
@@ -57,8 +64,7 @@ private:
         bool watched = false;
         bool stopFinished = false;
         bool stopRetryWaiting = false;
-        std::shared_ptr<Report> predecessor;
-        std::weak_ptr<Report> successor;
+        QList<std::function<void()>> waiting;
     };
     using ReportPtr = std::shared_ptr<Report>;
 
@@ -72,8 +78,7 @@ private:
     QPointer<PlaybackSource> m_api;
     ReportPtr m_report;
     quint64 m_nextReportId = 0;
-    // Only outstanding stop operations, not item/progress state. Same-item
-    // stops finish in session order before the newest played mutation.
+    // The latest outstanding stop for each scoped item.
     QHash<QString, ReportPtr> m_stopTails;
     QTimer m_startRetryTimer;
     QTimer m_progressRetryTimer;

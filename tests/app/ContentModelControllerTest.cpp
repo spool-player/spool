@@ -597,14 +597,80 @@ void sourceChangesReplaceLocalState()
             && content.detailSeasons()->get(0).played,
         "its successor is next up and its row is ticked");
 
-    // A source that announces nothing is asked again after a while away.
+    // Without a socket echo, the server's own completion threshold still wins.
     state.recordPlaybackStopped(first, first.id, 120 * second, false, {}, 9);
     state.playbackStopAccepted(9);
+    onSource(0, true);
+    settle(3200);
+    MovieItem probe = first;
+    require(!catalog.applyLocalPlaybackState(probe) && content.detailItem().played && !home.resumeItems()->count(),
+        "an accepted stop without an echo reconciles the server's completion decision");
     onSource(900, false);
-    settle(2500);
-    require(content.detailItem().resumeTicks == 120 * second, "an unannounced change goes unseen");
     state.refreshFromSource();
     waitUntil([&] { return shows(900); }, "coming back to the app shows what changed meanwhile");
+}
+
+void changesDuringDetailLoad()
+{
+    TestCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    ContentModelController content(&catalog, &prefetch);
+    MovieItem old;
+    old.id = QStringLiteral("movie");
+    auto gate = std::make_shared<QPromise<MovieItem>>();
+    gate->start();
+    catalog.pendingDetails = gate;
+    content.loadItemDetail(old.id);
+    content.refreshItems([&](const QString& id) { return id == old.id; });
+    catalog.current[old.id] = old;
+    catalog.current[old.id].favorite = true;
+    catalog.pendingDetails.reset();
+    gate->addResult(old);
+    gate->finish();
+    waitUntil([&] { return !content.detailItemBusy() && content.detailItem().favorite; },
+        "a change during initial detail load fetches the newer state");
+}
+
+void splitRefresh(bool rowFirst)
+{
+    TestCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    ContentModelController content(&catalog, &prefetch);
+    MovieItem a;
+    a.id = "a";
+    a.itemType = "Episode";
+    a.mediaFileId = "file";
+    a.seriesId = "series";
+    a.episodeNumber = 1;
+    a.runtimeTicks = 600'000'000;
+    a.played = true;
+    MovieItem b = a;
+    b.id = "b";
+    b.episodeNumber = 2;
+    catalog.episodeRows = Spool::collapseMultiEpisodeItems({ a, b });
+    catalog.current.insert(b.id, b);
+    content.loadDetailRows(b.id, b.itemType, a.seriesId, {});
+    content.loadItemDetail(b.id);
+    require(content.detailItem().played, "the split file starts watched");
+    a.played = b.played = false;
+    a.resumeTicks = 300'000'000;
+    a.favorite = true;
+    catalog.current.insert(a.id, a);
+    catalog.current.insert(b.id, b);
+    auto gate = std::make_shared<QPromise<MovieItem>>();
+    if (rowFirst) {
+        gate->start();
+        catalog.pendingDetails = gate;
+    }
+    content.refreshItems([&](const QString& id) { return id == a.id; });
+    if (rowFirst) {
+        gate->addResult(b);
+        gate->finish();
+    }
+    waitUntil([&] { return !content.detailItemBusy(); }, "split detail refresh completes");
+    for (const auto& item : { content.detailItem(), content.detailSeasonAt(0) })
+        require(item.favorite && !item.played && item.resumeTicks == a.resumeTicks,
+            "the split row and detail show the aggregate in either reply order");
 }
 
 } // namespace
@@ -1249,6 +1315,9 @@ SPOOL_TEST_MAIN("content-model-controller")
     }
 
     sourceChangesReplaceLocalState();
+    changesDuringDetailLoad();
+    splitRefresh(true);
+    splitRefresh(false);
 
     return EXIT_SUCCESS;
 }

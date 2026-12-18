@@ -364,14 +364,18 @@ void HomeModelController::updateProviderScope()
         refresh(m_allLibraries);
 }
 
-QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchResumeItems()
+QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchResumeItems(std::shared_ptr<QSet<QString>> failed)
 {
-    return m_sources ? m_sources->fetchHomeResumeItems(m_homeQuery) : m_api->fetchResumeItems();
+    return m_sources
+        ? m_sources->fetchHomeResumeItems({ m_homeQuery.hiddenModuleIds, m_resumeItems.movies(), std::move(failed) })
+        : m_api->fetchResumeItems();
 }
 
-QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchNextUpEpisodes()
+QCoro::Task<std::vector<MovieItem>> HomeModelController::fetchNextUpEpisodes(std::shared_ptr<QSet<QString>> failed)
 {
-    return m_sources ? m_sources->fetchHomeNextUpEpisodes(m_homeQuery) : m_api->fetchNextUpEpisodes();
+    return m_sources
+        ? m_sources->fetchHomeNextUpEpisodes({ m_homeQuery.hiddenModuleIds, m_nextUpItems.movies(), std::move(failed) })
+        : m_api->fetchNextUpEpisodes();
 }
 
 QVariantList HomeModelController::latestLibraryRows() const
@@ -859,13 +863,13 @@ void HomeModelController::reconcilePlaybackRows(std::vector<MovieItem>& resume, 
     std::erase_if(nextUp, playedLocally);
 }
 
-void HomeModelController::refreshPlaybackRows()
+void HomeModelController::refreshPlaybackRows(Release release)
 {
     if (!m_api || !m_api->signedIn())
         return;
     const auto generation = m_playbackRowsGeneration.next();
     Async::runScoped(
-        this, refreshPlaybackRowsAsync(generation), []() {},
+        this, refreshPlaybackRowsAsync(generation, std::move(release)), []() {},
         [](const std::exception_ptr&) { qWarning("home: playback rows refresh failed"); }, "home playback rows");
 }
 
@@ -875,17 +879,24 @@ void HomeModelController::releaseLocalState(const std::function<bool(const QStri
     m_optimisticNextUp.removeIf([&released](const auto& entry) { return released(entry.value().id); });
 }
 
-QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation)
+QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation, Release release)
 {
     const QPointer<HomeModelController> guard(this);
-    auto resumeTask = fetchResumeItems();
-    auto nextUpTask = fetchNextUpEpisodes();
+    auto failed = std::make_shared<QSet<QString>>();
+    auto resumeTask = fetchResumeItems(failed);
+    auto nextUpTask = fetchNextUpEpisodes(failed);
     auto resume = co_await resumeTask;
     auto nextUp = co_await nextUpTask;
     if (!guard || !m_playbackRowsGeneration.isCurrent(generation))
         co_return;
     m_networkResultsPublished = true;
     m_cacheGeneration.invalidate();
+    if (release)
+        release([&](const QString& id) {
+            // Home may hide a source whose items are still open elsewhere, so only
+            // an account that could not be read keeps its local state.
+            return !m_sources || (m_sources->containsHomeItem({}, id) && !failed->contains(m_sources->accountOf(id)));
+        });
     reconcilePlaybackRows(resume, nextUp);
     m_resumeItems.setMovies(std::move(resume));
     m_nextUpItems.setMovies(std::move(nextUp));

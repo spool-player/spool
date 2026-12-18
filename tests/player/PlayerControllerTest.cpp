@@ -1,4 +1,5 @@
 #include "player/PlayerController.h"
+#include "AudioSession.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -123,6 +124,19 @@ struct PlayerControllerTestAccess {
     static QTimer& progressTimer(PlayerController& player)
     {
         return player.m_progressTimer;
+    }
+
+    static void coalesceSeek(PlayerController& player)
+    {
+        // Count a second seek, but let mpv deliver a single restart.
+        player.m_positionTracker.beginBlindSeek();
+        player.m_seekWatchdogTimer.setInterval(200);
+    }
+
+    static void changeStream(PlayerController& player)
+    {
+        player.m_reporter.setStreamIndexes(99, 99);
+        player.updateReportedStreamSelection(true);
     }
 
     static bool holdsCore(const PlayerController& player)
@@ -673,35 +687,7 @@ void processFor(int milliseconds)
     }
 }
 
-PlaybackSession audioSession(const QString& directory, const QString& id, int seconds, quint16 channels = 1)
-{
-    const QString path = directory + QLatin1Char('/') + id + QStringLiteral(".wav");
-    QFile file(path);
-    require(file.open(QIODevice::WriteOnly), "audio fixture opens");
-    QDataStream stream(&file);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    constexpr quint32 sampleRate = 8000;
-    const quint16 frameBytes = channels * 2;
-    const quint32 bytes = sampleRate * seconds * frameBytes;
-    stream.writeRawData("RIFF", 4);
-    stream << quint32(36 + bytes);
-    stream.writeRawData("WAVEfmt ", 8);
-    stream << quint32(16) << quint16(1) << channels << sampleRate << quint32(sampleRate * frameBytes) << frameBytes
-           << quint16(16);
-    stream.writeRawData("data", 4);
-    stream << bytes;
-    const QByteArray silence(bytes, '\0');
-    require(stream.writeRawData(silence.constData(), silence.size()) == silence.size(), "audio fixture writes");
-    file.close();
-    PlaybackSession session;
-    session.itemId = id;
-    session.title = id;
-    session.itemType = QStringLiteral("Audio");
-    session.url = QUrl::fromLocalFile(path).toString();
-    session.runtimeTicks = qint64(seconds) * 10'000'000;
-    session.playMethod = QStringLiteral("DirectPlay");
-    return session;
-}
+using SpoolTests::audioSession;
 
 void mediaSegmentsFollowSettledPlayback(const QString& directory, NativeAppWindow& window)
 {
@@ -851,6 +837,7 @@ public:
         bool paused;
     };
     std::vector<Report> progress;
+    double stopped = -1;
 
     QByteArray mediaRequestHeaders() const override
     {
@@ -885,8 +872,9 @@ public:
         progress.push_back({ ticks / 10'000'000.0, paused });
         co_return;
     }
-    QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
+    QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64 ticks, bool, double) override
     {
+        stopped = ticks / 10'000'000.0;
         co_return;
     }
 };
@@ -925,8 +913,15 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     waitUntil([&] { return player.positionSeconds() > 0.3; }, "playback advances");
 
     begin();
+    bool ticked = false;
+    auto connection = QObject::connect(&player, &PlayerController::playbackStateChanged, &player, [&] {
+        if (player.paused() && !std::exchange(ticked, true))
+            QMetaObject::invokeMethod(&tick, "timeout", Qt::DirectConnection);
+    });
     player.setPaused(true);
     waitUntil(reported, "a pause is reported at once");
+    QObject::disconnect(connection);
+    require(ticked, "the periodic tick intervened before the pause readback");
     processFor(400);
     require(source.progress.size() == 1 && source.progress.front().paused
             && std::abs(source.progress.front().seconds - player.positionSeconds()) < 0.05,
@@ -959,7 +954,33 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     // then is there a new place to report.
     require(source.progress.size() == 1 || std::abs(source.progress[1].seconds - source.progress[0].seconds) >= 0.5,
         "the confirmed pause is not reported twice");
+    begin();
+    player.seek(40.0);
+    PlayerControllerTestAccess::coalesceSeek(player);
+    waitUntil([&] { return player.sampledPositionSeconds().value_or(0) > 39; }, "watchdog samples the landed seek");
+    processFor(200);
+    require(source.progress.size() == 1 && checkpoints.size() == 1 && checkpoints.front() > 39,
+        "a coalesced paused seek reports and saves its confirmed position");
+    const double landed = *player.sampledPositionSeconds();
     player.stop();
+    require(std::abs(source.stopped - landed) < 0.1, "stop keeps a landed seek");
+    player.teardownMpv();
+
+    player.play(media, true);
+    waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "second start settles");
+    begin();
+    const double confirmed = *player.sampledPositionSeconds();
+    player.seek(59);
+    player.reportForBackground();
+    QMetaObject::invokeMethod(&tick, "timeout", Qt::DirectConnection);
+    player.setVolume(player.volume() == 50 ? 51 : 50);
+    PlayerControllerTestAccess::changeStream(player);
+    player.stop();
+    require(source.progress.size() >= 3
+            && std::all_of(source.progress.begin(), source.progress.end(),
+                [&](const auto& report) { return std::abs(report.seconds - confirmed) < 0.1; }),
+        "no report publishes a seek target before restart");
+    require(std::abs(source.stopped - confirmed) < 0.1, "an immediate stop sends the last confirmed position");
     player.teardownMpv();
 }
 
@@ -1066,7 +1087,8 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     startAt(player, 0.0);
     player.seek(18.0);
     player.stop();
-    require(!watched && !reachedEnd && !details().played, "an unconfirmed seek target cannot mark playback watched");
+    require(!watched && !reachedEnd && !details().played && stoppedTicks < 10'000'000 && details().resumeTicks == 0,
+        "an unconfirmed seek target cannot change the stopped position or mark playback watched");
     player.teardownMpv();
     PlaybackSession missing = QCoro::waitFor(provider.playback()->resolvePlayback(item, false));
     missing.url = QUrl::fromLocalFile(directory + QStringLiteral("/missing.wav")).toString();

@@ -137,6 +137,7 @@ private:
     QHash<QString, MovieItem> m_detailCache;
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
+    bool m_refreshAfterLoad = false;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
     RequestGeneration m_detailItemGeneration;

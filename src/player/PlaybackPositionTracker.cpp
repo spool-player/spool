@@ -9,7 +9,7 @@ namespace Spool {
 void PlaybackPositionTracker::reset(double startSeconds)
 {
     const double start = std::isfinite(startSeconds) ? qMax(0.0, startSeconds) : 0.0;
-    m_positionSeconds = start;
+    m_confirmedSeconds = m_positionSeconds = start;
     m_durationSeconds = 0.0;
     m_issuedSeeks = 0;
     m_settledSeeks = 0;
@@ -119,7 +119,7 @@ bool PlaybackPositionTracker::update(double seconds)
     m_hasMpvPosition = true;
     m_positionClock.restart();
     const bool changed = std::abs(m_positionSeconds - clamped) >= 0.05;
-    m_positionSeconds = clamped;
+    m_confirmedSeconds = m_positionSeconds = clamped;
     return changed;
 }
 

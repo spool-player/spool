@@ -22,6 +22,12 @@ ContentModelController::ContentModelController(Catalog *catalog, LibraryPrefetch
     , m_api(catalog)
     , m_prefetch(prefetch)
 {
+    const auto retry = [this] {
+        if (!m_detailItemBusy && !m_detailRowsBusy && std::exchange(m_refreshAfterLoad, false))
+            refreshItems([](const QString&) { return true; });
+    };
+    connect(this, &ContentModelController::detailItemChanged, this, retry);
+    connect(this, &ContentModelController::detailRowsChanged, this, retry);
 }
 
 QVariantMap ContentModelController::detailMediaInfo(const QString& preferredAudioLanguage) const
@@ -280,6 +286,8 @@ void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
                     item.coveredItemIds = collapsed->coveredItemIds;
                     item.playedCoveredItemIds = collapsed->playedCoveredItemIds;
                     item.played = collapsed->played;
+                    item.resumeTicks = collapsed->resumeTicks;
+                    item.favorite = collapsed->favorite;
                     if (!collapsed->title.isEmpty())
                         item.title = collapsed->title;
                 }
@@ -517,11 +525,15 @@ void ContentModelController::refreshItems(const std::function<bool(const QString
     m_detailCache.removeIf([&changed](const auto& entry) { return changed(entry.key()); });
     if (!m_api || !m_api->signedIn())
         return;
+    if (m_detailItemBusy || m_detailRowsBusy) {
+        m_refreshAfterLoad = true;
+        return;
+    }
     const auto covered = [&changed](const MovieItem& item) {
         const QStringList ids = itemCoveredIds(item);
         return std::any_of(ids.cbegin(), ids.cend(), changed);
     };
-    if (!m_detailItem.id.isEmpty() && !m_detailItemBusy && covered(m_detailItem))
+    if (!m_detailItem.id.isEmpty() && covered(m_detailItem))
         fetchDetailItem(m_detailItem.id, true);
 
     QStringList rows;
@@ -533,11 +545,20 @@ void ContentModelController::refreshItems(const std::function<bool(const QString
         return;
     Async::runLatest(
         this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
-        [this](const std::vector<MovieItem>& items) {
-            for (MovieItem item : items) {
-                // A write of ours still on its way outranks this answer.
+        [this](std::vector<MovieItem> items) {
+            for (auto& item : items)
                 m_api->applyLocalPlaybackState(item);
-                m_detailSeasons.updatePlayed(item.id, item.played);
+            for (const auto& item : collapseMultiEpisodeItems(std::move(items))) {
+                for (const auto& id : itemCoveredIds(item))
+                    m_detailSeasons.updatePlayed(id, item.played || item.playedCoveredItemIds.contains(id));
+                if (item.coveredItemIds.size() > 1 && itemCoversId(item, m_detailItem.id)) {
+                    m_detailItem.played = item.played;
+                    m_detailItem.playedCoveredItemIds = item.playedCoveredItemIds;
+                    m_detailItem.resumeTicks = item.resumeTicks;
+                    m_detailItem.favorite = item.favorite;
+                    m_detailCache.insert(m_detailItem.id, m_detailItem);
+                    emit detailItemChanged();
+                }
                 m_detailSeasons.updateResumeTicks(item.id, item.resumeTicks);
                 m_detailSeasons.updateFavorite(item.id, item.favorite);
             }
@@ -547,6 +568,7 @@ void ContentModelController::refreshItems(const std::function<bool(const QString
 
 void ContentModelController::cancelDetailRequests()
 {
+    m_refreshAfterLoad = false;
     m_detailRowsGeneration.invalidate();
     m_detailItemGeneration.invalidate();
     if (std::exchange(m_detailRowsBusy, false)) {

@@ -129,6 +129,8 @@ public:
     // the sources used by browsing, search, playback and remote control.
     struct HomeQuery {
         QStringList hiddenModuleIds; // Empty means every currently authorized browsing source.
+        std::vector<MovieItem> previous = {};
+        std::shared_ptr<QSet<QString>> failedAccounts = {};
     };
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
