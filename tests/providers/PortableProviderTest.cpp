@@ -298,6 +298,20 @@ SPOOL_TEST_MAIN("portable-provider")
     require(provider->imageUrl(image).isEmpty(), "artwork without a template rejects non-HTTP tags");
     image.tag = "https://fixture.invalid/image";
     require(provider->imageUrl(image) == image.tag, "absolute HTTP artwork remains usable");
+    {
+        for (const char *badTemplate : { "file://evil.invalid/share/{tag}.jpg",
+                 "spool-thumbnail://evil.invalid/share/{tag}.mkv", "file:///{tag}.jpg" }) {
+            PortableProvider templated(&registry, provider->id(), "templated", capabilities,
+                QVariantMap { { QStringLiteral("artwork"), QString::fromLatin1(badTemplate) } });
+            ArtworkSource::ImageRequest badRequest;
+            badRequest.itemId = QStringLiteral("film");
+            badRequest.tag = QStringLiteral("poster");
+            badRequest.imageType = QStringLiteral("Primary");
+            badRequest.maxWidth = 300;
+            require(
+                templated.imageUrl(badRequest).isEmpty(), "templated provider artwork must reject non-HTTP schemes");
+        }
+    }
 
     // Worker round-trips are barriers: the pending promise is installed before
     // cancellation/destruction, and release completes it without a timed wait.

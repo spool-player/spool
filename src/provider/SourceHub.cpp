@@ -2277,11 +2277,22 @@ ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
         QString resolved = preview->urlTemplate;
         resolved.replace(QLatin1String("{index}"), QString::number(index));
         const QUrl resource(resolved);
-        if (!m_registry->accountOriginAllowed(entry->accountId, resource))
+        if (!resource.isValid()
+            || (resource.scheme() != QLatin1String("https") && resource.scheme() != QLatin1String("http"))
+            || !m_registry->accountOriginAllowed(entry->accountId, resource))
             return {};
         return { resource, preview->headers };
     }
     return {};
+}
+
+bool SourceHub::allowsLocalArtwork(const QUrl& url) const
+{
+    for (const auto& entry : m_entries) {
+        if (entry.provider && entry.provider->artwork() && entry.provider->artwork()->allowsLocalArtwork(url))
+            return true;
+    }
+    return false;
 }
 
 void SourceHub::rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates)

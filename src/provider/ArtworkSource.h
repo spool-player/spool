@@ -40,6 +40,10 @@ public:
     {
         return { url, {} };
     }
+    virtual bool allowsLocalArtwork(const QUrl&) const
+    {
+        return false;
+    }
 
     virtual ~ArtworkSource() = default;
 

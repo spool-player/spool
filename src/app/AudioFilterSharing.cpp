@@ -28,7 +28,7 @@ namespace {
         if (url.scheme() == QLatin1String("content"))
             return url.toString(QUrl::FullyEncoded);
 #endif
-        return url.isLocalFile() && url.host().isEmpty() ? url.toLocalFile() : QString();
+        return url.isLocalFile() && url.userInfo().isEmpty() && url.port() == -1 ? url.toLocalFile() : QString();
     }
 
     QString number(double value)

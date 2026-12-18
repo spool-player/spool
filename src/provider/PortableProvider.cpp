@@ -974,16 +974,22 @@ QString PortableProvider::imageUrl(const ImageRequest& request) const
 {
     if (request.tag.isEmpty())
         return {};
+    QString resolved;
     // A provider with no template sends absolute image URLs as the tag.
-    if (m_artworkTemplate.isEmpty())
-        return request.tag.startsWith(QStringLiteral("https://")) || request.tag.startsWith(QStringLiteral("http://"))
-            ? request.tag
-            : QString();
-    const int width = request.fillWidth > 0 ? request.fillWidth : request.maxWidth;
-    return fill(m_artworkTemplate,
-        { { "itemId", request.itemId }, { "type", request.imageType }, { "tag", request.tag },
-            { "width", QString::number(width) }, { "height", QString::number(request.fillHeight) },
-            { "quality", QString::number(request.quality) }, { "format", request.format } });
+    if (m_artworkTemplate.isEmpty()) {
+        resolved = request.tag;
+    } else {
+        const int width = request.fillWidth > 0 ? request.fillWidth : request.maxWidth;
+        resolved = fill(m_artworkTemplate,
+            { { "itemId", request.itemId }, { "type", request.imageType }, { "tag", request.tag },
+                { "width", QString::number(width) }, { "height", QString::number(request.fillHeight) },
+                { "quality", QString::number(request.quality) }, { "format", request.format } });
+    }
+    const QUrl candidate(resolved, QUrl::StrictMode);
+    return candidate.isValid() && !candidate.host().isEmpty()
+            && (candidate.scheme() == QLatin1String("https") || candidate.scheme() == QLatin1String("http"))
+        ? resolved
+        : QString();
 }
 
 } // namespace Spool
