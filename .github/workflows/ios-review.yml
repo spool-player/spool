@@ -160,6 +160,12 @@ jobs:
           SPOOL_TVOS_TEST_BUILD_DIR: ${{ env.APPLE_BUILD }}/app
           SPOOL_DEVICE_HOST_BUILD_DIR: build/apple/device-journey-host
         run: bash tools/apple/smoke-ios.sh "$APPLE_BUILD/install/Spool.app"
+      - name: Print iOS simulator crash reports
+        if: ${{ !inputs.cache_only && !cancelled() && steps.ios-tests.outcome == 'failure' }}
+        continue-on-error: true
+        # The driver copied each failed selector's reports into its diagnostics;
+        # show their crashed threads here rather than only in the artifact.
+        run: python3 tools/apple/crash_reports.py summarize build/ios/smoke/diagnostics
       - name: Report runner memory
         if: ${{ !inputs.cache_only && always() }}
         run: python3 tools/ci/memory-sampler.py summary "$RUNNER_TEMP/memory.tsv" build/ios/smoke/simulator-boot.json

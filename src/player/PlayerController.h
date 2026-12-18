@@ -689,6 +689,7 @@ private:
     QByteArray m_softwareRenderer;
     QByteArray m_audioSpdifCodecs;
     QByteArray m_mpvLogLevel;
+    std::atomic<int> m_mpvLogLevelRank { 30 };
     bool m_logPlayerStats = false;
     bool m_logStreamingPerformance = false;
     MpvOptionProfile::StreamingOptions m_streamingOptions;

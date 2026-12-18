@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QUrlQuery>
 #include <QUuid>
@@ -337,14 +338,24 @@ public:
         PlaybackSource *playback = provider ? provider->playback() : nullptr;
         if (!playback)
             return;
-        if (account != m_account) {
-            if (PlaybackSource *previous = active())
-                disconnect(previous, nullptr, this, nullptr);
+        if (account != m_account || playback != m_source) {
+            if (m_source)
+                disconnect(m_source, nullptr, this, nullptr);
             m_account = account;
+            m_source = playback;
             connect(playback, &PlaybackSource::credentialsChanged, this, &PlaybackSource::credentialsChanged);
         }
         m_hub->m_playbackAccount = account;
         emit m_hub->streamingQualityChanged();
+    }
+    void clear(const QString& account)
+    {
+        if (m_account != account)
+            return;
+        if (m_source)
+            disconnect(m_source, nullptr, this, nullptr);
+        m_account.clear();
+        m_source.clear();
     }
 
     QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) override
@@ -486,6 +497,7 @@ private:
 
     SourceHub *m_hub;
     QString m_account;
+    QPointer<PlaybackSource> m_source;
     quint64 m_resolveGeneration = 0;
 };
 
@@ -707,6 +719,7 @@ void SourceHub::removeSource(const QString& accountId)
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return;
     clearLocalPlaybackState(prefixOf(accountId) + QLatin1Char(':'));
+    m_playback->clear(accountId);
     const Entry entry = m_entries.take(prefixOf(accountId));
     if (m_speedTestAccount == accountId)
         cancelSpeedTest();
@@ -727,6 +740,7 @@ void SourceHub::replaceSource(const QString& accountId, const std::function<Prov
     bool hadBrowse = false;
     if (hadEntry) {
         clearLocalPlaybackState(prefix + QLatin1Char(':'));
+        m_playback->clear(accountId);
         const Entry entry = m_entries.take(prefix);
         hadBrowse = entry.browse;
         if (entry.provider)
@@ -1010,8 +1024,8 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
             if (request.provider && source(request.accountId) == request.provider
                 && containsHomeItem(query, scoped(request.accountId, QStringLiteral("home"))))
                 lists.push_back(collapseMultiEpisodeItems(scopedItems(std::move(items), request.accountId)));
-        } catch (const std::exception&) {
-            qWarning() << "hub: Home feed unavailable from one selected account";
+        } catch (const std::exception& error) {
+            qWarning().noquote() << "hub: Home feed unavailable from" << failureSource(guard, request.accountId, error);
         }
     }
     if (!guard)
@@ -1623,8 +1637,8 @@ template <typename Fetch> QCoro::Task<std::vector<MovieItem>> SourceHub::gather(
             if (!guard)
                 co_return {};
             lists.push_back(scopedItems(std::move(items), accountId));
-        } catch (const std::exception&) {
-            qWarning() << "hub: one account was left out of a merged list";
+        } catch (const std::exception& error) {
+            qWarning().noquote() << "hub: merged list unavailable from" << failureSource(guard, accountId, error);
         }
     }
     if (!guard)
@@ -1925,7 +1939,7 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing()
                 recovered.append(accountId);
         } catch (const std::exception& error) {
             // One unreachable server must not hide the others' libraries.
-            qWarning() << "hub: libraries unavailable from one account";
+            qWarning().noquote() << "hub: libraries unavailable from" << failureSource(guard, accountId, error);
             listing.unavailableAccounts.append(accountId);
             if (guard && classifyItemLookupFailure(QString::fromUtf8(error.what())) == ItemLookupFailure::Transient)
                 m_transientlyUnavailableAccounts.insert(accountId);
@@ -1944,6 +1958,19 @@ QCoro::Task<QVariantMap> SourceHub::fetchLibraryFilterOptions(QString libraryId,
     if (!provider)
         co_return QVariantMap {};
     co_return co_await provider->catalog()->fetchLibraryFilterOptions(rawId(libraryId), collectionType);
+}
+
+QString SourceHub::failureSource(const QPointer<SourceHub>& hub, const QString& accountId, const std::exception& error)
+{
+    // A provider's own message can carry a URL, a token or a response body.
+    // Only a code it threw on purpose is fit for the log; the account is
+    // named by its module, which says which provider failed. A request can
+    // fail after the hub is gone, so it is asked for the module only if alive.
+    static const QRegularExpression code(QStringLiteral("\\A[a-z][a-z0-9_]{0,47}\\z"));
+    const QString what = QString::fromUtf8(error.what());
+    const QString module = hub ? hub->m_homeAccountModules.value(accountId) : QString();
+    return QStringLiteral("%1: %2").arg(module.isEmpty() ? QStringLiteral("unknown provider") : module,
+        code.match(what).hasMatch() ? what : QStringLiteral("provider_error"));
 }
 
 SourceHub::ItemLookupFailure SourceHub::classifyItemLookupFailure(const QString& detail)
@@ -2032,18 +2059,20 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
         } catch (const std::exception& error) {
             const ItemLookupFailure kind = classifyItemLookupFailure(QString::fromUtf8(error.what()));
             if (kind == ItemLookupFailure::Transient) {
-                qWarning() << "hub: items transiently unavailable from one account";
+                qWarning().noquote() << "hub: items transiently unavailable from"
+                                     << failureSource(guard, accountId, error);
                 if (guard)
                     m_transientlyUnavailableAccounts.insert(accountId);
                 lookup.transientFailedAccounts.append(accountId);
                 lookup.hadTransientFailures = true;
             } else if (kind == ItemLookupFailure::Authoritative) {
-                qWarning() << "hub: items authoritatively missing from one account";
+                qWarning().noquote() << "hub: items authoritatively missing from"
+                                     << failureSource(guard, accountId, error);
                 if (guard)
                     m_transientlyUnavailableAccounts.remove(accountId);
                 lookup.authoritativeFailedAccounts.append(accountId);
             } else {
-                qWarning() << "hub: items skipped for unavailable account";
+                qWarning().noquote() << "hub: items skipped from" << failureSource(guard, accountId, error);
                 if (guard)
                     m_transientlyUnavailableAccounts.remove(accountId);
                 lookup.accountFailedAccounts.append(accountId);
@@ -2171,11 +2200,11 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
             rememberAlternates(*run, alternates);
             run->update(std::move(merged));
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception& error) {
         if (!run->scope.isEmpty() && run->plan.size() == 1)
             throw;
         if (guard && (!run->serial || run->serial == m_searchSerial))
-            qWarning() << "hub: one account was left out of search";
+            qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
     }
 }
 
@@ -2263,11 +2292,22 @@ ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
         QString resolved = preview->urlTemplate;
         resolved.replace(QLatin1String("{index}"), QString::number(index));
         const QUrl resource(resolved);
-        if (!m_registry->accountOriginAllowed(entry->accountId, resource))
+        if (!resource.isValid()
+            || (resource.scheme() != QLatin1String("https") && resource.scheme() != QLatin1String("http"))
+            || !m_registry->accountOriginAllowed(entry->accountId, resource))
             return {};
         return { resource, preview->headers };
     }
     return {};
+}
+
+bool SourceHub::allowsLocalArtwork(const QUrl& url) const
+{
+    for (const auto& entry : m_entries) {
+        if (entry.provider && entry.provider->artwork() && entry.provider->artwork()->allowsLocalArtwork(url))
+            return true;
+    }
+    return false;
 }
 
 void SourceHub::rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates)

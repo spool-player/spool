@@ -25,6 +25,7 @@
 #include "SettingsSyncController.h"
 #include "UserItemStateController.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QPixmapCache>
@@ -91,6 +92,11 @@ AppController::AppController(
 {
     m_playQueue = new PlayQueueController(m_playback, this);
     m_playQueue->setPersistenceDatabase(database);
+    if (m_database) {
+        if (!m_database->initializationError().isEmpty())
+            m_startupError = m_database->initializationError();
+        connect(m_database, &DatabaseManager::initializationFailed, this, &AppController::setStartupError);
+    }
     connect(provider, &SourceHub::startupSourcesReady, this, [this] {
         Async::runScoped(
             this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
@@ -594,9 +600,16 @@ QCoro::Task<void> AppController::initializeAsync()
 {
     const QPointer<AppController> guard(this);
     Diagnostics::Task task(QStringLiteral("app_initialize"));
+    if (!m_startupError.isEmpty())
+        co_return;
     StartupState startupState = co_await m_database->loadStartupStateAsync(SettingsController::localSettingKeys());
     if (!guard)
         co_return;
+    if (!m_startupError.isEmpty() || (m_database && m_database->hasInitializationFailed())) {
+        if (m_startupError.isEmpty() && m_database)
+            setStartupError(m_database->initializationError());
+        co_return;
+    }
 
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
@@ -2004,6 +2017,22 @@ void AppController::setErrorText(const QString& errorText)
         return;
     m_errorText = message;
     emit errorTextChanged();
+}
+
+void AppController::setStartupError(const QString& message)
+{
+    const QString resolved
+        = message.trimmed().isEmpty() ? QStringLiteral("Could not open the application database") : message.trimmed();
+    if (m_startupError == resolved)
+        return;
+    m_startupError = resolved;
+    setBusy(false);
+    emit startupErrorChanged();
+}
+
+void AppController::quitWithFailure()
+{
+    QCoreApplication::exit(1);
 }
 
 void AppController::showToast(const QString& message, bool isError)

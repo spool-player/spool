@@ -905,6 +905,7 @@ jobs:
         env:
           SPOOL_RENDER_API: opengl
         run: |
+          date +%s >"$RUNNER_TEMP/apple-tests-started"
           cores="$(sysctl -n hw.ncpu)"
           workers=$((cores > 1 ? cores - 1 : 1))
           nix develop .#native --no-write-lock-file -c python tools/run-tests.py --build-dir build/macos/app --workers "$workers"
@@ -1029,30 +1030,31 @@ jobs:
         if: ${{ always() }}
         run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
 
-      - name: Collect macOS crash reports for spool-tests
+      - name: Collect macOS crash reports and failed journey logs
         if: ${{ !inputs.cache_only && always() }}
-        shell: bash
+        continue-on-error: true
+        # A selector or product that dies on a signal leaves only "crashed" in
+        # its log; ReportCrash's .ips holds the stack. Print the crashed thread
+        # of every Spool, spool-e2e-tests and spool-tests report written since
+        # the tests started, with the selector it crashed in, and count the
+        # test supervisor's deliberate crash fixtures without copying them. A
+        # journey that failed leaves its directory: export its logs, redacted.
         run: |
-          # A selector that dies on a signal leaves only "crashed" in its log;
-          # ReportCrash's .ips holds the stack. Keep the newest few, size-capped.
-          out=build/macos/app/crash-reports
-          mkdir -p "$out"
-          shopt -s nullglob
-          reports=("$HOME"/Library/Logs/DiagnosticReports/spool-tests*.ips "$HOME"/Library/Logs/DiagnosticReports/spool-tests*.crash)
-          if ((${#reports[@]})); then
-            stat -f '%m %z %N' "${reports[@]}" | sort -rn | head -n 8 | while read -r _ size report; do
-              if [ "$size" -le 4194304 ]; then cp "$report" "$out/"; fi
-            done
-          fi
-          ls -l "$out"
+          python3 tools/apple/crash_reports.py collect \
+            --since-file "$RUNNER_TEMP/apple-tests-started" \
+            --build-dir build/macos/app \
+            --test-artifacts build/macos/app/test-artifacts \
+            --image-dir build/macos/app --image-dir build/macos/mpv-prefix/lib \
+            --output build/macos/app/crash-evidence
 
       - name: Retain native macOS test journals and selector logs
         if: ${{ !inputs.cache_only && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-macos-${{ matrix.arch }}-unified-tests
-          # Only CI fixture supervisor outputs and crash reports of the test
-          # binary; never an application data directory.
+          # Only CI fixture supervisor outputs, crash reports of Spool's own
+          # processes and redacted logs of a failed journey; never an
+          # application data directory.
           path: |
             build/macos/app/*-results.json
             build/macos/app/*-results.json.*.log
@@ -1060,7 +1062,7 @@ jobs:
             build/macos/app/Testing/Temporary/LastTest.log
             build/macos/app/test-artifacts/app-journey-*/frame.png
             build/macos/app/test-artifacts/app-journey-*/offline-window-app.log
-            build/macos/app/crash-reports/*
+            build/macos/app/crash-evidence/
             ${{ runner.temp }}/runner-health/samples.log
           if-no-files-found: warn
           retention-days: 7
@@ -1522,6 +1524,7 @@ jobs:
             build/android/launch-test/*/safe-export/**
             build/android/launch-test/*/*.png
             build/android/launch-test/*/*-logcat.txt
+            build/android/launch-test/*/*-thread-stacks.txt
           if-no-files-found: ignore
           retention-days: 7
 

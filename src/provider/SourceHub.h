@@ -270,6 +270,7 @@ public:
 
     QString imageUrl(const ImageRequest& request) const override;
     ImageResource resolveImage(const QUrl& url) const override;
+    bool allowsLocalArtwork(const QUrl& url) const override;
 
     // StreamQualityControl
     qint64 bitrateOverride() const override
@@ -345,6 +346,8 @@ private:
         QString itemId, QString itemType, QString containerId, QString entryId, QString scope);
     MovieItem scopedItem(MovieItem item, const QString& accountId) const;
     std::vector<MovieItem> scopedItems(std::vector<MovieItem> items, const QString& accountId) const;
+    // "<module id>: <error code>" for a log line about one account's failure.
+    static QString failureSource(const QPointer<SourceHub>& hub, const QString& accountId, const std::exception& error);
     template <typename Fetch>
     QCoro::Task<std::vector<MovieItem>> gather(Fetch fetch, int limit, bool searchOnly = false);
 
@@ -353,7 +356,7 @@ private:
     template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
     QHash<QString, Entry> m_entries; // by prefix
-    QHash<QString, QString> m_homeAccountModules;
+    QHash<QString, QString> m_homeAccountModules; // every account's module ID, by account ID
     QSet<QString> m_homeUnavailableAccounts;
     QHash<QString, QString> m_accountConnectionStates;
     QSet<QString> m_transientlyUnavailableAccounts;

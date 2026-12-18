@@ -59,6 +59,29 @@ namespace {
         return leftKey == rightKey ? left.id < right.id : leftKey < rightKey;
     }
 
+    // Purely syntactic containment check: never touches the filesystem or
+    // resolves UNC shares before ArtworkService knows the viewer added them.
+    QString cleanNormalizedArtworkPath(QString path)
+    {
+        path.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        const bool unc = path.startsWith(QLatin1String("//"));
+        QString cleaned = QDir::cleanPath(path);
+        if (unc && !cleaned.startsWith(QLatin1String("//")) && cleaned.startsWith(QLatin1Char('/')))
+            cleaned.prepend(QLatin1Char('/'));
+        while (cleaned.size() > 1 && cleaned.endsWith(QLatin1Char('/')) && !(unc && cleaned == QLatin1String("//")))
+            cleaned.chop(1);
+        return cleaned;
+    }
+
+    bool isUncPathWithShare(const QString& path)
+    {
+        if (!path.startsWith(QLatin1String("//")))
+            return false;
+        const QString remainder = path.mid(2);
+        const qsizetype slash = remainder.indexOf(QLatin1Char('/'));
+        return slash > 0 && slash + 1 < remainder.size();
+    }
+
 }
 
 #ifdef Q_OS_WIN
@@ -958,6 +981,79 @@ QString LocalProvider::imageUrl(const ImageRequest& request) const
     url.setScheme(QStringLiteral("spool-thumbnail"));
     url.setQuery(QStringLiteral("revision=") + entry->item.posterTag);
     return url.toString(QUrl::FullyEncoded);
+}
+
+bool LocalProvider::isLocalArtworkAllowedForRoots(
+    const QUrl& url, const QStringList& roots, const QStringList& downloadedFiles)
+{
+    if (!url.isValid() || (!url.isLocalFile() && url.scheme() != QLatin1String("spool-thumbnail"))
+        || !url.userInfo().isEmpty() || url.port() != -1 || !url.fragment().isEmpty())
+        return false;
+    const QString host = url.host();
+    if (host.contains(QLatin1Char('/')) || host.contains(QLatin1Char('\\')) || host.contains(QLatin1Char(':')))
+        return false;
+    QString rawPath = url.path();
+    if (rawPath.isEmpty() || !rawPath.startsWith(QLatin1Char('/')))
+        return false;
+    rawPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const QStringList segments = rawPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segments.contains(QLatin1String("..")) || segments.contains(QLatin1String(".")))
+        return false;
+
+    QUrl fileUrl(url);
+    fileUrl.setScheme(QStringLiteral("file"));
+    fileUrl.setQuery({});
+    fileUrl.setFragment({});
+    const QString localFile = fileUrl.toLocalFile();
+    if (localFile.isEmpty())
+        return false;
+    const QString candidate = cleanNormalizedArtworkPath(localFile);
+    if (!host.isEmpty() && !isUncPathWithShare(candidate))
+        return false;
+
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+    for (const QString& rootEntry : roots) {
+        const QString root = cleanNormalizedArtworkPath(rootEntry);
+        if (root.isEmpty())
+            continue;
+        if (!host.isEmpty() && !isUncPathWithShare(root))
+            continue;
+        if (candidate.size() > root.size() && candidate.startsWith(root, sensitivity)
+            && candidate.at(root.size()) == QLatin1Char('/'))
+            return true;
+    }
+    for (const QString& fileEntry : downloadedFiles) {
+        const QString downloaded = cleanNormalizedArtworkPath(fileEntry);
+        if (downloaded.isEmpty())
+            continue;
+        if (!host.isEmpty() && !isUncPathWithShare(downloaded))
+            continue;
+        if (candidate.compare(downloaded, sensitivity) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool LocalProvider::allowsLocalArtwork(const QUrl& url) const
+{
+    QStringList downloadedPaths;
+    downloadedPaths.reserve(m_downloadedFiles.size() + static_cast<qsizetype>(m_records.size()));
+    for (const QVariant& value : m_downloadedFiles) {
+        const QString path = value.toMap().value(QStringLiteral("path")).toString();
+        if (!path.isEmpty() && !path.startsWith(QLatin1String("content://")))
+            downloadedPaths.push_back(path);
+    }
+    if (m_roots.isEmpty()) {
+        for (const Record& entry : m_records) {
+            if (!entry.path.isEmpty() && !entry.path.startsWith(QLatin1String("content://")))
+                downloadedPaths.push_back(entry.path);
+        }
+    }
+    return isLocalArtworkAllowedForRoots(url, m_roots, downloadedPaths);
 }
 
 PlaybackSession LocalProvider::playbackSession(const QString& itemId, qint64 positionTicks) const
