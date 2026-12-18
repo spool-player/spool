@@ -136,6 +136,27 @@ echo "$PREREQ_DIR"
         (self.mpv / "meson.build").write_text(f"project('mpv', version: '{version}')\n")
         git(self.mpv, "commit", "-qam", version)
 
+    def test_native_mpv_revision_is_checked_again_after_checkout_changes(self):
+        library = self.base / "libmpv.so"
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.mpv, text=True).strip()
+        library.write_bytes(b"\0mpv v0.1-dev-g" + head[:9].encode() + b"\0")
+        configure = self.base / "configure.cmake"
+        check = self.base / "check.cmake"
+        configure.write_text(f"""
+            find_package(Git REQUIRED)
+            set(MPV_ACTIVE_SOURCE_DIR "{self.mpv}")
+            set(pkgcfg_lib_MPV_mpv "{library}")
+            configure_file("{ROOT}/cmake/CheckMpvRevision.cmake.in" "{check}" @ONLY)
+        """)
+        subprocess.run(["cmake", "-P", configure], check=True)
+        subprocess.run(["cmake", "-P", check], check=True)
+        self.commit_mpv("two")
+        for contents in (library.read_bytes(), b"mpv v0.1-UNKNOWN"):
+            library.write_bytes(contents)
+            result = subprocess.run(["cmake", "-P", check], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("libmpv revision mismatch", result.stderr)
+
     def test_inputs_decide_the_key(self):
         first = self.key() or ""
         self.assertRegex(first, r"^[0-9a-f]{24}$")
