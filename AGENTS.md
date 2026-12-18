@@ -88,6 +88,40 @@ compatibility shims for older provider/host builds.
 - The image-diagnostics equivalents remain `nix run .#image-debug-build` followed by `nix run .#image-debug`.
 - Batch coherent edits, then run one build and one `qmlformat`/`clang-format` invocation over all touched files; don't build or format file-by-file.
 
+### Shared build cache
+
+- Prerequisites come from one content-addressed store for every worktree,
+  `${SPOOL_PREREQ_CACHE:-~/.cache/spool/prereqs}/<platform>/<component>/<key>`:
+  native libmpv, the webOS dependency tree (SDK with OpenSSL/curl/FFmpeg, host
+  and target Qt, QCoro) and Android's deps, Qt and QCoro per ABI. The build
+  scripts key each entry on CI's cache inputs (`tools/toolchain-versions.py`),
+  the checked-out mpv commit and the Nix shell (its store paths, hook and
+  flags). They build a missing entry once under a per-key lock (other
+  worktrees wait, then reuse it), never write into a finished one, and prune
+  the component's unused older entries after publishing. A different input is
+  a different entry.
+- Never point a build at another worktree's `build/` directories. An
+  environment override of a pin, flag or prefix (`WEBOS_PGO_MODE`,
+  `FFMPEG_URL`, `CFLAGS`, `QT6_PREFIX`, `ANDROID_DEPS_PREFIX`, a non-default
+  `WEBOS_SDK_ROOT` and the rest of `OVERRIDES` in `tools/lib/prereq_cache.py`)
+  makes that platform's prerequisites build inside the worktree instead, as
+  do local edits under `mpv/` for mpv-dependent entries and
+  `SPOOL_PREREQ_CACHE=0`. CI never uses the store. When a build script gains
+  an override, list it there or in the test's harmless set.
+- Entering `nix develop .#native` makes `build/linux-release/mpv-prefix` a copy
+  of the shared libmpv for the current mpv commit (building it on first use),
+  so `cmake --preset linux-dev` configures in a fresh worktree. Only changed
+  files are replaced, so ninja rebuilds what includes a changed mpv header.
+- The Nix shells point every worktree at one ccache (`~/.cache/ccache`, whose own
+  `ccache.conf` holds the size limit) and one download directory
+  (`~/.cache/spool/downloads`, archives named by their pin).
+- The store must be a local filesystem owned by you and writable by nobody
+  else; otherwise it is ignored. `tools/prereq-cache.sh list` shows entries and
+  the worktrees using them; `prune --keep N` drops older unused ones, `verify`
+  rechecks their contents, `inputs <component>` shows what a key is made of and
+  `path <component>` prints this worktree's published entry (for tools that need
+  the webOS SDK, say).
+
 ### Filtered preview diagnostics
 
 - Trace is opt-in: `QT_LOGGING_RULES='spool.provider.trace.debug=true'`.

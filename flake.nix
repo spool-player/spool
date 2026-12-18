@@ -598,13 +598,26 @@
         unset repo_root
       '';
 
+      # Matches setup_native_ccache in tools/lib/build-common.sh. CCACHE_DIR is
+      # exported so that ccache reads that cache's own ccache.conf, where the
+      # size limit lives, rather than ~/.config/ccache/ccache.conf. Outside CI,
+      # downloads go to one directory for every worktree as well.
       ccacheShellHook = ''
         ccache_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
         if [ -n "$ccache_root" ]; then
           export CCACHE_BASEDIR="''${CCACHE_BASEDIR:-$ccache_root}"
         fi
         export CCACHE_NOHASHDIR="''${CCACHE_NOHASHDIR:-1}"
-        export CCACHE_SLOPPINESS="''${CCACHE_SLOPPINESS:-time_macros,file_macro}"
+        case "''${CI:-}" in
+          true|1)
+            export CCACHE_SLOPPINESS="''${CCACHE_SLOPPINESS:-time_macros,file_macro}"
+            ;;
+          *)
+            export CCACHE_SLOPPINESS="''${CCACHE_SLOPPINESS:-include_file_ctime,include_file_mtime,pch_defines,time_macros,file_macro}"
+            export CCACHE_DIR="''${CCACHE_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/ccache}"
+            export SPOOL_DOWNLOAD_DIR="''${SPOOL_DOWNLOAD_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/spool/downloads}"
+            ;;
+        esac
         unset ccache_root
       '';
 
@@ -614,18 +627,7 @@
         export NIX_ENFORCE_PURITY=0
         export SPOOL_ZSTD_SOURCE_DIR="${zstdSource pkgs}"
 
-        if [ -z "''${WEBOS_SDK_ROOT:-}" ]; then
-          repo_sdk="$PWD/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot"
-          workspace_sdk="$PWD/../build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot"
-          if [ -x "$repo_sdk/bin/arm-webos-linux-gnueabi-gcc" ]; then
-            export WEBOS_SDK_ROOT="$repo_sdk"
-          elif [ -x "$workspace_sdk/bin/arm-webos-linux-gnueabi-gcc" ]; then
-            export WEBOS_SDK_ROOT="$workspace_sdk"
-          else
-            export WEBOS_SDK_ROOT="$repo_sdk"
-          fi
-          unset repo_sdk workspace_sdk
-        fi
+        export WEBOS_SDK_ROOT="''${WEBOS_SDK_ROOT:-$PWD/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
 
         ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
           export WAYLAND_PROTOCOLS_DIR="${pkgs.wayland-protocols}/share/wayland-protocols"
@@ -679,6 +681,19 @@
           export SPOOL_TEST_VULKAN_ICD="$(echo ${pkgs.spoolTestMesa}/share/vulkan/icd.d/lvp_icd.*.json)"
           export SPOOL_TEST_DRIVER_LIB_DIR="${pkgs.lib.makeLibraryPath [ pkgs.spoolTestMesa pkgs.libGL pkgs.vulkan-loader ]}"
           export SPOOL_TEST_EGL_VENDOR="${pkgs.spoolTestMesa}/share/glvnd/egl_vendor.d/50_mesa.json"
+
+          # Make build/linux-release/mpv-prefix a copy of the shared libmpv for
+          # this mpv commit, building it once per key, so that linux-dev
+          # configures in a fresh worktree. Quiet unless it has to build.
+          native_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+          if [ -n "$native_root" ] && [ -f "$native_root/tools/native-mpv.sh" ]; then
+            bash "$native_root/tools/native-mpv.sh" \
+              || echo "warning: could not build the shared libmpv; see $native_root/build/linux-release/mpv-store.log" >&2
+            if [ -f "$native_root/build/linux-release/mpv-prefix/lib/pkgconfig/mpv.pc" ]; then
+              export PKG_CONFIG_PATH="$native_root/build/linux-release/mpv-prefix/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            fi
+          fi
+          unset native_root
         ''}
       '';
       cachedNativeQtPackage = pkgs:

@@ -1466,6 +1466,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ModuleSeamTest.py")
         add_test(NAME release-helpers
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ReleaseHelpersTest.py")
+        add_test(NAME prereq-cache
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/PrereqCacheTest.py")
     endif()
 
     # URL-only native playlists require real video-surface admission; the

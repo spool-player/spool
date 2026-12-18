@@ -446,6 +446,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
      * Missing capabilities means no offers; undeclared flags cannot enable features.
      */
     describe(): { artwork?: string; capabilities?: Capabilities;
+        /** Replaces the line sign-in gave; omit to keep it. */
+        detail?: string;
         activation?: { familyId: string; identityId: string } };
 
     libraries?: Operation<{}, { items: { id: string; title: string; collectionType?: string; posterTag?: string;

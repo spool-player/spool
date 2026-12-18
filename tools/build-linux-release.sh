@@ -4,6 +4,8 @@ set -euo pipefail
 APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tools/lib/build-common.sh
 source "$APP_ROOT/tools/lib/build-common.sh"
+# shellcheck source=tools/lib/prereq-cache.sh
+source "$APP_ROOT/tools/lib/prereq-cache.sh"
 ensure_native_shell "$APP_ROOT" "$APP_ROOT/tools/build-linux-release.sh" "$@"
 MPV_SRC="${MPV_SRC:-$APP_ROOT/mpv}"
 BUILD_ROOT="${BUILD_ROOT:-$APP_ROOT/build/linux-release}"
@@ -15,22 +17,7 @@ APP_INSTALL="${APP_INSTALL:-$BUILD_ROOT/install}"
 setup_native_ccache "$APP_ROOT"
 mkdir -p "$APP_BUILD"
 
-if [[ -n "${SPOOL_PREBUILT_MPV_PREFIX:-}" ]]; then
-  MPV_PREFIX="$SPOOL_PREBUILT_MPV_PREFIX"
-  [[ -f "$MPV_PREFIX/lib/pkgconfig/mpv.pc" ]] || {
-    echo "error: SPOOL_PREBUILT_MPV_PREFIX missing lib/pkgconfig/mpv.pc: $MPV_PREFIX" >&2
-    exit 1
-  }
-else
-  mkdir -p "$MPV_PREFIX"
-  native_mpv_args "$MPV_PREFIX" release linux
-  MPV_SETUP_ARGS=(
-    "${MPV_NATIVE_ARGS[@]}"
-  )
-
-  mpv_meson_build "$MPV_SRC" "$MPV_BUILD" "${MPV_SETUP_ARGS[@]}"
-  prune_stale_mpv_libraries "$MPV_PREFIX" "$MPV_BUILD"
-fi
+native_mpv_prefix "$MPV_SRC" "$MPV_BUILD" "$MPV_PREFIX" linux
 
 append_colon_path PKG_CONFIG_PATH "$MPV_PREFIX/lib/pkgconfig"
 while IFS= read -r pc_dir; do

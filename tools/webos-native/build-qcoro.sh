@@ -23,13 +23,7 @@ QT_VERSION="${QT_VERSION:-$(toolchain_field "$ROOT" qt.version)}"
 QT_BUILD_TAG="${QT_VERSION%.*}"
 QT_BUILD_TAG="${QT_BUILD_TAG//./}"
 
-if [[ -n "${WEBOS_SDK_ROOT:-}" ]]; then
-  SDK_ROOT="$WEBOS_SDK_ROOT"
-elif [[ -d "$ROOT/../build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" ]]; then
-  SDK_ROOT="$ROOT/../build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot"
-else
-  SDK_ROOT="$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot"
-fi
+SDK_ROOT="${WEBOS_SDK_ROOT:-$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
 
 if [[ -n "${QT6_PREFIX:-}" ]]; then
   QT_TARGET_PREFIX="$QT6_PREFIX"
