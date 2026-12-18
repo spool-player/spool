@@ -298,6 +298,9 @@ public:
     Q_INVOKABLE void nextChapter();
     Q_INVOKABLE void previousChapter();
     Q_INVOKABLE void stop();
+    // A play that ended before it reached the player, such as a refused or
+    // failed resolve. A session still playing is left alone.
+    void reportStartFailure(const QString& message);
     Q_INVOKABLE void stopWithReason(const QString& reason, bool explicitStop = false);
     // Changing channel: reports the live session stopped, so its provider
     // closes the stream, and drops it, keeping the player up for the next

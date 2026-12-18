@@ -358,6 +358,7 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
+    void playbackStartFailed(const std::exception_ptr& error);
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     // Into the group's queue while in a group, otherwise the local one.
