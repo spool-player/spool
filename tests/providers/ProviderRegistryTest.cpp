@@ -1521,6 +1521,31 @@ export function createSource(config, sourceHost) {
     waitUntil([&] { return suffix->settled; }, "denying the suffix host settles the play");
     registry.removeAccount(dora);
     waitUntil([&] { return !find(registry, QStringLiteral("Dora")); }, "the media-origin account is removed");
+    // Signing in again names the account's server, never a granted domain.
+    const QString erin = signIn(registry, "erin", "capability-e", {},
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "erin-secret" } });
+    const auto serverOrigin = [&] {
+        auto *again = qobject_cast<ProviderUiContext *>(
+            registry.beginSetup(QStringLiteral("fixture.test"), erin, QStringLiteral("reconnect")));
+        require(again, "signing in again opens setup");
+        const QString origin = again->arguments().value("setupContext").toMap().value("serverOrigin").toString();
+        again->close();
+        return origin;
+    };
+    for (const auto& [url, domain] : { std::pair { "https://cdn.example-first.net/x", true },
+             std::pair { "https://server.example-second.net", false } }) {
+        registry.requestAccountOrigin(erin, QUrl(QString::fromLatin1(url)), {}, domain)
+            .then([](const QUrl&) { }, [](const std::exception&) { });
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "the server origin request asks");
+        registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+        waitUntil([&] { return registry.accountOriginAllowed(erin, QUrl(QString::fromLatin1(url))); },
+            "the server origin request is granted");
+        require(serverOrigin() == (domain ? QString() : QStringLiteral("https://server.example-second.net")),
+            "a granted domain is never handed to sign-in as the server");
+    }
+    registry.removeAccount(erin);
+    waitUntil([&] { return !find(registry, QStringLiteral("Erin")); }, "the server-origin account is removed");
 
     stage("a provider allowed any origin plays from public HTTPS hosts");
     // `*` was approved at install for every HTTP(S) origin, with no grants

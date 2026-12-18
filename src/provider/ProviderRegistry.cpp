@@ -1326,7 +1326,8 @@ void ProviderRegistry::rememberPlaybackOrigin(const QString& accountId, const QU
 }
 
 // Only a digest of the origin is kept, so it is found again among the origins
-// the account may reach: a play could only have come from one of those.
+// the account may reach: a play could only have come from one of those. A host
+// covered only by a domain grant stays unnamed until this session plays.
 QUrl ProviderRegistry::lastPlaybackOrigin(const QString& accountId) const
 {
     const QString key = m_networkEndpoints.value(accountId).toString();
@@ -2131,11 +2132,14 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
     QVariantMap setupContext;
     QVariantMap setupConfiguration;
     if (existingAccount) {
+        // A granted domain names a set of hosts, never the account's server.
+        const QList<QUrl>& origins = existingAccount->origins;
+        const auto server = std::find_if(
+            origins.cbegin(), origins.cend(), [](const QUrl& origin) { return grantedDomain(origin).isEmpty(); });
         setupContext = { { QStringLiteral("accountId"), accountId }, { QStringLiteral("purpose"), purpose },
             { QStringLiteral("serverId"), existingAccount->group },
             { QStringLiteral("serverName"), existingAccount->detail },
-            { QStringLiteral("serverOrigin"),
-                existingAccount->origins.isEmpty() ? QString() : existingAccount->origins.front().toString() } };
+            { QStringLiteral("serverOrigin"), server == origins.cend() ? QString() : server->toString() } };
         setupConfiguration = { { QStringLiteral("setupContext"), setupContext },
             { QStringLiteral("setupAccount"), existingAccount->configuration } };
     }
