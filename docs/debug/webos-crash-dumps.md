@@ -70,8 +70,10 @@ cd ../..
 
 The app then lives in `crash/root/usr/palm/applications/com.sachk.spool`. The
 system libraries (libc, libstdc++, the firmware's Wayland and GL libraries) are
-not in the IPK. The SDK sysroot
-(`build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot`)
+not in the IPK. The SDK sysroot (`arm-webos-linux-gnueabi/sysroot` under
+`webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot` in the entry that
+`nix develop -c tools/prereq-cache.sh path webos-deps` prints, or under
+`build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot` when the store is off)
 is close enough to name libc frames. For exact frames inside firmware libraries,
 copy those libraries off the TV, read-only.
 
@@ -81,7 +83,7 @@ nixpkgs' gdb is built for all targets, so it reads 32-bit ARM cores:
 
 ```sh
 APP=crash/root/usr/palm/applications/com.sachk.spool
-SDK_SYSROOT=build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot
+SDK_SYSROOT=<deps entry>/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot
 nix-shell -p gdb --run "gdb -q -batch \
   -ex 'set architecture arm' \
   -ex 'set sysroot $SDK_SYSROOT' \

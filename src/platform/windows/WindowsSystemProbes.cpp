@@ -41,7 +41,7 @@ PlatformMemoryPolicy platformMemoryPolicy()
     MEMORYSTATUSEX status {};
     status.dwLength = sizeof(status);
     const qint64 total = GlobalMemoryStatusEx(&status) ? static_cast<qint64>(status.ullTotalPhys) : 0;
-    return { total, 4LL * 1024LL * kMiB, 256LL * kMiB, 256LL * kMiB, 32, 24LL * kMiB, 96LL * kMiB };
+    return { total, 4LL * 1024LL * kMiB, 256LL * kMiB, 32, 24LL * kMiB, 96LL * kMiB };
 }
 
 QString platformProcessMemoryDiagnostics()

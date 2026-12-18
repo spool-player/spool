@@ -106,6 +106,12 @@ case "${SPOOL_TEST_DISPLAY_BACKEND:-weston}" in
       echo 'error: private Weston input window could not be activated' >&2
       exit 1
     }
+    # Weston starts its pointer at (100, 100) and places each window at a
+    # random spot, so some windows open under a pointer no test moved, and a
+    # menu row appearing beneath it is hovered and takes the selection away
+    # from the keyboard. Random placement never reaches the work area's last
+    # column, so park the pointer on the output's bottom-right pixel.
+    xdotool mousemove --window "${compositor_windows[0]}" 1919 1079
     ;;
   xvfb)
     start_xvfb

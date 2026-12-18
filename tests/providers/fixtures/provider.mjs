@@ -250,6 +250,19 @@ export function createSource(config, sourceHost) {
                 };
             });
         },
+        // More requests than run at once: all settle, or the first refusal.
+        burst: function(args, host) {
+            const requests = [];
+            for (let i = 0; i < args.count; ++i)
+                requests.push(host.http(config.origin + '/' + args.path + '?n=' + i));
+            if (args.abandon) return {};
+            const refusal = new Promise(function(resolve) {
+                requests.forEach(function(request) { request.catch(function(code) { resolve({error: code}); }); });
+            });
+            return Promise.all(requests).then(function(responses) {
+                return {statuses: responses.map(function(response) { return response.status; })};
+            }, function() { return refusal; });
+        },
         denied: function(args, host) {
             return host.http(args.url).then(function() { return {}; });
         },

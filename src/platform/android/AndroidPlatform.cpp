@@ -124,7 +124,6 @@ const PlatformCapabilities& platformCapabilities()
         qInfo() << "android: form factor" << (television ? "television" : "handset");
         PlatformCapabilities probed {
             .deviceName = androidDeviceName(),
-            .rendererName = QStringLiteral("libmpv OpenGL ES"),
             .isTV = television,
             .isAndroid = true,
             .isMobile = !television,
@@ -279,7 +278,7 @@ PlatformMemoryPolicy platformMemoryPolicy()
     const long pages = sysconf(_SC_PHYS_PAGES);
     const long pageSize = sysconf(_SC_PAGESIZE);
     const qint64 total = pages > 0 && pageSize > 0 ? qint64(pages) * pageSize : 0;
-    return { total, 2048LL * mib, 128LL * mib, 128LL * mib, 32, 24LL * mib, 96LL * mib };
+    return { total, 2048LL * mib, 128LL * mib, 32, 24LL * mib, 96LL * mib };
 }
 
 qint64 effectiveLinuxMemoryBytes(const QByteArray&, const QByteArray&, const QByteArray&)

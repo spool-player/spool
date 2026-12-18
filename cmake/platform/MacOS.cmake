@@ -17,7 +17,7 @@ function(spool_configure_macos_targets native_target core_target)
     target_sources(${core_target} PRIVATE
         src/platform/apple/AppleSystemMediaControls.mm
         src/platform/desktop/DesktopSettingsPolicy.cpp
-        src/platform/macos/MacOSPlatformPaths.cpp
+        src/platform/desktop/DesktopPlatformPaths.cpp
         src/platform/macos/MacOSCredentialStore.cpp
         src/platform/macos/MacOSApplicationServices.mm
         src/platform/macos/MacOSSystemProbes.cpp
@@ -32,7 +32,7 @@ function(spool_configure_macos_targets native_target core_target)
         "SPOOL_MACOS_CREDENTIAL_SERVICE=\"${SPOOL_MACOS_CREDENTIAL_SERVICE}\""
     )
     target_sources(${native_target} PRIVATE
-        src/platform/macos/MacOSPlatformCapabilities.cpp
+        src/platform/desktop/DesktopPlatformCapabilities.cpp
         src/platform/macos/MacOSScreenSaverInhibitor.cpp
         src/platform/macos/MacOSPlatformStartup.cpp
         src/platform/common/UnixProcessIntegration.cpp

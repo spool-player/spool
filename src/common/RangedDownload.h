@@ -54,6 +54,8 @@ private:
         QPointer<QNetworkReply> reply;
         QTimer retry;
         qint64 next = 0;
+        // Where the current request started.
+        qint64 requested = 0;
         // Exclusive; -1 while the size is unknown.
         qint64 end = -1;
         bool checked = false;

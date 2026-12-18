@@ -186,6 +186,7 @@ set(SPOOL_PLATFORM_SOURCES
     src/platform/PlatformLocalMediaSession.h
     src/platform/PlatformRemoteMediaSession.h
     src/platform/PlatformPaths.h
+    src/platform/common/PlatformPaths.cpp
     src/platform/PlatformPerformanceSampler.h
     src/platform/PlatformPlaybackRuntime.h
     src/platform/PlatformPlaybackSurface.h
@@ -395,6 +396,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
+    src/provider/ProviderUpdateSchedule.cpp
+    src/provider/ProviderUpdateSchedule.h
     src/provider/ProviderUiContext.cpp
     src/provider/ProviderUiContext.h
     src/provider/ScriptBridge.cpp
@@ -743,6 +746,7 @@ qt_add_qml_module(spool
         qml/shell/KeyRouter.qml
         qml/shell/BusyOverlay.qml
         qml/shell/DiagnosticsOverlay.qml
+        qml/shell/DiagnosticsExportDialog.qml
         qml/shell/GroupMenu.qml
         qml/shell/InputLatencyWarning.qml
         qml/shell/ItemContextMenu.qml
@@ -1027,6 +1031,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         home-model-controller tests/app/HomeModelControllerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
         live-tv-app tests/app/LiveTvAppTest.cpp
+        app-controller tests/app/AppControllerTest.cpp
         collection-editing tests/app/CollectionEditingControllerTest.cpp
         download-manager tests/app/DownloadManagerTest.cpp
         remote-targets tests/app/RemoteTargetsControllerTest.cpp
@@ -1059,6 +1064,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tls-trust tests/common/TlsTrustTest.cpp
         openssl-provider-pin tests/common/OpenSslProviderPinTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
+        http-retry tests/common/HttpRetryTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
@@ -1068,6 +1074,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         input-latency-monitor tests/diagnostics/InputLatencyMonitorTest.cpp
         route-transition-timing tests/diagnostics/RouteTransitionTimingTest.cpp
         system-performance-monitor tests/diagnostics/SystemPerformanceMonitorTest.cpp
+        support-report tests/diagnostics/SupportReportTest.cpp
     )
     set(SPOOL_TESTS_media
         media-types tests/media/MediaTypesTest.cpp
@@ -1124,6 +1131,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             plex-provider-compatibility tests/providers/PlexCompatibilityTest.cpp
             stremio-addon-provider tests/providers/StremioAddonTest.cpp)
     endif()
+    list(APPEND SPOOL_TESTS_providers
+        provider-update-schedule tests/providers/ProviderUpdateScheduleTest.cpp)
     set(SPOOL_TESTS_player
         media-segment-tracker tests/player/MediaSegmentTrackerTest.cpp
         playback-timeline tests/player/PlaybackTimelineTest.cpp
@@ -1450,6 +1459,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ModuleSeamTest.py")
         add_test(NAME release-helpers
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/ReleaseHelpersTest.py")
+        add_test(NAME prereq-cache
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/PrereqCacheTest.py")
     endif()
 
     # URL-only native playlists require real video-surface admission; the
@@ -1547,6 +1558,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         )
         list(APPEND SPOOL_QML_TESTS
             subtitle-settings-panel tests/qml/tst_SubtitleSettingsPanel.qml
+        )
+        list(APPEND SPOOL_QML_TESTS
+            diagnostics-export-dialog tests/qml/tst_DiagnosticsExportDialog.qml
         )
 
         # Register component and integration selectors inside the GUI binary.

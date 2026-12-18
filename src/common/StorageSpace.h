@@ -23,6 +23,10 @@ bool isLow(const QString& path);
 // whatever filled the disk. Returns the bytes removed.
 qint64 removeRegenerable(const QStringList& directories, const QStringList& logs);
 
+// Deletes what earlier releases cached under cacheRoot and this one never
+// reads: the main network cache, and thumbnails kept in the artwork cache.
+void removeRetiredCaches(const QString& cacheRoot);
+
 // Free space for checks on write paths: re-read at most once a second.
 class LowSpaceProbe final {
 public:

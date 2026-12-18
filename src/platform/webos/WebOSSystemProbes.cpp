@@ -29,7 +29,7 @@ PlatformMemoryPolicy platformMemoryPolicy()
 {
     // The TV keeps most of a 2 GB set for itself (an app sees about 400 MB
     // free), so one that size still gets the low-memory budget.
-    return { totalMemoryBytes(), 1024LL * kMiB, 96LL * kMiB, 160LL * kMiB, 64, 8LL * kMiB, 24LL * kMiB, 2560LL * kMiB };
+    return { totalMemoryBytes(), 1024LL * kMiB, 160LL * kMiB, 64, 8LL * kMiB, 24LL * kMiB, 2560LL * kMiB };
 }
 
 QString platformProcessMemoryDiagnostics()

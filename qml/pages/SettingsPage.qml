@@ -1648,9 +1648,12 @@ FocusScope {
         anchors.fill: parent
         active: root.diagnosticsExportVisible
         z: 200
-        sourceComponent: ConfirmationDialog {
+        sourceComponent: DiagnosticsExportDialog {
             title: Platform.isMobile ? "Share diagnostics?" : "Save diagnostics report?"
-            message: root.diagnosticsExportPreview
+            intro: Platform.isAndroid
+                   ? "Spool puts this report in a ZIP and opens Android’s share menu. This is everything it contains." :
+                     "This is everything the report contains."
+            report: root.diagnosticsExportPreview
             confirmText: Platform.isMobile ? "Share" : "Save"
             onAccepted: {
                 App.saveDiagnosticsReport()

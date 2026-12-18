@@ -8,6 +8,7 @@
 #include "cache/DatabaseManager.h"
 #include "common/TlsTrust.h"
 #include "platform/NativeAppWindow.h"
+#include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
 #include "providers/local/LocalProvider.h"
@@ -1302,7 +1303,8 @@ void Spool::PlayerControllerTestAccess::runAudioFilterTrialContract(NativeAppWin
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("settings.sqlite"))), "trial settings database");
     QStandardPaths::setTestModeEnabled(true);
-    const QDir cache(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/audio-chains"));
+    qputenv("SPOOL_CACHE_HOME", QFile::encodeName(directory.path()));
+    const QDir cache(QDir(Spool::startupCacheRoot({})).filePath(QStringLiteral("audio-chains")));
     require(QDir().mkpath(cache.path()), "catalog cache directory");
 
     const auto defaults = AudioFilters::defaults();
@@ -1389,6 +1391,7 @@ void Spool::PlayerControllerTestAccess::runAudioFilterTrialContract(NativeAppWin
     require(settings.audioFilterTrial().isEmpty() && reasons.last().contains(QStringLiteral("30 dB"))
             && player.m_audioFilterChain == AudioFilters::composeStack(*stored, routeB),
         "switching to an output where the trial breaks the budget ends it and plays that output's own stack");
+    qunsetenv("SPOOL_CACHE_HOME");
     QStandardPaths::setTestModeEnabled(false);
 }
 
