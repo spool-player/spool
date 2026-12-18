@@ -70,6 +70,36 @@ namespace {
         return level;
     }
 
+    int mpvLogLevelRank(const QByteArray& level)
+    {
+        struct Entry {
+            const char *name;
+            int rank;
+        };
+        static constexpr Entry kLevels[] = {
+            { "no", MPV_LOG_LEVEL_NONE },
+            { "fatal", MPV_LOG_LEVEL_FATAL },
+            { "error", MPV_LOG_LEVEL_ERROR },
+            { "warn", MPV_LOG_LEVEL_WARN },
+            { "info", MPV_LOG_LEVEL_INFO },
+            { "v", MPV_LOG_LEVEL_V },
+            { "debug", MPV_LOG_LEVEL_DEBUG },
+            { "trace", MPV_LOG_LEVEL_TRACE },
+        };
+        for (const Entry& entry : kLevels) {
+            if (level == entry.name)
+                return entry.rank;
+        }
+        return MPV_LOG_LEVEL_WARN;
+    }
+
+    const char *mpvLogSubscriptionLevel(const QByteArray& level)
+    {
+        // Subscribe to at least "error" so libmpv's filter-failure log reaches
+        // recoverFailedAudioFilter() even when the user suppresses logging.
+        return mpvLogLevelRank(level) < MPV_LOG_LEVEL_ERROR ? "error" : level.constData();
+    }
+
     constexpr uint64_t kTimePosRefreshReply = 0x6a666e7074730001ULL;
     constexpr uint64_t kInitialTrackListReply = 0x747261636b730001ULL;
     constexpr uint64_t kInitialSubtitleAddReply = 0x747261636b730002ULL;
@@ -445,6 +475,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     , m_api(api)
     , m_reporter(api, this)
     , m_mpvLogLevel(defaultMpvLogLevel())
+    , m_mpvLogLevelRank(mpvLogLevelRank(m_mpvLogLevel))
     , m_mpvOptionPlatform(platformMpvOptionProfile())
     , m_tlsTrust(tlsTrust)
     , m_subtitleFontsPath(QFile::encodeName(subtitleFontsPath))
@@ -991,7 +1022,7 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, MpvPreparat
 {
     if (!handle)
         return false;
-    mpv_request_log_messages(handle, preparation.logLevel.constData());
+    mpv_request_log_messages(handle, mpvLogSubscriptionLevel(preparation.logLevel));
     if (!applyOptions(handle, preparation.options)
         || (preparation.userConfig && !applyOptions(handle, preparation.runtimeOptions)))
         return false;
@@ -1698,7 +1729,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         return fail(surfaceError);
 
     // A runtime change can arrive while the idle core is being prepared.
-    mpv_request_log_messages(handle, m_mpvLogLevel.constData());
+    mpv_request_log_messages(handle, mpvLogSubscriptionLevel(m_mpvLogLevel));
     observeMpvProperties(handle);
 
     qInfo() << "player: mpv initialized in" << startupTimer.elapsed() << "ms"
@@ -3489,8 +3520,9 @@ void PlayerController::setMpvLogLevel(const QString& level)
     if (requested == m_mpvLogLevel)
         return;
     m_mpvLogLevel = requested;
+    m_mpvLogLevelRank.store(mpvLogLevelRank(m_mpvLogLevel), std::memory_order_relaxed);
     if (auto *handle = m_mpvLifecycle.handle())
-        mpv_request_log_messages(handle, m_mpvLogLevel.constData());
+        mpv_request_log_messages(handle, mpvLogSubscriptionLevel(m_mpvLogLevel));
 }
 
 void PlayerController::setLogPlayerStats(bool enabled)
@@ -4554,7 +4586,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         QByteArray text = QByteArray(message->text).trimmed();
         if (text.isEmpty())
             break;
-        qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
+        if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
+            qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
         if (message->prefix && strcmp(message->prefix, "cplayer") == 0
             && text == QByteArrayLiteral("Audio filter initialized failed!")) {
             postMpvEvent(generation, [this] { recoverFailedAudioFilter(); });

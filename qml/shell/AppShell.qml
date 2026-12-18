@@ -193,12 +193,13 @@ KeyRouter {
     readonly property var activePage: routeStack.activeItem
     readonly property bool pageInputOwned: Boolean(activePage && (activePage.modalVisible || activePage.choiceVisible
                                                                   || activePage.resetVisible || activePage.editingKey))
-    readonly property bool overlayInputOwned: Providers.startupChoicePending || startupSplash.visible
-                                              || updateDialog.open || tlsTrustPending || networkConsentPending
-                                              || remoteGroupConfirmationPending || providerOverlay !== null
-                                              || Downloads.opened || itemMenuOpen || mediaInfoVisible
-                                              || navBar.menuOpen || pageInputOwned || (videoSurface.active
-                                                                                       && videoSurface.modalInputActive)
+    readonly property bool startupFailurePending: App.startupError.length > 0
+    readonly property bool overlayInputOwned: startupFailurePending || Providers.startupChoicePending
+                                              || startupSplash.visible || updateDialog.open || tlsTrustPending
+                                              || networkConsentPending || remoteGroupConfirmationPending
+                                              || providerOverlay !== null || Downloads.opened || itemMenuOpen
+                                              || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
+                                                  videoSurface.active && videoSurface.modalInputActive)
     readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || overlayInputOwned
                                                     || shortcutsHelpOpen
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
@@ -232,24 +233,29 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
-    activeTarget: updateDialog.open ? updateDialog : tlsTrustPending ? tlsTrustDialog : networkConsentPending
-                                                                       ? networkConsentLoader.item :
-                                                                         providerInstallDialog.visible
-                                                                         ? providerInstallDialog : fileDropDialog
-                                                                           && fileDropDialog.visible ? fileDropDialog :
-                                                                                                       remoteGroupConfirmationPending
-                                                                                                       ? remoteGroupConfirmationLoader.item :
-                                                                                                         providerOverlay
-                                                                                                         ? providerOverlayLoader.item :
-                                                                                                           Downloads.opened
-                                                                                                           ? downloadsDialogLoader.item :
-                                                                                                             itemMenuOpen
-                                                                                                             ? itemContextMenuLoader.item :
-                                                                                                               mediaInfoVisible
-                                                                                                               ? mediaInfoOverlayLoader.item :
-                                                                                                                 playerExpanded
-                                                                                                                 ? videoSurface :
-                                                                                                                   navigationTarget
+    activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
+                                                                                          tlsTrustPending
+                                                                                          ? tlsTrustDialog :
+                                                                                            networkConsentPending
+                                                                                            ? networkConsentLoader.item :
+                                                                                              providerInstallDialog.visible
+                                                                                              ? providerInstallDialog :
+                                                                                                fileDropDialog
+                                                                                                && fileDropDialog.visible
+                                                                                                ? fileDropDialog :
+                                                                                                  remoteGroupConfirmationPending
+                                                                                                  ? remoteGroupConfirmationLoader.item :
+                                                                                                    providerOverlay
+                                                                                                    ? providerOverlayLoader.item :
+                                                                                                      Downloads.opened
+                                                                                                      ? downloadsDialogLoader.item :
+                                                                                                        itemMenuOpen
+                                                                                                        ? itemContextMenuLoader.item :
+                                                                                                          mediaInfoVisible
+                                                                                                          ? mediaInfoOverlayLoader.item :
+                                                                                                            playerExpanded
+                                                                                                            ? videoSurface :
+                                                                                                              navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -1414,7 +1420,7 @@ KeyRouter {
                 id: slowStart
                 property bool triggered: false
                 interval: 1000
-                running: !startupSplash.dismissed
+                running: !startupSplash.dismissed && !root.startupFailurePending
                 onTriggered: triggered = true
             }
 
@@ -1721,6 +1727,21 @@ KeyRouter {
                 confirmText: root.networkConsent.kind === "lan" ? "Search" : "Allow"
                 onAccepted: root.resolveNetworkConsent(true)
                 onDismissed: root.resolveNetworkConsent(false)
+            }
+        }
+        Loader {
+            id: startupFailureLoader
+            anchors.fill: parent
+            z: 300
+            active: root.startupFailurePending
+            sourceComponent: ConfirmationDialog {
+                title: "Unable to start Spool"
+                message: App.startupError
+                confirmText: "Quit"
+                cancelText: ""
+                focusConfirm: true
+                onAccepted: App.quitWithFailure()
+                onDismissed: App.quitWithFailure()
             }
         }
         InputLatencyWarning {
