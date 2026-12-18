@@ -1957,8 +1957,14 @@ void PlayerController::playSession(
     m_pendingSeekFlags.clear();
     m_tracks.resetForPlayback(session.seriesTrackPreferences);
     m_initialSidecars.clear();
-    m_initialTrackSelectionPending = !m_restoreSubtitles.isEmpty() || !m_restoreSidecar.isEmpty()
-        || session.restoreStreamSelection || session.seriesTrackPreferences.audio
+    m_session.mediaStreams.removeIf([this](const MediaStreamInfo& info) {
+        if (!info.nativeFetch)
+            return false;
+        m_tracks.deferSubtitle(info);
+        return true;
+    });
+    m_initialTrackSelectionPending = !m_tracks.deferredSubtitles().isEmpty() || !m_restoreSubtitles.isEmpty()
+        || !m_restoreSidecar.isEmpty() || session.restoreStreamSelection || session.seriesTrackPreferences.audio
         || session.seriesTrackPreferences.subtitle;
     m_backAllowed = false;
     m_backGuardTimer.start();
@@ -2640,11 +2646,24 @@ void PlayerController::cycleAudio()
 
 void PlayerController::selectSubtitle(int index)
 {
+    if (const auto *stream = m_tracks.deferredSubtitle(index)) {
+        if (m_subtitleHub)
+            fetchSubtitle({ {}, *stream, true, true }, "subtitle-resolve");
+        return;
+    }
     selectTrack(TrackKind::Subtitle, index);
 }
 
 void PlayerController::selectSubtitleStreamIndex(int streamIndex)
 {
+    if (streamIndex >= 0) {
+        for (const auto& stream : m_tracks.deferredSubtitles()) {
+            if (stream.index == streamIndex) {
+                selectSubtitle(m_tracks.deferredIndex(stream.deliveryUrl));
+                return;
+            }
+        }
+    }
     const int uiIndex = streamIndex < 0 ? 0 : uiTrackIndexForStream(QStringLiteral("Subtitle"), streamIndex, 1);
     if (uiIndex < 0) {
         qWarning() << "player: source subtitle stream index not found" << streamIndex;

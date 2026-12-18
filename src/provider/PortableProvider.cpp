@@ -277,7 +277,13 @@ public:
             = QUrl(session.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
         QList<MediaStreamInfo> externalSubtitles;
         for (const QVariant& stream : result.value(QStringLiteral("streams")).toList()) {
-            MediaStreamInfo info = streamFrom(stream.toMap());
+            const auto fields = stream.toMap();
+            MediaStreamInfo info = streamFrom(fields);
+            if (fields.contains("fetch") && info.type == "Subtitle") {
+                if (decodeSubtitleFetch(fields, info))
+                    externalSubtitles.append(info);
+                continue;
+            }
             if (!info.isExternal) {
                 session.mediaStreams.append(info);
                 continue;

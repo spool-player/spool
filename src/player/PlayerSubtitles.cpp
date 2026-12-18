@@ -152,8 +152,30 @@ void PlayerController::restoreSubtitles(const ParsedPlaybackTracks& tracks)
 {
     orderSidecars(m_session.mediaStreams, tracks);
     restoreInitialTrackSelection();
+    if (m_restoreSidecar.isEmpty() && !m_tracks.explicitlySelected(TrackKind::Subtitle)
+        && !std::any_of(
+            m_restoreSubtitles.cbegin(), m_restoreSubtitles.cend(), [](const auto& item) { return item.select; })) {
+        const auto preferred = subtitleLanguage(m_subtitlePreferences.language);
+        const auto mode = m_subtitlePreferences.mode;
+        for (const auto& stream : m_tracks.deferredSubtitles()) {
+            const bool restore = m_session.restoreStreamSelection && stream.index >= 0
+                && stream.index == m_session.subtitleStreamIndex;
+            const bool language = preferred.isEmpty() || preferred == stream.language;
+            const bool automatic = !m_session.restoreStreamSelection && !m_tracks.selectedSubtitleIndex()
+                && mode != "None" && (mode != "OnlyForced" || stream.isForced) && language
+                && (stream.isDefault || stream.isForced || mode == "Always"
+                    || (mode == "Smart" && !preferred.isEmpty()
+                        && preferred != subtitleLanguage(m_subtitlePreferences.audioLanguage)));
+            if (restore || automatic) {
+                m_restoreSidecar = stream.deliveryUrl;
+                break;
+            }
+        }
+    }
     if (!m_restoreSidecar.isEmpty()) {
         int index = tracks.subtitleFiles.indexOf(m_restoreSidecar);
+        if (index < 0)
+            index = m_tracks.deferredIndex(m_restoreSidecar);
         if (index > 0)
             selectSubtitle(index);
         m_restoreSidecar.clear();
@@ -265,6 +287,7 @@ void PlayerController::finishSubtitleAdds(const ParsedPlaybackTracks *tracks)
             if (it == ready.end())
                 continue;
             it->mpvId = tracks->subtitleIds.at(i);
+            m_tracks.subtitleLoaded(it->info.deliveryUrl);
             m_session.mediaStreams.append(it->info);
             m_addedSubtitles.append(*it);
             if (it->select)

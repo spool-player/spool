@@ -1661,6 +1661,28 @@ void Spool::PlayerControllerTestAccess::runSubtitleContract(NativeAppWindow& win
     waitUntil([&] { return server.requests.size() == 2 && online.selectedSubtitleIndex() == 1; },
         "evicted file fetched and restored");
     online.stop();
+    session.itemId = hub.scoped(provider->id(), "remote");
+    session.restoreStreamSelection = false;
+    sidecar.nativeFetch = true;
+    sidecar.deliveryUrl = server.url();
+    session.mediaStreams = { sidecar };
+    online.play(session, true);
+    waitUntil([&] { return online.fileLoaded() && !online.m_initialTrackSelectionPending; }, "native inventory ready");
+    require(
+        server.requests.size() == 2 && online.subtitleTracks().size() == 2 && online.m_session.mediaStreams.isEmpty(),
+        "native row initially deferred");
+    online.selectSubtitle(1);
+    waitUntil([&] { return server.requests.size() == 3 && online.m_session.subtitleStreamIndex == 42; },
+        "selection fetches deferred track");
+    require(online.subtitleTracks().size() == 2 && online.m_tracks.deferredSubtitles().isEmpty(),
+        "real track replaces the row");
+    online.stop();
+    session.restoreStreamSelection = true;
+    session.subtitleStreamIndex = 42;
+    online.play(session, true);
+    waitUntil([&] { return server.requests.size() == 4 && online.selectedSubtitleIndex() == 1; },
+        "restored native stream fetched at start");
+    online.stop();
 }
 
 void Spool::PlayerControllerTestAccess::runRestartDelaysContract(NativeAppWindow& window, const QString& directory)

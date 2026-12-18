@@ -303,6 +303,18 @@ SPOOL_TEST_MAIN("portable-provider")
         "partial resolve defaults safely, filters injected headers and excludes cross-origin credential-bearing "
         "subtitles");
 
+    configure("resolve",
+        { { "result",
+            QVariantMap { { "url", "https://fixture.invalid/video" },
+                { "streams",
+                    QVariantList { QVariantMap { { "type", "Subtitle" }, { "external", true },
+                                       { "url", "https://other.invalid/sub" }, { "fetch", QVariantMap {} } },
+                        QVariantMap { { "type", "Subtitle" }, { "external", true },
+                            { "url", "https://fixture.invalid/unsafe" }, { "fetch", true } } } } } } });
+    auto deferred = QCoro::waitFor(provider->playback()->resolvePlayback(film, false));
+    require(deferred.mediaStreams.size() == 1 && deferred.mediaStreams.front().nativeFetch,
+        "foreign subtitle allowed only through native fetch");
+
     // Pickers chain: a stream, then consent for the origin it redirects to.
     QStringList shown;
     QString dismiss;
