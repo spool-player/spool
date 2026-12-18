@@ -342,18 +342,8 @@ export function createSource(configuration) {
         hub.playback()->updatePlaybackNetworkProfile(melbourneOrigin, feedback(4, 99'000'000));
         require(hub.playback()->playbackNetworkProfile() == learnedNj,
             "delayed feedback from another media origin is not attributed to the current server");
-        // A script provider plays only granted HTTP(S) origins, so its local
-        // file is refused, and the refusal borrows no remote network capacity.
-        MovieItem localFile;
-        localFile.id = hub.scoped(local, "movie");
-        QString refusal;
-        try {
-            QCoro::waitFor(hub.playback()->resolvePlayback(localFile, false));
-        } catch (const std::exception& error) {
-            refusal = QString::fromLatin1(error.what());
-        }
-        require(refusal == "origin_denied"
-                && hub.playback()->playbackNetworkProfile().value("measured-bitrate").toLongLong() == 0,
+        resolve(local);
+        require(hub.playback()->playbackNetworkProfile().value("measured-bitrate").toLongLong() == 0,
             "local media never inherits a remote network capacity");
         resolve(melbourne);
         require(hub.playback()->playbackNetworkProfile() == learnedMelbourne,
@@ -401,8 +391,7 @@ export function createSource(configuration) {
             require(wanted.size() == 1, "every play names its origin once, known or not");
             return wanted.first();
         };
-        require(
-            wantedFor(local, "movie", true).isEmpty(), "an account that has played from no approved origin names none");
+        require(wantedFor(local, "movie").isEmpty(), "an account that has played from no approved origin names none");
         require(wantedFor(melbourne, "elsewhere", true) == QUrl(QStringLiteral("https://melbourne.invalid")),
             "an account names the origin its last play came from");
         require(wantedFor(melbourne, "movie") == QUrl(QStringLiteral("https://melbourne.invalid")),

@@ -449,6 +449,12 @@ literal host (loopback, private, link-local, unique-local and carrier-grade NAT
 addresses, `localhost`, `.local`): a DNS name that resolves to a private address
 asks like any other.
 
+A `resolve` URL that plays from the device needs no origin: a `file:` URL without
+a host, or a path with no scheme. Paths are opened as local files and are never
+resolved against the account's server, so return absolute HTTP(S) URLs for server
+media. A network share (`//host/…`) and any other scheme are refused with
+`origin_denied`.
+
 `lanProbe` is available only to a login draft after explicit
 `provider.allowLanDiscovery()` consent. `host.probeLocalHttp` probes at most
 32 targets per page with four concurrent requests, a 600 ms wall deadline and

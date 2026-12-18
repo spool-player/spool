@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <QPointer>
 #include <QPromise>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSet>
 #include <QUrl>
@@ -133,6 +134,29 @@ namespace {
             }
         }
         return sanitizeMediaSegments(std::move(segments));
+    }
+
+    // Whether playing this URL stays on the device, leaving no origin to grant:
+    // a plain or relative path, which mpv opens as a file, or a file: URL. A
+    // network share path (//host/x) or any other scheme does not qualify.
+    bool playsFromDevice(const QString& url)
+    {
+        const auto share = [](QStringView path) {
+            const auto slash = [](QChar c) { return c == QLatin1Char('/') || c == QLatin1Char('\\'); };
+            return path.size() > 1 && slash(path.at(0)) && slash(path.at(1));
+        };
+        static const QRegularExpression prefix(QStringLiteral(R"(\A([^/\\]*):)"));
+        const auto scheme = prefix.match(url);
+        if (!scheme.hasMatch())
+            return !url.isEmpty() && !share(url);
+#ifdef Q_OS_WIN
+        static const QRegularExpression drive(QStringLiteral(R"(\A[A-Za-z]:[/\\])"));
+        if (drive.match(url).hasMatch())
+            return true;
+#endif
+        const QUrl file(url, QUrl::StrictMode);
+        return file.isValid() && file.scheme() == QStringLiteral("file") && file.authority().isEmpty()
+            && !file.path().isEmpty() && !share(file.path(QUrl::FullyDecoded));
     }
 
     // Every operation but describe is optional: one a provider leaves out
@@ -266,7 +290,9 @@ public:
         // in the order they are added, so the streams are kept in that order.
         // A subtitle file mpv cannot fetch is left out rather than shifting
         // every track after it; one on another origin would take this
-        // stream's credentials with it.
+        // stream's credentials with it, and one for a file on the device stays
+        // on the device too.
+        const bool fromDevice = playsFromDevice(session.url);
         const QUrl streamOrigin
             = QUrl(session.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
         QList<MediaStreamInfo> externalSubtitles;
@@ -278,7 +304,8 @@ public:
             }
             const QUrl url(info.deliveryUrl, QUrl::StrictMode);
             if (info.type == QStringLiteral("Subtitle") && url.isValid()
-                && url.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == streamOrigin)
+                && url.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == streamOrigin
+                && (!fromDevice || playsFromDevice(info.deliveryUrl)))
                 externalSubtitles.append(info);
         }
         session.mediaStreams.append(externalSubtitles);
@@ -313,9 +340,10 @@ public:
 
         // Spool plays only origins the account was granted. A new one (a
         // provider resolving a stream onto another media host) asks the viewer,
-        // naming the host, and the play goes on once they allow it.
+        // naming the host, and the play goes on once they allow it. A file on
+        // the device has no origin to ask about.
         const QUrl media(session.url, QUrl::StrictMode);
-        if (!m_owner->m_registry->accountOriginAllowed(m_owner->m_accountId, media)) {
+        if (!fromDevice && !m_owner->m_registry->accountOriginAllowed(m_owner->m_accountId, media)) {
             QByteArray refused;
             try {
                 co_await m_owner->m_registry->requestMediaOrigin(m_owner->m_accountId, media);

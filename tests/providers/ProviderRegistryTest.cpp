@@ -1082,7 +1082,7 @@ export function createSource(config, sourceHost) {
     let infoCalls = 0, writes = 0, preferenceWrites = 0;
     let maximum = 64, conditional = false, document = {found:false};
     let preferences = {audioLanguage:'en', subtitleMode:'None'};
-    let mediaUrl = '';
+    let mediaUrl = '', mediaStreams = [];
     const offers = config.label === 'Alice' ? {speedTest: true, suggestions: true, originGrants: true,
         playbackPreferences:true, settingsStorage:true, search:true, reporting:true}
         : {speedTest: false, suggestions: true, search:true, reporting:true};
@@ -1093,8 +1093,8 @@ export function createSource(config, sourceHost) {
         state() { return {calls, capabilities: sourceHost.capabilities}; },
         offers(args) { sourceHost.emit('capabilitiesChanged', {capabilities: args.capabilities}); return {}; },
         fetch(args, host) { return host.http(args.url); },
-        media(args) { mediaUrl = args.url; return {}; },
-        resolve() { return {url: mediaUrl, variantId: 'original'}; },
+        media(args) { mediaUrl = args.url; mediaStreams = args.streams || []; return {}; },
+        resolve() { return {url: mediaUrl, variantId: 'original', streams: mediaStreams}; },
         discoverMore(args, host) {
             if (args.inspect) return {ready: sourceHost.capabilities.lanProbe === true};
             return host.probeLocalHttp(args);
@@ -1363,9 +1363,10 @@ export function createSource(config, sourceHost) {
         bool settled = false;
         QString error;
         QString url;
+        QStringList subtitles;
     };
-    const auto play = [&](const QString& account, const QString& url) {
-        QCoro::waitFor(registry.callSource(account, "media", { { "url", url } }));
+    const auto play = [&](const QString& account, const QString& url, const QVariantList& streams = {}) {
+        QCoro::waitFor(registry.callSource(account, "media", { { "url", url }, { "streams", streams } }));
         auto result = std::make_shared<Play>();
         MovieItem item;
         item.id = SourceHub::scoped(account, QStringLiteral("film"));
@@ -1375,6 +1376,8 @@ export function createSource(config, sourceHost) {
                 [result](const PlaybackSession& session) {
                     result->settled = true;
                     result->url = session.url;
+                    for (const MediaStreamInfo& stream : session.mediaStreams)
+                        result->subtitles.append(stream.deliveryUrl);
                 },
                 [result](const std::exception& error) {
                     result->settled = true;
@@ -1411,11 +1414,40 @@ export function createSource(config, sourceHost) {
         { QStringLiteral("http://plain.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
             QStringLiteral("https://[fd00::1]/film.mp4"), QStringLiteral("https://[::ffff:10.0.0.7]/film.mp4"),
             QStringLiteral("https://localhost/film.mp4"), QStringLiteral("https://nas.local/film.mp4"),
-            QStringLiteral("file:///etc/passwd"), QStringLiteral("https://user:secret@media.example.invalid/x") }) {
+            QStringLiteral("https://user:secret@media.example.invalid/x") }) {
         const auto result = play(dora, refused);
         require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
             "plain HTTP, local-network hosts and malformed URLs are refused for an HTTPS account without asking");
     }
+    // The manifest has no origins, and Carol cannot be granted any: a file on
+    // the device has no origin to grant.
+    for (const QString& account : { dora, extendedCarol }) {
+        for (const QString& local : { QStringLiteral("film.wav"), QStringLiteral("media/My film.mkv"),
+                 QStringLiteral("/srv/film.mkv"), QStringLiteral("file:///srv/film.mkv") }) {
+            const auto result = play(account, local);
+            require(result->settled && result->error.isEmpty() && result->url == local
+                    && registry.networkConsent().isEmpty(),
+                "a file on the device plays without an origin grant");
+        }
+    }
+    for (const QString& refused : { QStringLiteral("//nas/share/film.mkv"), QStringLiteral(R"(\\nas\share\film.mkv)"),
+             QStringLiteral("file://nas/share/film.mkv"), QStringLiteral("file:////nas/share/film.mkv"),
+             QStringLiteral("file:///%2Fnas/share/film.mkv"), QStringLiteral("file:///%5Cnas/share/film.mkv"),
+             QStringLiteral("smb://nas/share/film.mkv"), QStringLiteral("ftp://media.example.invalid/film.mkv"),
+             QStringLiteral("edl://https://elsewhere.example.invalid/film.mkv"),
+             QStringLiteral("concat:https://elsewhere.example.invalid/film.mkv") }) {
+        const auto result = play(dora, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "a network share or another scheme is not a file on the device");
+    }
+    const auto subtitle = [](const QString& url) {
+        return QVariantMap { { "type", "Subtitle" }, { "codec", "srt" }, { "external", true }, { "url", url } };
+    };
+    const auto subtitled = play(dora, QStringLiteral("file:///srv/film.mkv"),
+        { subtitle(QStringLiteral("file:///srv/film.srt")), subtitle(QStringLiteral("file:////nas/share/film.srt")),
+            subtitle(QStringLiteral("https://elsewhere.example.invalid/film.srt")) });
+    require(subtitled->settled && subtitled->subtitles == QStringList { QStringLiteral("file:///srv/film.srt") },
+        "a file on the device loads subtitles from the device only");
     // Alice reaches a plain-HTTP loopback server, so a LAN media host may be asked about.
     auto lan = play(extendedAlice, QStringLiteral("http://192.168.1.20:8096/film.mp4"));
     require(!lan->settled && registry.networkConsent().value("origin") == "http://192.168.1.20:8096"
