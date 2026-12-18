@@ -6,9 +6,11 @@ import "../primitives"
 Item {
     id: root
     property string message: ""
+    property bool isError: false
     property var pending: []
     property string actionText: ""
     property var actionCallback: null
+    property var router: typeof Router !== "undefined" ? Router : null
 
     function clearAction() {
         actionText = ""
@@ -21,8 +23,9 @@ Item {
     readonly property int defaultDurationMs: 2400
     readonly property int briefDurationMs: 1100
 
-    function display(text, duration, assertive) {
+    function display(text, duration, assertive, error) {
         message = text
+        isError = Boolean(error)
         timer.interval = duration
         timer.restart()
         Accessible.announce(text, assertive ? Accessible.Assertive : Accessible.Polite)
@@ -33,16 +36,17 @@ Item {
         if (normalized.length === 0)
             return
         const duration = durationMs > 0 ? durationMs : defaultDurationMs
+        const errorFlag = Boolean(isError)
         if (message.length === 0) {
             clearAction()
-            display(normalized, duration, isError)
+            display(normalized, duration, errorFlag, errorFlag)
             return
         }
         const next = pending.slice()
         next.push({
                       "text": normalized,
                       "duration": duration,
-                      "isError": isError
+                      "isError": errorFlag
                   })
         while (next.length > 2)
             next.shift()
@@ -73,12 +77,32 @@ Item {
         clearAction()
         if (pending.length === 0) {
             message = ""
+            isError = false
             return
         }
         const next = pending.slice()
         const entry = next.shift()
         pending = next
-        display(entry.text, entry.duration, entry.isError)
+        display(entry.text, entry.duration, entry.isError, entry.isError)
+    }
+
+    function dismissErrors() {
+        pending = pending.filter(entry => !entry.isError)
+        if (message.length > 0 && isError) {
+            timer.stop()
+            message = ""
+            isError = false
+            showNext()
+        }
+    }
+
+    Connections {
+        target: root.router
+        enabled: root.router !== null && root.router !== undefined
+        ignoreUnknownSignals: true
+        function onRouteChanged() {
+            root.dismissErrors()
+        }
     }
 
     Timer {
@@ -88,12 +112,16 @@ Item {
     }
 
     Surface {
+        objectName: "toastSurface"
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: Metrics.scaled(34)
         width: Math.min(parent.width - Metrics.pageMarginPx * 2, toastContent.implicitWidth + Metrics.scaled(42))
         height: Math.max(Metrics.controlHeightPx, toastContent.implicitHeight + Metrics.scaled(24))
         visible: root.message.length > 0
+        baseColor: root.isError ? Theme.errorPanel : Theme.bgPanel
+        border.color: root.isError ? Qt.rgba(Theme.errorText.r, Theme.errorText.g, Theme.errorText.b, 0.35) :
+                                     Theme.border
         elevated: true
 
         RowLayout {
@@ -111,7 +139,7 @@ Item {
                 text: root.message
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: text
-                color: Theme.textPrimary
+                color: root.isError ? Theme.errorText : Theme.textPrimary
                 font.pixelSize: Metrics.bodySizePx
                 wrapMode: Text.Wrap
             }

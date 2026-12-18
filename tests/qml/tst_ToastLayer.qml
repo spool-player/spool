@@ -109,4 +109,32 @@ TestCase {
         toast.showNext()
         compare(accessibilityProbe.inspect(label).name, "")
     }
+
+    QtObject {
+        id: fakeRouter
+        signal routeChanged
+    }
+
+    function test_errorToastUsesErrorThemeAndDismissesOnRouteChange() {
+        toast.router = fakeRouter
+        toast.show("Spool could not complete this action. Try again.", 0, true)
+        const surface = findChild(toast, "toastSurface")
+        const label = findChild(toast, "toastMessage")
+        verify(surface && label)
+        compare(toast.isError, true)
+        compare(surface.baseColor, Theme.errorPanel)
+        compare(label.color, Theme.errorText)
+
+        fakeRouter.routeChanged()
+        compare(toast.message, "")
+        compare(toast.isError, false)
+
+        toast.show("Signed in")
+        compare(toast.isError, false)
+        compare(surface.baseColor, Theme.bgPanel)
+        compare(label.color, Theme.textPrimary)
+
+        fakeRouter.routeChanged()
+        compare(toast.message, "Signed in")
+    }
 }
