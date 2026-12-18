@@ -241,7 +241,7 @@ for a fixed media server, not interchangeable across arbitrary stream origins.
 
 ## Subtitle search
 
-Offer `subtitleSearch` to implement both operations in `SubtitleOperations`.
+Declare `subtitleSearch` in `optionalCapabilities` and offer it to implement both operations in `SubtitleOperations`.
 Return ranked candidates for one to three languages within ten seconds.
 On `subtitleDownload`, return an external track with an absolute HTTP(S) URL
 and `fetch`, or a pending token. A poll with that token must only check readiness.

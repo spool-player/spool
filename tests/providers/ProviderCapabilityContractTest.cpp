@@ -68,6 +68,9 @@ SPOOL_TEST_MAIN("provider-capability-contract")
     require(refused([] { Contract::validateOptional(unknownOffers(65).keys(), {}); }),
         "at most 64 optional names are declared");
 
+    require(Contract::known("subtitleSearch") && Contract::operationCapability("subtitleSearch") == "subtitleSearch"
+            && Contract::operationCapability("subtitleDownload") == "subtitleSearch",
+        "both subtitle operations need the account offer");
     // Frozen: what counts as approved for an install without a record.
     require(Contract::knownBeforeApprovalRecords("search") && Contract::knownBeforeApprovalRecords("liveTv")
             && !Contract::knownBeforeApprovalRecords("subtitleSearch"),

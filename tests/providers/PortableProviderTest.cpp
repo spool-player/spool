@@ -90,7 +90,8 @@ SPOOL_TEST_MAIN("portable-provider")
     package.files["logic/provider.mjs"] = script.readAll();
     QJsonObject manifest = QJsonDocument::fromJson(package.files.value("manifest.json")).object();
     manifest["capabilities"]
-        = QJsonArray { "search", "userState", "reporting", "downloads", "subtitleSearch", "suggestions", "segments" };
+        = QJsonArray { "search", "userState", "reporting", "downloads", "suggestions", "segments" };
+    manifest["optionalCapabilities"] = QJsonArray { "subtitleSearch" };
     package.files["manifest.json"] = QJsonDocument(manifest).toJson();
     package.manifest = *ProviderManifest::parse(package.files.value("manifest.json"));
     const QString installs = directory.filePath("providers");
@@ -102,6 +103,7 @@ SPOOL_TEST_MAIN("portable-provider")
     registry.setInstallDirectory(installs);
     registry.loadModules();
     QCoro::waitFor(registry.restore());
+    registry.approveCapabilities("fixture.test", { "subtitleSearch" });
     SourceHub hub(&registry);
     auto *disabled = addAccount(registry, "disabled", {});
     require(!disabled->search() && !disabled->downloads(), "unsupported optional interfaces are absent");
