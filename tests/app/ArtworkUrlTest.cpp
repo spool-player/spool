@@ -178,5 +178,41 @@ SPOOL_TEST_MAIN("artwork-url")
         require(finished && response->errorString() == QStringLiteral("The local media file is unavailable"),
             QStringLiteral("local folder thumbnail URLs reach the thumbnail decoder"));
     }
+    {
+        auto artwork = service();
+        const QString blockedThumb = QStringLiteral("spool-thumbnail://evil.invalid/share/item.mkv?revision=1");
+        const QString blockedFile = QStringLiteral("file://evil.invalid/share/poster.jpg");
+        const QString providerUnc = QStringLiteral("spool-artwork://account-remote/poster");
+        g_source.resolvedImages.insert(providerUnc, { QUrl(blockedFile), {} });
+        for (const QString& blocked : { blockedThumb, blockedFile, providerUnc }) {
+            std::unique_ptr<QQuickImageResponse> response(
+                artwork->requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(blocked)), {}));
+            bool finished = false;
+            QObject::connect(response.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
+            QElapsedTimer wait;
+            wait.start();
+            while (!finished && wait.elapsed() < 5000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            require(finished && response->errorString() == QStringLiteral("Invalid artwork URL"),
+                QStringLiteral("unapproved UNC and provider-resolved UNC artwork URLs fail closed"));
+        }
+        g_source.resolvedImages.clear();
+
+#ifndef Q_OS_WIN
+        const QString allowedThumb = QStringLiteral("spool-thumbnail://tmp/spool-missing-unc/item.mkv?revision=1");
+        g_source.allowedLocalArtworkUrls.insert(QStringLiteral("spool-thumbnail://tmp/spool-missing-unc/item.mkv"));
+        std::unique_ptr<QQuickImageResponse> allowedResponse(
+            artwork->requestImageResponse(QString::fromLatin1(QUrl::toPercentEncoding(allowedThumb)), {}));
+        bool finished = false;
+        QObject::connect(allowedResponse.get(), &QQuickImageResponse::finished, &app, [&] { finished = true; });
+        QElapsedTimer wait;
+        wait.start();
+        while (!finished && wait.elapsed() < 5000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        require(finished && allowedResponse->errorString() == QStringLiteral("The local media file is unavailable"),
+            QStringLiteral("viewer-approved UNC thumbnail URLs reach the thumbnail decoder"));
+        g_source.allowedLocalArtworkUrls.clear();
+#endif
+    }
     return EXIT_SUCCESS;
 }

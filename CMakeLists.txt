@@ -1074,6 +1074,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         launch-parameters tests/app/LaunchParametersTest.cpp
+        startup-database-failure tests/app/StartupDatabaseFailureTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
@@ -1565,6 +1566,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             item-activation tests/qml/tst_ItemActivation.qml
             model-access tests/qml/tst_ModelAccess.qml
             tls-trust-dialogs tests/qml/tst_TlsTrustDialogs.qml
+            startup-failure-dialog tests/qml/tst_StartupFailureDialog.qml
             nav-grid tests/qml/tst_NavGrid.qml
             grid-pointer-area tests/qml/tst_GridPointerArea.qml
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml

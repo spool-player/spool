@@ -2,6 +2,8 @@
 
 #include "provider/ArtworkSource.h"
 
+#include <QHash>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 #include <QUrlQuery>
@@ -32,6 +34,22 @@ public:
         url.setQuery(query);
         return url.toString(QUrl::FullyEncoded);
     }
+
+    ImageResource resolveImage(const QUrl& url) const override
+    {
+        const QString key = url.toString(QUrl::FullyEncoded);
+        if (resolvedImages.contains(key))
+            return resolvedImages.value(key);
+        return ArtworkSource::resolveImage(url);
+    }
+
+    bool allowsLocalArtwork(const QUrl& url) const override
+    {
+        return allowedLocalArtworkUrls.contains(url.toString(QUrl::RemoveQuery | QUrl::RemoveFragment));
+    }
+
+    QHash<QString, ImageResource> resolvedImages;
+    QSet<QString> allowedLocalArtworkUrls;
 };
 
 } // namespace Spool::Testing

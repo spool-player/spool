@@ -167,6 +167,18 @@ TestCase {
         }
     }
 
+    // Sits above the dialog to see each touch point as it is delivered; it
+    // only watches, so the dialog still receives every touch.
+    Item {
+        anchors.fill: router
+        z: 1
+
+        PointHandler {
+            id: finger
+            acceptedDevices: PointerDevice.TouchScreen
+        }
+    }
+
     function applyProfile(profile) {
         shares = profile.touch
         router.width = profile.width
@@ -246,15 +258,24 @@ TestCase {
 
     function test_scrollsByTouch() {
         const view = openDialog(smallPhone)
+        verify(waitForPolish(testCase.Window.window), "the dialog has settled")
         const x = view.width / 2
+        const start = view.height - 10
+        const step = Qt.styleHints.startDragDistance + 5
+        verify(start > 5 * step, "the drag stays inside the report")
         const touch = touchEvent(view)
-        touch.press(0, view, x, view.height - 10).commit()
-        for (let step = 1; step <= 10; ++step) {
-            touch.move(0, view, x, view.height - 10 - step * view.height / 15).commit()
-            wait(16)
+        touch.press(0, view, x, start).commit()
+        // Qt merges touch moves until the next frame, and a Flickable needs
+        // several of them to start moving, so wait for each one to arrive.
+        for (let moved = step; moved <= 5 * step; moved += step) {
+            touch.move(0, view, x, start - moved).commit()
+            const sceneY = view.mapToItem(null, x, start - moved).y
+            tryVerify(() => Math.abs(finger.point.scenePosition.y - sceneY) <= 1, 5000, "the move arrives")
         }
-        touch.release(0, view, x, view.height / 3).commit()
-        tryVerify(() => view.contentY > 0, 2000, "a drag scrolls the report")
+        verify(view.dragging, "the report follows the finger")
+        verify(view.contentY > 0, "a drag scrolls the report")
+        touch.release(0, view, x, start - 5 * step).commit()
+        tryVerify(() => !view.dragging)
     }
 
     function test_scrollsByWheel() {
