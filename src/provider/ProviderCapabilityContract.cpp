@@ -34,6 +34,7 @@ namespace {
         "lanProbe",
         "accountActivation",
         "liveTv",
+        "subtitleSearch",
     };
 
     // Every name a host knew before installs recorded what was approved.
@@ -155,6 +156,8 @@ QString operationCapability(const QString& operation)
         const char *capability;
     };
     static constexpr Mapping mappings[] = {
+        { "subtitleSearch", "subtitleSearch" },
+        { "subtitleDownload", "subtitleSearch" },
         { "search", "search" },
         { "favorite", "userState" },
         { "played", "userState" },

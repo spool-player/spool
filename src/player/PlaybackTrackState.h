@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PlaybackTrackParser.h"
+#include "media/MediaTypes.h"
 
 #include <QByteArray>
 #include <QByteArrayList>
@@ -15,8 +16,20 @@ namespace Spool {
 class PlaybackTrackState final {
 public:
     QStringList subtitleTracks() const;
+    void deferSubtitle(const MediaStreamInfo& stream);
+    const MediaStreamInfo *deferredSubtitle(int index) const;
+    void subtitleLoaded(const QString& url);
+    int deferredIndex(const QString& url) const;
+    const QList<MediaStreamInfo>& deferredSubtitles() const
+    {
+        return m_deferred;
+    }
     bool subtitlesEnabled() const;
     int selectedSubtitleIndex() const;
+    int subtitleIndex(int mpvId) const
+    {
+        return m_subtitleIds.indexOf(mpvId);
+    }
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
     QVariantList chapters() const;
@@ -54,6 +67,7 @@ private:
     bool m_explicitSubtitle = false;
     QList<SeriesTrackPreference> m_audioPreferences;
     QList<SeriesTrackPreference> m_subtitlePreferences { SeriesTrackPreference {} };
+    QList<MediaStreamInfo> m_deferred;
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
     int m_selectedSubtitleIndex = 0;

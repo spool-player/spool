@@ -9,6 +9,7 @@
 #include "SearchSource.h"
 #include "SourceRanking.h"
 #include "StreamQualityControl.h"
+#include "SubtitleSource.h"
 #include "UserItemStateSink.h"
 
 #include <QHash>
@@ -43,6 +44,7 @@ class SourceHub final : public Provider,
                         public UserItemStateSink,
                         public ArtworkSource,
                         public StreamQualityControl,
+                        public SubtitleSource,
                         public DownloadSource,
                         public LiveTvSource {
     Q_OBJECT
@@ -82,6 +84,13 @@ public:
     {
         return this;
     }
+    bool subtitleSearchAvailable(const QString& itemId) const;
+    SubtitleSource *subtitles() override
+    {
+        return this;
+    }
+    QCoro::Task<SubtitleResults> searchSubtitles(SubtitleQuery request, QString scope) override;
+    QCoro::Task<SubtitleResult> downloadSubtitle(SubtitleChoice request, QString scope) override;
     DownloadSource *downloads() override
     {
         return this;

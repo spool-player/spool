@@ -5,6 +5,7 @@ extern "C" {
 }
 
 #include <QByteArray>
+#include <QDir>
 #include <QLocale>
 #include <QVariantMap>
 
@@ -192,6 +193,10 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
 
             result.subtitleLabels.push_back(label);
             result.subtitleIds.push_back(id);
+            // mpv rewrites a local path with native separators; Qt paths, which
+            // these are matched against, always use forward slashes.
+            result.subtitleFiles.push_back(
+                QDir::fromNativeSeparators(nodeString(mapValue(track, "external-filename"))));
             appendTrackPreference(result.subtitlePreferences, track, nodeFlag(mapValue(track, "forced")));
             if (nodeFlag(mapValue(track, "selected")))
                 result.selectedSubtitleIndex = result.subtitleIds.size() - 1;

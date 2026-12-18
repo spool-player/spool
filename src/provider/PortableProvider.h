@@ -7,6 +7,7 @@
 #include "PlaybackSource.h"
 #include "Provider.h"
 #include "SearchSource.h"
+#include "SubtitleSource.h"
 #include "UserItemStateSink.h"
 
 #include "ProviderMediaPage.h"
@@ -25,6 +26,7 @@ class PortableProvider final : public Provider,
                                public SearchSource,
                                public UserItemStateSink,
                                public ArtworkSource,
+                               public SubtitleSource,
                                public DownloadSource,
                                public LiveTvSource {
     Q_OBJECT
@@ -65,6 +67,12 @@ public:
     {
         return this;
     }
+    SubtitleSource *subtitles() override
+    {
+        return m_capabilities.testFlag(SubtitleSearch) ? this : nullptr;
+    }
+    QCoro::Task<SubtitleResults> searchSubtitles(SubtitleQuery request, QString scope) override;
+    QCoro::Task<SubtitleResult> downloadSubtitle(SubtitleChoice request, QString scope) override;
     DownloadSource *downloads() override
     {
         return m_capabilities.testFlag(Downloads) ? this : nullptr;

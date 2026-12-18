@@ -139,6 +139,11 @@ public:
     QString aspectRatio;
     // An external subtitle file, fetched from the stream's own origin.
     QString deliveryUrl;
+    bool hearingImpaired = false;
+    // Kept out of the QML properties. An empty fetch object still opts into native loading.
+    bool nativeFetch = false;
+    QVariantMap subtitleHeaders;
+    QString subtitleFormat;
     int width = 0;
     int height = 0;
     double frameRate = 0.0;

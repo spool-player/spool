@@ -252,6 +252,7 @@ namespace {
             { QStringLiteral("downloads"), Provider::Downloads },
             { QStringLiteral("downloadTranscode"), Provider::DownloadTranscode },
             { QStringLiteral("liveTv"), Provider::LiveTv },
+            { QStringLiteral("subtitleSearch"), Provider::SubtitleSearch },
         };
         return names;
     }

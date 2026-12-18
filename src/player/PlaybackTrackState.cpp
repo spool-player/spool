@@ -6,7 +6,37 @@ namespace Spool {
 
 QStringList PlaybackTrackState::subtitleTracks() const
 {
-    return m_subtitleTracks;
+    auto labels = m_subtitleTracks;
+    for (const auto& info : m_deferred) {
+        QString label = info.title.isEmpty() ? info.language : info.title;
+        labels.append(label.isEmpty() ? QObject::tr("External subtitle") : label);
+    }
+    return labels;
+}
+
+void PlaybackTrackState::deferSubtitle(const MediaStreamInfo& stream)
+{
+    if (deferredIndex(stream.deliveryUrl) < 0)
+        m_deferred.append(stream);
+}
+
+const MediaStreamInfo *PlaybackTrackState::deferredSubtitle(int index) const
+{
+    const auto row = index - m_subtitleTracks.size();
+    return row >= 0 && row < m_deferred.size() ? &m_deferred[row] : nullptr;
+}
+
+int PlaybackTrackState::deferredIndex(const QString& url) const
+{
+    for (int i = 0; i < m_deferred.size(); ++i)
+        if (m_deferred[i].deliveryUrl == url)
+            return m_subtitleTracks.size() + i;
+    return -1;
+}
+
+void PlaybackTrackState::subtitleLoaded(const QString& url)
+{
+    m_deferred.removeIf([&](const auto& info) { return info.deliveryUrl == url; });
 }
 
 bool PlaybackTrackState::subtitlesEnabled() const
@@ -48,6 +78,7 @@ void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferen
 {
     m_pendingPreferences = preferences;
     m_explicitAudio = false;
+    m_deferred.clear();
     m_explicitSubtitle = false;
     m_audioPreferences.clear();
     m_subtitlePreferences = { SeriesTrackPreference {} };
@@ -143,19 +174,19 @@ std::optional<int> PlaybackTrackState::toggleSubtitleTarget() const
 {
     if (m_selectedSubtitleIndex > 0)
         return 0;
-    return m_subtitleTracks.size() > 1 ? std::optional<int>(1) : std::optional<int>(0);
+    return subtitleTracks().size() > 1 ? std::optional<int>(1) : std::optional<int>(0);
 }
 
 std::optional<int> PlaybackTrackState::cycleSubtitleTarget() const
 {
-    if (m_subtitleTracks.size() <= 1)
+    if (subtitleTracks().size() <= 1)
         return std::nullopt;
-    return (m_selectedSubtitleIndex + 1) % m_subtitleTracks.size();
+    return (m_selectedSubtitleIndex + 1) % subtitleTracks().size();
 }
 
 std::optional<int> PlaybackTrackState::enableSubtitleTarget() const
 {
-    if (m_selectedSubtitleIndex > 0 || m_subtitleTracks.size() <= 1)
+    if (m_selectedSubtitleIndex > 0 || subtitleTracks().size() <= 1)
         return std::nullopt;
     return 1;
 }

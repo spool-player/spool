@@ -97,6 +97,11 @@ public:
     int audioLanguageIndex() const;
     Q_INVOKABLE void setAudioLanguageIndex(int index);
     QStringList subtitleLanguageOptions() const;
+    Q_INVOKABLE QStringList subtitleLanguageCodes() const
+    {
+        loadSubtitleLanguages();
+        return m_subtitleLanguageCodes;
+    }
     QStringList systemSubtitleFonts() const;
     QString subtitleAppearancePreset() const;
     QVariantMap subtitlePreview() const;

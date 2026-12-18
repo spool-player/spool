@@ -1052,8 +1052,10 @@ int main(int argc, char **argv)
         for (const QString& directory : Spool::appLogDirectories(appRootPath))
             logs << QDir(directory).filePath(Spool::appLogFileName());
         Spool::StorageSpace::removeRetiredCaches(cachePath);
-        const qint64 freed = Spool::StorageSpace::removeRegenerable(
-            { QDir(cachePath).filePath(QStringLiteral("qml-image-cache")) }, logs);
+        const qint64 freed
+            = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
+                                                         QDir(cachePath).filePath(QStringLiteral("subtitles")) },
+                logs);
         logLine("storage: under %lld MB free; removed %lld bytes of caches and old logs",
             static_cast<long long>(Spool::StorageSpace::LowThresholdBytes / (1024 * 1024)),
             static_cast<long long>(freed));
@@ -1183,6 +1185,7 @@ int main(int argc, char **argv)
 
     auto player = std::make_unique<Spool::PlayerController>(
         &window, hub.playback(), &tlsTrust, Spool::bundledFontsPath(appRootPath));
+    player->setSubtitleSources(&hub, &providers);
     player->setTrickplayService(&trickplay);
     QObject::connect(artworkService.get(), &Spool::ArtworkService::fetchingChanged, player.get(),
         &Spool::PlayerController::setBackgroundNetwork);

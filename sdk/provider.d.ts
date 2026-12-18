@@ -32,7 +32,7 @@ export type Capability = 'search' | 'userState' | 'reporting' | 'segments' | 'gr
     | 'remoteControl' | 'streamQuality' | 'trickplay' | 'speedTest' | 'downloads' | 'downloadTranscode'
     | 'discovery' | 'artworkOwners' | 'suggestions' | 'playbackPreferences' | 'settingsStorage'
     | 'itemActions' | 'collectionEditing' | 'playbackQueueReporting' | 'remoteTargets' | 'httpMetadata'
-    | 'originGrants' | 'lanProbe' | 'accountActivation' | 'liveTv';
+    | 'originGrants' | 'lanProbe' | 'accountActivation' | 'liveTv' | 'subtitleSearch';
 /** Strict boolean flags; missing or false account offers disable the capability. */
 export type Capabilities = Readonly<Partial<Record<Capability, boolean>>>;
 
@@ -251,9 +251,79 @@ export interface Stream {
     title?: string; width?: number; height?: number; frameRate?: number; bitrate?: number; bitDepth?: number;
     channels?: number; sampleRate?: number; range?: string; rangeType?: string;
     default?: boolean; forced?: boolean; external?: boolean; interlaced?: boolean;
-    /** An external subtitle file on the stream's own origin, fetched with its headers.
-     *  External subtitles without one cannot be shown and are left out of the player. */
     url?: string;
+    /** Subtitle only: written for deaf and hard-of-hearing viewers (SDH/CC). */
+    hearingImpaired?: boolean;
+    /** External subtitle only. When present, Spool downloads `url` itself with exactly these headers (none when
+     *  the map is absent or empty) and never with the stream's. The URL must be absolute HTTP(S) on an origin the
+     *  account may reach; a new host asks the viewer as a `resolve` URL does. `format` is the lowercase format
+     *  when the service knows it (srt, ass, ssa, vtt, sub, smi, ttml, sup); Spool sniffs it otherwise.
+     *  Without `fetch`, the existing rule holds for `Resolved.streams`: the URL must be on the stream's origin
+     *  and the player fetches it with the stream's headers. */
+    fetch?: { headers?: Record<string, string>; format?: string };
+}
+
+export interface SubtitleSearchArgs {
+    itemId: string;
+    /** The edition being played (`Resolved.variantId`). Absent when searching before playback: a service that
+     *  needs an edition picks the item's default one. */
+    variantId?: string;
+    /** One to three wanted languages, most wanted first: lowercase ISO 639-2 codes, bibliographic form where the
+     *  two differ (ger, fre). Map them to what the service expects, and skip a language it cannot express. */
+    languages: string[];
+    /** The viewer's leaning, not a filter: return the other kind too, flagged. Absent means no preference. */
+    prefer?: { hearingImpaired?: boolean; forced?: boolean };
+}
+
+export interface SubtitleCandidate {
+    /** Opaque, at most 1024 characters, passed back to `subtitleDownload` unchanged. Valid until the next
+     *  `subtitleSearch` for the same item on this account, and for at least 10 minutes. Never a URL. */
+    id: string;
+    /** As the service gives it (ISO 639-1/2, BCP 47 or a service code such as pob). Spool normalises it. */
+    language: string;
+    /** Release or file name, shown verbatim on one line (Spool cleans it and cuts it at 200 characters).
+     *  Required: when the service has none, build one, such as "English 2". */
+    title: string;
+    /** Where it comes from, such as "OpenSubtitles" or an add-on's name. */
+    source?: string;
+    format?: string;
+    hearingImpaired?: boolean; forced?: boolean;
+    /** Matched to this exact file (by hash), so the timing should fit. */
+    exactMatch?: boolean;
+    machineTranslated?: boolean;
+    /** 0–10. */
+    rating?: number;
+    downloads?: number;
+    /** ISO 8601; omit a placeholder date. */
+    uploadedAt?: string;
+    author?: string; comment?: string; frameRate?: number;
+}
+
+export interface SubtitleDownloadArgs {
+    itemId: string; variantId?: string;
+    candidateId: string;
+    /** Set on a follow-up call to the `pending` token of the previous answer. The provider must only look for
+     *  the track then; it must not ask the server to download again. */
+    pending?: string;
+}
+
+export type SubtitleDownloadResult =
+    /** Ready. `track` is an external Subtitle stream with an absolute `url` and with `fetch` set: Spool always
+     *  downloads it itself, with `fetch.headers` only. Give the account's own headers there when the file is on
+     *  the account's server. `index` is the server's stream index when the server keeps the file, else -1. */
+    | { track: Stream;
+        /** The server now keeps this subtitle with the item: other clients and later plays list it. */
+        saved?: boolean }
+    /** Accepted, not readable yet. `pending` is opaque, at most 4096 characters. Spool calls again with
+     *  `{pending}` after `retryAfterMs` (500–5000, default 1500), up to 12 times within 60 s. */
+    | { pending: string; retryAfterMs?: number };
+
+export interface SubtitleOperations {
+    /** subtitleSearch. At most 200 candidates, best first within each language as the service ranks them.
+     *  `incomplete` says a source did not answer in time or a language could not be asked, so the viewer can
+     *  try again. Answer within about 10 s with what has arrived; an operation has 15 s. */
+    subtitleSearch?: Operation<SubtitleSearchArgs, { candidates: SubtitleCandidate[]; incomplete?: boolean }>;
+    subtitleDownload?: Operation<SubtitleDownloadArgs, SubtitleDownloadResult>;
 }
 
 /** Merged into every resolve call by Spool. */
@@ -448,7 +518,7 @@ export interface AccountActivationOperations {
 }
 
 export interface Source extends CatalogueOperations, PreferenceOperations, ApplicationDataOperations,
-    RemoteTargetOperations, AccountActivationOperations, LiveTvOperations {
+    RemoteTargetOperations, AccountActivationOperations, LiveTvOperations, SubtitleOperations {
     /** Required. Artwork templates take {itemId} {type} {tag} {width} {height} {quality} {format}.
      * Offer every available capability in `host.capabilities`, including baseline features.
      * Missing capabilities means no offers; undeclared flags cannot enable features.

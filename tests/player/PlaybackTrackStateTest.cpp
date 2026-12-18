@@ -109,6 +109,21 @@ void testTrackBoundaries()
 SPOOL_TEST_MAIN("playback-track-state")
 {
     PlaybackTrackState state;
+    Spool::MediaStreamInfo pending;
+    pending.deliveryUrl = "foreign";
+    pending.title = "Pending";
+    state.deferSubtitle(pending);
+    require(state.subtitleTracks().last() == "Pending" && state.deferredSubtitle(1) && !state.subtitleCommand(1),
+        "native rows have no mpv command");
+    ParsedPlaybackTracks loaded;
+    loaded.subtitleLabels.append("Loaded");
+    loaded.subtitleIds.append(5);
+    state.applyParsedTracks(loaded);
+    require(state.deferredIndex("foreign") == 2, "native rows follow the mpv inventory");
+    state.subtitleLoaded("foreign");
+    require(
+        state.subtitleTracks().size() == 2 && state.deferredIndex("foreign") == -1, "loaded row replaces deferred row");
+    state.resetForPlayback();
 
     ParsedPlaybackTracks tracks;
     tracks.subtitleLabels = { QStringLiteral("Off"), QStringLiteral("English"), QStringLiteral("French") };
