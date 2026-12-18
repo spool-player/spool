@@ -38,6 +38,9 @@ struct LibraryPathsGuard {
 
 SPOOL_TEST_MAIN("startup-database-failure")
 {
+#if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+#endif
     QGuiApplication app(argc, argv);
     QTemporaryDir directory;
     require(directory.isValid(), "startup failure test directory");
