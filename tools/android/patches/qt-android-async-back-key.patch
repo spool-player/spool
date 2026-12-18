@@ -1,0 +1,127 @@
+diff --git a/src/plugins/platforms/android/androidjniinput.cpp b/src/plugins/platforms/android/androidjniinput.cpp
+--- a/src/plugins/platforms/android/androidjniinput.cpp
++++ b/src/plugins/platforms/android/androidjniinput.cpp
+@@ -13,6 +13,7 @@
+
+ #include <qpa/qplatformwindow.h>
+ #include <qpa/qwindowsysteminterface.h>
++#include <qpa/qwindowsysteminterface_p.h>
+ #include <QtGui/private/qpointingdevice_p.h>
+ #include <QTouchEvent>
+ #include <QPointer>
+@@ -858,23 +859,8 @@
+
+     static void keyDown(JNIEnv */*env*/, jobject /*thiz*/, jint key, jint unicode, jint modifier, jboolean autoRepeat)
+     {
+-        const int qtKeyCombination = mapAndroidKey(key).toCombined();
+-        const auto qtModifiers = mapAndroidModifiers(modifier);
+-        const auto isBackKey = qtKeyCombination == Qt::Key_Back;
+-        const auto isMenuKey = qtKeyCombination == Qt::Key_Menu;
+-        const auto text = toString(unicode);
+-
+-        bool accepted = false;
+-        if (isBackKey || isMenuKey) {
+-            accepted = QWindowSystemInterface::handleKeyEvent<
+-                QWindowSystemInterface::SynchronousDelivery>(
+-                nullptr, QEvent::KeyPress, qtKeyCombination, qtModifiers, text, autoRepeat);
+-        } else {
+-            QWindowSystemInterface::handleKeyEvent(
+-                nullptr, QEvent::KeyPress, qtKeyCombination, qtModifiers, text, autoRepeat);
+-        }
+-        m_backKeyPressAccepted = isBackKey && accepted;
+-        m_menuKeyPressAccepted = isMenuKey && accepted;
++        QWindowSystemInterface::handleKeyEvent(nullptr, QEvent::KeyPress, mapAndroidKey(key).toCombined(),
++                                               mapAndroidModifiers(modifier), toString(unicode), autoRepeat);
+     }
+
+     static void moveActivityToBackground() {
+@@ -888,28 +874,60 @@
+
+     static void keyUp(JNIEnv */*env*/, jobject /*thiz*/, jint key, jint unicode, jint modifier, jboolean autoRepeat)
+     {
+-        const int qtKeyCombination = mapAndroidKey(key).toCombined();
+-        const auto qtModifiers = mapAndroidModifiers(modifier);
+-        const auto isBackKey = qtKeyCombination == Qt::Key_Back;
+-        const auto isMenuKey = qtKeyCombination == Qt::Key_Menu;
+-        const auto text = toString(unicode);
+-
+-        if (!isBackKey && !isMenuKey) {
+-            QWindowSystemInterface::handleKeyEvent(
+-                nullptr, QEvent::KeyRelease, qtKeyCombination, qtModifiers, text, autoRepeat);
+-            return;
+-        }
+-
+-        const bool accepted =
+-            QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+-                nullptr, QEvent::KeyRelease, qtKeyCombination, qtModifiers, text, autoRepeat);
+-
+-        if (isBackKey && !m_backKeyPressAccepted && !accepted)
+-            moveActivityToBackground();
+-        else if (isMenuKey && !m_menuKeyPressAccepted && !accepted)
+-            QtAndroidMenu::openOptionsMenu();
++        QWindowSystemInterface::handleKeyEvent(nullptr, QEvent::KeyRelease, mapAndroidKey(key).toCombined(),
++                                               mapAndroidModifiers(modifier), toString(unicode), autoRepeat);
+     }
+
++    // Back leaves the app and Menu opens the options menu when nothing in the
++    // scene takes them. Delivering them synchronously to find that out parked
++    // the Android UI thread until the Qt GUI thread had drained its queue, and
++    // while a window first shows, the GUI thread waits for the render thread,
++    // which waits for the Android UI thread to create the window's Surface.
++    // Queue them like every other key, in order, and act on the answer where
++    // the GUI thread delivers them.
++    //
++    // A key that reaches the GUI thread before the window it goes to has been
++    // exposed was pressed while the app was still starting, before anything
++    // could take it. Leaving the app then would stop the activity before
++    // Android has created the Surface that the first frame is waiting for, so
++    // treat such a key as taken.
++    class BackAndMenuKeyFallback final : public QWindowSystemEventHandler
++    {
++    public:
++        bool sendEvent(QWindowSystemInterfacePrivate::WindowSystemEvent *event) override
++        {
++            if (event->type != QWindowSystemInterfacePrivate::Key || !event->nullWindow())
++                return QWindowSystemEventHandler::sendEvent(event);
++
++            // A key event without a window goes to the focus window.
++            const QWindow *target = QGuiApplication::focusWindow();
++            const bool targetExposed = target && target->isExposed();
++            const bool sent = QWindowSystemEventHandler::sendEvent(event);
++            keyDelivered(*static_cast<const QWindowSystemInterfacePrivate::KeyEvent *>(event),
++                         targetExposed);
++            return sent;
++        }
++
++    private:
++        static void keyDelivered(const QWindowSystemInterfacePrivate::KeyEvent &event,
++                                 bool targetExposed)
++        {
++            const bool isBackKey = event.key == Qt::Key_Back;
++            const bool isMenuKey = event.key == Qt::Key_Menu;
++            if (!isBackKey && !isMenuKey)
++                return;
++            const bool taken = event.eventAccepted || !targetExposed;
++            if (event.keyType == QEvent::KeyPress) {
++                m_backKeyPressAccepted = isBackKey && taken;
++                m_menuKeyPressAccepted = isMenuKey && taken;
++            } else if (isBackKey && !m_backKeyPressAccepted && !taken) {
++                moveActivityToBackground();
++            } else if (isMenuKey && !m_menuKeyPressAccepted && !taken) {
++                QtAndroidMenu::openOptionsMenu();
++            }
++        }
++    };
++
+     static void keyboardVisibilityChanged(JNIEnv */*env*/, jobject /*thiz*/, jboolean visibility)
+     {
+         if (!visibility)
+@@ -977,6 +995,8 @@
+             return false;
+         }
+
++        static BackAndMenuKeyFallback backAndMenuKeyFallback;
++        QWindowSystemInterfacePrivate::installWindowSystemEventHandler(&backAndMenuKeyFallback);
+         return true;
+     }
+ }
