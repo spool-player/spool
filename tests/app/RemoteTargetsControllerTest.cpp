@@ -492,6 +492,16 @@ SPOOL_TEST_MAIN("remote-targets")
                 [&](const QVariant& row) { return row.toMap().value("accountId") == account; }),
         "oversized per-account target results do not enter the chooser");
 
+    setup({ { "detail", "Spool for webOS · Account 0" } });
+    const auto dedupedTargets = remote.targets();
+    const auto dedupedTarget = std::find_if(dedupedTargets.begin(), dedupedTargets.end(),
+        [&](const QVariant& row) { return row.toMap().value("id") == targetA; });
+    require(dedupedTarget != dedupedTargets.end(), "target with user detail is present");
+    const QString dedupedDetail = dedupedTarget->toMap().value("detail").toString();
+    require(dedupedDetail.count(QStringLiteral("Account 0")) == 1
+            && dedupedDetail.endsWith(QStringLiteral(" — Spool for webOS")),
+        "device line names the user once without repeating it from the provider detail");
+
     setup();
     select();
     configure({ { "stateDelay", 150 } });
