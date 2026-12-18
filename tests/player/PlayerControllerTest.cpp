@@ -1480,9 +1480,11 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         "changing to a valid filter graph clears the rejection state");
     player.teardownMpv();
 
+#ifdef TEST_SOURCE_DIR
     // Verify pre-installed audio filter recovery keeps working when mpvLogLevel
     // is "no" or "fatal", while "no" emits zero mpv log lines and "fatal"
-    // emits nothing noisier than fatal.
+    // emits nothing noisier than fatal. Needs the fixture with video: an
+    // audio-only file ends as soon as its filter fails.
     static std::atomic<int> quietMpvLogs { 0 };
     static std::atomic<int> nonFatalMpvLogs { 0 };
     static QtMessageHandler forwardQuietLogs = nullptr;
@@ -1524,12 +1526,8 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         quietPlayer.setAudioFilterChain({ QStringLiteral("no_such_quiet_filter=1"), {} });
         require(!quietPlayer.m_appliedAudioFilter.isEmpty(),
             "idle af add succeeds before audio stream initialization at quiet log levels");
-#ifdef TEST_SOURCE_DIR
         const QByteArray quietPath
             = QFile::encodeName(QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4"));
-#else
-        const QByteArray quietPath = QFile::encodeName(mediaPath);
-#endif
         const char *loadQuiet[] { "loadfile", quietPath.constData(), nullptr };
         require(mpv_command(quietHandle, loadQuiet) >= 0, "load fixture with pre-installed broken audio filter");
         QElapsedTimer deadline;
@@ -1552,6 +1550,7 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
             require(quietMpvLogs.load() == 0, "mpv log level 'no' emits zero mpv log lines");
         quietPlayer.teardownMpv();
     }
+#endif
 }
 
 // Adoption re-applies tone mapping, both delays, speed and the subtitle
