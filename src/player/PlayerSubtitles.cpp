@@ -4,8 +4,10 @@
 #include "provider/SourceHub.h"
 
 #include <QCoroTimer>
+#include <QDateTime>
 #include <QDeadlineTimer>
 #include <QFileInfo>
+#include <QLocale>
 #include <QUuid>
 #include <mpv/client.h>
 
@@ -50,6 +52,54 @@ void PlayerController::cancelSubtitleSearch()
     if (!m_subtitleScope.isEmpty()) {
         const auto scope = std::exchange(m_subtitleScope, {});
         m_subtitleRegistry->cancelSourceScope(m_subtitleHub->accountOf(m_session.itemId), scope);
+    }
+}
+
+QStringList PlayerController::preferredSubtitleLanguages() const
+{
+    QStringList result;
+    for (const auto& value :
+        { m_subtitlePreferences.language, m_subtitlePreferences.audioLanguage, QLocale().name() }) {
+        const auto code = subtitleLanguage(value);
+        if (!code.isEmpty() && QLocale::codeToLanguage(code) != QLocale::AnyLanguage && !result.contains(code))
+            result.append(code);
+    }
+    if (result.isEmpty())
+        result.append("eng");
+    return result;
+}
+
+void PlayerController::searchSubtitles(QStringList languages)
+{
+    if (!subtitleSearchAvailable())
+        return;
+    cancelSubtitleSearch();
+    m_subtitleScope = QUuid::createUuid().toString();
+    querySubtitles(languages, m_subtitleScope);
+}
+
+QCoro::Task<void> PlayerController::querySubtitles(QStringList languages, QString scope)
+{
+    QPointer<PlayerController> guard(this);
+    SubtitleQuery query { m_session.itemId, m_session.mediaSourceId, languages, {} };
+    if (m_subtitlePreferences.mode == "OnlyForced")
+        query.prefer.insert("forced", true);
+    try {
+        auto results = co_await m_subtitleHub->searchSubtitles(query, scope);
+        if (!guard || scope != m_subtitleScope)
+            co_return;
+        auto rank = [&](const QVariant& candidate) {
+            const auto row = candidate.toMap();
+            auto position = languages.indexOf(row.value("language").toString());
+            return std::tuple { position < 0 ? languages.size() : position, !row.value("exactMatch").toBool(),
+                query.prefer.contains("forced") && !row.value("forced").toBool() };
+        };
+        std::stable_sort(results.candidates.begin(), results.candidates.end(),
+            [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+        emit subtitleResults(results.candidates, results.incomplete);
+    } catch (const std::exception& e) {
+        if (guard && scope == m_subtitleScope)
+            emit subtitleFailed(QString::fromUtf8(e.what()));
     }
 }
 
@@ -182,9 +232,11 @@ void PlayerController::restoreSubtitles(const ParsedPlaybackTracks& tracks)
     }
     const auto restore = std::exchange(m_restoreSubtitles, {});
     for (const auto& added : restore) {
-        if (QFileInfo::exists(added.path))
+        QFile file(added.path);
+        if (!QFileInfo(file).isSymLink() && file.open(QIODevice::ReadOnly)) {
+            file.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
             addSubtitleFile(added);
-        else if (m_subtitleHub)
+        } else if (m_subtitleHub)
             fetchSubtitle(added, "subtitle-restore");
     }
 }

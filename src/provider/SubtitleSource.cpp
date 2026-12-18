@@ -9,6 +9,8 @@ QString subtitleLanguage(QString code)
     code = code.trimmed().toLower().replace('_', '-');
     if (code == "pob")
         code = "pt-br";
+    if (code.isEmpty())
+        return {};
     const auto language = QLocale::codeToLanguage(code.section('-', 0, 0));
     const QString normalized = QLocale::languageToCode(language, QLocale::ISO639Part2B);
     return normalized.isEmpty() ? code.left(32) : normalized;
@@ -72,6 +74,9 @@ SubtitleResults decodeSubtitleResults(const QVariantMap& result)
 bool decodeSubtitleFetch(const QVariantMap& stream, MediaStreamInfo& info)
 {
     const auto fetch = stream.value("fetch");
+    if (stream.value("url").typeId() != QMetaType::QString || info.deliveryUrl.size() > 16384
+        || stream.value("type").typeId() != QMetaType::QString)
+        return false;
     if (fetch.typeId() != QMetaType::QVariantMap || info.type != "Subtitle" || !info.isExternal
         || stream.value("external").typeId() != QMetaType::Bool
         || !Http::validUrl(QUrl(info.deliveryUrl, QUrl::StrictMode)))
@@ -86,6 +91,9 @@ bool decodeSubtitleFetch(const QVariantMap& stream, MediaStreamInfo& info)
     for (auto it = info.subtitleHeaders.cbegin(); it != info.subtitleHeaders.cend(); ++it)
         if (it.key().size() > 256 || it.value().typeId() != QMetaType::QString || it.value().toString().size() > 16384)
             return false;
+    info.title = clean(stream.value("title"), 200);
+    info.displayTitle = info.title;
+    info.isForced = stream.value("forced").typeId() == QMetaType::Bool && stream.value("forced").toBool();
     info.subtitleFormat = clean(fields.value("format"), 16).toLower();
     info.nativeFetch = true;
     return true;

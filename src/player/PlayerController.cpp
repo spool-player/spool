@@ -2648,7 +2648,7 @@ void PlayerController::selectSubtitle(int index)
 {
     if (const auto *stream = m_tracks.deferredSubtitle(index)) {
         if (m_subtitleHub)
-            fetchSubtitle({ {}, *stream, true, true }, "subtitle-resolve");
+            fetchSubtitle({ {}, *stream, true, true, {} }, "subtitle-resolve");
         return;
     }
     selectTrack(TrackKind::Subtitle, index);

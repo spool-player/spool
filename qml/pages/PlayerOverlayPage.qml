@@ -42,6 +42,11 @@ FocusScope {
     property bool subtitleSettingsLoaded: false
     readonly property var subtitleSettings: subtitleSettingsLoader.item
     property bool queuePanelVisible: false
+    property bool subtitleSearchVisible: false
+    readonly property bool canSearchSubtitles: hasPlayer && !audioOnly && !liveStream && Boolean(
+                                                   player.subtitleSearchAvailable)
+    onCanSearchSubtitlesChanged: if (!canSearchSubtitles && subtitleSearchVisible)
+                                     searchPanel.closePanel()
     property bool chaptersPanelVisible: false
     readonly property real chaptersPanelWidth: chaptersPanel.panelWidth
     readonly property real queuePanelWidth: browsePanelVisible ? browsePanel.panelWidth : queuePanel.panelWidth
@@ -240,7 +245,8 @@ FocusScope {
     property int sourceOptionsRequest: 0
     readonly property var menuOptions: {
         if (menuKind === "subtitles")
-            return hasPlayer ? player.subtitleTracks : []
+            return canSearchSubtitles ? Array.from(player.subtitleTracks).concat([qsTr("Search for subtitles…")]) :
+                                        hasPlayer ? player.subtitleTracks : []
         if (menuKind === "audio")
             return hasPlayer ? player.audioTracks : []
         if (menuKind === "quality")
@@ -403,8 +409,8 @@ FocusScope {
     }
 
     function isPinned() {
-        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || chaptersPanelVisible
-                || (upNextVisible && focusZone === "upNext")
+        return subtitleSearchVisible || audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible
+                || chaptersPanelVisible || (upNextVisible && focusZone === "upNext")
     }
 
     function isControlsActive() {
@@ -659,6 +665,12 @@ FocusScope {
 
     function activateMenuItem(index) {
         const kind = menuKind
+        if (kind === "subtitles" && canSearchSubtitles && index === player.subtitleTracks.length) {
+            menuKind = ""
+            subtitleSearchVisible = true
+            searchPanel.open()
+            return
+        }
         if (kind === "subtitles" && hasPlayer && player.subtitleTracks.length > 0)
             player.selectSubtitle(index)
         else if (kind === "audio" && hasPlayer && player.audioTracks.length > 0)
@@ -1145,6 +1157,8 @@ FocusScope {
             closeSubtitleSettings()
             return true
         }
+        if (subtitleSearchVisible)
+            return searchPanel.back()
         if (chaptersPanelVisible)
             return chaptersPanel.back()
         // The panel answers first: while a row is picked up, Back puts it back
@@ -1184,12 +1198,15 @@ FocusScope {
 
     function unhandledKey(key, phase, repeat, modifiers, text) {
         if (!desktopControlsAvailable || !hasPlayer || subtitleSettingsVisible || browsePanelVisible
-                || queuePanelVisible || chaptersPanelVisible || isMenuOpen() || audioSyncVisible)
+                || subtitleSearchVisible || queuePanelVisible || chaptersPanelVisible || isMenuOpen()
+                || audioSyncVisible)
             return false
         return player.forwardMpvKey(key, modifiers, text, phase === "press", repeat)
     }
 
     function routeKey(key, phase, repeat, modifiers) {
+        if (subtitleSearchVisible)
+            return searchPanel.routeKey(key, phase, repeat)
         if (chaptersPanelVisible)
             return chaptersPanel.routeKey(key, phase, repeat)
         if (subtitleSettingsVisible)
@@ -1225,6 +1242,10 @@ FocusScope {
     }
 
     function activate() {
+        if (subtitleSearchVisible) {
+            searchPanel.activate()
+            return
+        }
         if (chaptersPanelVisible) {
             chaptersPanel.activate()
             return
@@ -1284,6 +1305,8 @@ FocusScope {
     }
 
     function resetForVisibility() {
+        if (subtitleSearchVisible)
+            searchPanel.closePanel()
         if (!visible && desktopControlsAvailable && hasPlayer)
             player.releaseMpvKeys()
         input.reset()
@@ -1449,6 +1472,49 @@ FocusScope {
                 item.forceActiveFocus()
                 item.focusRow(0)
             }
+        }
+    }
+
+    PlayerSubtitleSearchPanel {
+        id: searchPanel
+        anchors.fill: parent
+        visible: overlay.subtitleSearchVisible
+        enabled: visible
+        z: 60
+        player: overlay.player
+        onDismissed: {
+            overlay.subtitleSearchVisible = false
+            focus = false
+            overlay.showControls("actions")
+            InputKeys.focus(overlay)
+        }
+        onLoaded: saved => {
+            notice.text = saved ? qsTr("Subtitles loaded and saved on your server") : qsTr("Subtitles loaded")
+            noticeTimer.restart()
+        }
+    }
+
+    Rectangle {
+        visible: noticeTimer.running
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: Metrics.pageMarginPx
+        color: Theme.floatingPanel
+        radius: Theme.radiusSmall
+        width: Math.min(parent.width - Metrics.scaled(20), notice.implicitWidth + Metrics.scaled(32))
+        height: notice.height + Metrics.scaled(20)
+        z: 61
+        AppText {
+            id: notice
+            anchors.centerIn: parent
+            width: parent.width - Metrics.scaled(24)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            font.pixelSize: Metrics.bodySizePx
+        }
+        Timer {
+            id: noticeTimer
+            interval: 3200
         }
     }
 

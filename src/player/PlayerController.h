@@ -254,6 +254,8 @@ public:
     Q_INVOKABLE QVariantMap trickplayForSeconds(double seconds) const;
     void setSubtitleSources(SourceHub *hub, ProviderRegistry *registry);
     bool subtitleSearchAvailable() const;
+    Q_INVOKABLE QStringList preferredSubtitleLanguages() const;
+    Q_INVOKABLE void searchSubtitles(QStringList languages);
     Q_INVOKABLE void downloadSubtitle(QString candidateId, QString language);
     Q_INVOKABLE void cancelSubtitleSearch();
     void setTrickplayService(TrickplayService *service);
@@ -383,6 +385,7 @@ public:
     void setMpvConfigPolicy(const MpvConfigPolicy& policy);
 
 signals:
+    void subtitleResults(const QVariantList& candidates, bool incomplete);
     void subtitleLoaded(bool saved);
     void subtitleFailed(const QString& code);
     void visibleChanged();
@@ -765,6 +768,7 @@ private:
     void restoreSubtitles(const ParsedPlaybackTracks& tracks);
     void prepareSubtitles(bool sameItem);
     QCoro::Task<void> fetchSubtitle(AddedSubtitle added, QString scope);
+    QCoro::Task<void> querySubtitles(QStringList languages, QString scope);
     QCoro::Task<void> requestSubtitle(QString candidateId, QString language, QString scope);
     static constexpr quint64 subtitleReplyKind = 0x7375000000000000ULL;
     static constexpr quint64 subtitleInventory = 0x7376000000000000ULL;

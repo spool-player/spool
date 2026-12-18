@@ -462,8 +462,9 @@ set(SPOOL_CORE_SOURCES
 )
 
 add_library(spool-core STATIC ${SPOOL_CORE_SOURCES})
-if(TARGET Qt6::BundledZLIB)
-    target_link_libraries(spool-core PRIVATE Qt6::BundledZLIB)
+if(NOT QT_FEATURE_system_zlib)
+    find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
+    target_link_libraries(spool-core PRIVATE Qt6::ZlibPrivate)
 else()
     find_package(ZLIB REQUIRED)
     target_link_libraries(spool-core PRIVATE ZLIB::ZLIB)
@@ -696,6 +697,7 @@ qt_add_qml_module(spool
         qml/pages/PlayerOverlayInput.qml
         qml/pages/PlayerOverlayPage.qml
         qml/pages/PlayerQueuePanel.qml
+        qml/pages/PlayerSubtitleSearchPanel.qml
         qml/pages/PlayerChaptersPanel.qml
         qml/pages/PlayerLiveBanner.qml
         qml/pages/ChapterNavigation.js
@@ -1579,6 +1581,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             input-latency-warning tests/qml/tst_InputLatencyWarning.qml
             toast-layer tests/qml/tst_ToastLayer.qml
             player-seek-bar-hover tests/qml/tst_PlayerSeekBarHover.qml
+            player-subtitle-search tests/qml/tst_PlayerSubtitleSearch.qml
             player-chapters-panel tests/qml/tst_PlayerChaptersPanel.qml
             list-scroll-bar tests/qml/tst_ListScrollBar.qml
             letter-scroll-bar tests/qml/tst_LetterScrollBar.qml
@@ -1640,6 +1643,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_LibraryFilters.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
+                tests/qml/TestScreenshot.qml
+                tests/qml/tst_PlayerSubtitleSearch.qml
                 tests/qml/tst_PlayerChaptersPanel.qml
                 tests/qml/tst_PlayerSkipSegment.qml
                 tests/qml/tst_PlayerUpNextOverlay.qml
@@ -1658,7 +1663,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|player-subtitle-search|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")

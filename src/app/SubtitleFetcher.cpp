@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QHostAddress>
+#include <QMutex>
 #include <QNetworkAccessManager>
 #include <QSaveFile>
 #include <QScopeGuard>
@@ -135,6 +136,9 @@ namespace {
             if (format.isEmpty())
                 format = prefix(head, "WEBVTT") ? "vtt" : prefix(head, "[Script Info]") ? "ass" : "srt";
         }
+        // Concurrent downloads must not evict a file while it is being published.
+        static QMutex cache;
+        QMutexLocker lock(&cache);
         const QString file = path + "." + format;
         auto dir = QFileInfo(file).dir();
         if (!dir.mkpath(".") || QFileInfo(dir.absolutePath()).isSymLink())
@@ -246,8 +250,15 @@ QCoro::Task<QString> SubtitleFetcher::fetch(
     }
     if (root.isEmpty())
         root = startupCacheRoot({});
+    if (root.isEmpty())
+        throw std::runtime_error("subtitle_load_failed");
     const QString path = QDir(root).filePath("subtitles/" + QString::fromLatin1(digest.result().toHex()));
     QDeadlineTimer deadline(15000);
+    QTimer expiry;
+    expiry.setSingleShot(true);
+    QObject::connect(&expiry, &QTimer::timeout, registry,
+        [registry, account, scope] { registry->cancelSourceScope(account, scope); });
+    expiry.start(15000);
     for (int hop = 0;; ++hop) {
         if (!owner || *cancelled)
             throw std::runtime_error("cancelled");

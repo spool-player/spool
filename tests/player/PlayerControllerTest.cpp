@@ -1649,10 +1649,22 @@ void Spool::PlayerControllerTestAccess::runSubtitleContract(NativeAppWindow& win
     require(
         code == "subtitle_not_added" && QCoro::waitFor(provider->call("state")).value("calls").toList().size() == 12,
         "stop at twelve attempts");
+    QVariantList found;
+    QObject::connect(
+        &online, &PlayerController::subtitleResults, &online, [&](const QVariantList& rows) { found = rows; });
+    const QVariantList candidates { QVariantMap { { "id", "other" }, { "language", "fre" }, { "title", "French" } },
+        QVariantMap { { "id", "english" }, { "language", "eng" }, { "title", "English" } },
+        QVariantMap { { "id", "candidate" }, { "language", "en" }, { "title", "Release" }, { "exactMatch", true } } };
+    const QVariantMap results { { "candidates", candidates } };
+    QCoro::waitFor(provider->call("configure", { { "subtitleSearch", QVariantMap { { "result", results } } } }));
+    online.searchSubtitles({ "eng", "fre" });
+    waitUntil([&] { return found.size() == 3; }, "provider search returns candidates");
+    require(found.first().toMap().value("id") == "candidate" && found.last().toMap().value("language") == "fre",
+        "rank languages and exact matches first");
     configure({ { "track",
         QVariantMap { { "type", "Subtitle" }, { "external", true }, { "url", server.url() }, { "index", -1 },
             { "fetch", QVariantMap {} } } } });
-    online.downloadSubtitle("candidate", "eng");
+    online.downloadSubtitle(found.first().toMap().value("id").toString(), "eng");
     waitUntil([&] { return online.selectedSubtitleIndex() == 1 && !online.m_addedSubtitles.isEmpty(); },
         "fixture track selected in mpv");
     require(QFile::remove(online.m_addedSubtitles.first().path), "evict cached file");

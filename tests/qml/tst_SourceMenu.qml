@@ -134,6 +134,7 @@ TestCase {
         property string mediaKind: "video"
         property var audioTracks: []
         property var subtitleTracks: []
+        property bool subtitleSearchAvailable: false
         property int selectedAudioIndex: -1
         property int selectedSubtitleIndex: -1
         property double positionSeconds: 60
@@ -280,6 +281,24 @@ TestCase {
         press(Qt.Key_Down)
         page.activate()
         compare(plays, [["playItemId", "loft:film", true]])
+    }
+
+    function test_subtitleSearchNeedsAnEligibleVideo() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        player.subtitleTracks = ["Off"]
+        overlay.openMenu("subtitles")
+        compare(overlay.menuOptions.length, 1)
+        player.subtitleSearchAvailable = true
+        compare(overlay.menuOptions.length, 2)
+        player.live = true
+        compare(overlay.menuOptions.length, 1)
+        player.live = false
+        player.mediaKind = "audio"
+        compare(overlay.menuOptions.length, 1)
+        player.mediaKind = "video"
+        player.subtitleSearchAvailable = false
+        player.subtitleTracks = []
     }
 
     function test_playerHighlightFollowsItsCopyAsEachCopyAnswers() {
