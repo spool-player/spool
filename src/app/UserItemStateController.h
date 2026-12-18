@@ -80,6 +80,7 @@ private:
     void releaseChanges();
     void release(const std::function<bool(const QString&)>& released);
     void scheduleRefresh();
+    void settle(const QStringList& ids);
     void refreshChanged();
 
     UserItemStateSink *m_api = nullptr;
@@ -105,6 +106,9 @@ private:
     // Stops the source has not accepted, by report. A stop it never accepts
     // stays, and with it the only copy of that position.
     QHash<quint64, QStringList> m_unacceptedStops;
+    // Written a moment ago, by the write that will stop protecting them.
+    QHash<QString, quint64> m_settling;
+    quint64 m_settleToken = 0;
     // Changed at the source, waiting for our own writes of the same item.
     QSet<QString> m_waitingChanges;
     // Released and due to be fetched again.

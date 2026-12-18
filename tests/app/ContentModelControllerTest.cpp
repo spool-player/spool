@@ -554,10 +554,10 @@ void sourceChangesReplaceLocalState()
             && content.detailItem().resumeTicks == seconds * second && !rows.empty()
             && rows.front().resumeTicks == seconds * second;
     };
-    const auto settle = [] {
-        // Past the burst window, so a refresh that was due has run.
+    const auto settle = [](int milliseconds = 700) {
+        // By default past the burst window, so a refresh that was due has run.
         QEventLoop wait;
-        QTimer::singleShot(700, &wait, &QEventLoop::quit);
+        QTimer::singleShot(milliseconds, &wait, &QEventLoop::quit);
         wait.exec();
     };
 
@@ -574,8 +574,15 @@ void sourceChangesReplaceLocalState()
     settle();
     require(shows(600), "a change cannot undo a stop the source has not accepted yet");
 
+    // That stop never gets through, but a later one does. The source announces
+    // it before its own lists have caught up.
+    state.recordPlaybackStopped(first, first.id, 660 * second, false, {}, 8);
+    state.playbackStopAccepted(8);
+    state.noteSourceChange(first.id);
+    settle();
+    require(shows(660), "an early echo of our own stop does not bring the old position back");
+
     onSource(2400, false);
-    state.playbackStopAccepted(7);
     waitUntil([&] { return shows(2400); }, "progress made on another device replaces this session's");
 
     state.setRefreshHeld(true);
@@ -591,10 +598,10 @@ void sourceChangesReplaceLocalState()
         "its successor is next up and its row is ticked");
 
     // A source that announces nothing is asked again after a while away.
-    state.recordPlaybackStopped(first, first.id, 120 * second, false, {}, 8);
-    state.playbackStopAccepted(8);
+    state.recordPlaybackStopped(first, first.id, 120 * second, false, {}, 9);
+    state.playbackStopAccepted(9);
     onSource(900, false);
-    settle();
+    settle(2500);
     require(content.detailItem().resumeTicks == 120 * second, "an unannounced change goes unseen");
     state.refreshFromSource();
     waitUntil([&] { return shows(900); }, "coming back to the app shows what changed meanwhile");

@@ -76,6 +76,10 @@ void UserItemStateController::applyPlayed(const QString& itemId, bool played)
 
 namespace {
 
+    // A source can announce our own write, and accept it, before its lists
+    // show it.
+    constexpr int kSourceSettleMs = 2000;
+
     QStringList uniqueTargetIds(const QString& primaryId, const QStringList& extraIds)
     {
         QStringList ids;
@@ -191,6 +195,7 @@ void UserItemStateController::reset()
     m_pendingWrites.clear();
     m_pendingPlaybackWatched.clear();
     m_unacceptedStops.clear();
+    m_settling.clear();
     m_waitingChanges.clear();
     m_releasedChanges.clear();
     m_allChanged = false;
@@ -220,8 +225,26 @@ void UserItemStateController::setRefreshHeld(bool held)
 
 void UserItemStateController::playbackStopAccepted(quint64 reportId)
 {
-    if (m_unacceptedStops.remove(reportId))
+    const QStringList ids = m_unacceptedStops.take(reportId);
+    // An older stop of the same item that never got through is superseded.
+    m_unacceptedStops.removeIf([&](const auto& stop) {
+        return stop.key() < reportId
+            && std::any_of(ids.cbegin(), ids.cend(), [&stop](const QString& id) { return stop.value().contains(id); });
+    });
+    settle(ids);
+}
+
+void UserItemStateController::settle(const QStringList& ids)
+{
+    if (ids.isEmpty())
+        return;
+    const quint64 token = ++m_settleToken;
+    for (const QString& id : ids)
+        m_settling.insert(id, token);
+    QTimer::singleShot(kSourceSettleMs, this, [this, token] {
+        m_settling.removeIf([token](const auto& entry) { return entry.value() == token; });
         releaseChanges();
+    });
 }
 
 bool UserItemStateController::writesPending() const
@@ -231,7 +254,7 @@ bool UserItemStateController::writesPending() const
 
 bool UserItemStateController::unsaved(const QString& itemId) const
 {
-    return m_pendingWrites.contains(itemId)
+    return m_pendingWrites.contains(itemId) || m_settling.contains(itemId)
         || std::any_of(m_pendingPlaybackWatched.cbegin(), m_pendingPlaybackWatched.cend(),
             [&itemId](const PendingPlaybackWatched& pending) { return pending.coveredIds.contains(itemId); })
         || std::any_of(m_unacceptedStops.cbegin(), m_unacceptedStops.cend(),
@@ -373,7 +396,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     if (more)
         startNextWrite(itemId);
     else
-        releaseChanges();
+        settle({ itemId });
 }
 
 } // namespace Spool
