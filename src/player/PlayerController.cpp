@@ -2634,7 +2634,12 @@ void PlayerController::cycleSubtitles()
 
 void PlayerController::enableSubtitles()
 {
-    if (const auto target = m_tracks.enableSubtitleTarget())
+    const auto target = m_tracks.enableSubtitleTarget();
+    if (!target)
+        return;
+    if (m_tracks.deferredSubtitle(*target))
+        selectSubtitle(*target);
+    else
         selectTrack(TrackKind::Subtitle, *target, false);
 }
 

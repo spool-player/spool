@@ -74,14 +74,14 @@ SPOOL_TEST_MAIN("subtitle-fetcher")
     rejects(fetch(), "origin_denied");
     require(
         first.requests.isEmpty() && registry.networkConsent().isEmpty(), "no local access from a remote-only account");
-    int prompts = 0;
+    int prompts = 0, answerDelay = 0;
     bool approve = true;
     QObject::connect(&registry, &ProviderRegistry::networkConsentChanged, &app, [&] {
         const auto id = registry.networkConsent().value("id").toString();
         if (id.isEmpty())
             return;
         ++prompts;
-        QTimer::singleShot(0, &registry, [&, id] { registry.resolveNetworkConsent(id, approve); });
+        QTimer::singleShot(answerDelay, &registry, [&, id] { registry.resolveNetworkConsent(id, approve); });
     });
     QCoro::waitFor(registry.requestAccountOrigin(provider->id(), QUrl(first.url()), "setup"));
     first.status = "302 Found";
@@ -100,6 +100,13 @@ SPOOL_TEST_MAIN("subtitle-fetcher")
     require(prompts == 3 && QCoro::waitFor(fetch()) == path && prompts == 3
             && registry.accountOriginAllowed(provider->id(), QUrl(second.url())),
         "grant is persisted");
+    SubtitleFixture::Server slow;
+    request.track.deliveryUrl = slow.url();
+    answerDelay = 600;
+    require(
+        !QCoro::waitFor(SubtitleFetcher::fetch(&registry, nullptr, request, "fetch", directory.path(), 300)).isEmpty(),
+        "reading the consent question does not use up the download's time");
+    answerDelay = 0;
     request.track.deliveryUrl = second.url();
     for (auto name : { "Host", "COOKIE", "Transfer-Encoding", "content-length", "Referer", "Bad Name" }) {
         request.track.subtitleHeaders = { { name, "bad" } };

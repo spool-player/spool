@@ -1689,10 +1689,16 @@ void Spool::PlayerControllerTestAccess::runSubtitleContract(NativeAppWindow& win
     require(online.subtitleTracks().size() == 2 && online.m_tracks.deferredSubtitles().isEmpty(),
         "real track replaces the row");
     online.stop();
+    online.play(session, true);
+    waitUntil([&] { return online.fileLoaded() && !online.m_initialTrackSelectionPending; }, "native inventory ready");
+    online.enableSubtitles();
+    waitUntil([&] { return server.requests.size() == 4 && online.selectedSubtitleIndex() == 1; },
+        "turning subtitles on fetches a deferred track");
+    online.stop();
     session.restoreStreamSelection = true;
     session.subtitleStreamIndex = 42;
     online.play(session, true);
-    waitUntil([&] { return server.requests.size() == 4 && online.selectedSubtitleIndex() == 1; },
+    waitUntil([&] { return server.requests.size() == 5 && online.selectedSubtitleIndex() == 1; },
         "restored native stream fetched at start");
     online.stop();
 }

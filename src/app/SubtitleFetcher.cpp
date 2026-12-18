@@ -162,8 +162,10 @@ namespace {
     Response get(QNetworkRequest request, QSslCertificate trusted, Cancellation cancelled, QDeadlineTimer deadline,
         const SubtitleFetch& fetch, const QString& path)
     {
-        if (*cancelled || deadline.hasExpired())
+        if (*cancelled)
             return { {}, {}, "cancelled" };
+        if (deadline.hasExpired())
+            return { {}, {}, "subtitle_load_failed" };
         QNetworkAccessManager manager;
         QEventLoop loop;
         auto *reply = manager.get(request);
@@ -204,7 +206,7 @@ namespace {
         if (status >= 300 && status < 400) {
             auto location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
             if (location.isEmpty() || !location.isValid())
-                return { {}, {}, "origin_denied" };
+                return { {}, {}, "subtitle_load_failed" };
             return { request.url().resolved(location), {}, {} };
         }
         if (status < 200 || status >= 300
@@ -218,8 +220,8 @@ namespace {
     }
 }
 
-QCoro::Task<QString> SubtitleFetcher::fetch(
-    ProviderRegistry *registry, TlsTrustController *trust, SubtitleFetch request, QString scope, QString root)
+QCoro::Task<QString> SubtitleFetcher::fetch(ProviderRegistry *registry, TlsTrustController *trust,
+    SubtitleFetch request, QString scope, QString root, int budgetMs)
 {
     QPointer<ProviderRegistry> owner(registry);
     QPointer<TlsTrustController> tls(trust);
@@ -253,23 +255,21 @@ QCoro::Task<QString> SubtitleFetcher::fetch(
     if (root.isEmpty())
         throw std::runtime_error("subtitle_load_failed");
     const QString path = QDir(root).filePath("subtitles/" + QString::fromLatin1(digest.result().toHex()));
-    QDeadlineTimer deadline(15000);
-    QTimer expiry;
-    expiry.setSingleShot(true);
-    QObject::connect(&expiry, &QTimer::timeout, registry,
-        [registry, account, scope] { registry->cancelSourceScope(account, scope); });
-    expiry.start(15000);
+    QDeadlineTimer deadline(budgetMs);
     for (int hop = 0;; ++hop) {
         if (!owner || *cancelled)
             throw std::runtime_error("cancelled");
         if (!owner->accountOriginAllowed(account, url)) {
             if (!mayAsk(owner, account, url))
                 throw std::runtime_error("origin_denied");
+            // The viewer may take as long as they like to read the question.
+            const auto left = deadline.remainingTime();
             try {
                 co_await owner->requestAccountOrigin(account, url, scope);
             } catch (...) {
                 throw std::runtime_error("origin_denied");
             }
+            deadline.setRemainingTime(left);
         }
         if (!owner || *cancelled || !owner->accountOriginAllowed(account, url))
             throw std::runtime_error("origin_denied");
