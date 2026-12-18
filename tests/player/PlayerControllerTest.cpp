@@ -1478,6 +1478,80 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     require(player.m_appliedAudioFilter.contains("volume=0.25") && !player.audioFilterBypassed()
             && mpvProperty(player, "af").contains("volume=0.25"),
         "changing to a valid filter graph clears the rejection state");
+    player.teardownMpv();
+
+    // Verify pre-installed audio filter recovery keeps working when mpvLogLevel
+    // is "no" or "fatal", while "no" emits zero mpv log lines and "fatal"
+    // emits nothing noisier than fatal.
+    static std::atomic<int> quietMpvLogs { 0 };
+    static std::atomic<int> nonFatalMpvLogs { 0 };
+    static QtMessageHandler forwardQuietLogs = nullptr;
+    const auto countQuietMpvLogs = [](QtMsgType type, const QMessageLogContext& context, const QString& message) {
+        if (message.startsWith(QLatin1String("mpv/"))) {
+            ++quietMpvLogs;
+            if (!message.contains(QLatin1String("[fatal]")))
+                ++nonFatalMpvLogs;
+        }
+        if (forwardQuietLogs)
+            forwardQuietLogs(type, context, message);
+    };
+    const char *printProbe[] { "print-text", "spool-silent-log-probe", nullptr };
+    for (const char *level : { "no", "fatal" }) {
+        PlayerController quietPlayer(&window, nullptr, nullptr, {});
+        quietPlayer.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+        auto *quietHandle = mpv_create();
+        require(quietHandle && mpv_set_option_string(quietHandle, "config", "no") >= 0
+                && mpv_set_option_string(quietHandle, "vo", "null") >= 0
+                && mpv_set_option_string(quietHandle, "ao", "null") >= 0
+                && mpv_set_option_string(quietHandle, "audio-channels", "stereo") >= 0
+                && mpv_set_option_string(quietHandle, "loop-file", "inf") >= 0 && mpv_initialize(quietHandle) >= 0,
+            "initialize a quiet-log mpv handle for audio filter fallback test");
+        quietPlayer.observeMpvProperties(quietHandle);
+        const quint64 quietGeneration = quietPlayer.m_mpvEventGeneration;
+        require(quietPlayer.m_mpvLifecycle.adopt(quietHandle,
+                    [&quietPlayer, quietGeneration, quietHandle](
+                        mpv_event *event) { quietPlayer.handleMpvEvent(event, quietGeneration, quietHandle); }),
+            "adopt quiet-log mpv handle");
+        quietPlayer.m_sessionActive = true;
+        quietPlayer.setMpvLogLevel(QStringLiteral("info"));
+        quietPlayer.setMpvLogLevel(QString::fromLatin1(level));
+        processFor(50);
+
+        quietMpvLogs = 0;
+        nonFatalMpvLogs = 0;
+        forwardQuietLogs = qInstallMessageHandler(countQuietMpvLogs);
+        require(mpv_command(quietHandle, printProbe) >= 0, "mpv accepts a print probe at quiet log levels");
+        quietPlayer.setAudioFilterChain({ QStringLiteral("no_such_quiet_filter=1"), {} });
+        require(!quietPlayer.m_appliedAudioFilter.isEmpty(),
+            "idle af add succeeds before audio stream initialization at quiet log levels");
+#ifdef TEST_SOURCE_DIR
+        const QByteArray quietPath
+            = QFile::encodeName(QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4"));
+#else
+        const QByteArray quietPath = QFile::encodeName(mediaPath);
+#endif
+        const char *loadQuiet[] { "loadfile", quietPath.constData(), nullptr };
+        require(mpv_command(quietHandle, loadQuiet) >= 0, "load fixture with pre-installed broken audio filter");
+        QElapsedTimer deadline;
+        deadline.start();
+        while (deadline.elapsed() < 3000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (quietPlayer.audioFilterBypassed() && quietPlayer.m_appliedAudioFilter.isEmpty()
+                && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo")
+                break;
+            QThread::msleep(10);
+        }
+        qInstallMessageHandler(forwardQuietLogs);
+        require(quietPlayer.m_appliedAudioFilter.isEmpty() && quietPlayer.audioFilterBypassed()
+                && !mpvProperty(quietPlayer, "af").contains("spool-audio")
+                && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo",
+            "pre-installed broken audio filter must recover when mpv log level is 'no' or 'fatal'");
+        require(
+            nonFatalMpvLogs.load() == 0, "mpv log level 'no' or 'fatal' emits no info, warn or error mpv log lines");
+        if (qstrcmp(level, "no") == 0)
+            require(quietMpvLogs.load() == 0, "mpv log level 'no' emits zero mpv log lines");
+        quietPlayer.teardownMpv();
+    }
 }
 
 // Adoption re-applies tone mapping, both delays, speed and the subtitle
