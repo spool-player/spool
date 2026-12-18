@@ -375,6 +375,14 @@ of thousands of titles never has to be walked from the top. Optional
 it the letter rail is exact, without it Spool estimates and corrects itself as
 rows arrive.
 
+`Item.playable: false` marks a result this source can describe but not play,
+such as a catalogue entry with no stream source behind it. Leave it out, or send
+`true`, for anything that resolves to media. Search merges one title found on
+several sources into one result: it is shown and played by default from a
+playable copy, a lookup with no playable copy ranks after playable answers as
+close to the query, and the source menu lists lookups last with "Nothing to
+play from here". The field applies to `search` rows and `details` items alike.
+
 `Item.entryId` identifies an occurrence within its container. It is not a media
 ID and is never account-prefixed. Duplicate media IDs retain separate entry IDs
 and queue occurrences. ID lookups fetch at most 50 unique IDs per request and

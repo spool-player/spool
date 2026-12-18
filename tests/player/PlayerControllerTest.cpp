@@ -29,6 +29,7 @@
 #include <QPromise>
 #include <QQuickWindow>
 #include <QSemaphore>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTcpServer>
@@ -37,6 +38,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <clocale>
 #include <cmath>
@@ -44,7 +46,9 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <utility>
 
 extern "C" {
@@ -111,6 +115,15 @@ struct PlayerControllerTestAccess {
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
+    static void runRuntimeOptionsKeepPreparedCoreContract(NativeAppWindow& window, const QString& configDirectory);
+    static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
+    static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
+    static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
+
+    static bool holdsCore(const PlayerController& player)
+    {
+        return player.m_mpvLifecycle.handle();
+    }
 
     static void runAudioDeviceContract(NativeAppWindow& window)
     {
@@ -1071,6 +1084,8 @@ void transportLoadLifecycle(const QString& directory, NativeAppWindow& window)
         "a rejected transport configure ends the pending load");
     require(!player.fileLoaded() && player.errorText().contains(QStringLiteral("streaming policy")),
         "failed policy installation cannot load a playable file");
+    waitUntil([&] { return !PlayerControllerTestAccess::holdsCore(player); },
+        "a load the transport rejects releases its core");
 
     const PlaybackSession replacement = audioSession(directory, QStringLiteral("replacement-policy"), 8);
     player.play(rejected);
@@ -1465,6 +1480,213 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         "changing to a valid filter graph clears the rejection state");
 }
 
+// Adoption re-applies tone mapping, both delays, speed and the subtitle
+// options before anything loads, so a change made while no core is active
+// keeps the one prepared. A user's mpv.conf is parsed after them and adoption
+// leaves them to it, so with one the core is built again.
+void Spool::PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(
+    NativeAppWindow& window, const QString& configDirectory)
+{
+    for (const bool userConfig : { false, true }) {
+        PlayerController player(&window, nullptr, nullptr, {});
+        player.m_idleStreamingMemoryTimer.stop();
+        player.m_idleMpvPreparationEnabled = false;
+        if (userConfig)
+            player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, configDirectory });
+        // Only the desktop profile reads a user mpv config.
+        if (userConfig && !player.usesUserMpvConfig())
+            continue;
+        SubtitlePreferences subtitles = player.m_subtitlePreferences;
+        subtitles.scalePercent += 10;
+        const std::pair<const char *, std::function<void()>> changes[] {
+            { "audio delay", [&] { player.setAudioDelayMs(120); } },
+            { "file audio delay", [&] { player.setFileAudioDelayMs(40); } },
+            { "subtitle delay", [&] { player.setSubtitleDelayMs(80); } },
+            { "playback speed", [&] { player.setPlaybackSpeed(1.25); } },
+            { "tone mapping", [&] { player.setToneMappingVisualizationEnabled(true); } },
+            { "subtitle preferences", [&] { player.setSubtitlePreferences(subtitles); } },
+        };
+        for (const auto& [option, change] : changes) {
+            if (!player.m_idleMpvHandle)
+                player.prepareMpvAsync(false, false);
+            waitUntil([&] { return player.m_idleMpvHandle != nullptr; }, "the fixture prepares an idle core");
+            mpv_handle *prepared = player.m_idleMpvHandle;
+            change();
+            const bool kept = player.m_idleMpvHandle == prepared;
+            if (kept == userConfig)
+                std::cerr << "a " << option << " change "
+                          << (userConfig ? "kept a core built with a user config" : "discarded the prepared core")
+                          << '\n';
+            require(kept != userConfig,
+                userConfig ? "with a user mpv config a runtime option change builds the core again"
+                           : "a runtime option reconciled at adoption keeps the prepared core");
+        }
+        player.destroyIdleMpv("test");
+    }
+}
+
+// A quality or track change restarts the item, and the app restores the
+// file's audio and subtitle delays straight after (AppController's
+// startPlayback), while the restart still waits for its core. That core is the
+// only one built, and the item plays on it with both delays.
+void Spool::PlayerControllerTestAccess::runRestartDelaysContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleStreamingMemoryTimer.stop();
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+    const PlaybackSession session = audioSession(directory, QStringLiteral("restart-delays"), 8);
+    player.play(session);
+    waitUntil([&] { return player.fileLoaded(); }, "the item plays before its restart");
+    player.setFileAudioDelayMs(250);
+    player.setSubtitleDelayMs(-300);
+
+    std::vector<decltype(player.m_mpvPreparation)> builds;
+    const auto noteBuild = [&] {
+        if (player.m_mpvPreparation && std::find(builds.begin(), builds.end(), player.m_mpvPreparation) == builds.end())
+            builds.push_back(player.m_mpvPreparation);
+    };
+    player.play(session, false, true);
+    noteBuild();
+    player.setFileAudioDelayMs(250);
+    noteBuild();
+    player.setSubtitleDelayMs(-300);
+    noteBuild();
+    waitUntil([&] { return player.fileLoaded(); }, "the restarted item loads");
+    if (builds.size() != 1)
+        std::cerr << "the restart built " << builds.size() << " cores\n";
+    require(builds.size() == 1, "restoring the file's delays keeps the core the restart waits for");
+    const auto delayIs = [&](const char *name, double seconds) {
+        return std::abs(mpvProperty(player, name).toDouble() - seconds) < 0.0005;
+    };
+    waitUntil([&] { return delayIs("audio-delay", 0.25) && delayIs("sub-delay", -0.3); },
+        "the restarted item plays with both of the file's delays");
+    builds.clear();
+    player.stop();
+    player.teardownMpv();
+}
+
+// The audio driver decides how the filter graph folds its channels. The
+// player hears each change of it once, so the filter refresh runs once, and
+// it logs the driver when it changes.
+void Spool::PlayerControllerTestAccess::runAudioOutputObservationContract(
+    NativeAppWindow& window, const QString& mediaPath)
+{
+    static std::atomic<int> driverLogs { 0 };
+    static QtMessageHandler forward = nullptr;
+    driverLogs = 0;
+    forward = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context, const QString& message) {
+        if (message.startsWith(QLatin1String("player: output diagnostic current-ao")))
+            ++driverLogs;
+        if (forward)
+            forward(type, context, message);
+    });
+
+    PlayerController player(&window, nullptr, nullptr, {});
+    auto *handle = mpv_create();
+    require(handle && mpv_set_option_string(handle, "config", "no") >= 0
+            && mpv_set_option_string(handle, "vo", "null") >= 0 && mpv_set_option_string(handle, "ao", "null") >= 0
+            && mpv_set_option_string(handle, "pause", "yes") >= 0 && mpv_initialize(handle) >= 0,
+        "initialize a silent output for the driver fixture");
+    player.observeMpvProperties(handle);
+    std::mutex observersMutex;
+    std::set<uint64_t> observers;
+    const quint64 generation = player.m_mpvEventGeneration;
+    require(player.m_mpvLifecycle.adopt(handle,
+                [&](mpv_event *event) {
+                    if (event->event_id == MPV_EVENT_PROPERTY_CHANGE
+                        && qstrcmp(static_cast<mpv_event_property *>(event->data)->name, "current-ao") == 0) {
+                        const std::lock_guard lock(observersMutex);
+                        observers.insert(event->reply_userdata);
+                    }
+                    player.handleMpvEvent(event, generation, handle);
+                }),
+        "connect the driver fixture's events to the player");
+    player.m_sessionActive = true;
+    const auto path = QFile::encodeName(mediaPath);
+    const char *load[] { "loadfile", path.constData(), nullptr };
+    require(mpv_command(handle, load) >= 0, "load PCM into the driver fixture");
+    waitUntil([&] { return player.m_mpvAudioDriver == QLatin1String("null"); }, "the player learns the audio driver");
+    processFor(200);
+    {
+        const std::lock_guard lock(observersMutex);
+        require(observers.size() == 1, "the player hears each change of the audio driver once");
+    }
+    require(driverLogs == 1, "the player logs the audio driver it opened");
+    player.refreshAudioFilterOutputs();
+    require(driverLogs == 1, "an audio refresh with the same driver does not log it again");
+    player.teardownMpv();
+    qInstallMessageHandler(forward);
+}
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+// A load can fail before mpv sees it: here the remembered certificate of the
+// server cannot be written where playback reads it. The failed core is
+// released as one whose file ended would be, so the next play can prepare and
+// warm a core again, and a play started straight after keeps the core it
+// builds.
+void Spool::PlayerControllerTestAccess::runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory)
+{
+    QTemporaryDir root;
+    require(root.isValid(), "the trust fixture directory opens");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.filePath(QStringLiteral("settings")));
+    const QByteArray cacheHome = qgetenv("SPOOL_CACHE_HOME");
+    const QByteArray dataHome = qgetenv("XDG_DATA_HOME");
+    qputenv("SPOOL_CACHE_HOME", QFile::encodeName(root.filePath(QStringLiteral("cache"))));
+    qputenv("XDG_DATA_HOME", QFile::encodeName(root.filePath(QStringLiteral("data"))));
+    // A file stands where the trust directory goes, so neither creating that
+    // directory nor writing into it can succeed, whoever runs the test. No
+    // certificate file exists yet, which is what makes the load write one.
+    require(QDir().mkpath(root.filePath(QStringLiteral("cache"))), "the cache fixture opens");
+    QFile blocker(root.filePath(QStringLiteral("cache/tls")));
+    require(blocker.open(QIODevice::WriteOnly) && blocker.write("x") == 1, "a file blocks the trust directory");
+    blocker.close();
+
+    QFile pem(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem"));
+    require(pem.open(QIODevice::ReadOnly), "the certificate fixture opens");
+    const QSslCertificate certificate(pem.readAll(), QSsl::Pem);
+    const QUrl origin(QStringLiteral("https://127.0.0.1:9"));
+    TlsTrustController trust;
+    trust.rememberCertificate(origin, certificate);
+    require(!trust.trustedCertificate(origin).isNull(), "the server's certificate is remembered");
+    MediaOriginSource source(origin);
+    PlayerController player(&window, &source, &trust, {});
+    player.m_idleStreamingMemoryTimer.stop();
+    player.m_idleMpvPreparationEnabled = false;
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const PlaybackSession session = audioSession(directory, QStringLiteral("trust-write"), 8);
+    const auto failsToLoad = [&] {
+        player.play(session);
+        waitUntil([&] { return !player.sessionActive(); }, "the load ends");
+        require(player.errorText().contains(QStringLiteral("trusted server certificate")),
+            "the load fails on the certificate it could not write");
+    };
+
+    failsToLoad();
+    waitUntil([&] { return !holdsCore(player); }, "a load that fails before mpv opens it releases its core");
+
+    failsToLoad();
+    processFor(200);
+    require(blocker.remove(), "the trust directory is unblocked");
+    player.play(session);
+    waitUntil([&] { return player.fileLoaded(); }, "a play started straight after the failure loads");
+    mpv_handle *replacement = player.m_mpvLifecycle.handle();
+    processFor(1200);
+    require(player.sessionActive() && player.fileLoaded() && player.m_mpvLifecycle.handle() == replacement,
+        "the failed load's teardown leaves the next play's core alone");
+    player.stop();
+    player.teardownMpv();
+    for (const auto& [name, value] :
+        { std::pair { "SPOOL_CACHE_HOME", cacheHome }, std::pair { "XDG_DATA_HOME", dataHome } }) {
+        if (value.isEmpty())
+            qunsetenv(name);
+        else
+            qputenv(name, value);
+    }
+}
+#endif
+
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
 void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
 {
@@ -1651,6 +1873,7 @@ SPOOL_TEST_MAIN("player-controller")
     const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);
     PlayerControllerTestAccess::runAudioLayoutContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runMixerLayoutContract(window, QUrl(surround.url).toLocalFile());
+    PlayerControllerTestAccess::runAudioOutputObservationContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runPreparedWebOSAudioContract(window);
     PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(window, QUrl(surround.url).toLocalFile());
     PlayerControllerTestAccess::runResumeEofContract(window);
@@ -1660,6 +1883,8 @@ SPOOL_TEST_MAIN("player-controller")
         window, QUrl(audioSession(directory.path(), QStringLiteral("unconfirmed-start"), 20).url).toLocalFile());
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
+    PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());
+    PlayerControllerTestAccess::runRestartDelaysContract(window, directory.path());
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());
     window.resize(320, 180);
@@ -1735,6 +1960,9 @@ SPOOL_TEST_MAIN("player-controller")
     localPlaylistLifecycle(directory.path(), window);
     userConfigCannotOverrideAppVolumeOrVerification(directory.path(), window);
     offlinePlayRightAfterStopRetiresOldCoreOffGuiThread(directory.path(), window);
+#endif
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
+    PlayerControllerTestAccess::runFailedTrustWriteContract(window, directory.path());
 #endif
     return EXIT_SUCCESS;
 }

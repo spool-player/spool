@@ -26,6 +26,9 @@ public:
     void resetForPlayback(const SeriesTrackPreferences& preferences = {});
     std::optional<int> takeRememberedTrackTarget(TrackKind kind);
     std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
+    // The playing tracks by language rather than index, to carry them to
+    // another copy of the same title.
+    SeriesTrackPreferences selectedTrackPreferences() const;
     bool explicitlySelected(TrackKind kind) const;
     bool clearChapters();
     void applyParsedTracks(const ParsedPlaybackTracks& tracks);
