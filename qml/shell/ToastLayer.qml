@@ -11,6 +11,8 @@ Item {
     property string actionText: ""
     property var actionCallback: null
     property var router: typeof Router !== "undefined" ? Router : null
+    property var browse: typeof Browse !== "undefined" ? Browse : null
+    property var liveTv: typeof LiveTv !== "undefined" ? LiveTv : null
 
     function clearAction() {
         actionText = ""
@@ -102,6 +104,26 @@ Item {
         ignoreUnknownSignals: true
         function onRouteChanged() {
             root.dismissErrors()
+        }
+    }
+
+    Connections {
+        target: root.browse
+        enabled: root.browse !== null && root.browse !== undefined
+        ignoreUnknownSignals: true
+        function onLoadErrorChanged() {
+            if (root.browse && root.browse.loadFailed)
+                root.dismissErrors()
+        }
+    }
+
+    Connections {
+        target: root.liveTv
+        enabled: root.liveTv !== null && root.liveTv !== undefined
+        ignoreUnknownSignals: true
+        function onLoadErrorChanged() {
+            if (root.liveTv && root.liveTv.loadFailed)
+                root.dismissErrors()
         }
     }
 

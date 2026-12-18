@@ -115,8 +115,15 @@ TestCase {
         signal routeChanged
     }
 
+    QtObject {
+        id: fakeBrowse
+        property bool loadFailed: false
+        signal loadErrorChanged
+    }
+
     function test_errorToastUsesErrorThemeAndDismissesOnRouteChange() {
         toast.router = fakeRouter
+        toast.browse = fakeBrowse
         toast.show("Spool could not complete this action. Try again.", 0, true)
         const surface = findChild(toast, "toastSurface")
         const label = findChild(toast, "toastMessage")
@@ -128,6 +135,15 @@ TestCase {
         fakeRouter.routeChanged()
         compare(toast.message, "")
         compare(toast.isError, false)
+
+        // When the page enters an inline load-failed state, a duplicate error toast is dismissed.
+        toast.show("Spool could not complete this action. Try again.", 0, true)
+        compare(toast.isError, true)
+        fakeBrowse.loadFailed = true
+        fakeBrowse.loadErrorChanged()
+        compare(toast.message, "")
+        compare(toast.isError, false)
+        fakeBrowse.loadFailed = false
 
         toast.show("Signed in")
         compare(toast.isError, false)
