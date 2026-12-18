@@ -71,6 +71,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QLoggingCategory>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
@@ -83,7 +84,6 @@
 #include <QMessageLogContext>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
-#include <QNetworkDiskCache>
 #include <QPointer>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1040,10 +1040,9 @@ int main(int argc, char **argv)
 
     const Spool::MemoryBudget memoryBudget = Spool::MemoryBudget::detect();
     window.setSystemMemoryBytes(memoryBudget.memTotalBytes);
-    logLine("memory budget: memTotal=%lld networkDisk=%lld qmlImageDisk=%lld artworkBytes=%d demuxer=%lld/%lld",
-        static_cast<long long>(memoryBudget.memTotalBytes), static_cast<long long>(memoryBudget.networkDiskCacheBytes),
-        static_cast<long long>(memoryBudget.qmlImageDiskCacheBytes), memoryBudget.artworkByteCacheBytes,
-        static_cast<long long>(memoryBudget.demuxerCache.forwardBytes),
+    logLine("memory budget: memTotal=%lld qmlImageDisk=%lld artworkBytes=%d demuxer=%lld/%lld",
+        static_cast<long long>(memoryBudget.memTotalBytes), static_cast<long long>(memoryBudget.qmlImageDiskCacheBytes),
+        memoryBudget.artworkByteCacheBytes, static_cast<long long>(memoryBudget.demuxerCache.forwardBytes),
         static_cast<long long>(memoryBudget.demuxerCache.backBytes));
 
     // A full volume must cost caches, never accounts and settings: free the
@@ -1052,21 +1051,18 @@ int main(int argc, char **argv)
         QStringList logs;
         for (const QString& directory : Spool::appLogDirectories(appRootPath))
             logs << QDir(directory).filePath(Spool::appLogFileName());
-        const qint64 freed
-            = Spool::StorageSpace::removeRegenerable({ QDir(cachePath).filePath(QStringLiteral("qml-image-cache")),
-                                                         QDir(cachePath).filePath(QStringLiteral("network-cache")) },
-                logs);
+        Spool::StorageSpace::removeRetiredCaches(cachePath);
+        const qint64 freed = Spool::StorageSpace::removeRegenerable(
+            { QDir(cachePath).filePath(QStringLiteral("qml-image-cache")) }, logs);
         logLine("storage: under %lld MB free; removed %lld bytes of caches and old logs",
             static_cast<long long>(Spool::StorageSpace::LowThresholdBytes / (1024 * 1024)),
             static_cast<long long>(freed));
     }
+    // No disk cache: the update check and the provider store want the
+    // server's answer, never a stored one.
     auto *networkAccessManager = new QNetworkAccessManager(&app);
-    auto *diskCache = new Spool::StorageSpace::GuardedDiskCache(networkAccessManager);
     const QString qmlImageCachePath = cachePath + QStringLiteral("/qml-image-cache");
     QDir().mkpath(cachePath);
-    diskCache->setCacheDirectory(cachePath + QStringLiteral("/network-cache"));
-    diskCache->setMaximumCacheSize(memoryBudget.networkDiskCacheBytes);
-    networkAccessManager->setCache(diskCache);
     QObject *platformUpdateController = nullptr;
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // QML binds before the shell exists. Android waits for its settings;
@@ -1177,9 +1173,9 @@ int main(int argc, char **argv)
     logLine("artwork: cpu logical=%d physical=%d smt=%s source=%s decodeThreads=%d", cpuTopology.logicalCpus,
         cpuTopology.physicalCores, cpuTopology.smtDetected ? "true" : "false", qPrintable(cpuTopology.source),
         cpuTopology.artworkDecodeThreads);
-    auto artworkService = std::make_unique<Spool::ArtworkService>(qmlImageCachePath + QStringLiteral("/artwork"),
-        memoryBudget.qmlImageDiskCacheBytes, memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads,
-        &tlsTrust);
+    auto artworkService
+        = std::make_unique<Spool::ArtworkService>(qmlImageCachePath, memoryBudget.qmlImageDiskCacheBytes,
+            memoryBudget.artworkByteCacheBytes, cpuTopology.artworkDecodeThreads, &tlsTrust);
     artworkService->setUiWidth(window.width());
     artworkService->setSource(hub.artwork());
     Spool::TrickplayService trickplay(hub.artwork(), &tlsTrust);
@@ -1213,6 +1209,19 @@ int main(int argc, char **argv)
     updateApplicationIcon();
 #endif
     auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    // The support report's provider sections, read when the viewer opens the
+    // export; cleared before the registry, store and settings go away.
+    Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
+        return Spool::Diagnostics::Report::providers(
+            providers.modules(), providers.accounts(), store.installedProviders());
+    });
+    Spool::Diagnostics::Report::setSection(QStringLiteral("updates"), [&store, settings = controller->settings()] {
+        return Spool::Diagnostics::Report::updates(
+            settings->value(QStringLiteral("providers/updates")).toString(), int(store.updates().size()));
+    });
+    Spool::Diagnostics::Report::setSection(QStringLiteral("accountIssues"),
+        [&providers] { return Spool::Diagnostics::Report::accountIssues(providers.accounts()); });
+    const auto clearReportSections = qScopeGuard([] { Spool::Diagnostics::Report::clearSections(); });
     QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller.get(),
         [&providers, offlineAccountId, history = controller->watchHistory()] {
             if (!providers.restored())
@@ -1283,6 +1292,19 @@ int main(int argc, char **argv)
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
     QObject::connect(&store, &Spool::ProviderStore::problem, controller.get(), &Spool::AppController::showProblem);
+    // The update schedule hears the preference, the foreground and playback.
+    const auto updateProviderPolicy = [&store, settings = controller->settings()] {
+        store.setUpdatePolicy(settings->value(QStringLiteral("providers/updates")).toString());
+    };
+    QObject::connect(
+        controller->settings(), &Spool::SettingsController::settingsValuesChanged, &store, updateProviderPolicy);
+    updateProviderPolicy();
+    store.setForeground(app.applicationState() == Qt::ApplicationActive);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &store,
+        [&store](Qt::ApplicationState state) { store.setForeground(state == Qt::ApplicationActive); });
+    QObject::connect(player.get(), &Spool::PlayerController::sessionActiveChanged, &store,
+        [&store, player = player.get()] { store.setPlaybackActive(player->sessionActive()); });
+    store.setPlaybackActive(player->sessionActive());
 #if defined(SPOOL_ANDROID) || defined(SPOOL_WEBOS)
     // Settings own the update preference; platform installers own installation.
     QObject::connect(controller->settings(), &Spool::SettingsController::automaticUpdatesChanged,
@@ -1410,8 +1432,7 @@ int main(int argc, char **argv)
     // Start provider restoration as soon as the device identity is known,
     // without waiting for the full QML shell to finish loading.
     QObject::connect(controller.get(), &Spool::AppController::deviceIdentityReady, &providers,
-        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get(), settings = controller->settings()](
-            const QString& deviceId) {
+        [&providers, &store, &deviceName, &tlsTrust, loc = localization.get()](const QString& deviceId) {
             logLine("startup: restoring saved provider accounts");
             providers.setRuntimeEnvironment(
                 { { QStringLiteral("id"), deviceId }, { QStringLiteral("name"), deviceName },
@@ -1428,13 +1449,9 @@ int main(int argc, char **argv)
                     {} });
             Spool::Async::runScoped(
                 &providers, providers.restore(), [] { }, [](const std::exception_ptr&) { }, "provider restore");
-            // Checked once the launch has settled, so it never competes with
-            // the first page for the network.
-            if (store.storeAvailable()) {
-                QTimer::singleShot(8000, &store, [&store, settings] {
-                    store.checkForUpdates(settings->value(QStringLiteral("providers/updates")).toString());
-                });
-            }
+            // The first check waits for the launch to settle, so it never
+            // competes with the first page for the network.
+            store.startUpdateSchedule();
         });
     controller->initialize();
     auto router = std::make_unique<Spool::RouterController>(QStringLiteral("home"));
@@ -1716,8 +1733,14 @@ int main(int argc, char **argv)
     }
 
     QTimer::singleShot(1000, router.get(), [router = router.get()] { router->beginSession(false); });
-    QTimer::singleShot(15'000, &app,
-        [cachePath] { QThreadPool::globalInstance()->start([cachePath] { pruneStaleQmlCaches(cachePath); }); });
+    // Caches earlier releases kept go once the window is up (at once on a
+    // nearly full volume, above).
+    QTimer::singleShot(15'000, &app, [cachePath] {
+        QThreadPool::globalInstance()->start([cachePath] {
+            pruneStaleQmlCaches(cachePath);
+            Spool::StorageSpace::removeRetiredCaches(cachePath);
+        });
+    });
     Spool::LocalCommandServer localCommands(controller.get(), router.get(), &window, &downloads, &hub);
     const bool controlDisabled = app.arguments().contains(QStringLiteral("--no-local-control"));
     if (automationPort >= 0 && controlDisabled) {

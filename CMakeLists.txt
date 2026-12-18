@@ -398,6 +398,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
     src/provider/ProviderStore.h
+    src/provider/ProviderUpdateSchedule.cpp
+    src/provider/ProviderUpdateSchedule.h
     src/provider/ProviderUiContext.cpp
     src/provider/ProviderUiContext.h
     src/provider/ScriptBridge.cpp
@@ -750,6 +752,7 @@ qt_add_qml_module(spool
         qml/shell/KeyRouter.qml
         qml/shell/BusyOverlay.qml
         qml/shell/DiagnosticsOverlay.qml
+        qml/shell/DiagnosticsExportDialog.qml
         qml/shell/GroupMenu.qml
         qml/shell/InputLatencyWarning.qml
         qml/shell/ItemContextMenu.qml
@@ -1067,6 +1070,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         tls-trust tests/common/TlsTrustTest.cpp
         openssl-provider-pin tests/common/OpenSslProviderPinTest.cpp
         ranged-download tests/common/RangedDownloadTest.cpp
+        http-retry tests/common/HttpRetryTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
@@ -1076,6 +1080,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         input-latency-monitor tests/diagnostics/InputLatencyMonitorTest.cpp
         route-transition-timing tests/diagnostics/RouteTransitionTimingTest.cpp
         system-performance-monitor tests/diagnostics/SystemPerformanceMonitorTest.cpp
+        support-report tests/diagnostics/SupportReportTest.cpp
     )
     set(SPOOL_TESTS_media
         media-types tests/media/MediaTypesTest.cpp
@@ -1133,6 +1138,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             plex-provider-compatibility tests/providers/PlexCompatibilityTest.cpp
             stremio-addon-provider tests/providers/StremioAddonTest.cpp)
     endif()
+    list(APPEND SPOOL_TESTS_providers
+        provider-update-schedule tests/providers/ProviderUpdateScheduleTest.cpp)
     set(SPOOL_TESTS_player
         media-segment-tracker tests/player/MediaSegmentTrackerTest.cpp
         playback-timeline tests/player/PlaybackTimelineTest.cpp
@@ -1557,6 +1564,10 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         list(APPEND SPOOL_QML_TESTS
             subtitle-settings-panel tests/qml/tst_SubtitleSettingsPanel.qml
         )
+        list(APPEND SPOOL_QML_TESTS
+            diagnostics-export-dialog tests/qml/tst_DiagnosticsExportDialog.qml
+        )
+
         # Accounts list and source details, with in-QML fakes for the registry.
         list(APPEND SPOOL_QML_TESTS
             accounts-page tests/qml/tst_AccountsPage.qml

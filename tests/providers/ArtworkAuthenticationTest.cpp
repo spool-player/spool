@@ -187,7 +187,7 @@ export function createSource(config) {
     const auto bob = add("bob-secret");
     require(!alice.second.contains("alice-secret") && !bob.second.contains("bob-secret"),
         "preview URLs do not expose credentials to QML");
-    ArtworkService artwork(directory.filePath("artwork"), 1024 * 1024, 1024 * 1024, 1, nullptr);
+    ArtworkService artwork(directory.filePath("qml-image-cache"), 1024 * 1024, 1024 * 1024, 1, nullptr);
     artwork.setSource(&hub);
     QList<bool> fetchingTransitions;
     QObject::connect(

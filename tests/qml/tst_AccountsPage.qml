@@ -548,7 +548,7 @@ TestCase {
              })
         compare(control("accountsTitle").text, "Who's watching?")
         compare(focusedKey(), "person:a2")
-        screenshot.capture(testCase, page, "startup-tv")
+        screenshot.save(testCase, page, "startup-tv")
         verify(control("sourceCard:set-a2").mapToItem(page, 0, 0).y < control("sourceCard:set-a1").mapToItem(page, 0,
                                                                                                              0).y, "the source waiting for a choice comes first")
         verify(control("personTile:a2").tileSize >= ThemeModule.Metrics.scaled(96), "waiting people keep large tiles")
@@ -621,9 +621,9 @@ TestCase {
         mixedSources()
         open()
         verify(control("sourceCard:set-a3").visible)
-        screenshot.capture(testCase, host, "list-" + data.tag)
+        screenshot.save(testCase, host, "list-" + data.tag)
         twoPeople()
         wait(50)
-        screenshot.capture(testCase, host, "list-strip-" + data.tag)
+        screenshot.save(testCase, host, "list-strip-" + data.tag)
     }
 }

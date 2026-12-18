@@ -32,6 +32,8 @@ public:
     explicit ArtworkByteCache(int maximumBytes);
 
     QByteArray get(const QString& key);
+    // Unlike get(), leaves the entry's place in the eviction order alone.
+    bool contains(const QString& key);
     void insert(const QString& key, QByteArray bytes);
     void clear();
 
@@ -48,7 +50,9 @@ class ArtworkService final : public QObject, public ArtworkPrefetcher {
     Q_OBJECT
     Q_PROPERTY(QString downloadStatus READ downloadStatus NOTIFY downloadStatusChanged)
 public:
-    ArtworkService(QString cacheDirectory, qint64 networkCacheBytes, int byteCacheBytes, int decodeThreads,
+    // The artwork disk cache and local thumbnails live in directories of
+    // their own under cacheRoot; empty, nothing is kept on disk.
+    ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int byteCacheBytes, int decodeThreads,
         TlsTrustController *tlsTrust, QObject *parent = nullptr);
     ~ArtworkService() override;
 
@@ -104,8 +108,7 @@ public:
     int requestImage(QUrl url, QSize requestedSize, ArtworkImageResponse *response);
     void cancelRequest(int requestId);
     void handleRenderFetched(
-        int requestId, QString key, QByteArray bytes, QString error, bool diskCache, qint64 queueNs, qint64 fetchNs);
-    void handlePrefetched(QString key, QByteArray bytes);
+        int requestId, QByteArray bytes, QString error, bool diskCache, qint64 queueNs, qint64 fetchNs);
 
 private:
     friend class ArtworkFetchWorker;
@@ -147,13 +150,12 @@ private:
     int qualityForOffset(int offset) const;
     QString artworkFormat() const;
 
-    QString m_cacheDirectory;
+    QString m_thumbnailDirectory;
     const ArtworkSource *m_source = nullptr;
     QString m_artworkFormat;
     int m_webpQuality = 75;
     int m_jpegQuality = 82;
     int m_uiWidth = 1920;
-    qint64 m_networkCacheBytes = 0;
     std::shared_ptr<ArtworkByteCache> m_byteCache;
     mutable QMutex m_decodeTotalsMutex;
     DecodeTotals m_decodeTotals;

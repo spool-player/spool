@@ -113,7 +113,11 @@ not a server failure. Preparing status covers both viewer choice and negotiation
 Library grids request rendered artwork only for tiles intersecting the viewport.
 Buffered and pooled delegates do not occupy the render queue; scrolling cancels
 out-of-view loads so newly visible tiles can load without waiting for earlier rows.
-Speculative artwork prefetch remains separate from visible render requests.
+Speculative artwork prefetch runs only while no visible render waits, and skips
+images already in memory or on their way. A render whose image is already on its
+way, as a prefetch or for another tile, waits for that response rather than
+asking again; cancelling one tile's load keeps a response other tiles still
+wait for, and cancelling prefetches keeps one a visible tile waits for.
 
 ## Accounts
 
@@ -305,6 +309,43 @@ needs a newer host goes in the entry's `releases` instead, each with its `versio
 Hosts from before `releases` never look there, so they are not offered the release, download
 it or report that it did not match. A host that reads it takes the newest release whose
 `requires` are all capabilities it knows, falling back to the entry's own version.
+
+### Updates
+
+`ProviderStore` checks every installed provider against where it came from
+(`ProviderUpdateSchedule`): 8 s after launch; 5 s after a return to the foreground when the last
+finished check is more than an hour old; every 6 h ± 30 min while open, re-armed after each check.
+A check in which any catalogue or feed did not answer is tried again after 1, 5, 15 and then every
+60 minutes until one fully succeeds, and a return to the foreground at least a minute after it
+checks in 5 s. Under
+"Only when I check" (`providers/updates` = `manual`) nothing is checked in the background; leaving
+it checks like a return to the foreground, and also when no check has run yet. Catalogue and feed
+requests send `If-None-Match` with the `ETag` of this process's last answer; a `304` reuses that
+answer. A bundled build schedules and requests nothing.
+
+`official.json` and `index.json` answer for their own providers and a feed for its provider
+alone: one that does not answer leaves the others' offers alone and keeps what it offered before
+on offer, without installing it until a check in which it answers.
+A catalogue a page fetches with `Store.refresh()` rebuilds the offers that come from it exactly as
+a scheduled check does, installing them under "Automatic". Automatic installs wait while anything
+is playing, since installing restarts the provider's accounts, and run once playback stops.
+
+A bundled provider, or a store release replacing one, updates from the official catalogue when it
+lists the id and from the community catalogue only when the official one does not and the index
+row is not `official`; never from a link or a file. A package that replaced a bundled provider
+any other way keeps its own origin and is not updated from a catalogue.
+
+Every check logs one `providers: update check (<trigger>), policy <policy>, official <result>,
+community <result>` line, with trigger `launch`, `foreground`, `timer`, `retry`, `policy`, `manual`
+or `catalogue refresh` and result `ok`, `unchanged`, `failed (<code>)` or `not needed`. It then
+logs `providers: <id> <installed version>: <outcome>` for each installed provider it considered:
+`up to date`, `offered <version>`, `installing <version>`, `waiting for playback`, `busy`, or the
+reason it was refused (`source not permitted`, `revision changed`, `not listed`, `id mismatch`,
+`not newer`, `invalid entry`, `incompatible format`, `catalogue failed (<code>)`,
+`feed failed (<code>)`), or `offered <version> (source did not answer)`. A background install that is refused logs its code, and a download that gives up logs `providers:
+download failed: <why>, error <QNetworkReply error>, status <HTTP status>, <n> attempts` with why
+one of `deadline`, `no reply`, `redirect refused`, `too large`, `network` or `invalid address`. The lines carry ids,
+versions and codes only, never an address.
 
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
 `fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.

@@ -1028,6 +1028,7 @@ QCoro::Task<void> ProviderRegistry::start(
         if (!current())
             co_return;
         Diagnostics::userError(QString::fromUtf8(error.what()));
+        Diagnostics::Report::recordProviderError(candidate.module, QString::fromUtf8(error.what()));
         const bool signIn = requiresSignIn(error);
         if (signIn)
             m_expired.insert(accountId);
@@ -1609,6 +1610,8 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         // A live runtime is not proof that its server is reachable or still
         // accepts these credentials. Surface each failure until recovery.
         Diagnostics::userError(QString::fromUtf8(error.what()));
+        if (guard)
+            Diagnostics::Report::recordProviderError(m_running.value(sourceId).module, QString::fromUtf8(error.what()));
         if (guard && m_running.value(sourceId).generation == generation) {
             if (requiresSignIn(error) && !m_expired.contains(sourceId)) {
                 m_expired.insert(sourceId);

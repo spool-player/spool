@@ -388,7 +388,7 @@ TestCase {
                  moduleId: "example.addons",
                  set: "set-addons"
              })
-        screenshot.capture(testCase, host, "details-" + data.tag)
+        screenshot.save(testCase, host, "details-" + data.tag)
         serverSource()
         fixture.routeArgs = {
             moduleId: "example.server",
@@ -398,6 +398,6 @@ TestCase {
         page.focusFirst()
         compare(focusedKey(), "issue:libraries_failing")
         verify(fullyInView("issueAction:libraries_failing"), "the shot shows the focused row whole")
-        screenshot.capture(testCase, host, "details-server-" + data.tag)
+        screenshot.save(testCase, host, "details-server-" + data.tag)
     }
 }

@@ -1,18 +1,16 @@
 import QtQuick
+import Spool
 
-// Saves a picture of an item to $SPOOL_TEST_SCREENSHOT_DIR/<name>.png for a
-// person to look at. Does nothing when the variable is unset, as in CI.
+// Saves an item as $SPOOL_TEST_SCREENSHOT_DIR/<name>.png for review, and does
+// nothing when the variable is unset, so CI runs are unaffected.
 QtObject {
-    readonly property string directory: typeof spoolTestScreenshotDir === "string" ? spoolTestScreenshotDir : ""
-
-    function capture(testCase, item, name) {
-        if (directory.length === 0)
+    function save(testCase, item, name) {
+        const directory = TestScreenshots.directory
+        if (!directory)
             return
-        let saved = false
-        testCase.wait(50)
-        item.grabToImage(result => {
-            saved = result.saveToFile(directory + "/" + name + ".png")
-        })
-        testCase.tryVerify(() => saved, 5000, "screenshot " + name + " saved")
+        let saved = null
+        item.grabToImage(result => saved = result.saveToFile(directory + "/" + name + ".png"))
+        testCase.tryVerify(() => saved !== null, 5000, "screenshot " + name + " was not grabbed")
+        testCase.verify(saved, "screenshot " + name + " was not saved")
     }
 }

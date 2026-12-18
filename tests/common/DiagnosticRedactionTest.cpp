@@ -156,10 +156,11 @@ SPOOL_TEST_MAIN("diagnostic-redaction")
     const QJsonObject report = QJsonDocument::fromJson(Spool::Diagnostics::supportReportPreview().toUtf8()).object();
     QStringList keys = report.keys();
     keys.sort();
-    const QStringList expectedKeys { QStringLiteral("appVersion"), QStringLiteral("architecture"),
-        QStringLiteral("diagnosticsOptIn"), QStringLiteral("disclosure"), QStringLiteral("errorCategories"),
-        QStringLiteral("platform"), QStringLiteral("platformVersion"), QStringLiteral("qtVersion"),
-        QStringLiteral("schemaVersion"), QStringLiteral("uptimeSeconds") };
+    const QStringList expectedKeys { QStringLiteral("accountIssues"), QStringLiteral("appVersion"),
+        QStringLiteral("architecture"), QStringLiteral("diagnosticsOptIn"), QStringLiteral("disclosure"),
+        QStringLiteral("errorCategories"), QStringLiteral("platform"), QStringLiteral("platformVersion"),
+        QStringLiteral("providerErrors"), QStringLiteral("providers"), QStringLiteral("qtVersion"),
+        QStringLiteral("schemaVersion"), QStringLiteral("updates"), QStringLiteral("uptimeSeconds") };
     require(keys == expectedKeys, "support report must expose only the reviewed allowlist");
     require(!report.value(QStringLiteral("disclosure")).toString().isEmpty(), "support report must explain disclosure");
     return EXIT_SUCCESS;
