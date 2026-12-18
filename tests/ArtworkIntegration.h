@@ -183,6 +183,23 @@ public:
     {
         return blockRequests;
     }
+    Q_INVOKABLE void switchSparseLibrary(const QString& id, const QString& name)
+    {
+        if (!sparse)
+            return;
+        Spool::LibraryItem library;
+        library.id = id;
+        library.name = name;
+        library.collectionType = QStringLiteral("movies");
+        sparse->enterLibrary(
+            library, QStringLiteral("test-artwork"), { { QStringLiteral("sortBy"), QStringLiteral("SortName") } });
+        sparse->setPage(sparsePage(0), QStringLiteral("profile:") + id, false);
+    }
+    Q_INVOKABLE void clearSparseItems()
+    {
+        if (sparse)
+            sparse->clear();
+    }
     Q_INVOKABLE bool sparseRowLoaded(int row) const
     {
         return sparse && sparse->items()->isLoaded(row);
