@@ -164,6 +164,9 @@ public:
 
     Q_INVOKABLE void initialize();
     void shutdown();
+    // Waits for the last stop report and item writes on their way to a source,
+    // which go with the providers. Runs its own event loop.
+    void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
@@ -461,6 +464,9 @@ private:
     MovieItem m_upNextItem;
     bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
+    // Wall-clock time the app left the foreground; a monotonic clock stops
+    // while the device sleeps.
+    qint64 m_awaySinceMs = 0;
     QTimer m_sleepTimer;
     bool m_initialized = false;
     QString m_busyText;

@@ -21,6 +21,10 @@ UserItemStateController::UserItemStateController(UserItemStateSink *sink, Browse
     , m_search(search)
     , m_episodes(episodes)
 {
+    // Sources report a change once per item; one refresh covers a burst.
+    m_refreshTimer.setSingleShot(true);
+    m_refreshTimer.setInterval(500);
+    connect(&m_refreshTimer, &QTimer::timeout, this, &UserItemStateController::refreshChanged);
 }
 
 void UserItemStateController::applyResumeTicks(const QString& itemId, qint64 positionTicks)
@@ -98,6 +102,8 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         if (pending != m_pendingWrites.end())
             pending->playbackRevision.invalidate();
     }
+    if (reportId != 0)
+        m_unacceptedStops.insert(reportId, coveredIds);
     if (!watched) {
         for (const QString& id : coveredIds)
             applyResumeTicks(id, positionTicks);
@@ -184,6 +190,94 @@ void UserItemStateController::reset()
     m_writeGeneration.invalidate();
     m_pendingWrites.clear();
     m_pendingPlaybackWatched.clear();
+    m_unacceptedStops.clear();
+    m_waitingChanges.clear();
+    m_releasedChanges.clear();
+    m_allChanged = false;
+    m_refreshTimer.stop();
+}
+
+void UserItemStateController::noteSourceChange(const QString& itemId)
+{
+    if (itemId.isEmpty())
+        return;
+    m_waitingChanges.insert(itemId);
+    releaseChanges();
+}
+
+void UserItemStateController::refreshFromSource()
+{
+    release([this](const QString& id) { return !unsaved(id); });
+    m_allChanged = true;
+    scheduleRefresh();
+}
+
+void UserItemStateController::setRefreshHeld(bool held)
+{
+    m_refreshHeld = held;
+    scheduleRefresh();
+}
+
+void UserItemStateController::playbackStopAccepted(quint64 reportId)
+{
+    if (m_unacceptedStops.remove(reportId))
+        releaseChanges();
+}
+
+bool UserItemStateController::writesPending() const
+{
+    return !m_pendingWrites.isEmpty() || !m_pendingPlaybackWatched.isEmpty();
+}
+
+bool UserItemStateController::unsaved(const QString& itemId) const
+{
+    return m_pendingWrites.contains(itemId)
+        || std::any_of(m_pendingPlaybackWatched.cbegin(), m_pendingPlaybackWatched.cend(),
+            [&itemId](const PendingPlaybackWatched& pending) { return pending.coveredIds.contains(itemId); })
+        || std::any_of(m_unacceptedStops.cbegin(), m_unacceptedStops.cend(),
+            [&itemId](const QStringList& ids) { return ids.contains(itemId); });
+}
+
+void UserItemStateController::releaseChanges()
+{
+    QSet<QString> released;
+    m_waitingChanges.removeIf([&](const QString& id) {
+        if (unsaved(id))
+            return false;
+        released.insert(id);
+        return true;
+    });
+    if (released.isEmpty())
+        return;
+    release([&released](const QString& id) { return released.contains(id); });
+    m_releasedChanges.unite(released);
+    scheduleRefresh();
+}
+
+void UserItemStateController::release(const std::function<bool(const QString&)>& released)
+{
+    if (m_episodes)
+        m_episodes->releaseLocalPlaybackState(released);
+    if (m_home)
+        m_home->releaseLocalState(released);
+}
+
+void UserItemStateController::scheduleRefresh()
+{
+    if (!m_refreshHeld && !m_refreshTimer.isActive() && (m_allChanged || !m_releasedChanges.isEmpty()))
+        m_refreshTimer.start();
+}
+
+void UserItemStateController::refreshChanged()
+{
+    if (m_refreshHeld)
+        return;
+    const bool all = std::exchange(m_allChanged, false);
+    const QSet<QString> changed = std::exchange(m_releasedChanges, {});
+    if (m_home)
+        m_home->refreshPlaybackRows();
+    if (m_content)
+        m_content->refreshItems([&](const QString& id) { return all || changed.contains(id); });
 }
 
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
@@ -274,8 +368,12 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     if (!error && m_home && write.kind != WriteKind::Favorite)
         m_home->refreshPlaybackRows();
     // Model and error signals can reset the account or destroy the controller.
-    if (guard && m_writeGeneration.isCurrent(generation) && more)
+    if (!guard || !m_writeGeneration.isCurrent(generation))
+        return;
+    if (more)
         startNextWrite(itemId);
+    else
+        releaseChanges();
 }
 
 } // namespace Spool

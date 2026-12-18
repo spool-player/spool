@@ -27,6 +27,8 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <QEventLoop>
+#include <QGuiApplication>
 #include <QPixmapCache>
 #include <QPointer>
 #include <QRandomGenerator>
@@ -54,6 +56,8 @@ namespace {
     // Long enough to cover a slow negotiate, short enough that a stuck one does
     // not leave the shell holding a player surface over nothing.
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
+    // Away this long, the app asks again what other devices changed.
+    constexpr qint64 kStaleAfterAwayMs = 60000;
     // Reopening a library within this window shows the cached page as-is;
     // a server refresh so soon after the last one only causes delegate churn.
     constexpr qint64 kFreshLibraryCacheMs = 30000;
@@ -212,6 +216,27 @@ AppController::AppController(
     });
     connect(m_player, &PlayerController::watchedPersistenceRequested, m_itemState,
         &UserItemStateController::persistPlaybackWatched);
+    connect(
+        m_player, &PlayerController::playbackStopAccepted, m_itemState, &UserItemStateController::playbackStopAccepted);
+    connect(m_player, &PlayerController::visibleChanged, m_itemState,
+        [this] { m_itemState->setRefreshHeld(m_player->visible()); });
+    // Changes made elsewhere while the app was away may never be announced: a
+    // closed socket replays nothing and some sources have none.
+    if (auto *application = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (state != Qt::ApplicationActive) {
+                if (m_awaySinceMs == 0)
+                    m_awaySinceMs = now;
+                return;
+            }
+            const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
+            if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
+                m_itemState->refreshFromSource();
+                m_browse->noteContentChanged();
+            }
+        });
+    }
     connect(m_itemState, &UserItemStateController::playedChanged, m_playQueue, &PlayQueueController::updatePlayed);
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
     connect(m_player, &PlayerController::positionChanged, this, &AppController::scheduleUpNextUpdate);
@@ -351,6 +376,7 @@ AppController::AppController(
         // or an edit. Servers send one per item, so the grid refreshes once a
         // burst while it is on screen and once on its return otherwise.
         if (!changedItemId.isEmpty()) {
+            m_itemState->noteSourceChange(changedItemId);
             m_browse->noteContentChanged();
             return;
         }
@@ -1955,6 +1981,22 @@ void AppController::shutdown()
     m_libraryRetry.stop();
     m_provider->shutdown();
     m_player->teardownMpv();
+}
+
+void AppController::finishReports(int timeoutMs)
+{
+    const auto busy = [this] { return m_player->stopReportInFlight() || m_itemState->writesPending(); };
+    if (!busy())
+        return;
+    QEventLoop loop;
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (!busy())
+            loop.quit();
+    });
+    poll.start(10);
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
 }
 
 void AppController::clearError()

@@ -117,6 +117,8 @@ public:
     void updatePlayed(const QString& itemId, bool played);
     void advanceNextUp(const MovieItem& completed, const MovieItem& successor);
     void refreshPlaybackRows();
+    // Stops holding these items to what this session last did with them.
+    void releaseLocalState(const std::function<bool(const QString&)>& released);
     void invalidate(const std::function<bool(const QString&)>& isAvailable = {});
     void reset();
 

@@ -869,6 +869,12 @@ void HomeModelController::refreshPlaybackRows()
         [](const std::exception_ptr&) { qWarning("home: playback rows refresh failed"); }, "home playback rows");
 }
 
+void HomeModelController::releaseLocalState(const std::function<bool(const QString&)>& released)
+{
+    m_locallyPlayed.removeIf(released);
+    m_optimisticNextUp.removeIf([&released](const auto& entry) { return released(entry.value().id); });
+}
+
 QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneration::Token generation)
 {
     const QPointer<HomeModelController> guard(this);

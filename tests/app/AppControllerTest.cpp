@@ -6,7 +6,9 @@
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/BrowseSessionController.h"
+#include "app/ContentModelController.h"
 #include "app/RemoteTargetsController.h"
+#include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
@@ -54,6 +56,8 @@ public:
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("itemActions"));
         capabilities.append(QStringLiteral("remoteTargets"));
+        if (!capabilities.contains(QStringLiteral("userState")))
+            capabilities.append(QStringLiteral("userState"));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
@@ -72,9 +76,10 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
+    const played = [];
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true}}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
@@ -101,9 +106,14 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {browses: browses, remoteCommands: remoteCommands, held: waiting};
+            return {browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
+        played(args) {
+            return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
+        },
+        favorite() { return {}; },
+        progress() { return {}; },
         items(args) {
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
@@ -431,6 +441,39 @@ void itemChangesRefreshOnlyTheGridOnScreen()
     require(f.browses() == before + 1, "Back to the grid refreshes it once");
 }
 
+// An item changed on another device while its details are open.
+void itemChangesRefreshOpenDetails()
+{
+    Fixture f;
+    f.app->content()->loadItemDetail(f.scoped(QStringLiteral("m2")));
+    waitUntil([&] { return f.app->content()->detailItem().title == QStringLiteral("Movie 2"); }, "the details load");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("rename"),
+        { { QStringLiteral("id"), QStringLiteral("m2") }, { QStringLiteral("title"), QStringLiteral("Renamed") } }));
+    f.changeItems({ QStringLiteral("m2") });
+    waitUntil([&] { return f.app->content()->detailItem().title == QStringLiteral("Renamed"); },
+        "the open details follow the change");
+}
+
+// Closing the app waits for a write on its way to the source, but not forever.
+void quittingFinishesReports()
+{
+    Fixture f;
+    const auto playedItems = [&f] { return f.stats().value(QStringLiteral("played")).toStringList(); };
+    QElapsedTimer elapsed;
+    elapsed.start();
+    f.app->finishReports(20000);
+    require(elapsed.elapsed() < 5000, "with nothing to send, quitting does not wait");
+
+    f.hold(QStringLiteral("played:m1"));
+    f.app->itemState()->setPlayed(f.scoped(QStringLiteral("m1")), true);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("played:m1")) == 1; }, "the write reaches the provider");
+    f.app->finishReports(50);
+    require(playedItems().isEmpty(), "a source that does not answer cannot hold the app open");
+    QTimer::singleShot(100, f.app.get(), [&f] { f.release(QStringLiteral("played:m1")); });
+    f.app->finishReports(20000);
+    require(playedItems() == QStringList { QStringLiteral("m1") }, "quitting waits for the write to land");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("app-controller")
@@ -444,6 +487,8 @@ SPOOL_TEST_MAIN("app-controller")
     remoteAppendKeepsPendingPlays();
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
+    itemChangesRefreshOpenDetails();
+    quittingFinishesReports();
     std::cout << "app-controller: shuffle, remote queueing and browse refresh passed\n";
     return 0;
 }

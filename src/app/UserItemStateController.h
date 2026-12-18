@@ -6,10 +6,13 @@
 #include <QHash>
 #include <QObject>
 #include <QQueue>
+#include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 #include <exception>
+#include <functional>
 
 namespace Spool {
 
@@ -37,6 +40,15 @@ public:
     // The reporter invokes this after draining the ending session's reports.
     void persistPlaybackWatched(const QString& itemId, quint64 reportId);
     void reset();
+    // The source changed this item, from here or from another device. What
+    // this session recorded for it gives way once our own writes have landed.
+    void noteSourceChange(const QString& itemId);
+    // The app was away for a while, so any item may have changed.
+    void refreshFromSource();
+    // The player covers the pages: fetch what changed when it is gone.
+    void setRefreshHeld(bool held);
+    void playbackStopAccepted(quint64 reportId);
+    bool writesPending() const;
     Q_INVOKABLE void setFavorite(const QString& itemId, bool favorite);
     Q_INVOKABLE void setPlayed(const QString& itemId, bool played, const QStringList& coveredItemIds = {});
     Q_INVOKABLE void clearProgress(const QString& itemId, const QStringList& coveredItemIds = {});
@@ -64,6 +76,11 @@ private:
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
     void resolveCoveredIds(const MovieItem& item, quint64 reportId);
+    bool unsaved(const QString& itemId) const;
+    void releaseChanges();
+    void release(const std::function<bool(const QString&)>& released);
+    void scheduleRefresh();
+    void refreshChanged();
 
     UserItemStateSink *m_api = nullptr;
     BrowseSessionController *m_browse = nullptr;
@@ -85,6 +102,16 @@ private:
     // Manual writes serialize per item and publish only after server success.
     QHash<QString, ItemWrites> m_pendingWrites;
     RequestGeneration m_writeGeneration;
+    // Stops the source has not accepted, by report. A stop it never accepts
+    // stays, and with it the only copy of that position.
+    QHash<quint64, QStringList> m_unacceptedStops;
+    // Changed at the source, waiting for our own writes of the same item.
+    QSet<QString> m_waitingChanges;
+    // Released and due to be fetched again.
+    QSet<QString> m_releasedChanges;
+    bool m_allChanged = false;
+    bool m_refreshHeld = false;
+    QTimer m_refreshTimer;
 };
 
 } // namespace Spool

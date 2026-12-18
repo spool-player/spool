@@ -69,6 +69,8 @@ public:
     std::vector<MovieItem> resumeRows;
     std::vector<MovieItem> nextUpRows;
     QHash<QString, std::vector<MovieItem>> latestRows;
+    // What the source holds now, for lookups by ID.
+    QHash<QString, MovieItem> current;
     std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingResume;
     std::shared_ptr<QPromise<MovieItem>> pendingDetails;
     QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
@@ -125,6 +127,8 @@ public:
             auto awaitable = qCoro(future);
             co_return co_await awaitable.takeResult();
         }
+        if (current.contains(itemId))
+            co_return current.value(itemId);
         MovieItem item;
         item.id = itemId;
         item.title = QStringLiteral("Episode One");
@@ -347,8 +351,12 @@ public:
 
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override
     {
-        Q_UNUSED(itemIds);
-        co_return std::vector<MovieItem> {};
+        std::vector<MovieItem> items;
+        for (const QString& id : std::as_const(itemIds)) {
+            if (current.contains(id))
+                items.push_back(current.value(id));
+        }
+        co_return items;
     }
 
     // SearchSource
@@ -506,6 +514,90 @@ bool waitForPersonRows(ContentModelController& controller, int timeoutMs)
     if (controller.personItemsBusy())
         loop.exec();
     return !controller.personItemsBusy();
+}
+
+// What this session recorded for an item outranks the source only until the
+// source reports a change to it. Another device's progress has to reach Home
+// and the open details page, and resume from the right place.
+void sourceChangesReplaceLocalState()
+{
+    constexpr qint64 second = 10'000'000;
+    TestCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    ContentModelController content(&catalog, &prefetch);
+    Spool::UserItemStateController state(nullptr, nullptr, &home, &content, nullptr, &catalog);
+    MovieItem first;
+    first.id = QStringLiteral("account01:episode-1");
+    first.seriesId = QStringLiteral("account01:series-1");
+    first.seasonId = QStringLiteral("account01:season-1");
+    first.itemType = QStringLiteral("Episode");
+    first.seasonNumber = 1;
+    first.episodeNumber = 1;
+    first.runtimeTicks = 3000 * second;
+    MovieItem next = first;
+    next.id = QStringLiteral("account01:episode-2");
+    next.episodeNumber = 2;
+    const auto onSource = [&](qint64 seconds, bool played) {
+        first.resumeTicks = seconds * second;
+        first.played = played;
+        catalog.current.insert(first.id, first);
+        catalog.current.insert(next.id, next);
+        catalog.episodeRows = std::vector<MovieItem> { first, next };
+        catalog.resumeRows = played ? std::vector<MovieItem> {} : std::vector<MovieItem> { first };
+        catalog.nextUpRows = played ? std::vector<MovieItem> { next } : std::vector<MovieItem> {};
+    };
+    const auto shows = [&](qint64 seconds) {
+        const auto& rows = content.detailSeasons()->movies();
+        return home.resumeItems()->count() == 1 && home.resumeItems()->get(0).resumeTicks == seconds * second
+            && content.detailItem().resumeTicks == seconds * second && !rows.empty()
+            && rows.front().resumeTicks == seconds * second;
+    };
+    const auto settle = [] {
+        // Past the burst window, so a refresh that was due has run.
+        QEventLoop wait;
+        QTimer::singleShot(700, &wait, &QEventLoop::quit);
+        wait.exec();
+    };
+
+    onSource(60, false);
+    home.refresh({});
+    content.loadDetailRows(first.id, first.itemType, first.seriesId, first.seasonId);
+    content.loadItemDetail(first.id);
+    waitUntil([&] { return shows(60); }, "the source's position shows before anything plays here");
+
+    state.recordPlaybackStopped(first, first.id, 600 * second, false, {}, 7);
+    require(shows(600), "a stop here shows its own position at once");
+    onSource(60, false);
+    state.noteSourceChange(first.id);
+    settle();
+    require(shows(600), "a change cannot undo a stop the source has not accepted yet");
+
+    onSource(2400, false);
+    state.playbackStopAccepted(7);
+    waitUntil([&] { return shows(2400); }, "progress made on another device replaces this session's");
+
+    state.setRefreshHeld(true);
+    onSource(0, true);
+    state.noteSourceChange(first.id);
+    settle();
+    require(shows(2400), "nothing is fetched while the player covers the pages");
+    state.setRefreshHeld(false);
+    waitUntil([&] { return home.resumeItems()->count() == 0 && content.detailItem().played; },
+        "an episode finished on another device leaves Continue Watching");
+    require(home.nextUpItems()->count() == 1 && home.nextUpItems()->get(0).id == next.id
+            && content.detailSeasons()->get(0).played,
+        "its successor is next up and its row is ticked");
+
+    // A source that announces nothing is asked again after a while away.
+    state.recordPlaybackStopped(first, first.id, 120 * second, false, {}, 8);
+    state.playbackStopAccepted(8);
+    onSource(900, false);
+    settle();
+    require(content.detailItem().resumeTicks == 120 * second, "an unannounced change goes unseen");
+    state.refreshFromSource();
+    waitUntil([&] { return shows(900); }, "coming back to the app shows what changed meanwhile");
 }
 
 } // namespace
@@ -1148,6 +1240,8 @@ SPOOL_TEST_MAIN("content-model-controller")
                 && multiHome.resumeItems()->get(0).resumeTicks == 900'000'000,
             "resume shelf must deduplicate split episode items sharing mediaFileId");
     }
+
+    sourceChangesReplaceLocalState();
 
     return EXIT_SUCCESS;
 }

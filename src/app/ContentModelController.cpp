@@ -236,6 +236,11 @@ void ContentModelController::loadDetailRows(
 
 void ContentModelController::loadItemDetail(const QString& itemId)
 {
+    fetchDetailItem(itemId, false);
+}
+
+void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
+{
     const RequestGeneration::Token generation = m_detailItemGeneration.next();
     if (m_api && m_detailItemBusy)
         m_api->cancelRequests(DetailItemScope);
@@ -286,12 +291,13 @@ void ContentModelController::loadItemDetail(const QString& itemId)
             m_detailItemBusy = false;
             emit detailItemChanged();
         },
-        [this, itemId](const std::exception_ptr& error) {
+        [this, itemId, quiet](const std::exception_ptr& error) {
             if (m_detailItem.id != itemId)
                 m_detailItem = {};
             m_detailItemBusy = false;
             emit detailItemChanged();
-            emit errorOccurred(exceptionMessage(error));
+            if (!quiet)
+                emit errorOccurred(exceptionMessage(error));
         });
 }
 
@@ -504,6 +510,39 @@ void ContentModelController::updatePlayed(const QString& itemId, bool played)
     m_detailExtras.updatePlayed(itemId, played);
     for (PersonItemSection& section : m_personItemSections)
         section.model->updatePlayed(itemId, played);
+}
+
+void ContentModelController::refreshItems(const std::function<bool(const QString&)>& changed)
+{
+    m_detailCache.removeIf([&changed](const auto& entry) { return changed(entry.key()); });
+    if (!m_api || !m_api->signedIn())
+        return;
+    const auto covered = [&changed](const MovieItem& item) {
+        const QStringList ids = itemCoveredIds(item);
+        return std::any_of(ids.cbegin(), ids.cend(), changed);
+    };
+    if (!m_detailItem.id.isEmpty() && !m_detailItemBusy && covered(m_detailItem))
+        fetchDetailItem(m_detailItem.id, true);
+
+    QStringList rows;
+    for (const MovieItem& item : m_detailSeasons.movies()) {
+        if (covered(item))
+            rows.append(itemCoveredIds(item));
+    }
+    if (rows.isEmpty())
+        return;
+    Async::runLatest(
+        this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
+        [this](const std::vector<MovieItem>& items) {
+            for (MovieItem item : items) {
+                // A write of ours still on its way outranks this answer.
+                m_api->applyLocalPlaybackState(item);
+                m_detailSeasons.updatePlayed(item.id, item.played);
+                m_detailSeasons.updateResumeTicks(item.id, item.resumeTicks);
+                m_detailSeasons.updateFavorite(item.id, item.favorite);
+            }
+        },
+        [](const std::exception_ptr&) { qWarning("detail rows: changed items fetch failed"); });
 }
 
 void ContentModelController::cancelDetailRequests()
