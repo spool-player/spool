@@ -24,6 +24,16 @@ FocusScope {
     property bool exhausted: true
     property string cursor: ""
     property string error: ""
+    readonly property real preferredOverlayHeight: contentLayout.implicitHeight + Metrics.pageMarginPx * 2
+    readonly property bool hidesOverlayCloseButton: true
+    function submitNewName() {
+        const trimmed = name.text.trim()
+        if (!trimmed || busy)
+            return
+        provider.complete({
+                              newName: trimmed
+                          })
+    }
     function loadTargets(append) {
         if (busy)
             return
@@ -80,7 +90,7 @@ FocusScope {
         if (InputKeys.isTextInputItem(item) || (item && !root.activeFocus))
             return
         const view = kind === "download" ? downloadList : choosing ? list : null
-        if (view && (view.activeFocus || !item || item === root)) {
+        if (view && view.visible && (view.activeFocus || !item || item === root)) {
             if (!recoverListFocus(view))
                 view.activate()
             return
@@ -97,6 +107,8 @@ FocusScope {
         if (kind !== "download" && !choosing)
             return false
         const view = kind === "download" ? downloadList : list
+        if (!view.visible)
+            return false
         if (InputKeys.isAccept(key))
             return true
         if (!InputKeys.isDirection(key))
@@ -111,6 +123,8 @@ FocusScope {
                 if (next >= 0 && next < view.count) {
                     view.currentIndex = next
                     view.positionViewAtIndex(next, ListView.Contain)
+                } else if (choosing && key === Qt.Key_Down) {
+                    name.focusRow()
                 } else {
                     InputKeys.focus(cancelButton)
                 }
@@ -128,9 +142,12 @@ FocusScope {
                 pin.focusRow()
             else if (kind === "download")
                 InputKeys.focus(downloadList.count > 0 ? downloadList : cancelButton)
-            else if (choosing)
-                InputKeys.focus(list)
-            else if (naming)
+            else if (choosing) {
+                if (list.count > 0)
+                    InputKeys.focus(list)
+                else
+                    name.focusRow()
+            } else if (naming)
                 name.focusRow()
             else if (kind === "collectionSort" && sortButtons.count)
                 InputKeys.focus(sortButtons.itemAt(0))
@@ -141,6 +158,7 @@ FocusScope {
         })
     }
     ColumnLayout {
+        id: contentLayout
         anchors.fill: root.kind === "homePin" ? undefined : parent
         anchors.centerIn: root.kind === "homePin" ? parent : undefined
         anchors.margins: root.kind === "homePin" ? 0 : Metrics.pageMarginPx
@@ -175,6 +193,9 @@ FocusScope {
             id: remoteLoader
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: active ? Math.max(Metrics.scaled(240), item ? item.implicitHeight : Metrics.scaled(
+                                                                                      240)) : 0
             visible: active
             active: root.kind === "remoteControls"
             sourceComponent: root.remoteControls
@@ -204,9 +225,13 @@ FocusScope {
         }
         ListView {
             id: list
+            objectName: "actionPickerList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.choosing
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: count > 0 ? (contentHeight > 0 ? contentHeight : count * Math.max(
+                                                                         Metrics.touchTargetPx, Metrics.scaled(46))) : 0
+            visible: root.choosing && count > 0
             clip: true
             model: root.provider ? root.provider.rows : null
             keyNavigationEnabled: true
@@ -226,6 +251,12 @@ FocusScope {
                                            })
                 }
             }
+            ListScrollBar {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                flickable: list
+            }
             function activate() {
                 if (currentItem)
                     currentItem.activated()
@@ -235,7 +266,10 @@ FocusScope {
             id: downloadList
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.kind === "download"
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: count > 0 ? (contentHeight > 0 ? contentHeight : count * Math.max(
+                                                                         Metrics.touchTargetPx, Metrics.scaled(46))) : 0
+            visible: root.kind === "download" && count > 0
             clip: true
             model: root.downloadVariants
             keyNavigationEnabled: true
@@ -254,6 +288,12 @@ FocusScope {
                                                variantId: modelData.id
                                            })
                 }
+            }
+            ListScrollBar {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                flickable: downloadList
             }
             function activate() {
                 if (currentItem)
@@ -277,24 +317,41 @@ FocusScope {
                                                   })
             }
         }
-        TextFieldRow {
-            id: name
+        RowLayout {
             Layout.fillWidth: true
             visible: root.naming
-            label: root.choosing ? "New " + root.kind : "Name"
-            onAccepted: {
-                if (text.trim())
-                    root.provider.complete({
-                                               newName: text.trim()
-                                           })
+            spacing: Metrics.scaled(10)
+
+            TextFieldRow {
+                id: name
+                objectName: "actionPickerNameField"
+                Layout.fillWidth: true
+                label: root.choosing ? "New " + root.kind : "Name"
+                KeyNavigation.right: createButton.visible && createButton.enabled ? createButton : null
+                KeyNavigation.down: cancelButton
+                onAccepted: root.submitNewName()
+            }
+
+            ActionButton {
+                id: createButton
+                objectName: "actionPickerCreateButton"
+                Layout.alignment: Qt.AlignVCenter
+                visible: root.choosing
+                enabled: !root.busy && !!name.text.trim()
+                text: "Create"
+                kind: "primary"
+                KeyNavigation.left: name
+                KeyNavigation.down: cancelButton
+                onClicked: root.submitNewName()
             }
         }
         RowLayout {
+            objectName: "actionPickerFooter"
             Layout.alignment: Qt.AlignRight
+            spacing: Metrics.scaled(10)
             ActionButton {
                 id: cancelButton
                 text: root.kind === "remoteControls" ? "Close" : "Cancel"
-                kind: "flat"
                 onClicked: root.provider.close()
             }
             ActionButton {
@@ -305,9 +362,9 @@ FocusScope {
             }
             ActionButton {
                 id: confirm
-                visible: root.kind === "confirm" || root.naming && !!name.text.trim()
-                enabled: !root.busy
-                text: root.kind === "confirm" ? "Delete" : root.choosing ? "Create" : "Save"
+                visible: root.kind === "confirm" || (root.naming && !root.choosing)
+                enabled: !root.busy && (root.kind === "confirm" || !!name.text.trim())
+                text: root.kind === "confirm" ? "Delete" : "Save"
                 kind: root.kind === "confirm" ? "danger" : "primary"
                 onClicked: root.provider.complete(root.kind === "confirm" ? {
                                                                                 confirmed: true

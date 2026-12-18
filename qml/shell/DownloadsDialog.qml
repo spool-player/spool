@@ -10,7 +10,7 @@ OverlayDialog {
     id: root
     objectName: "downloadsDialog"
     preferredWidth: 680
-    preferredHeight: 680
+    minimumHeight: 220
     padding: 20
 
     property var downloads: Downloads
@@ -350,7 +350,6 @@ OverlayDialog {
         ActionButton {
             id: resetFolderButton
             text: "Use default folder"
-            kind: "flat"
             onClicked: root.downloads.resetDestination()
         }
     }
@@ -398,7 +397,13 @@ OverlayDialog {
         objectName: "downloadsList"
         Layout.fillWidth: true
         Layout.fillHeight: true
-        visible: root.folderBrowsing || (!root.editingDestination && (!root.selecting || root.options.length > 1))
+        Layout.minimumHeight: 0
+        Layout.preferredHeight: count > 0 ? (contentHeight > 0 ? contentHeight : count * Metrics.scaled(80) + Math.max(0,
+                                                                                                                       count - 1)
+                                                                 * spacing) : 0
+        visible: downloadRows.count > 0 && (root.folderBrowsing || (!root.editingDestination && (!root.selecting
+                                                                                                 || root.options.length
+                                                                                                 > 1)))
         activeFocusOnTab: visible && count > 0
         clip: true
         focus: true
@@ -513,6 +518,8 @@ OverlayDialog {
     }
 
     Flow {
+        id: footerRow
+        objectName: "downloadsFooter"
         Layout.fillWidth: true
         spacing: Metrics.scaled(8)
         ActionButton {
@@ -578,9 +585,9 @@ OverlayDialog {
         }
         ActionButton {
             id: removeButton
+            objectName: "removeDownloadButton"
             visible: !root.editingDestination && !root.selecting && !!root.selectedJob.id && !root.pendingJob
             text: root.selectedJob.state === "complete" ? "Delete downloaded file" : "Remove"
-            kind: root.selectedJob.state === "complete" ? "danger" : "flat"
             onClicked: {
                 if (root.selectedJob.state === "complete") {
                     root.cancelling = false
@@ -593,8 +600,8 @@ OverlayDialog {
         }
         ActionButton {
             id: closeButton
+            objectName: "closeDownloadsButton"
             text: root.editingDestination ? "Done" : "Close"
-            kind: "flat"
             onClicked: {
                 if (root.editingDestination) {
                     root.destinationExpanded = false

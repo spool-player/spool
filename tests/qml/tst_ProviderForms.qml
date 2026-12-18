@@ -72,6 +72,12 @@ TestCase {
         function close() {
             ++closes
         }
+        function requestList(name, args, append) {
+            return Promise.resolve({
+                                       cursor: "",
+                                       exhausted: true
+                                   })
+        }
     }
     Component {
         id: login
@@ -388,5 +394,44 @@ TestCase {
         view.addFolder("/media/one")
         view.save()
         compare(provider.completions[0].configuration.folders, ["/media/one", "/media/two"])
+    }
+    function test_addToCollectionCreateButtonAndEnter() {
+        provider.arguments = {
+            kind: "collection",
+            itemId: "movie-1"
+        }
+        const rowsModel = createTemporaryQmlObject('import QtQuick; ListModel {}', testCase)
+        rowsModel.append({
+                             record: {
+                                 id: "col-1",
+                                 title: "Sci-Fi"
+                             }
+                         })
+        provider.rows = rowsModel
+        const view = form(actionPicker)
+        tryVerify(() => !view.busy)
+        const field = findChild(view, "actionPickerNameField")
+        const createButton = findChild(view, "actionPickerCreateButton")
+        const cancelButton = accessibleItem(view, "Cancel")
+        verify(field && createButton && cancelButton)
+        verify(createButton.visible)
+        verify(!createButton.enabled)
+        compare(createButton.kind, "primary")
+        compare(cancelButton.kind, "secondary")
+        compare(view.hidesOverlayCloseButton, true)
+        verify(view.preferredOverlayHeight > 0 && view.preferredOverlayHeight < 600)
+
+        field.text = "   "
+        verify(!createButton.enabled)
+        field.text = "Weekend Queue"
+        verify(createButton.enabled)
+        createButton.clicked()
+        compare(provider.completions.length, 1)
+        compare(provider.completions[0].newName, "Weekend Queue")
+
+        field.text = "Road Trip"
+        field.accepted()
+        compare(provider.completions.length, 2)
+        compare(provider.completions[1].newName, "Road Trip")
     }
 }
