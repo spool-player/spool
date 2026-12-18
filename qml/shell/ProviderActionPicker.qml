@@ -24,8 +24,31 @@ FocusScope {
     property bool exhausted: true
     property string cursor: ""
     property string error: ""
+    property bool initialFocusPending: false
     readonly property real preferredOverlayHeight: contentLayout.implicitHeight + Metrics.pageMarginPx * 2
     readonly property bool hidesOverlayCloseButton: true
+    function viewerClaimedFocus() {
+        if (name.text.length > 0 || name.editing || name.activeFocus)
+            return true
+        const current = Window.activeFocusItem
+        return Boolean(current && (current === cancelButton || current === createButton || current === confirm))
+    }
+    function settleChoosingFocus(loadFinished) {
+        if (!choosing || !initialFocusPending)
+            return
+        if (viewerClaimedFocus()) {
+            initialFocusPending = false
+            return
+        }
+        if (list.count > 0) {
+            initialFocusPending = false
+            list.currentIndex = 0
+            InputKeys.focus(list)
+        } else if (loadFinished) {
+            initialFocusPending = false
+            name.focusRow()
+        }
+    }
     function submitNewName() {
         const trimmed = name.text.trim()
         if (!trimmed || busy)
@@ -47,9 +70,13 @@ FocusScope {
                                  cursor = String(result.cursor || "")
                                  exhausted = result.exhausted !== false
                                  busy = false
+                                 if (!append)
+                                     Qt.callLater(() => settleChoosingFocus(true))
                              }, () => {
                                  busy = false
                                  error = "Couldn't load destinations. Check your connection and permissions."
+                                 if (!append)
+                                     Qt.callLater(() => settleChoosingFocus(true))
                              })
     }
     function submitPin() {
@@ -133,8 +160,10 @@ FocusScope {
         return true
     }
     Component.onCompleted: {
-        if (choosing)
+        if (choosing) {
+            initialFocusPending = true
             loadTargets(false)
+        }
         if (kind === "rename" || kind === "renameCollection")
             name.text = String(provider.arguments.title || "")
         Qt.callLater(() => {
@@ -142,12 +171,9 @@ FocusScope {
                 pin.focusRow()
             else if (kind === "download")
                 InputKeys.focus(downloadList.count > 0 ? downloadList : cancelButton)
-            else if (choosing) {
-                if (list.count > 0)
-                    InputKeys.focus(list)
-                else
-                    name.focusRow()
-            } else if (naming)
+            else if (choosing)
+                settleChoosingFocus(!busy)
+            else if (naming)
                 name.focusRow()
             else if (kind === "collectionSort" && sortButtons.count)
                 InputKeys.focus(sortButtons.itemAt(0))
@@ -235,6 +261,8 @@ FocusScope {
             clip: true
             model: root.provider ? root.provider.rows : null
             keyNavigationEnabled: true
+            onCountChanged: if (count > 0)
+                                root.settleChoosingFocus(false)
             delegate: MenuRow {
                 required property var record
                 required property int index
