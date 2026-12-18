@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QUrlQuery>
 #include <QUuid>
@@ -337,14 +338,24 @@ public:
         PlaybackSource *playback = provider ? provider->playback() : nullptr;
         if (!playback)
             return;
-        if (account != m_account) {
-            if (PlaybackSource *previous = active())
-                disconnect(previous, nullptr, this, nullptr);
+        if (account != m_account || playback != m_source) {
+            if (m_source)
+                disconnect(m_source, nullptr, this, nullptr);
             m_account = account;
+            m_source = playback;
             connect(playback, &PlaybackSource::credentialsChanged, this, &PlaybackSource::credentialsChanged);
         }
         m_hub->m_playbackAccount = account;
         emit m_hub->streamingQualityChanged();
+    }
+    void clear(const QString& account)
+    {
+        if (m_account != account)
+            return;
+        if (m_source)
+            disconnect(m_source, nullptr, this, nullptr);
+        m_account.clear();
+        m_source.clear();
     }
 
     QCoro::Task<PlaybackSession> resolvePlayback(MovieItem item, bool forceTranscode) override
@@ -486,6 +497,7 @@ private:
 
     SourceHub *m_hub;
     QString m_account;
+    QPointer<PlaybackSource> m_source;
     quint64 m_resolveGeneration = 0;
 };
 
@@ -707,6 +719,7 @@ void SourceHub::removeSource(const QString& accountId)
     if (m_entries.value(prefixOf(accountId)).accountId != accountId)
         return;
     clearLocalPlaybackState(prefixOf(accountId) + QLatin1Char(':'));
+    m_playback->clear(accountId);
     const Entry entry = m_entries.take(prefixOf(accountId));
     if (m_speedTestAccount == accountId)
         cancelSpeedTest();
@@ -727,6 +740,7 @@ void SourceHub::replaceSource(const QString& accountId, const std::function<Prov
     bool hadBrowse = false;
     if (hadEntry) {
         clearLocalPlaybackState(prefix + QLatin1Char(':'));
+        m_playback->clear(accountId);
         const Entry entry = m_entries.take(prefix);
         hadBrowse = entry.browse;
         if (entry.provider)
@@ -2287,11 +2301,22 @@ ArtworkSource::ImageResource SourceHub::resolveImage(const QUrl& url) const
         QString resolved = preview->urlTemplate;
         resolved.replace(QLatin1String("{index}"), QString::number(index));
         const QUrl resource(resolved);
-        if (!m_registry->accountOriginAllowed(entry->accountId, resource))
+        if (!resource.isValid()
+            || (resource.scheme() != QLatin1String("https") && resource.scheme() != QLatin1String("http"))
+            || !m_registry->accountOriginAllowed(entry->accountId, resource))
             return {};
         return { resource, preview->headers };
     }
     return {};
+}
+
+bool SourceHub::allowsLocalArtwork(const QUrl& url) const
+{
+    for (const auto& entry : m_entries) {
+        if (entry.provider && entry.provider->artwork() && entry.provider->artwork()->allowsLocalArtwork(url))
+            return true;
+    }
+    return false;
 }
 
 void SourceHub::rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates)

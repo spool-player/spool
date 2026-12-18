@@ -65,6 +65,7 @@ class AppController final : public QObject {
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
+    Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
     Q_PROPERTY(bool initialized READ initialized NOTIFY initializedChanged)
     Q_PROPERTY(QString connectionSpeedDescription READ connectionSpeedDescription NOTIFY streamingQualityChanged)
 
@@ -235,6 +236,12 @@ public:
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
+    QString startupError() const
+    {
+        return m_startupError;
+    }
+    void setStartupError(const QString& message);
+    Q_INVOKABLE void quitWithFailure();
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE QString diagnosticsPreview() const;
     Q_INVOKABLE QString saveDiagnosticsReport();
@@ -285,6 +292,7 @@ signals:
     void playbackSourcesChanged();
     void bufferingPromptChanged();
     void errorTextChanged();
+    void startupErrorChanged();
     void initializedChanged();
     void aggressiveMemoryPressure();
     void toastMessage(const QString& message, bool isError);
@@ -473,6 +481,7 @@ private:
     bool m_initialized = false;
     QString m_busyText;
     QString m_errorText;
+    QString m_startupError;
     ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
     RequestGeneration m_libraryFilterOptionsGeneration;

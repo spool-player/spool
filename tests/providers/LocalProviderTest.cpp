@@ -590,6 +590,40 @@ SPOOL_TEST_MAIN("local-provider")
 
     persistentFoldersAndBrowsing();
     backgroundBatchesAndWatcher();
+
+    {
+        const QStringList roots { QStringLiteral("//fileserver/Movies"), QStringLiteral("\\\\nas\\TV\\") };
+        const QStringList downloads { QStringLiteral("//fileserver/Downloads/only-this-file.mkv") };
+        require(LocalProvider::isLocalArtworkAllowedForRoots(
+                    QUrl(QStringLiteral("spool-thumbnail://fileserver/Movies/Sci-Fi/film.mkv?revision=1")), roots,
+                    downloads),
+            "UNC thumbnail inside a viewer-added folder is accepted");
+        require(LocalProvider::isLocalArtworkAllowedForRoots(
+                    QUrl(QStringLiteral("file://nas/TV/Show/episode.jpg")), roots, downloads),
+            "UNC file inside a normalized viewer-added folder is accepted");
+        require(LocalProvider::isLocalArtworkAllowedForRoots(
+                    QUrl(QStringLiteral("spool-thumbnail://fileserver/Downloads/only-this-file.mkv?revision=1")), roots,
+                    downloads),
+            "UNC thumbnail for an explicit downloaded file is accepted");
+        for (const QString& rejected : {
+                 QStringLiteral("spool-thumbnail://evil.invalid/Movies/film.mkv?revision=1"),
+                 QStringLiteral("spool-thumbnail://fileserver/MoviesTwo/film.mkv?revision=1"),
+                 QStringLiteral("spool-thumbnail://fileserver/Movies/../Secrets/film.mkv?revision=1"),
+                 QStringLiteral("spool-thumbnail://fileserver/Movies/%2e%2e/Secrets/film.mkv?revision=1"),
+                 QStringLiteral("spool-thumbnail://fileserver/Downloads/other-file.mkv?revision=1"),
+                 QStringLiteral("spool-thumbnail://user@fileserver/Movies/film.mkv?revision=1"),
+                 QStringLiteral("spool-thumbnail://fileserver:445/Movies/film.mkv?revision=1"),
+                 QStringLiteral("https://fileserver/Movies/film.jpg"),
+             }) {
+            require(!LocalProvider::isLocalArtworkAllowedForRoots(QUrl(rejected), roots, downloads),
+                QStringLiteral("disallowed UNC or traversal URL is rejected: %1").arg(rejected).toUtf8().constData());
+        }
+        require(!LocalProvider::isLocalArtworkAllowedForRoots(
+                    QUrl(QStringLiteral("spool-thumbnail://localhost/tmp/media/film.mkv?revision=1")),
+                    { QStringLiteral("/tmp/media") }, {}),
+            "a POSIX local root must not authorize a UNC host URL");
+    }
+
     std::cout << "local provider ok\n";
     return 0;
 }

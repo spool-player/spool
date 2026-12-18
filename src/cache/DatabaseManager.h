@@ -50,6 +50,8 @@ public:
     // set at startup, or by the first durable write SQLite cannot make, and
     // never cleared.
     QString unsavedReason() const;
+    bool hasInitializationFailed() const;
+    QString initializationError() const;
 
     // Sign-ins saved by the native Jellyfin client, for the one-time move to
     // provider accounts.
@@ -94,6 +96,7 @@ private:
     QThread m_thread;
     DatabaseWorker *m_worker = nullptr;
     QFuture<bool> m_initializationFuture;
+    QString m_initializationError;
 };
 
 } // namespace Spool

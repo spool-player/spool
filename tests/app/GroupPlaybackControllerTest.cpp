@@ -92,11 +92,26 @@ export function createSource(configuration, host) {
     const actions = [];
     let refusing = false;
     let held = false;
+    let heldGroups = false;
+    let groupItems = [{id: 'room', name: 'Movie night', participants: ['Alice']}];
     let pending = [];
+    let pendingGroups = [];
     let completed = 0;
     return {
         describe() { return {capabilities: {groupPlayback: true}}; },
-        groups() { return {items: [{id: 'room', name: 'Movie night', participants: ['Alice']}]}; },
+        setGroups(args) { groupItems = args.items || []; return {}; },
+        holdGroups(args) { heldGroups = Boolean(args.value); return {}; },
+        releaseGroups(args) {
+            const count = args && args.count ? Number(args.count) : pendingGroups.length;
+            const calls = pendingGroups.splice(0, count);
+            calls.forEach(fn => fn());
+            return {};
+        },
+        groups() {
+            const snapshot = groupItems.slice();
+            if (!heldGroups) return {items: snapshot};
+            return new Promise(resolve => pendingGroups.push(() => resolve({items: snapshot})));
+        },
         groupJoin() { return {}; },
         groupCreate() { return {}; },
         groupLeave() { actions.push({action: 'leave'}); return {}; },
@@ -211,6 +226,35 @@ void lifecycleAndAccountIsolation()
             && f.group->groups()[0].toMap().value(QStringLiteral("id"))
                 == f.hub->scoped(f.account, QStringLiteral("room")),
         "groups expose opaque account-scoped IDs");
+
+    // Overlapping refreshGroups calls must discard superseded responses without duplicating or polluting the list.
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdGroups"), { { QStringLiteral("value"), true } }));
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("setGroups"),
+        { { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("stale") },
+                { QStringLiteral("name"), QStringLiteral("Stale room") } } } } }));
+    f.group->refreshGroups();
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("setGroups"),
+        { { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("fresh") },
+                { QStringLiteral("name"), QStringLiteral("Fresh room") } } } } }));
+    f.group->refreshGroups();
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseGroups"), { { QStringLiteral("count"), 1 } }));
+    QCoreApplication::processEvents();
+    require(f.group->loadingGroups() && f.group->groups().isEmpty(),
+        "stale refresh completion must not finish loading or pollute the group list");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseGroups"), { { QStringLiteral("count"), 1 } }));
+    waitUntil([&] { return !f.group->loadingGroups(); }, "latest overlapping group refresh completes");
+    require(f.group->groups().size() == 1
+            && f.group->groups()[0].toMap().value(QStringLiteral("id"))
+                == f.hub->scoped(f.account, QStringLiteral("fresh")),
+        "overlapping refreshGroups retains only the latest generation");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdGroups"), { { QStringLiteral("value"), false } }));
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("setGroups"),
+        { { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("room") },
+                { QStringLiteral("name"), QStringLiteral("Movie night") },
+                { QStringLiteral("participants"), QStringList { QStringLiteral("Alice") } } } } } }));
     f.join();
     require(f.group->currentGroupId() == QStringLiteral("room")
             && f.group->currentGroupName() == QStringLiteral("Movie night"),
