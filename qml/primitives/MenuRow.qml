@@ -144,7 +144,7 @@ Item {
                 Layout.preferredHeight: width
                 name: root.checkIconName
                 iconSize: Metrics.scaled(21)
-                iconColor: Theme.textMuted
+                iconColor: Theme.accent
             }
         }
 

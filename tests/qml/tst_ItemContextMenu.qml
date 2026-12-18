@@ -412,6 +412,6 @@ TestCase {
         compare(focusedBg.color, ThemeModule.Theme.focusedFill)
         compare(favBg.color.a, 0)
         verify(favTick.visible)
-        compare(favTick.iconColor, ThemeModule.Theme.textMuted)
+        compare(favTick.iconColor, ThemeModule.Theme.accent)
     }
 }
