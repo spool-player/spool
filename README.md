@@ -929,7 +929,9 @@ nix develop .#android -c bash tools/android/build.sh
 ```
 
 That runs the three cached stages -- `build-dependencies.sh`, `build-qt6.sh`,
-`build-apks.sh` -- which can also be invoked on their own.
+`build-apks.sh` -- which can also be invoked on their own. Outside CI the
+dependency, Qt and QCoro prefixes come from the prerequisite store that every
+worktree shares (see the shared build cache notes in `AGENTS.md`).
 Signing uses the JDK selected by `JAVA_HOME` for both Gradle and the SDK's
 `apksigner`. Incremental packaging must source `tools/android/signing.sh` and
 call `prepare_keystore`; native/Gradle compilation without the final signed APK

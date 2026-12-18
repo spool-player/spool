@@ -88,9 +88,13 @@ export function createSource(config, sourceHost) {
                 throw new Error(config.describeFailure);
             if (config.describeDelay)
                 return sourceHost.delay(config.describeDelay).then(function() { return {}; });
-            return {artwork: 'https://img.invalid/{itemId}/{type}?w={width}',
+            const description = {artwork: 'https://img.invalid/{itemId}/{type}?w={width}',
                 capabilities: {search: true, reporting: true, groupPlayback: true,
                     suggestions: !!config.catalogueCapabilities, playbackQueueReporting: !!config.catalogueCapabilities}};
+            // The line under the account's name, any type, as a provider might answer it.
+            if ('describeDetail' in config)
+                description.detail = config.describeDetail;
+            return description;
         },
         suggestions: function(args) {
             return {items: [item('suggestion')].slice(0, args.limit), cursor: null, exhausted: true};
@@ -228,6 +232,19 @@ export function createSource(config, sourceHost) {
                     calls: ++calls
                 };
             });
+        },
+        // More requests than run at once: all settle, or the first refusal.
+        burst: function(args, host) {
+            const requests = [];
+            for (let i = 0; i < args.count; ++i)
+                requests.push(host.http(config.origin + '/' + args.path + '?n=' + i));
+            if (args.abandon) return {};
+            const refusal = new Promise(function(resolve) {
+                requests.forEach(function(request) { request.catch(function(code) { resolve({error: code}); }); });
+            });
+            return Promise.all(requests).then(function(responses) {
+                return {statuses: responses.map(function(response) { return response.status; })};
+            }, function() { return refusal; });
         },
         denied: function(args, host) {
             return host.http(args.url).then(function() { return {}; });

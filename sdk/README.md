@@ -73,7 +73,7 @@ no Node or browser globals, and Qt's engine lacks some newer built-ins such as `
 | --- | --- |
 | Uninterrupted script | 500 ms of worker CPU time, socket callbacks included; I/O, descheduling and Spool's one-time TLS setup do not count. Exceeding it turns the module off until restarted |
 | Operation | settles within 15 s; eight in flight per account |
-| HTTP | four at once per operation, 1 MiB bodies, 8 MiB responses, redirects returned not followed, no cookies |
+| HTTP | four at once per operation and four on the source host; up to 64 more wait in order (their 10 s deadline starts when sent), past that `request_limit`; 1 MiB bodies, 8 MiB responses, redirects returned not followed, no cookies |
 | Sockets | `host.socket` on the source host, four per account |
 | Timers | `host.delay`: 0–60 s on the source host, 0–10 s in an operation, 16 pending |
 | Results | 50,000 values, depth 20, arrays of 10,000, 4 MiB of text; ticks as decimal strings |
@@ -253,7 +253,7 @@ headers. Do not put credentials in filenames or metadata.
 
 A provider-owned release/file picker can return `PickRequest`; the host repeats
 `download` with the submitted choice merged in, preserving the selected item,
-mode and quality ceilings. A `cleanup` object is opaque and lives only in memory.
+mode and quality ceilings. Picks may chain, as for playback. A `cleanup` object is opaque and lives only in memory.
 Implement `downloadRelease({cleanup}, host)` when server-session cleanup is needed;
 it is called on completion, cancellation and failure. Interrupted downloads are
 shown as retryable failures after restart, not silently resumed with stale URLs.
@@ -550,8 +550,10 @@ be short or empty when their wall deadline expires: follow each new cursor until
 
 Provider QML is contextual. A playback `pick` result opens `ui.picker` over the
 current details page with a dimmed background and returns its completed arguments
-to resolution. Closing cancels the pending choice; it does not replace the details
-route. Providers can compose sections within their screens (for example, an inline
+to resolution. Picks may chain (a stream, then a file, then origin consent): each
+answer accumulates into the next resolve, and a fifth `pick` in one resolution
+fails with `pick_limit`. Closing cancels the pending choice; it does not replace
+the details route. Providers can compose sections within their screens (for example, an inline
 Quick Connect code underneath password sign-in).
 
 When Add profile or Sign in again targets a saved account, login QML receives
@@ -567,6 +569,14 @@ a draft before completing with public account/label/group/detail metadata; the
 host commits that private configuration only after successful activation.
 `ServerLogin.setupContextOperation` can name a provider operation returning
 `{server}` to skip address entry while preserving provider-owned base paths.
+
+`describe()` may return `detail`, the line Spool shows under the account's
+name. When a saved account starts, a string `detail` replaces the one sign-in
+gave, cleaned the same way (one line, at most 256 characters, control and
+bidi control characters removed; joiners U+200C and U+200D are kept), so a
+release can correct it without the viewer signing in again. Omit it to keep
+the stored line.
+A sign-in or reconnect keeps the `detail` its own result gave.
 
 `remoteTargets` supplies the shared device dropdown's target, state, command
 and queue data. Set a target's `customControls` when it also needs provider-owned

@@ -50,6 +50,22 @@ namespace {
 
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
 
+    // The line under an account's name, from sign-in or from describe(): one
+    // line, bounded, without control or bidi control characters that could
+    // make it read as something else, so both sources always store the same
+    // text. Joiners (U+200C, U+200D) stay: Persian and Indic words and joined
+    // emoji need them.
+    QString accountDetail(QString value)
+    {
+        value.removeIf([](QChar c) {
+            if (c.isSpace())
+                return false;
+            return c.category() == QChar::Other_Control
+                || (c.category() == QChar::Other_Format && c != QChar(0x200C) && c != QChar(0x200D));
+        });
+        return value.simplified().left(256);
+    }
+
     QString endpointKey(const QUrl& address)
     {
         if (!address.isValid() || address.host().isEmpty()
@@ -1056,6 +1072,11 @@ QCoro::Task<void> ProviderRegistry::start(
         for (const auto& other : m_accounts)
             candidate.lastUsed = std::max(candidate.lastUsed, other.lastUsed + 1);
     }
+    // A saved account's provider may correct the line sign-in stored. A
+    // sign-in or reconnect keeps the line its own result gave.
+    if (const QVariant detail = description.value(QStringLiteral("detail"));
+        (!replacement || reason == QStringLiteral("restart")) && detail.metaType().id() == QMetaType::QString)
+        candidate.detail = accountDetail(detail.toString());
     if (select || authorizedFamily)
         commitSelection(candidate);
     stopPublished(accountId);
@@ -2390,7 +2411,7 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     candidate.key = key;
     candidate.group = result.value(QStringLiteral("group")).toString().left(256);
     candidate.label = plainLine(result.value(QStringLiteral("label")).toString()).left(128);
-    candidate.detail = result.value(QStringLiteral("detail")).toString().left(256);
+    candidate.detail = accountDetail(result.value(QStringLiteral("detail")).toString());
     candidate.configuration = result.value(QStringLiteral("configuration")).toMap();
     candidate.configuration.insert(draft.pendingConfiguration);
     candidate.origins = draft.origins;
