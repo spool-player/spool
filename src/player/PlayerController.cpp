@@ -448,6 +448,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     , m_mpvOptionPlatform(platformMpvOptionProfile())
     , m_tlsTrust(tlsTrust)
     , m_subtitleFontsPath(QFile::encodeName(subtitleFontsPath))
+    , m_subtitleSynchronizer(std::make_unique<StubSubtitleSynchronizer>())
 {
     if (m_window) {
         connect(m_window, &NativeAppWindow::hdrOutputChanged, this, &PlayerController::updateRenderTarget);
@@ -620,6 +621,7 @@ PlayerController::~PlayerController()
 void PlayerController::prepareForShutdown()
 {
     ++m_playGeneration;
+    cancelAutoSubtitleSync();
     m_pendingTransportLoads.clear();
     m_idleMpvPreparationEnabled = false;
     m_idleMpvPreparationScheduled = false;
@@ -2869,6 +2871,7 @@ quint64 PlayerController::releaseLiveStream()
 void PlayerController::stopWithReason(const QString& reason, bool explicitStop)
 {
     const quint64 stopGeneration = ++m_playGeneration;
+    cancelAutoSubtitleSync();
     Diagnostics::Task task(QStringLiteral("player_stop"),
         { { QStringLiteral("reason"), reason }, { QStringLiteral("sessionActive"), m_sessionActive } });
     qInfo() << "player: stop requested" << reason << "sessionActive" << m_sessionActive;
@@ -3197,6 +3200,122 @@ void PlayerController::setSubtitleDelayMs(int delayMs)
     else
         discardPreparedMpvForRuntimeOptionChange("subtitle delay change");
     emit subtitleDelayMsChanged();
+}
+
+void PlayerController::setSubtitleSynchronizer(std::unique_ptr<SubtitleSynchronizer> synchronizer)
+{
+    cancelAutoSubtitleSync();
+    const bool wasAvailable = autoSubtitleSyncAvailable();
+    m_subtitleSynchronizer = synchronizer ? std::move(synchronizer) : std::make_unique<StubSubtitleSynchronizer>();
+    m_autoSubtitleSyncStatus.clear();
+    m_autoSubtitleSyncConfidence = 0.0;
+    emit autoSubtitleSyncStateChanged();
+    if (wasAvailable != autoSubtitleSyncAvailable())
+        emit autoSubtitleSyncAvailableChanged();
+}
+
+bool PlayerController::autoSubtitleSyncAvailable() const
+{
+    return m_subtitleSynchronizer && m_subtitleSynchronizer->isAvailable();
+}
+
+bool PlayerController::autoSubtitleSyncBusy() const
+{
+    return m_autoSubtitleSyncBusy;
+}
+
+QString PlayerController::autoSubtitleSyncStatus() const
+{
+    return m_autoSubtitleSyncStatus;
+}
+
+double PlayerController::autoSubtitleSyncConfidence() const
+{
+    return m_autoSubtitleSyncConfidence;
+}
+
+void PlayerController::cancelAutoSubtitleSync()
+{
+    m_subtitleSyncCancelToken.cancel();
+    m_subtitleSyncGeneration.invalidate();
+    if (!m_autoSubtitleSyncBusy)
+        return;
+    m_autoSubtitleSyncBusy = false;
+    m_autoSubtitleSyncStatus = QStringLiteral("Automatic subtitle sync cancelled.");
+    emit autoSubtitleSyncStateChanged();
+}
+
+void PlayerController::runAutoSubtitleSync()
+{
+    if (!autoSubtitleSyncAvailable()) {
+        m_autoSubtitleSyncBusy = false;
+        m_autoSubtitleSyncConfidence = 0.0;
+        m_autoSubtitleSyncStatus = QStringLiteral("Automatic subtitle sync is not available yet.");
+        emit autoSubtitleSyncStateChanged();
+        return;
+    }
+
+    if (!m_sessionActive || !subtitlesEnabled() || m_tracks.selectedSubtitleIndex() <= 0) {
+        m_autoSubtitleSyncBusy = false;
+        m_autoSubtitleSyncConfidence = 0.0;
+        m_autoSubtitleSyncStatus = QStringLiteral("Select a subtitle track first.");
+        emit autoSubtitleSyncStateChanged();
+        return;
+    }
+
+    m_subtitleSyncCancelToken.cancel();
+    m_subtitleSyncCancelToken = SubtitleSyncCancelToken();
+    const RequestGeneration::Token token = m_subtitleSyncGeneration.next();
+
+    SubtitleSyncRequest request;
+    request.audio.uri = m_session.url;
+    request.audio.streamIndex = m_session.audioStreamIndex;
+    request.audio.durationSeconds = durationSeconds();
+    request.audio.playbackPositionSeconds = positionSeconds();
+
+    request.subtitle.streamIndex = m_session.subtitleStreamIndex;
+    for (const MediaStreamInfo& stream : m_session.mediaStreams) {
+        if (stream.type.compare(QLatin1String("Subtitle"), Qt::CaseInsensitive) == 0
+            && stream.index == m_session.subtitleStreamIndex) {
+            request.subtitle.language = stream.language;
+            request.subtitle.format = stream.codec;
+            break;
+        }
+    }
+
+    m_autoSubtitleSyncBusy = true;
+    m_autoSubtitleSyncConfidence = 0.0;
+    m_autoSubtitleSyncStatus = QStringLiteral("Syncing subtitles...");
+    emit autoSubtitleSyncStateChanged();
+
+    Async::runLatest(
+        this, m_subtitleSynchronizer->synchronize(std::move(request), m_subtitleSyncCancelToken),
+        m_subtitleSyncGeneration, token,
+        [this](const SubtitleSyncResult& result) {
+            m_autoSubtitleSyncBusy = false;
+            if (result.isSuccess()) {
+                const double positionMs = positionSeconds() * 1000.0;
+                const int targetOffsetMs = result.offsetAtMs(static_cast<qint64>(std::llround(positionMs)));
+                setSubtitleDelayMs(targetOffsetMs);
+                m_autoSubtitleSyncConfidence = result.confidence;
+                const QString sign = targetOffsetMs >= 0 ? QStringLiteral("+") : QString();
+                m_autoSubtitleSyncStatus = result.message.isEmpty()
+                    ? QStringLiteral("Synced (%1%2 ms)").arg(sign).arg(targetOffsetMs)
+                    : result.message;
+            } else {
+                m_autoSubtitleSyncConfidence = 0.0;
+                m_autoSubtitleSyncStatus
+                    = result.message.isEmpty() ? QStringLiteral("Automatic subtitle sync failed.") : result.message;
+            }
+            emit autoSubtitleSyncStateChanged();
+        },
+        [this](const std::exception_ptr& error) {
+            m_autoSubtitleSyncBusy = false;
+            m_autoSubtitleSyncConfidence = 0.0;
+            m_autoSubtitleSyncStatus = exceptionMessage(error);
+            emit autoSubtitleSyncStateChanged();
+        },
+        "automatic subtitle sync");
 }
 
 void PlayerController::setAudioOutputMode(const QString& mode)

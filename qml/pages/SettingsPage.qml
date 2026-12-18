@@ -241,9 +241,14 @@ FocusScope {
     readonly property bool downloadsAvailable: Downloads.supported && (Downloads.enabled || Downloads.jobs.length > 0)
     onDownloadsAvailableChanged: refreshSettingsFilter(false)
 
+    readonly property bool autoSubtitleSyncAvailable: Boolean(Settings.autoSubtitleSyncAvailable)
+    onAutoSubtitleSyncAvailableChanged: refreshSettingsFilter(false)
+
     function rowAvailable(row) {
         if (row.resetKey)
             return Settings.hasServerOverride(row.resetKey, sourceId)
+        if (row.key === "subtitles/autoSync" && !autoSubtitleSyncAvailable)
+            return false
         if (row.key === "providers/updates" && !Store.storeAvailable)
             return false
         if (row.key === "action/connectionSpeed" && !ProviderCapabilities.speedTest)

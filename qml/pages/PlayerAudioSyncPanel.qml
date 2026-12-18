@@ -155,4 +155,36 @@ OverlayDialog {
             root.overlay.toggleNightMode()
         }
     }
+
+    ActionButton {
+        id: autoSyncButton
+        objectName: "autoSubtitleSyncButton"
+        Layout.fillWidth: true
+        visible: root.overlay.syncTarget === "subtitle" && Boolean(root.overlay.player
+                                                                   && root.overlay.player.autoSubtitleSyncAvailable)
+        enabled: visible
+        kind: "secondary"
+        text: root.overlay.player && root.overlay.player.autoSubtitleSyncBusy ? qsTr("Cancel auto-sync") : qsTr(
+                                                                                    "Auto-sync subtitles")
+        onClicked: {
+            if (!root.overlay.player)
+                return
+            if (root.overlay.player.autoSubtitleSyncBusy)
+                root.overlay.player.cancelAutoSubtitleSync()
+            else
+                root.overlay.player.runAutoSubtitleSync()
+        }
+    }
+
+    SecondaryText {
+        id: autoSyncStatusText
+        objectName: "autoSubtitleSyncStatus"
+        Layout.fillWidth: true
+        visible: autoSyncButton.visible && Boolean(root.overlay.player && root.overlay.player.autoSubtitleSyncStatus
+                                                   && root.overlay.player.autoSubtitleSyncStatus.length > 0)
+        wrapMode: Text.Wrap
+        maximumLineCount: 3
+        elide: Text.ElideRight
+        text: root.overlay.player ? (root.overlay.player.autoSubtitleSyncStatus || "") : ""
+    }
 }

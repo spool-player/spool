@@ -359,7 +359,8 @@ namespace {
             QStringLiteral("playback/rememberSeriesAudioTrack"), QString::fromLatin1(kAutoAdvanceEpisodesKey),
             QString::fromLatin1(AudioFilters::ProfileKey), QStringLiteral("playback/autoSkipIntro"),
             QStringLiteral("playback/autoSkipCredits"), QStringLiteral("playback/preferRemux"),
-            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"), QStringLiteral("subtitles/styling"),
+            QStringLiteral("subtitles/language"), QStringLiteral("subtitles/mode"),
+            QStringLiteral("subtitles/autoSync"), QStringLiteral("subtitles/styling"),
             QStringLiteral("subtitles/scalePercent"), QStringLiteral("subtitles/verticalPositionPercent"),
             QStringLiteral("subtitles/alwaysOverridePositionAndSize"), QStringLiteral("subtitles/allowInBlackBars"),
             QStringLiteral("subtitles/overrideTextColor"), QStringLiteral("subtitles/textColor"),
@@ -687,6 +688,9 @@ const QVector<SettingSpec>& settingSpecs()
                 "Used when subtitles are picked for you", "", nullptr, 0, SettingTarget::SubtitleLanguage),
             selectSpec("subtitles/mode", "Subtitles", "When to show subtitles", "", "Default", kSubtitleModeChoices,
                 SettingTarget::SubtitleMode),
+            toggleSpec("subtitles/autoSync", "Subtitles", "Automatic subtitle sync",
+                "Automatically align subtitle timing with dialogue audio when available", false,
+                SettingTarget::SubtitleAutoSync),
             pageSpec("action/subtitleSettings", "Subtitles", "Subtitle appearance", "", SettingType::Action),
 
             // Shown by the subtitle appearance panel, which can sit over live video.

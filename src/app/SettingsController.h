@@ -32,6 +32,7 @@ class SettingsController final : public QObject {
     // the player overlay, the shell zoom shortcut and the Metrics singleton.
     Q_PROPERTY(bool nightModeEnabled READ nightModeEnabled WRITE setNightModeEnabled NOTIFY audioFiltersChanged)
     Q_PROPERTY(bool nightModeAvailable READ nightModeAvailable NOTIFY audioFiltersChanged)
+    Q_PROPERTY(bool autoSubtitleSyncAvailable READ autoSubtitleSyncAvailable NOTIFY autoSubtitleSyncAvailableChanged)
     Q_PROPERTY(QVariantList audioFilters READ audioFilters NOTIFY audioFiltersChanged)
     Q_PROPERTY(QVariantMap audioFilterOutputs READ audioFilterOutputs NOTIFY audioFiltersChanged)
     Q_PROPERTY(QString currentAudioFilterOutput READ currentAudioFilterOutput NOTIFY audioFiltersChanged)
@@ -147,6 +148,7 @@ public:
     Q_INVOKABLE void completePlayerControlTooltipSession();
     bool nightModeEnabled() const;
     bool nightModeAvailable() const;
+    bool autoSubtitleSyncAvailable() const;
     QVariantList audioFilters() const;
     QVariantMap audioFilterOutputs() const;
     QString currentAudioFilterOutput() const;
@@ -231,6 +233,7 @@ signals:
     // Pulls from it.
 
     void audioFiltersChanged();
+    void autoSubtitleSyncAvailableChanged();
     void audioFilterCatalogChanged();
     // Why a trial ended without being asked to; empty when it was asked to.
     void audioFilterTrialEnded(const QString& reason);
