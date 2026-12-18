@@ -987,10 +987,11 @@ QString PortableProvider::imageUrl(const ImageRequest& request) const
     }
     // Tolerant, as the fetch is: add-ons send poster URLs with bare spaces.
     const QUrl candidate(resolved);
-    return candidate.isValid() && !candidate.host().isEmpty()
-            && (candidate.scheme() == QLatin1String("https") || candidate.scheme() == QLatin1String("http"))
-        ? resolved
-        : QString();
+    if (!candidate.isValid() || candidate.host().isEmpty()
+        || (candidate.scheme() != QLatin1String("https") && candidate.scheme() != QLatin1String("http")))
+        return {};
+    // ImageCard recognises the scheme in lower case only.
+    return candidate.scheme() + resolved.mid(resolved.indexOf(QLatin1Char(':')));
 }
 
 } // namespace Spool

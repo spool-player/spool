@@ -303,6 +303,9 @@ SPOOL_TEST_MAIN("portable-provider")
         image.tag = QString::fromLatin1(loose);
         require(provider->imageUrl(image) == image.tag, "artwork URLs a provider left unescaped remain usable");
     }
+    image.tag = "HTTPS://fixture.invalid/Poster.jpg";
+    require(provider->imageUrl(image) == QStringLiteral("https://fixture.invalid/Poster.jpg"),
+        "artwork keeps a lower-case scheme, which the image loader matches");
     {
         for (const char *badTemplate : { "file://evil.invalid/share/{tag}.jpg",
                  "spool-thumbnail://evil.invalid/share/{tag}.mkv", "file:///{tag}.jpg" }) {
