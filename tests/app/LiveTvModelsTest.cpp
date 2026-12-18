@@ -45,6 +45,7 @@ public:
     // Pages by cursor and never says how many channels there are, as a
     // provider may: the total then reads as the rows so far.
     bool cursorPaging = false;
+    bool failChannels = false;
     std::vector<GuideCall> guideCalls;
     QStringList cancelled;
     QHash<QString, LiveGuideRange> ranges;
@@ -54,6 +55,8 @@ public:
     {
         channelOffsets.append(offset);
         channelCursors.append(query.cursor);
+        if (failChannels)
+            throw std::runtime_error("http_503");
         const std::vector<MovieItem>& all = lineups.value(accountId);
         PagedMovieItems page;
         for (int row = offset; row < std::min<int>(offset + limit, static_cast<int>(all.size())); ++row)
@@ -730,6 +733,41 @@ void abandonedSessionsClose()
         "a live session that never reaches the player is closed, one handed to it is not");
 }
 
+void lineupFailureStates()
+{
+    FakeLiveTv source;
+    MovieItem ch;
+    ch.id = QStringLiteral("a:ch0");
+    ch.title = QStringLiteral("News");
+    ch.channelNumber = QStringLiteral("101");
+    ch.itemType = QStringLiteral("TvChannel");
+    source.lineups[QStringLiteral("a")] = { ch };
+    source.failChannels = true;
+
+    LiveTvController live(&source,
+        { [] { return QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("a") } } }; },
+            [](const QString& id) { return id.section(QLatin1Char(':'), 0, 0); }, [](const MovieItem&) {} });
+    QStringList toasts;
+    QObject::connect(&live, &LiveTvController::loadErrorToast, [&](const QString& msg) { toasts.append(msg); });
+
+    live.refresh();
+    settle([&] { return !live.loading(); }, 1000);
+    require(live.loadFailed() && !live.loadError().isEmpty() && live.channels()->count() == 0 && toasts.isEmpty(),
+        "empty lineup failure sets loadFailed and loadError without toast");
+
+    source.failChannels = false;
+    live.refresh();
+    settle([&] { return !live.loading() && live.channels()->count() == 1; }, 1000);
+    require(!live.loadFailed() && live.loadError().isEmpty() && live.channels()->count() == 1,
+        "retry that succeeds clears loadFailed and populates channels");
+
+    source.failChannels = true;
+    live.refresh();
+    settle([&] { return !live.loading(); }, 1000);
+    require(!live.loadFailed() && live.channels()->count() == 1 && toasts.size() == 1 && !toasts.first().isEmpty(),
+        "failed refresh over existing channels keeps channels and emits an error toast");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("live-tv-models")
@@ -747,5 +785,6 @@ SPOOL_TEST_MAIN("live-tv-models")
     slowOpensAreWaitedFor();
     replayedChannelIsSteppedFrom();
     abandonedSessionsClose();
+    lineupFailureStates();
     return 0;
 }

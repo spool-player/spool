@@ -193,6 +193,7 @@ AppController::AppController(
             [provider](const QString& id) { return provider->accountOf(id); },
             [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
         this);
+    connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
@@ -2154,7 +2155,9 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
         m_browse->setPage(page, cacheKey, append);
     } catch (const std::exception& error) {
         setBusy(false);
-        showFailure(QString::fromUtf8(error.what()));
+        const QString message = Diagnostics::userError(QString::fromUtf8(error.what()));
+        if (append || !m_browse->failLoad(message))
+            showErrorToast(message);
         return;
     }
     // Keep the warm cache in sync with what the user just saw so the next
@@ -2216,8 +2219,9 @@ void AppController::beginBrowse(BrowseLoad mode)
             showCurrentItemsPage(result.page, cacheKey, false);
         },
         [this](const std::exception_ptr& error) {
-            m_browse->setLoadingMore(false);
-            showFailure(exceptionMessage(error));
+            const QString message = Diagnostics::userError(exceptionMessage(error));
+            if (!m_browse->failLoad(message))
+                showErrorToast(message);
         });
 }
 
