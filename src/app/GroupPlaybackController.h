@@ -266,6 +266,7 @@ private:
     QString m_groupStateReason;
     QVariantList m_groups;
     int m_loadingGroups = 0;
+    quint64 m_refreshGeneration = 0;
     GroupClock m_clock;
     QTimer m_timeSyncTimer;
     QTimer m_commandTimer;

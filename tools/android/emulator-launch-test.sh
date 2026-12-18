@@ -241,6 +241,9 @@ launch_category() {
   "$ADB" shell dumpsys activity activities | grep -F "$component" >/dev/null ||
     fail "$package" "$package activity is not present"
   if ! "$ADB" logcat -d -s Spool:V | grep -qF 'startup: QML source loaded'; then
+    # Taken first, while the app still hangs. adb's own user may not dump the
+    # threads of a release build; su on the emulator image may.
+    "$ADB" shell "su 0 debuggerd -b \$(pidof $package)" >"$ARTIFACT_DIR/$package-thread-stacks.txt" 2>&1 || true
     # The app's own startup trail shows the phase it stopped in.
     "$ADB" logcat -d -s Spool:V | grep -F 'startup: ' | sed -E 's#https?://[^ ]+#<url>#g' | tail -n 20 >&2 || true
     fail "$package" "$package did not load its QML scene"

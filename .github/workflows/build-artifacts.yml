@@ -1524,6 +1524,7 @@ jobs:
             build/android/launch-test/*/safe-export/**
             build/android/launch-test/*/*.png
             build/android/launch-test/*/*-logcat.txt
+            build/android/launch-test/*/*-thread-stacks.txt
           if-no-files-found: ignore
           retention-days: 7
 

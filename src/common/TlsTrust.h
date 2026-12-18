@@ -87,6 +87,7 @@ signals:
     void decisionResolved(const QString& source, bool trusted, bool remembered);
 
 private:
+    friend struct TlsTrustTestAccess;
     struct Decision {
         QUrl url;
         QSslCertificate certificate;

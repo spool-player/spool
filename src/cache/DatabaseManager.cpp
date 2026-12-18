@@ -1149,8 +1149,10 @@ bool DatabaseManager::initialize(const QString& databasePath)
                     return;
                 if (success)
                     emit manager->recoveryNotice(recoveryNotice);
-                else
-                    emit manager->initializationFailed(QStringLiteral("Could not open the application database"));
+                else {
+                    manager->m_initializationError = QStringLiteral("Could not open the application database");
+                    emit manager->initializationFailed(manager->m_initializationError);
+                }
             },
             Qt::QueuedConnection);
     });
@@ -1162,6 +1164,22 @@ QString DatabaseManager::unsavedReason() const
     if (!m_worker || !m_initializationFuture.isValid() || !m_initializationFuture.isFinished())
         return {};
     return m_worker->unsavedReason();
+}
+
+bool DatabaseManager::hasInitializationFailed() const
+{
+    return !m_initializationError.isEmpty()
+        || (m_initializationFuture.isValid() && m_initializationFuture.isFinished()
+            && !m_initializationFuture.result());
+}
+
+QString DatabaseManager::initializationError() const
+{
+    if (!m_initializationError.isEmpty())
+        return m_initializationError;
+    if (m_initializationFuture.isValid() && m_initializationFuture.isFinished() && !m_initializationFuture.result())
+        return QStringLiteral("Could not open the application database");
+    return {};
 }
 
 QCoro::Task<bool> DatabaseManager::awaitInitialization()

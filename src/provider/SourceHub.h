@@ -270,6 +270,7 @@ public:
 
     QString imageUrl(const ImageRequest& request) const override;
     ImageResource resolveImage(const QUrl& url) const override;
+    bool allowsLocalArtwork(const QUrl& url) const override;
 
     // StreamQualityControl
     qint64 bitrateOverride() const override
