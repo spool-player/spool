@@ -257,6 +257,11 @@ set(SPOOL_SHELL_SOURCES
     src/app/ArtworkScheduling.h
     src/app/TrickplayDecoder.cpp
     src/app/TrickplayDecoder.h
+    src/app/SubtitleFetcher.cpp
+    src/app/SubtitleFetcher.h
+    src/common/LegacyTextDecoder.cpp
+    src/common/LegacyTextDecoder.h
+    src/common/EncodingTables.h
     src/app/TrickplayService.cpp
     src/app/TrickplayService.h
     src/app/PendingRowGuard.cpp
@@ -456,6 +461,12 @@ set(SPOOL_CORE_SOURCES
 )
 
 add_library(spool-core STATIC ${SPOOL_CORE_SOURCES})
+if(TARGET Qt6::BundledZLIB)
+    target_link_libraries(spool-core PRIVATE Qt6::BundledZLIB)
+else()
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(spool-core PRIVATE ZLIB::ZLIB)
+endif()
 
 # Raw preview decoding uses the same libjpeg selected by the Qt toolchain,
 # never a bundled second codec. The compact scene-graph textures use QRhi.
@@ -1016,6 +1027,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     set(SPOOL_TEST_GROUPS app cache common diagnostics media platform player providers)
 
     set(SPOOL_TESTS_app
+        subtitle-fetcher tests/app/SubtitleFetcherTest.cpp
         movie-grid-model tests/models/MovieGridModelTest.cpp
         rebuffer-monitor tests/app/RebufferMonitorTest.cpp
         browse-session-controller tests/app/BrowseSessionControllerTest.cpp
@@ -1077,6 +1089,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         http-retry tests/common/HttpRetryTest.cpp
         browse-descriptor tests/common/BrowseDescriptorTest.cpp
         meta-json tests/common/MetaJsonTest.cpp
+        legacy-text-decoder tests/common/LegacyTextDecoderTest.cpp
         bounded-zstd tests/common/BoundedZstdTest.cpp
         test-supervisor tests/common/TestSupervisorTest.cpp
     )
