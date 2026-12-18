@@ -1622,7 +1622,14 @@ void Spool::PlayerControllerTestAccess::runSubtitleContract(NativeAppWindow& win
     registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
     QCoro::waitFor(std::move(consent));
     PlayerController online(&window, nullptr, nullptr, {});
-    online.m_audioOutputMode = "null";
+    // Desktop builds try a real device first, and opening one can hang where no
+    // sound server runs.
+    const QString quiet = directory + QStringLiteral("/quiet");
+    require(QDir().mkpath(quiet), "silent mpv configuration directory");
+    QFile config(quiet + QStringLiteral("/mpv.conf"));
+    require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "silent mpv configuration");
+    config.close();
+    online.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, quiet });
     online.setSubtitleSources(&hub, &registry);
     session.itemId = SourceHub::scoped(provider->id(), "film");
     session.mediaStreams.clear();
