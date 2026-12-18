@@ -588,6 +588,30 @@ QVariantList SourceHub::downloadOptions(const QString& itemId) const
     return options;
 }
 
+bool SourceHub::subtitleSearchAvailable(const QString& itemId) const
+{
+    auto *provider = owner(itemId);
+    return provider && accountEnabled(provider->id()) && provider->subtitles();
+}
+
+QCoro::Task<SubtitleResults> SourceHub::searchSubtitles(SubtitleQuery request, QString scope)
+{
+    if (!subtitleSearchAvailable(request.itemId))
+        throw std::runtime_error("unsupported_capability");
+    auto *source = owner(request.itemId)->subtitles();
+    request.itemId = rawId(request.itemId);
+    co_return co_await source->searchSubtitles(std::move(request), scope);
+}
+
+QCoro::Task<SubtitleResult> SourceHub::downloadSubtitle(SubtitleChoice request, QString scope)
+{
+    if (!subtitleSearchAvailable(request.itemId))
+        throw std::runtime_error("unsupported_capability");
+    auto *source = owner(request.itemId)->subtitles();
+    request.itemId = rawId(request.itemId);
+    co_return co_await source->downloadSubtitle(std::move(request), scope);
+}
+
 QCoro::Task<DownloadPlan> SourceHub::negotiateDownload(DownloadRequest request, QString scope)
 {
     QPointer<Provider> provider = owner(request.itemId);

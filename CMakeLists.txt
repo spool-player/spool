@@ -414,6 +414,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/SearchSource.h
     src/provider/DownloadSource.h
     src/provider/LiveTvSource.h
+    src/provider/SubtitleSource.h
+    src/provider/SubtitleSource.cpp
     src/provider/SourceHub.cpp
     src/provider/SourceHubRemote.cpp
     src/provider/SourceHub.h

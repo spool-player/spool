@@ -6,6 +6,7 @@
 #include <QCoroFuture>
 #include <QDateTime>
 #include <QDebug>
+#include <QLocale>
 #include <QPointer>
 #include <QPromise>
 #include <QScopeGuard>
@@ -77,6 +78,11 @@ namespace {
         info.codec = s.value(QStringLiteral("codec")).toString();
         info.profile = s.value(QStringLiteral("profile")).toString();
         info.language = s.value(QStringLiteral("language")).toString();
+        if (info.type == "Subtitle") {
+            info.language = subtitleLanguage(info.language);
+            info.hearingImpaired
+                = s.value("hearingImpaired").typeId() == QMetaType::Bool && s.value("hearingImpaired").toBool();
+        }
         info.title = s.value(QStringLiteral("title")).toString();
         info.displayTitle = info.title;
         info.width = s.value(QStringLiteral("width")).toInt();
@@ -460,6 +466,55 @@ PlaybackSource *PortableProvider::playback()
 QCoro::Task<QVariantMap> PortableProvider::call(QString operation, QVariantMap arguments)
 {
     return m_registry->callSource(m_accountId, std::move(operation), std::move(arguments));
+}
+
+QCoro::Task<SubtitleResults> PortableProvider::searchSubtitles(SubtitleQuery request, QString scope)
+{
+    if (request.languages.isEmpty() || request.languages.size() > 3)
+        throw std::runtime_error("invalid_languages");
+    for (auto& code : request.languages) {
+        code = subtitleLanguage(code);
+        if (code.size() != 3 || QLocale::codeToLanguage(code, QLocale::ISO639Part2B) == QLocale::AnyLanguage)
+            throw std::runtime_error("invalid_languages");
+    }
+    QVariantMap args { { "itemId", request.itemId }, { "languages", request.languages } };
+    if (!request.variantId.isEmpty())
+        args.insert("variantId", request.variantId);
+    if (!request.prefer.isEmpty())
+        args.insert("prefer", request.prefer);
+    auto result = co_await m_registry->callSource(m_accountId, "subtitleSearch", args, scope);
+    co_return decodeSubtitleResults(result);
+}
+
+QCoro::Task<SubtitleResult> PortableProvider::downloadSubtitle(SubtitleChoice request, QString scope)
+{
+    QVariantMap args { { "itemId", request.itemId }, { "candidateId", request.candidateId } };
+    if (!request.variantId.isEmpty())
+        args.insert("variantId", request.variantId);
+    if (!request.pending.isEmpty())
+        args.insert("pending", request.pending);
+    auto result = co_await m_registry->callSource(m_accountId, "subtitleDownload", args, scope);
+    SubtitleResult output;
+    if (result.contains("pending")) {
+        const auto pending = result.value("pending");
+        if (result.contains("track") || pending.typeId() != QMetaType::QString || pending.toString().isEmpty()
+            || pending.toString().size() > 4096)
+            throw std::runtime_error("subtitle_invalid");
+        output.pending = pending.toString();
+        const auto retry = result.value("retryAfterMs");
+        if (retry.typeId() == QMetaType::Double || retry.typeId() == QMetaType::Int)
+            output.retryAfterMs = qBound(500, retry.toInt(), 5000);
+    } else {
+        const auto track = result.value("track").toMap();
+        const auto index = track.value("index");
+        output.track = streamFrom(track);
+        if ((index.typeId() != QMetaType::Double && index.typeId() != QMetaType::Int)
+            || index.toDouble() != output.track.index || output.track.index < -1
+            || !decodeSubtitleFetch(track, output.track))
+            throw std::runtime_error("subtitle_invalid");
+        output.saved = result.value("saved").typeId() == QMetaType::Bool && result.value("saved").toBool();
+    }
+    co_return output;
 }
 
 QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest request, QString scope)

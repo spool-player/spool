@@ -37,7 +37,7 @@ CAPABILITIES = {"search", "userState", "reporting", "segments", "streamQuality",
                 "groupPlayback", "remoteControl", "speedTest", "downloads", "downloadTranscode",
                 "artworkOwners", "suggestions", "playbackPreferences", "settingsStorage", "itemActions",
                 "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata",
-                "originGrants", "lanProbe", "accountActivation", "liveTv"}
+                "originGrants", "lanProbe", "accountActivation", "liveTv", "subtitleSearch"}
 MAX_OPTIONAL_CAPABILITIES = 64
 UI_ROLES = {"login", "settings", "picker"}
 ROOTS = ("manifest.json", "LICENSE", "NOTICE", "logic", "ui", "assets")

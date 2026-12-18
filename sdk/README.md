@@ -47,7 +47,7 @@ assets/            icon and anything else the screens show
   remain opaque transport names; existing `.tar.zst` releases stay valid.
 - `format: 3` is the only package schema gate. The manifest has no `api` or
   `extensions` fields; packages containing either are rejected.
-- `capabilities` is required: an array of at most 25 known names, with no
+- `capabilities` is required: an array of at most 26 known names, with no
   duplicate or non-string entries. A host that does not know one refuses the
   package. Use `[]` when the provider needs none.
   Account availability is reported separately; see [Capabilities](#capabilities).
@@ -239,6 +239,22 @@ bounded endpoint, omit `speedTest`; retain explicit quality/source choices
 instead of inventing a measurement. Per-account measurements are appropriate
 for a fixed media server, not interchangeable across arbitrary stream origins.
 
+## Subtitle search
+
+Offer `subtitleSearch` to implement both operations in `SubtitleOperations`.
+Return ranked candidates for one to three languages within ten seconds.
+On `subtitleDownload`, return an external track with an absolute HTTP(S) URL
+and `fetch`, or a pending token. A poll with that token must only check readiness.
+Spool downloads the file with the supplied headers, discarding them on an
+origin change. The same rule applies to external streams with `fetch` in
+`resolve`. Other external streams must share the media origin.
+
+Report `subtitle_unavailable` for stale candidates, `subtitle_quota` for a daily
+limit, `forbidden` for revoked permission and `rate_limited` or `http_429` for
+temporary limits. Spool reserves `subtitle_not_added`, `subtitle_too_large`,
+`subtitle_invalid`, `subtitle_format_unsupported`, `subtitle_encoding_unsupported`,
+`subtitle_load_failed` and `origin_denied` for host failures.
+
 ## Offline downloads
 
 Declare and offer `downloads` for original media and additionally `downloadTranscode`
@@ -372,7 +388,7 @@ missing rows.
 
 ## Capabilities
 
-Manifest `capabilities` declares package features using these 25 names:
+Manifest `capabilities` declares package features using these 26 names:
 
 | Area | Names |
 | --- | --- |
@@ -380,6 +396,7 @@ Manifest `capabilities` declares package features using these 25 names:
 | Catalogue and queue | `artworkOwners`, `suggestions`, `itemActions`, `collectionEditing`, `playbackQueueReporting` |
 | Preferences and storage | `playbackPreferences`, `settingsStorage` |
 | Network and account | `remoteTargets`, `httpMetadata`, `originGrants`, `lanProbe`, `accountActivation` |
+| Subtitle search | `subtitleSearch` |
 | Live TV | `liveTv` |
 
 Source and operation hosts always expose the same frozen `host.capabilities`

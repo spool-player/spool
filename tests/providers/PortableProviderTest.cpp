@@ -6,6 +6,7 @@
 #include "provider/PlaybackSource.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderUiContext.h"
+#include "provider/SourceHub.h"
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -89,7 +90,7 @@ SPOOL_TEST_MAIN("portable-provider")
     package.files["logic/provider.mjs"] = script.readAll();
     QJsonObject manifest = QJsonDocument::fromJson(package.files.value("manifest.json")).object();
     manifest["capabilities"]
-        = QJsonArray { "search", "userState", "reporting", "downloads", "suggestions", "segments" };
+        = QJsonArray { "search", "userState", "reporting", "downloads", "subtitleSearch", "suggestions", "segments" };
     package.files["manifest.json"] = QJsonDocument(manifest).toJson();
     package.manifest = *ProviderManifest::parse(package.files.value("manifest.json"));
     const QString installs = directory.filePath("providers");
@@ -101,6 +102,7 @@ SPOOL_TEST_MAIN("portable-provider")
     registry.setInstallDirectory(installs);
     registry.loadModules();
     QCoro::waitFor(registry.restore());
+    SourceHub hub(&registry);
     auto *disabled = addAccount(registry, "disabled", {});
     require(!disabled->search() && !disabled->downloads(), "unsupported optional interfaces are absent");
     require(QCoro::waitFor(disabled->fetchSearchSuggestions()).empty(), "unsupported suggestions return empty");
@@ -109,6 +111,8 @@ SPOOL_TEST_MAIN("portable-provider")
     rejects(disabled->setItemFavorite("film", true), "unsupported_capability");
     rejects(disabled->setItemPlayed("film", true), "unsupported_capability");
     rejects(disabled->setItemPlaybackPosition("film", 42), "unsupported_capability");
+    rejects(disabled->searchSubtitles({ "film", {}, { "eng" } }, "sub"), "unsupported_capability");
+    rejects(disabled->downloadSubtitle({ "film", {}, "id" }, "sub"), "unsupported_capability");
     rejects(disabled->negotiateDownload({ "film" }, "download"), "unsupported_capability");
     rejects(disabled->playback()->fetchMediaSegments("film"), "unsupported_capability");
     require(QCoro::waitFor(disabled->call("state")).value("calls").toList().isEmpty(),
@@ -116,7 +120,7 @@ SPOOL_TEST_MAIN("portable-provider")
 
     auto *provider = addAccount(registry, "enabled",
         { { "search", true }, { "userState", true }, { "reporting", true }, { "downloads", true },
-            { "suggestions", true }, { "segments", true } });
+            { "subtitleSearch", true }, { "suggestions", true }, { "segments", true } });
     require(provider->search() && provider->downloads(), "offered capabilities expose interfaces");
     int changes = 0;
     QObject::connect(provider, &Provider::capabilitiesChanged, &app, [&] { ++changes; });
@@ -128,6 +132,55 @@ SPOOL_TEST_MAIN("portable-provider")
     const auto configure = [&](const QString& operation, const QVariantMap& rule) {
         QCoro::waitFor(provider->call("configure", { { operation, rule } }));
     };
+    {
+        const auto film = hub.scoped(provider->id(), "film");
+        require(hub.subtitleSearchAvailable(film) && !hub.subtitleSearchAvailable(hub.scoped(disabled->id(), "film")),
+            "subtitle availability follows the owning account");
+        require(subtitleLanguage("en") == "eng" && subtitleLanguage("eng") == "eng" && subtitleLanguage("ger") == "ger"
+                && subtitleLanguage("deu") == "ger" && subtitleLanguage("pt-BR") == "por"
+                && subtitleLanguage("pob") == "por",
+            "normalise subtitle language aliases");
+        rejects(hub.searchSubtitles({ film, {}, {} }, "sub"), "invalid_languages");
+        rejects(hub.searchSubtitles({ film, {}, { "eng", "ger", "por", "spa" } }, "sub"), "invalid_languages");
+        require(QCoro::waitFor(provider->call("state")).value("calls").toList().isEmpty(),
+            "invalid queries stay out of JS");
+        QVariantList rows { QVariantMap { { "id", 42 }, { "title", "bad" }, { "language", "eng" } } };
+        for (int i = 0; i < 205; ++i)
+            rows.append(QVariantMap { { "id", QString::number(i) }, { "language", "en" },
+                { "title", "a\nb" + QString(220, 'x') }, { "comment", QString(130, 'y') },
+                { "uploadedAt", "0001-01-01" }, { "unknown", true } });
+        configure("subtitleSearch", { { "result", QVariantMap { { "candidates", rows }, { "incomplete", true } } } });
+        const auto results = QCoro::waitFor(hub.searchSubtitles({ film, {}, { "en" } }, "sub"));
+        require(results.incomplete && results.candidates.size() == 200, "cap valid candidates");
+        const auto first = results.candidates.first().toMap();
+        require(first.value("id") == "0" && first.value("language") == "eng"
+                && first.value("title").toString().startsWith("a b") && first.value("title").toString().size() == 200
+                && first.value("comment").toString().size() == 120 && !first.contains("uploadedAt")
+                && !first.contains("unknown"),
+            "sanitize result rows");
+        SubtitleChoice choice { film, "variant", "12345678:id", "abcdef01:pending" };
+        configure("subtitleDownload", { { "result", QVariantMap { { "pending", "next" }, { "retryAfterMs", 100 } } } });
+        const auto pending = QCoro::waitFor(hub.downloadSubtitle(choice, "sub"));
+        require(pending.pending == "next" && pending.retryAfterMs == 500, "bound pending delay");
+        const auto sent
+            = QCoro::waitFor(provider->call("state")).value("calls").toList().last().toMap().value("args").toMap();
+        require(sent.value("itemId") == "film" && sent.value("candidateId") == choice.candidateId
+                && sent.value("pending") == choice.pending,
+            "only item IDs are unscoped");
+        QVariantMap track { { "type", "Subtitle" }, { "index", -1 }, { "external", true },
+            { "url", "https://fixture.invalid/sub" } };
+        configure("subtitleDownload", { { "result", QVariantMap {} } });
+        rejects(hub.downloadSubtitle(choice, "sub"), "subtitle_invalid");
+        configure("subtitleDownload", { { "result", QVariantMap { { "track", track } } } });
+        rejects(hub.downloadSubtitle(choice, "sub"), "subtitle_invalid");
+        track.insert("fetch", QVariantMap {});
+        configure("subtitleDownload", { { "result", QVariantMap { { "track", track }, { "saved", true } } } });
+        const auto ready = QCoro::waitFor(hub.downloadSubtitle(choice, "sub"));
+        require(ready.saved && ready.track.nativeFetch, "ready track opts into native fetching");
+        track.insert("url", "/relative");
+        configure("subtitleDownload", { { "result", QVariantMap { { "track", track } } } });
+        rejects(hub.downloadSubtitle(choice, "sub"), "subtitle_invalid");
+    }
     require(QCoro::waitFor(provider->fetchSimilarItems("film")).empty(), "missing optional list returns empty");
     require(QCoro::waitFor(provider->fetchLibraryFilterOptions("library")).isEmpty(),
         "missing optional object operation returns empty");

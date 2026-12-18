@@ -17,7 +17,7 @@ export function createSource(config) {
     };
     for (const operation of ['browse', 'seasons', 'episodes', 'latest', 'resume', 'nextUp',
         'relatedMedia', 'personItems', 'items', 'details', 'libraries', 'browseIndex',
-        'search', 'suggestions', 'favorite', 'played', 'progress', 'report', 'resolve', 'download']) {
+        'search', 'suggestions', 'favorite', 'played', 'progress', 'report', 'resolve', 'download', 'subtitleSearch', 'subtitleDownload']) {
         source[operation] = function(args) {
             calls.push({operation, args});
             const rule = rules[operation] || {};

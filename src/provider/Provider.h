@@ -10,6 +10,7 @@ namespace Spool {
 class ArtworkSource;
 class Catalog;
 class DownloadSource;
+class SubtitleSource;
 class LiveTvSource;
 class PlaybackSource;
 class SearchSource;
@@ -48,6 +49,7 @@ public:
         DownloadTranscode = 1u << 10,
         // Channels, a programme guide and live playback.
         LiveTv = 1u << 11,
+        SubtitleSearch = 1u << 12,
     };
     Q_DECLARE_FLAGS(Capabilities, Capability)
     Q_FLAG(Capabilities)
@@ -70,6 +72,10 @@ public:
         return nullptr;
     }
     virtual StreamQualityControl *streamQuality()
+    {
+        return nullptr;
+    }
+    virtual SubtitleSource *subtitles()
     {
         return nullptr;
     }
