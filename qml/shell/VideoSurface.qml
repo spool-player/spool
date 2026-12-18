@@ -191,7 +191,8 @@ FocusScope {
             anchors.fill: parent
             visible: root.active
             enabled: visible && root.overlay !== null && !root.overlay.subtitleSettingsVisible &&
-                     !root.overlay.queuePanelVisible && !root.overlay.chaptersPanelVisible
+                     !root.overlay.queuePanelVisible && !root.overlay.browsePanelVisible &&
+                     !root.overlay.chaptersPanelVisible
             focus: enabled
             z: 3
 

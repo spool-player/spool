@@ -861,6 +861,13 @@ FocusScope {
         showControls("actions")
     }
 
+    function focusQueuePanel() {
+        if (!queuePanelVisible || browsePanelVisible)
+            return
+        queuePanel.forceActiveFocus()
+        queuePanel.focusRow(playQueue ? playQueue.currentIndex : 0)
+    }
+
     function openQueuePanel() {
         menuKind = ""
         chaptersPanelVisible = false
@@ -872,10 +879,7 @@ FocusScope {
         // so scrubbing and skipping keep working while the list is open. Note
         // hideControls() would refuse anyway once queuePanelVisible pins it.
         showControls("actions")
-        Qt.callLater(function () {
-            queuePanel.forceActiveFocus()
-            queuePanel.focusRow(playQueue ? playQueue.currentIndex : 0)
-        })
+        Qt.callLater(focusQueuePanel)
     }
 
     // The sheet sits in the queue's own slot and Back returns to the queue,
@@ -884,6 +888,8 @@ FocusScope {
         browsePanelVisible = true
         showControls("actions")
         Qt.callLater(function () {
+            if (!browsePanelVisible || !browsePanel)
+                return
             browsePanel.forceActiveFocus()
             browsePanel.focusContent()
         })
@@ -894,10 +900,7 @@ FocusScope {
             return
         browsePanelVisible = false
         showControls("actions")
-        Qt.callLater(function () {
-            queuePanel.forceActiveFocus()
-            queuePanel.focusRow(playQueue ? playQueue.currentIndex : 0)
-        })
+        Qt.callLater(focusQueuePanel)
     }
 
     function queuePanelLongPress() {
@@ -1369,6 +1372,7 @@ FocusScope {
         chrome.closeSyncPlayMenu()
         audioSyncVisible = false
         subtitleSettingsVisible = false
+        browsePanelVisible = false
         queuePanelVisible = false
         focusZone = "timeline"
         chaptersPanelVisible = false

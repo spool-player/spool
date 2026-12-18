@@ -107,6 +107,13 @@ TestCase {
     }
 
     QtObject {
+        id: home
+        property var resumeItems: null
+        property var nextUpItems: null
+        property var latestLibraryRows: []
+    }
+
+    QtObject {
         id: browse
         property var items: null
         property string containerId: ""
@@ -154,6 +161,8 @@ TestCase {
         property string pictureMode: "fit"
         property var subtitleTracks: ["Off", "English - PGS", "French - SRT", "Spanish - DVD"]
         property int secondarySubtitleIndex: 0
+        function releaseMpvKeys() {
+        }
         function setPictureMode(mode) {
             pictureMode = mode
         }
@@ -227,6 +236,7 @@ TestCase {
         SurfaceFixture.install("App", app)
         SurfaceFixture.install("Content", content)
         SurfaceFixture.install("Browse", browse)
+        SurfaceFixture.install("Home", home)
         SurfaceFixture.install("Settings", settings)
         SurfaceFixture.install("ItemState", itemState)
         SurfaceFixture.install("Router", router)
@@ -234,6 +244,21 @@ TestCase {
         SurfaceFixture.install("LiveTv", liveTv)
         SurfaceFixture.install("ProviderCapabilities", capabilities)
         SurfaceFixture.install("NativeWindow", nativeWindow)
+    }
+
+    function test_hidingPlayerDismissesQueueBrowser() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.openQueuePanel()
+        overlay.openBrowsePanel()
+        tryVerify(() => overlay.browsePanel && overlay.browsePanel.visible)
+        overlay.visible = false
+        overlay.visible = true
+        wait(0)
+        verify(!overlay.queuePanelVisible)
+        verify(!overlay.browsePanelVisible)
+        verify(!overlay.browsePanel)
+        compare(overlay.focusZone, "timeline")
     }
 
     function test_playerOptions() {
