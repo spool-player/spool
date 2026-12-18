@@ -1010,8 +1010,8 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::gatherHome(HomeQuery query, Fetch
             if (request.provider && source(request.accountId) == request.provider
                 && containsHomeItem(query, scoped(request.accountId, QStringLiteral("home"))))
                 lists.push_back(collapseMultiEpisodeItems(scopedItems(std::move(items), request.accountId)));
-        } catch (const std::exception&) {
-            qWarning() << "hub: Home feed unavailable from one selected account";
+        } catch (const std::exception& error) {
+            qWarning().noquote() << "hub: Home feed unavailable from" << failureSource(guard, request.accountId, error);
             if (!guard)
                 co_return {};
             if (query.failedAccounts)
@@ -1632,8 +1632,8 @@ template <typename Fetch> QCoro::Task<std::vector<MovieItem>> SourceHub::gather(
             if (!guard)
                 co_return {};
             lists.push_back(scopedItems(std::move(items), accountId));
-        } catch (const std::exception&) {
-            qWarning() << "hub: one account was left out of a merged list";
+        } catch (const std::exception& error) {
+            qWarning().noquote() << "hub: merged list unavailable from" << failureSource(guard, accountId, error);
         }
     }
     if (!guard)
@@ -1934,7 +1934,7 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing()
                 recovered.append(accountId);
         } catch (const std::exception& error) {
             // One unreachable server must not hide the others' libraries.
-            qWarning() << "hub: libraries unavailable from one account";
+            qWarning().noquote() << "hub: libraries unavailable from" << failureSource(guard, accountId, error);
             listing.unavailableAccounts.append(accountId);
             if (guard && classifyItemLookupFailure(QString::fromUtf8(error.what())) == ItemLookupFailure::Transient)
                 m_transientlyUnavailableAccounts.insert(accountId);
@@ -1953,6 +1953,19 @@ QCoro::Task<QVariantMap> SourceHub::fetchLibraryFilterOptions(QString libraryId,
     if (!provider)
         co_return QVariantMap {};
     co_return co_await provider->catalog()->fetchLibraryFilterOptions(rawId(libraryId), collectionType);
+}
+
+QString SourceHub::failureSource(const QPointer<SourceHub>& hub, const QString& accountId, const std::exception& error)
+{
+    // A provider's own message can carry a URL, a token or a response body.
+    // Only a code it threw on purpose is fit for the log; the account is
+    // named by its module, which says which provider failed. A request can
+    // fail after the hub is gone, so it is asked for the module only if alive.
+    static const QRegularExpression code(QStringLiteral("\\A[a-z][a-z0-9_]{0,47}\\z"));
+    const QString what = QString::fromUtf8(error.what());
+    const QString module = hub ? hub->m_homeAccountModules.value(accountId) : QString();
+    return QStringLiteral("%1: %2").arg(module.isEmpty() ? QStringLiteral("unknown provider") : module,
+        code.match(what).hasMatch() ? what : QStringLiteral("provider_error"));
 }
 
 SourceHub::ItemLookupFailure SourceHub::classifyItemLookupFailure(const QString& detail)
@@ -2041,18 +2054,20 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
         } catch (const std::exception& error) {
             const ItemLookupFailure kind = classifyItemLookupFailure(QString::fromUtf8(error.what()));
             if (kind == ItemLookupFailure::Transient) {
-                qWarning() << "hub: items transiently unavailable from one account";
+                qWarning().noquote() << "hub: items transiently unavailable from"
+                                     << failureSource(guard, accountId, error);
                 if (guard)
                     m_transientlyUnavailableAccounts.insert(accountId);
                 lookup.transientFailedAccounts.append(accountId);
                 lookup.hadTransientFailures = true;
             } else if (kind == ItemLookupFailure::Authoritative) {
-                qWarning() << "hub: items authoritatively missing from one account";
+                qWarning().noquote() << "hub: items authoritatively missing from"
+                                     << failureSource(guard, accountId, error);
                 if (guard)
                     m_transientlyUnavailableAccounts.remove(accountId);
                 lookup.authoritativeFailedAccounts.append(accountId);
             } else {
-                qWarning() << "hub: items skipped for unavailable account";
+                qWarning().noquote() << "hub: items skipped from" << failureSource(guard, accountId, error);
                 if (guard)
                     m_transientlyUnavailableAccounts.remove(accountId);
                 lookup.accountFailedAccounts.append(accountId);
@@ -2180,11 +2195,11 @@ QCoro::Task<void> SourceHub::searchOne(std::shared_ptr<SearchRun> run, size_t in
             rememberAlternates(*run, alternates);
             run->update(std::move(merged));
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception& error) {
         if (!run->scope.isEmpty() && run->plan.size() == 1)
             throw;
         if (guard && (!run->serial || run->serial == m_searchSerial))
-            qWarning() << "hub: one account was left out of search";
+            qWarning().noquote() << "hub: search results unavailable from" << failureSource(guard, accountId, error);
     }
 }
 
