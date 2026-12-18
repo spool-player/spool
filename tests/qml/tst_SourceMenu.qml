@@ -59,6 +59,13 @@ TestCase {
     QtObject {
         id: app
         property bool busy: false
+        property string busyText: ""
+        property var playbackAlternates: []
+        property var upNextItem: ({
+                                      "title": ""
+                                  })
+        property string upNextEpisodeCode: ""
+        property real upNextProgress: 0
         property string playingItemId: "den:film"
         property var bufferingPrompt: ({})
         property real upNextRemainingSeconds: 0
@@ -110,12 +117,15 @@ TestCase {
         id: settings
         property var values: ({})
         property int audioDelayMs: 0
+        property string audioDelayTargetLabel: "Speakers"
+        property var activeAudioFilterNames: []
         property bool nightModeEnabled: false
         property bool nightModeAvailable: false
     }
 
     QtObject {
         id: capabilities
+        property bool streamQuality: false
         property bool segments: false
         property bool groupPlayback: false
     }
@@ -133,9 +143,25 @@ TestCase {
         property bool seeking: false
         property string mediaKind: "video"
         property var audioTracks: []
-        property var subtitleTracks: []
+        property var chapters: []
+        property bool trickplayAvailable: false
+        property real volume: 80
+        signal playbackStateChanged
+        property string title: "The Glass Estuary"
+        property string errorText: ""
+        property string playbackMethod: "Remux"
+        property bool pictureModeAvailable: true
+        property string pictureMode: "fit"
+        property var subtitleTracks: ["Off", "English - PGS", "French - SRT", "Spanish - DVD"]
+        property int secondarySubtitleIndex: 0
+        function setPictureMode(mode) {
+            pictureMode = mode
+        }
+        function selectSecondarySubtitle(index) {
+            secondarySubtitleIndex = index
+        }
         property int selectedAudioIndex: -1
-        property int selectedSubtitleIndex: -1
+        property int selectedSubtitleIndex: 1
         property double positionSeconds: 60
         property double durationSeconds: 6000
         property double activeSegmentEndSeconds: 0
@@ -146,6 +172,13 @@ TestCase {
         property int fileAudioDelayMs: 0
         property bool audioPassthroughEnabled: false
         property bool debugOsdVisible: false
+    }
+
+    QtObject {
+        id: liveTv
+        property var targetChannel: ({})
+        property string pendingNumber: ""
+        signal numberNotFound(string number)
     }
 
     QtObject {
@@ -198,8 +231,56 @@ TestCase {
         SurfaceFixture.install("ItemState", itemState)
         SurfaceFixture.install("Router", router)
         SurfaceFixture.install("Player", player)
+        SurfaceFixture.install("LiveTv", liveTv)
         SurfaceFixture.install("ProviderCapabilities", capabilities)
         SurfaceFixture.install("NativeWindow", nativeWindow)
+    }
+
+    function test_playerOptions() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        const findAction = action => overlay.debugOptions.findIndex(row => row.action === action)
+        player.pictureModeAvailable = false
+        player.selectedSubtitleIndex = 0
+        compare(findAction("picture"), -1)
+        compare(findAction("secondary"), -1)
+        player.pictureModeAvailable = true
+        player.selectedSubtitleIndex = 1
+        player.pictureMode = "stretch"
+        player.secondarySubtitleIndex = 3
+        overlay.openMenu("debug")
+        compare(overlay.menuDetail(findAction("stats")), "Remux")
+        overlay.activateMenuItem(findAction("picture"))
+        compare(overlay.menuKind, "picture")
+        const menu = Utils.find(overlay, item => typeof item.clampEnabled === "function" && item.count === 6)
+        verify(menu)
+        tryCompare(menu, "currentIndex", 2)
+        verify(overlay.menuItemSelected(2))
+        tryVerify(() => menu.currentItem && menu.currentItem.Accessible.focused)
+        compare(menu.currentItem.Accessible.name, "Stretch")
+        verify(menu.currentItem.Accessible.checked)
+        overlay.routeKey(Qt.Key_Up, "press", false)
+        overlay.activate()
+        compare(player.pictureMode, "fill")
+        compare(overlay.menuKind, "")
+        overlay.openMenu("debug")
+        overlay.activateMenuItem(findAction("secondary"))
+        compare(overlay.menuKind, "secondary")
+        compare(overlay.menuOptions.map(choice => choice.track), [0, 2, 3])
+        tryCompare(menu, "currentIndex", 2)
+        verify(overlay.menuItemSelected(2))
+        tryVerify(() => menu.currentItem && menu.currentItem.Accessible.focused)
+        compare(menu.currentItem.Accessible.name, "Spanish - DVD")
+        overlay.routeKey(Qt.Key_Up, "press", false)
+        overlay.activate()
+        compare(player.secondarySubtitleIndex, 2)
+        compare(player.selectedSubtitleIndex, 1)
+        compare(overlay.menuKind, "")
+        overlay.openMenu("secondary")
+        tryCompare(menu, "currentIndex", 1)
+        overlay.routeKey(Qt.Key_Up, "press", false)
+        overlay.activate()
+        compare(player.secondarySubtitleIndex, 0)
     }
 
     function openPage(progress) {

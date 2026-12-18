@@ -56,11 +56,16 @@ Item {
         duration: 80
     }
 
+    component DiagnosticLine: SecondaryText {
+        Layout.maximumWidth: parent ? parent.width : 0
+        wrapMode: elide === Text.ElideNone ? Text.WordWrap : Text.NoWrap
+    }
+
     Rectangle {
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.margins: Metrics.scaled(18)
-        width: Metrics.scaled(420)
+        width: Math.min(Metrics.scaled(420), Math.max(1, root.width - 2 * anchors.margins))
         height: diagColumn.implicitHeight + Metrics.scaled(24)
         color: "#E6161616"
         border.width: 1
@@ -71,31 +76,37 @@ Item {
             anchors.fill: parent
             anchors.margins: Metrics.scaled(12)
             spacing: Metrics.scaled(4)
-            SecondaryText {
+            DiagnosticLine {
                 text: "Diagnostics"
                 color: Theme.textPrimary
                 font.weight: Font.DemiBold
             }
-            SecondaryText {
+            DiagnosticLine {
                 text: "CPU  system " + root.systemCpu(SystemPerformance.systemCpuPercent) + "  app " + root.cpu(
                           SystemPerformance.processCpuPercent)
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: !root.playbackActive
                 text: "Playback  idle"
                 color: Theme.textMuted
             }
-            SecondaryText {
+            DiagnosticLine {
+                visible: root.playbackActive && Boolean(Player.playbackMethod)
+                Layout.fillWidth: true
+                text: qsTr("Playback  %1").arg(Player.playbackMethod || "")
+                Accessible.name: text
+            }
+            DiagnosticLine {
                 visible: root.playbackActive
                 text: "mpv  total " + root.cpu(SystemPerformance.mpvCpuPercent) + "  video decode " + root.cpu(
                           SystemPerformance.videoDecodeCpuPercent)
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.playbackActive
                 text: "audio  decode " + root.cpu(SystemPerformance.audioDecodeCpuPercent) + "  output " + root.cpu(
                           SystemPerformance.audioOutputCpuPercent)
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.playbackActive
                 text: "Dropped frames  decoder " + Player.decoderDroppedFrames + "  output "
                       + Player.outputDroppedFrames + "  late " + Player.delayedFrames
@@ -103,44 +114,42 @@ Item {
             // The number that catches a renderer falling behind. Video synced
             // to audio does not drop frames when it cannot keep up; it runs
             // slow, and only the rate shows it.
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.playbackActive
                 text: "Frame rate  " + Player.outputFps.toFixed(2) + " of " + Player.containerFps.toFixed(2) + " fps"
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: SystemPerformance.systemStatsAvailable
                 text: "Load  " + SystemPerformance.loadOne.toFixed(2) + "  " + SystemPerformance.loadFive.toFixed(2)
                       + "  " + SystemPerformance.loadFifteen.toFixed(2)
             }
-            SecondaryText {
+            DiagnosticLine {
                 text: "App memory  " + root.formatBytes(SystemPerformance.processRssBytes) + " RSS  " + root.formatBytes(
                           SystemPerformance.processAnonymousBytes) + " anon"
             }
-            SecondaryText {
+            DiagnosticLine {
                 text: "System memory  " + root.formatBytes(SystemPerformance.systemUsedBytes) + " / " + root.formatBytes(
                           SystemPerformance.systemTotalBytes) + "  free " + root.formatBytes(
                           SystemPerformance.systemAvailableBytes)
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: !root.latencyRecorded
-                Layout.maximumWidth: Metrics.scaled(396)
                 text: "Input latency  not recorded · turn on Record input latency"
                 color: Theme.textMuted
                 elide: Text.ElideRight
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.latencyRecorded
                 text: "Input  " + InputLatency.lastLatencyMs.toFixed(2) + " ms  worst " + InputLatency.worstLatencyMs.toFixed(
                           2) + " ms  budget " + InputLatency.frameBudgetMs.toFixed(2) + " ms"
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.latencyRecorded
                 text: "Frames  late " + InputLatency.lateCount + "  missed " + InputLatency.missedFrameCount
                       + "  samples " + InputLatency.sampleCount
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.syncPlayActive
-                Layout.maximumWidth: Metrics.scaled(396)
                 text: !root.syncPlayActive ? "" : "Group  " + (root.syncPlay.groupState || "Unknown") + (
                                                  root.syncPlay.groupStateReason ? " / "
                                                                                   + root.syncPlay.groupStateReason :
@@ -148,34 +157,30 @@ Item {
                                                                                          ? "  ·  waiting to play" : "")
                 elide: Text.ElideRight
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.syncPlayActive
-                Layout.maximumWidth: Metrics.scaled(396)
                 text: !root.syncPlayActive ? "" : "Time sync  " + "server  offset " + root.signedMs(
                                                  root.syncPlay.clockOffsetMs) + "  ping " + Number(root.syncPlay.pingMs
                                                                                                    || 0).toFixed(2)
                                              + " ms"
                 elide: Text.ElideRight
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.syncPlayActive
-                Layout.maximumWidth: Metrics.scaled(396)
                 text: !root.syncPlayActive ? "" : "Playback drift  " + (root.syncPlay.playbackDiffValid ? root.signedMs(
                                                                                                               root.syncPlay.playbackDiffMs) :
                                                                                                           "—") + "  method "
                                              + root.syncPlay.syncMethod + "  (ignore <100 ms; seek ≥400 ms)"
                 elide: Text.ElideRight
             }
-            SecondaryText {
+            DiagnosticLine {
                 visible: root.latencyRecorded
-                Layout.maximumWidth: Metrics.scaled(396)
                 text: "Stage  " + InputLatency.lastStage + (InputLatency.lastRouteSample.length > 0 ? "  ·  "
                                                                                                       + InputLatency.lastRouteSample :
                                                                                                       "")
                 elide: Text.ElideRight
             }
-            SecondaryText {
-                Layout.maximumWidth: Metrics.scaled(396)
+            DiagnosticLine {
                 text: "UI  " + root.width + "x" + root.height + "  " + Metrics.scale.toFixed(2) + "  " + Metrics.lane(
                           root.width) + "  " + root.route + (root.focusedItemId.length > 0 ? "  ·  "
                                                                                              + root.focusedItemId : "")

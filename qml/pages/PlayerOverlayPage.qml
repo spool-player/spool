@@ -180,6 +180,32 @@ FocusScope {
     readonly property var actions: transportActions.concat(utilityActions)
     // Each row carries what it does, so inserting one cannot silently rewire
     // the others the way a list of bare labels dispatched by position did.
+    readonly property var pictureOptions: [
+        {
+            "mode": "fit",
+            "label": qsTr("Fit")
+        },
+        {
+            "mode": "fill",
+            "label": qsTr("Fill (crop)")
+        },
+        {
+            "mode": "stretch",
+            "label": qsTr("Stretch")
+        },
+        {
+            "mode": "4:3",
+            "label": "4:3"
+        },
+        {
+            "mode": "16:9",
+            "label": "16:9"
+        },
+        {
+            "mode": "2.35:1",
+            "label": "2.35:1"
+        }
+    ]
     readonly property var debugOptions: {
         const values = [
                   {
@@ -205,6 +231,16 @@ FocusScope {
                         "label": "Sleep timer",
                         "enabled": !syncPlayActive
                     })
+        if (!audioOnly && hasPlayer && player.pictureModeAvailable)
+            values.push({
+                            "action": "picture",
+                            "label": qsTr("Picture size")
+                        })
+        if (!audioOnly && hasPlayer && player.selectedSubtitleIndex > 0 && player.subtitleTracks.length > 2)
+            values.push({
+                            "action": "secondary",
+                            "label": qsTr("Second subtitle")
+                        })
         if (!audioOnly)
             values.push({
                             "action": "subtitleSettings",
@@ -239,6 +275,19 @@ FocusScope {
     }
     property int sourceOptionsRequest: 0
     readonly property var menuOptions: {
+        if (menuKind === "picture")
+            return pictureOptions
+        if (menuKind === "secondary") {
+            const choices = []
+            for (let track = 0; track < player.subtitleTracks.length; ++track) {
+                if (track !== player.selectedSubtitleIndex)
+                    choices.push({
+                                     "label": player.subtitleTracks[track],
+                                     "track": track
+                                 })
+            }
+            return choices
+        }
         if (menuKind === "subtitles")
             return hasPlayer ? player.subtitleTracks : []
         if (menuKind === "audio")
@@ -525,6 +574,10 @@ FocusScope {
     }
 
     function menuTitle() {
+        if (menuKind === "picture")
+            return qsTr("Picture size")
+        if (menuKind === "secondary")
+            return qsTr("Second subtitle")
         if (menuKind === "subtitles")
             return "Subtitles"
         if (menuKind === "audio")
@@ -546,6 +599,8 @@ FocusScope {
     }
 
     function menuLabel(item) {
+        if (menuKind === "picture" || menuKind === "secondary")
+            return item.label
         if (menuKind === "source")
             return String(item && item.name || "")
         if (menuKind === "quality" || menuKind === "debug" || menuKind === "repeat" || menuKind === "sleep")
@@ -564,6 +619,14 @@ FocusScope {
             return SourceChoices.detail(sourceOptions[index])
         }
         const action = debugAction(index)
+        if (action === "stats")
+            return player.playbackMethod || ""
+        if (action === "secondary")
+            return player.subtitleTracks[player.secondarySubtitleIndex] || ""
+        if (action === "picture") {
+            const option = pictureOptions.find(entry => entry.mode === player.pictureMode)
+            return option ? option.label : ""
+        }
         if (action === "nightMode" && player.audioPassthroughEnabled)
             return qsTr("Paused during audio passthrough")
         // Playback speed is the one row a SyncPlay group takes away; repeat
@@ -585,6 +648,10 @@ FocusScope {
     }
 
     function menuItemSelected(index) {
+        if (menuKind === "picture")
+            return Boolean(menuOptions[index] && menuOptions[index].mode === player.pictureMode)
+        if (menuKind === "secondary")
+            return Boolean(menuOptions[index] && menuOptions[index].track === player.secondarySubtitleIndex)
         if (menuKind === "quality")
             return Boolean(qualityOptions[index] && qualityOptions[index].selected)
         if (menuKind === "source")
@@ -624,6 +691,8 @@ FocusScope {
             initialIndex = player.selectedAudioIndex
         else if (hasPlayer && kind === "subtitles")
             initialIndex = player.selectedSubtitleIndex
+        else if (kind === "picture" || kind === "secondary")
+            initialIndex = menuOptions.findIndex((entry, index) => menuItemSelected(index))
         else if (kind === "source")
             initialIndex = sourceOptionIndex(App.playingItemId)
         chrome.resetMenu(Math.max(0, initialIndex))
@@ -659,7 +728,11 @@ FocusScope {
 
     function activateMenuItem(index) {
         const kind = menuKind
-        if (kind === "subtitles" && hasPlayer && player.subtitleTracks.length > 0)
+        if (kind === "picture" && menuOptions[index])
+            player.setPictureMode(menuOptions[index].mode)
+        else if (kind === "secondary" && menuOptions[index])
+            player.selectSecondarySubtitle(menuOptions[index].track)
+        else if (kind === "subtitles" && hasPlayer && player.subtitleTracks.length > 0)
             player.selectSubtitle(index)
         else if (kind === "audio" && hasPlayer && player.audioTracks.length > 0)
             player.selectAudio(index)
@@ -691,7 +764,7 @@ FocusScope {
             if (action === "" || action === "speed" || (action === "nightMode" && !nightModeAvailable))
                 return
             menuKind = ""
-            if (action === "quality" || action === "source") {
+            if (action === "quality" || action === "source" || action === "picture" || action === "secondary") {
                 openMenu(action)
                 return
             }
