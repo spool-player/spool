@@ -26,6 +26,8 @@ public:
     // playback reports an empty repeat mode.
     bool setQueue(const std::vector<PlaybackQueueItem>& queue, const QString& repeatMode, bool shuffled);
     quint64 stop(qint64 positionTicks, bool failed, double playbackRate = 1.0, bool watched = false);
+    // A stop report is on its way. One waiting to be retried does not count.
+    bool stopInFlight() const;
 
 signals:
     void reportFailed(const QString& operation, const QString& message);
@@ -36,6 +38,8 @@ signals:
     // A stop report reached the source, or gave up; for a live session the
     // source has closed its stream by then.
     void stopSettled(quint64 reportId);
+    // The source has the stop, so its saved state now includes this session.
+    void stopAccepted(quint64 reportId);
 
 private:
     struct Report {
@@ -52,6 +56,7 @@ private:
         bool stopFailed = false;
         bool watched = false;
         bool stopFinished = false;
+        bool stopRetryWaiting = false;
         std::shared_ptr<Report> predecessor;
         std::weak_ptr<Report> successor;
     };

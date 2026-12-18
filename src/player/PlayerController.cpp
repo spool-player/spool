@@ -70,6 +70,15 @@ namespace {
         return level;
     }
 
+    constexpr int kPlayingReportMs = 5000;
+    // A paused player keeps reporting, as first-party clients do: Jellyfin
+    // ends a paused transcode after 60 s without word and the session after
+    // five minutes.
+    constexpr int kPausedReportMs = 10000;
+    // A pause lands a little after it was asked for. Positions this close are
+    // the same pause.
+    constexpr double kSamePauseSeconds = 0.5;
+
     constexpr uint64_t kTimePosRefreshReply = 0x6a666e7074730001ULL;
     constexpr uint64_t kInitialTrackListReply = 0x747261636b730001ULL;
     constexpr uint64_t kInitialSubtitleAddReply = 0x747261636b730002ULL;
@@ -479,7 +488,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         });
     }
     m_idleMpvPreparationEnabled = platformIdleMpvPreparationEnabled();
-    m_progressTimer.setInterval(5000);
+    m_progressTimer.setInterval(kPlayingReportMs);
     m_playerStatsTimer.setInterval(5000);
     m_uiPositionTimer.setInterval(250);
     m_backGuardTimer.setSingleShot(true);
@@ -588,8 +597,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         if (!m_sessionActive)
             return;
 
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        sendProgressReport(m_paused);
     });
     connect(&m_playerStatsTimer, &QTimer::timeout, this, [this] {
         qInfo() << "player: stats" << "positionSeconds=" << m_positionTracker.position() << "paused=" << m_paused
@@ -606,6 +614,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         &PlayerController::watchedPersistenceRequested, Qt::QueuedConnection);
     // Queued, so a stop that settles at once still reaches a waiter.
     connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
+        Qt::QueuedConnection);
+    connect(&m_reporter, &PlaybackReporter::stopAccepted, this, &PlayerController::playbackStopAccepted,
         Qt::QueuedConnection);
     if (m_api)
         connect(m_api, &PlaybackSource::mediaOriginWanted, this, &PlayerController::preconnectMedia);
@@ -2454,8 +2464,19 @@ void PlayerController::applyMpvPauseState(bool paused)
     m_paused = paused;
     // A pause freezes the UI estimate. Read the final playback position even
     // when mpv has no later frames to trigger a time-pos observation.
-    requestMpvPositionRefresh(paused ? "pause" : "unpause");
+    refreshPositionThenReport(paused ? "pause" : "unpause");
     notifyPlaybackStateChanged();
+}
+
+void PlayerController::reportForBackground()
+{
+    // A pause asked for on the way out may not have reached mpv yet.
+    reportProgressNow(mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused, true);
+}
+
+bool PlayerController::stopReportInFlight() const
+{
+    return m_reporter.stopInFlight();
 }
 
 void PlayerController::prepareForBackground()
@@ -2784,8 +2805,7 @@ void PlayerController::updateReportedStreamSelection(bool sendProgress)
         emit streamSelectionChanged(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     const bool reportChanged = m_reporter.setStreamIndexes(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     if (reportChanged && sendProgress && m_sessionActive)
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        sendProgressReport(m_paused);
 }
 
 void PlayerController::setQueueState(
@@ -3244,8 +3264,7 @@ void PlayerController::setVolume(int volume)
         QByteArray::number(clampedVolume) });
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        sendProgressReport(m_paused);
 }
 
 void PlayerController::adjustVolume(int delta)
@@ -3264,8 +3283,7 @@ void PlayerController::setMuted(bool muted)
         muted ? QByteArrayLiteral("yes") : QByteArrayLiteral("no") });
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        sendProgressReport(m_paused);
 }
 
 void PlayerController::restoreSessionMute()
@@ -3608,11 +3626,45 @@ void PlayerController::startProgressReporting()
         return;
     if (m_progressTimer.isActive())
         return;
-    m_progressTimer.start();
+    m_reportAfterPositionRefresh = false;
+    m_pausedReportSeconds.reset();
+    m_progressTimer.start(m_paused ? kPausedReportMs : kPlayingReportMs);
 
     if (!m_initialTrackSelectionPending)
         updateReportedStreamSelection(false);
     m_reporter.start(m_session, effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+    // The start report cannot say that playback starts paused.
+    if (m_paused)
+        sendProgressReport(true);
+}
+
+void PlayerController::sendProgressReport(bool paused)
+{
+    const double position = m_positionTracker.position();
+    m_pausedReportSeconds = paused ? std::optional(position) : std::nullopt;
+    m_reporter.reportProgress(
+        playbackPositionTicks(position), paused, effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+}
+
+void PlayerController::reportProgressNow(bool paused, bool checkpoint)
+{
+    // The timer runs exactly while this session has reports to make.
+    if (!m_sessionActive || !m_progressTimer.isActive())
+        return;
+    const double position = m_positionTracker.position();
+    if (paused && m_pausedReportSeconds && std::abs(*m_pausedReportSeconds - position) < kSamePauseSeconds)
+        return;
+    m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
+    sendProgressReport(paused);
+    if (checkpoint)
+        emitPlaybackCheckpoint(playbackPositionTicks(position), false);
+}
+
+void PlayerController::refreshPositionThenReport(const char *reason)
+{
+    m_reportAfterPositionRefresh = requestMpvPositionRefresh(reason);
+    if (!m_reportAfterPositionRefresh)
+        reportProgressNow(m_paused, m_paused);
 }
 
 void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched)
@@ -3950,11 +4002,17 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 // This is how a seek is known to have landed: from here mpv's
                 // clock is the position again, so ask for it rather than
                 // waiting out a tick of its own.
+                const bool seeked = m_positionTracker.seekInFlight();
                 m_positionTracker.settleSeek();
                 if (!m_positionTracker.seekInFlight()) {
                     m_seeking = false;
                     m_seekWatchdogTimer.stop();
-                    requestMpvPositionRefresh("seek settled");
+                    // The first restart of a file is not a seek, and a scrub
+                    // passes through places the viewer is not going to stay.
+                    if (seeked && !m_scrubbing)
+                        refreshPositionThenReport("seek settled");
+                    else
+                        requestMpvPositionRefresh("seek settled");
                 } else {
                     m_seekWatchdogTimer.start();
                 }
@@ -4190,15 +4248,19 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         // EOF can make time-pos unavailable while an unpause refresh is queued.
         // An error reply can still carry a zero-filled DOUBLE payload.
-        if (event->reply_userdata != kTimePosRefreshReply || event->error < 0)
+        if (event->reply_userdata != kTimePosRefreshReply)
             break;
 
-        auto *property = static_cast<mpv_event_property *>(event->data);
-        if (!property || !property->data || property->format != MPV_FORMAT_DOUBLE)
-            break;
-
-        const double seconds = *static_cast<double *>(property->data);
-        postMpvEvent(generation, [this, seconds]() { setPositionSeconds(seconds, true); });
+        std::optional<double> seconds;
+        if (const auto *property = static_cast<mpv_event_property *>(event->data);
+            event->error >= 0 && property && property->data && property->format == MPV_FORMAT_DOUBLE)
+            seconds = *static_cast<double *>(property->data);
+        postMpvEvent(generation, [this, seconds]() {
+            if (seconds)
+                setPositionSeconds(*seconds, true);
+            if (std::exchange(m_reportAfterPositionRefresh, false))
+                reportProgressNow(m_paused, m_paused);
+        });
         break;
     }
     case MPV_EVENT_PROPERTY_CHANGE: {
@@ -4624,16 +4686,17 @@ double PlayerController::seekAnchorPosition()
     return m_positionTracker.position();
 }
 
-void PlayerController::requestMpvPositionRefresh(const char *reason)
+bool PlayerController::requestMpvPositionRefresh(const char *reason)
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!m_sessionActive || !handle)
-        return;
+        return false;
 
     const int error = mpv_get_property_async(handle, kTimePosRefreshReply, "time-pos", MPV_FORMAT_DOUBLE);
     if (error < 0)
         qWarning() << "player: async time-pos refresh failed" << (reason ? reason : "unknown")
                    << mpv_error_string(error);
+    return error >= 0;
 }
 
 void PlayerController::notifyPositionChanged()

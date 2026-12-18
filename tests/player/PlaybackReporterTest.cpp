@@ -249,6 +249,29 @@ void orderedStopsAndContextReplacement()
         "replaced reporting context invalidates retries and watched mutation");
 }
 
+void acceptedStops()
+{
+    ReportingSource source;
+    source.holdStop = true;
+    PlaybackReporter reporter(&source);
+    std::vector<quint64> accepted;
+    QObject::connect(
+        &reporter, &PlaybackReporter::stopAccepted, &reporter, [&](quint64 id) { accepted.push_back(id); });
+    reporter.start(session(), 1, 100, false);
+    require(!reporter.stopInFlight(), "a running session has no stop in flight");
+    const auto saved = reporter.stop(1, false);
+    require(reporter.stopInFlight() && accepted.empty(), "a sent stop is in flight until the source answers");
+    source.release(1);
+    waitUntil([&] { return !reporter.stopInFlight(); }, "an answered stop is no longer in flight");
+    require(accepted == std::vector<quint64> { saved }, "an answered stop is accepted");
+
+    reporter.start(session(), 1, 100, false);
+    reporter.stop(2, false);
+    source.release(3, true);
+    waitUntil([&] { return !reporter.stopInFlight(); }, "a stop waiting for its retry is not in flight");
+    require(accepted.size() == 1, "a refused stop is not accepted");
+}
+
 void destructionDuringReport()
 {
     for (const bool holdStart : { false, true }) {
@@ -287,6 +310,7 @@ SPOOL_TEST_MAIN("playback-reporter")
             stopInvalidatesLateCallbacks(start, rejected);
     oldSessionCannotDrainNewSession();
     orderedStopsAndContextReplacement();
+    acceptedStops();
     destructionDuringReport();
     std::cout << "playback-reporter: cadence, barriers, stop races and teardown passed\n";
     return EXIT_SUCCESS;

@@ -2,6 +2,8 @@
 
 #include "../common/AsyncTask.h"
 
+#include <algorithm>
+
 namespace Spool {
 
 namespace {
@@ -101,6 +103,16 @@ quint64 PlaybackReporter::stop(qint64 positionTicks, bool failed, double playbac
     return report->id;
 }
 
+bool PlaybackReporter::stopInFlight() const
+{
+    return std::any_of(m_stopTails.cbegin(), m_stopTails.cend(), [](ReportPtr report) {
+        // A later stop of the same item waits for the earlier one.
+        while (report->predecessor && !report->predecessor->stopFinished)
+            report = report->predecessor;
+        return !report->stopRetryWaiting;
+    });
+}
+
 void PlaybackReporter::sendStopIfReady(const ReportPtr& report)
 {
     if (!report->stopPending || report->startInFlight || report->progressInFlight
@@ -121,6 +133,7 @@ bool PlaybackReporter::contextCurrent(const ReportPtr& report) const
 
 void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
 {
+    report->stopRetryWaiting = false;
     if (!contextCurrent(report)) {
         report->watched = false;
         finishStop(report);
@@ -130,7 +143,10 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         this,
         m_api->reportPlaybackStopped(
             report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate),
-        [this, report]() { finishStop(report); },
+        [this, report]() {
+            emit stopAccepted(report->id);
+            finishStop(report);
+        },
         [this, report, attempt](const std::exception_ptr& error) {
             if (!contextCurrent(report)) {
                 report->watched = false;
@@ -143,6 +159,7 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
                 finishStop(report);
                 return;
             }
+            report->stopRetryWaiting = true;
             QTimer::singleShot(kReportRetryDelayMs, this, [this, report, attempt]() { sendStop(report, attempt + 1); });
         },
         "playback stop report");

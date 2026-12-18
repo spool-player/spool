@@ -120,6 +120,11 @@ struct PlayerControllerTestAccess {
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
 
+    static QTimer& progressTimer(PlayerController& player)
+    {
+        return player.m_progressTimer;
+    }
+
     static bool holdsCore(const PlayerController& player)
     {
         return player.m_mpvLifecycle.handle();
@@ -838,6 +843,125 @@ private:
     bool m_holdProgress;
     bool m_firstStopOnly;
 };
+
+class RecordingSource final : public PlaybackSource {
+public:
+    struct Report {
+        double seconds;
+        bool paused;
+    };
+    std::vector<Report> progress;
+
+    QByteArray mediaRequestHeaders() const override
+    {
+        return {};
+    }
+    QUrl mediaOrigin() const override
+    {
+        return {};
+    }
+    bool signedIn() const override
+    {
+        return true;
+    }
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+    {
+        co_return {};
+    }
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    {
+        co_return;
+    }
+    QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64 ticks, bool paused, double, int, bool) override
+    {
+        progress.push_back({ ticks / 10'000'000.0, paused });
+        co_return;
+    }
+    QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64, bool, double) override
+    {
+        co_return;
+    }
+};
+
+// Pause, unpause, seek and leaving the app each report at once. The periodic
+// tick is put off for ten minutes before each step, so it cannot be the one
+// that reports.
+void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindow& window)
+{
+    RecordingSource source;
+    PlayerController player(&window, &source, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const PlaybackSession media = audioSession(directory, QStringLiteral("progress-reports"), 60);
+    QList<double> checkpoints;
+    QObject::connect(&player, &PlayerController::playbackCheckpoint, &player,
+        [&](const QString&, qint64 ticks, qint64, bool) { checkpoints.append(ticks / 10'000'000.0); });
+    QTimer& tick = PlayerControllerTestAccess::progressTimer(player);
+    const auto begin = [&] {
+        tick.start(600'000);
+        source.progress.clear();
+        checkpoints.clear();
+    };
+    const auto reported = [&] { return !source.progress.empty(); };
+
+    player.play(media, true);
+    waitUntil([&] { return player.fileLoaded() && tick.isActive() && reported(); }, "a paused start is reported");
+    require(source.progress.front().paused && tick.interval() == 10'000,
+        "a paused start says it is paused and keeps the slower paused cadence");
+    waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "the paused start settles");
+
+    begin();
+    player.setPaused(false);
+    waitUntil(reported, "an unpause is reported at once");
+    require(!source.progress.front().paused && tick.interval() == 5'000 && checkpoints.isEmpty(),
+        "an unpause says it is playing and returns to the playing cadence");
+    waitUntil([&] { return player.positionSeconds() > 0.3; }, "playback advances");
+
+    begin();
+    player.setPaused(true);
+    waitUntil(reported, "a pause is reported at once");
+    processFor(400);
+    require(source.progress.size() == 1 && source.progress.front().paused
+            && std::abs(source.progress.front().seconds - player.positionSeconds()) < 0.05,
+        "one pause makes one report, at the place playback stopped");
+    require(checkpoints == QList<double> { source.progress.front().seconds } && tick.interval() == 10'000,
+        "a pause also saves its place on this device");
+    player.reportForBackground();
+    require(source.progress.size() == 1 && checkpoints.size() == 1, "leaving the app repeats no reported pause");
+
+    begin();
+    player.seek(30.0);
+    waitUntil(reported, "a seek is reported once it lands");
+    processFor(300);
+    require(source.progress.size() == 1 && source.progress.front().paused
+            && std::abs(source.progress.front().seconds - player.positionSeconds()) < 0.05
+            && std::abs(player.positionSeconds() - 30.0) < 0.5,
+        "a paused seek makes one report, where it landed");
+
+    player.setPaused(false);
+    waitUntil([&] { return !player.paused() && player.positionSeconds() > 30.5; }, "playback advances after the seek");
+    begin();
+    player.setPaused(true);
+    player.reportForBackground();
+    require(
+        !player.paused() && source.progress.size() == 1 && source.progress.front().paused && checkpoints.size() == 1,
+        "leaving the app reports its pause before mpv has confirmed it");
+    waitUntil([&] { return player.paused(); }, "the pause lands");
+    processFor(400);
+    // A slow machine can play on for a while before the pause lands; only
+    // then is there a new place to report.
+    require(source.progress.size() == 1 || std::abs(source.progress[1].seconds - source.progress[0].seconds) >= 0.5,
+        "the confirmed pause is not reported twice");
+    player.stop();
+    player.teardownMpv();
+}
 
 void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
 {
@@ -1950,6 +2074,7 @@ SPOOL_TEST_MAIN("player-controller")
     player.stop();
     player.teardownMpv();
     mediaSegmentsFollowSettledPlayback(directory.path(), window);
+    progressReportsDoNotWaitForTheTick(directory.path(), window);
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
     durationIsAnnouncedOnChangeOnly(directory.path(), window);
