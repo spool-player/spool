@@ -17,6 +17,10 @@ public:
     QStringList subtitleTracks() const;
     bool subtitlesEnabled() const;
     int selectedSubtitleIndex() const;
+    int subtitleIndex(int mpvId) const
+    {
+        return m_subtitleIds.indexOf(mpvId);
+    }
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
     QVariantList chapters() const;

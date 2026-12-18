@@ -237,6 +237,7 @@ set(SPOOL_PLAYER_SOURCES
     src/player/PlaybackTrackState.cpp
     src/player/PlaybackTrackState.h
     src/player/PlayerController.cpp
+    src/player/PlayerSubtitles.cpp
     src/player/PlayerController.h
     src/player/RenderTargetProfile.cpp
     src/player/RenderTargetProfile.h

@@ -12,6 +12,7 @@ namespace Spool {
 
 struct ParsedPlaybackTracks {
     QStringList subtitleLabels { QStringLiteral("Off") };
+    QStringList subtitleFiles { QString() };
     QList<int> subtitleIds { -1 };
     QList<SeriesTrackPreference> subtitlePreferences { SeriesTrackPreference {} };
     int selectedSubtitleIndex = 0;

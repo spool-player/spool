@@ -192,6 +192,7 @@ ParsedPlaybackTracks PlaybackTrackParser::parseTracks(const mpv_node *node)
 
             result.subtitleLabels.push_back(label);
             result.subtitleIds.push_back(id);
+            result.subtitleFiles.push_back(nodeString(mapValue(track, "external-filename")));
             appendTrackPreference(result.subtitlePreferences, track, nodeFlag(mapValue(track, "forced")));
             if (nodeFlag(mapValue(track, "selected")))
                 result.selectedSubtitleIndex = result.subtitleIds.size() - 1;

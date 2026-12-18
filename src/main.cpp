@@ -1183,6 +1183,7 @@ int main(int argc, char **argv)
 
     auto player = std::make_unique<Spool::PlayerController>(
         &window, hub.playback(), &tlsTrust, Spool::bundledFontsPath(appRootPath));
+    player->setSubtitleSources(&hub, &providers);
     player->setTrickplayService(&trickplay);
     QObject::connect(artworkService.get(), &Spool::ArtworkService::fetchingChanged, player.get(),
         &Spool::PlayerController::setBackgroundNetwork);

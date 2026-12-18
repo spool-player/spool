@@ -72,7 +72,6 @@ namespace {
 
     constexpr uint64_t kTimePosRefreshReply = 0x6a666e7074730001ULL;
     constexpr uint64_t kInitialTrackListReply = 0x747261636b730001ULL;
-    constexpr uint64_t kInitialSubtitleAddReply = 0x747261636b730002ULL;
     constexpr uint64_t kNetworkMetricsReply = 0x6375726c73746174ULL;
 
     constexpr uint64_t kTransportConfigureReply = 0x7463000000000000ULL;
@@ -1894,7 +1893,9 @@ void PlayerController::playSession(
     if (!sameItem)
         m_segmentTracker.reset();
     auto previousSegments = sameItem ? std::move(m_session.segments) : std::vector<MediaSegment>();
+    cancelSubtitleSearch();
     m_session = session;
+    prepareSubtitles(sameItem);
     if (m_session.segments.empty())
         m_session.segments = std::move(previousSegments);
     m_segmentTracker.setSegments(m_session.segments);
@@ -1955,8 +1956,9 @@ void PlayerController::playSession(
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_tracks.resetForPlayback(session.seriesTrackPreferences);
-    m_initialSubtitleAdds = 0;
-    m_initialTrackSelectionPending = session.restoreStreamSelection || session.seriesTrackPreferences.audio
+    m_initialSidecars.clear();
+    m_initialTrackSelectionPending = !m_restoreSubtitles.isEmpty() || !m_restoreSidecar.isEmpty()
+        || session.restoreStreamSelection || session.seriesTrackPreferences.audio
         || session.seriesTrackPreferences.subtitle;
     m_backAllowed = false;
     m_backGuardTimer.start();
@@ -2289,7 +2291,7 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
     m_initialTrackSelectionPending = false;
-    m_initialSubtitleAdds = 0;
+    m_initialSidecars.clear();
     m_seeking = false;
     m_buffering = false;
     m_errorText.clear();
@@ -3726,6 +3728,7 @@ void PlayerController::resetPlaybackUiState()
         m_trickplay->clear();
     releaseMpvKeys();
     m_visible = false;
+    cancelSubtitleSearch();
     m_sessionActive = false;
     m_fileLoaded = false;
     m_seekable = false;
@@ -3761,7 +3764,7 @@ bool PlayerController::mpvCommand(QByteArrayList command, quint64 replyId)
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!handle) {
-        qInfo() << "player: mpv command dropped (no handle):" << command;
+        qInfo() << "player: mpv command dropped (no handle):" << command.value(0);
         return false;
     }
 
@@ -3773,7 +3776,8 @@ bool PlayerController::mpvCommand(QByteArrayList command, quint64 replyId)
 
     const int error = mpv_command_async(handle, replyId, argv.data());
     if (error < 0) {
-        qWarning() << "player: mpv_command_async failed" << command << "error=" << error << mpv_error_string(error);
+        qWarning() << "player: mpv_command_async failed" << command.value(0) << "error=" << error
+                   << mpv_error_string(error);
         return false;
     }
     return true;
@@ -3908,21 +3912,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             // quality change, should not take their stats away with it.
             if (m_debugOsdVisible && m_mediaKind == QStringLiteral("video"))
                 mpvCommand({ QByteArrayLiteral("script-binding"), QByteArrayLiteral("stats/display-stats-toggle") });
-            // Do not auto-select sidecars; they participate in the same
-            // remembered selection as embedded tracks.
-            const auto reply = m_initialTrackSelectionPending ? kInitialSubtitleAddReply : 0;
-            for (const MediaStreamInfo& stream : std::as_const(m_session.mediaStreams)) {
-                if (!stream.isExternal || stream.deliveryUrl.isEmpty())
-                    continue;
-                const QByteArray flags = stream.isForced ? QByteArrayLiteral("auto+forced") : QByteArrayLiteral("auto");
-                if (mpvCommand({ QByteArrayLiteral("sub-add"), stream.deliveryUrl.toUtf8(), flags,
-                                   stream.title.toUtf8(), stream.language.toUtf8() },
-                        reply)
-                    && reply)
-                    ++m_initialSubtitleAdds;
-            }
-            if (m_initialTrackSelectionPending && m_initialSubtitleAdds == 0)
-                requestInitialTrackList();
+            beginSidecars();
             if (std::exchange(m_restoreAudioTrackAfterFilterFailure, false))
                 restoreAudioTrackAfterFilterFailure();
             notifyPlaybackStateChanged();
@@ -4041,11 +4031,9 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         break;
     }
     case MPV_EVENT_COMMAND_REPLY: {
-        if (event->reply_userdata == kInitialSubtitleAddReply) {
-            postMpvEvent(generation, [this] {
-                if (m_initialTrackSelectionPending && m_initialSubtitleAdds > 0 && --m_initialSubtitleAdds == 0)
-                    requestInitialTrackList();
-            });
+        if ((event->reply_userdata & kMpvReplyKindMask) == subtitleReplyKind) {
+            postMpvEvent(generation,
+                [this, id = event->reply_userdata, success = event->error >= 0] { subtitleReply(id, success); });
             break;
         }
         if ((event->reply_userdata & kMpvReplyKindMask) != kTransportLoadReply)
@@ -4146,16 +4134,20 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             });
             break;
         }
-        if (event->reply_userdata == kInitialTrackListReply) {
+        if (event->reply_userdata == kInitialTrackListReply || event->reply_userdata == subtitleInventory) {
             const auto *property = static_cast<mpv_event_property *>(event->data);
             const auto *node = event->error >= 0 && property && property->format == MPV_FORMAT_NODE
                 ? static_cast<const mpv_node *>(property->data)
                 : nullptr;
             const auto tracks = node ? std::optional(PlaybackTrackParser::parseTracks(node)) : std::nullopt;
-            postMpvEvent(generation, [this, tracks] {
+            postMpvEvent(generation, [this, tracks, runtime = event->reply_userdata == subtitleInventory] {
+                if (runtime) {
+                    finishSubtitleAdds(tracks ? &*tracks : nullptr);
+                    return;
+                }
                 if (tracks) {
                     m_tracks.applyParsedTracks(*tracks);
-                    restoreInitialTrackSelection();
+                    restoreSubtitles(*tracks);
                     emit tracksChanged();
                 } else {
                     m_initialTrackSelectionPending = false;

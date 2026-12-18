@@ -13,6 +13,7 @@
 #include "PlaybackTimeline.h"
 #include "PlaybackTrackState.h"
 #include "RenderTargetProfile.h"
+#include <QCoroTask>
 
 #include <QByteArray>
 #include <QByteArrayList>
@@ -42,6 +43,8 @@ struct mpv_handle;
 
 namespace Spool {
 
+class SourceHub;
+class ProviderRegistry;
 class NativeAppWindow;
 class PlaybackSource;
 class TlsTrustController;
@@ -75,6 +78,7 @@ class PlayerController final : public QObject {
     Q_PROPERTY(qint64 delayedFrames READ delayedFrames NOTIFY performanceStatsChanged)
     Q_PROPERTY(double outputFps READ outputFps NOTIFY performanceStatsChanged)
     Q_PROPERTY(double containerFps READ containerFps NOTIFY performanceStatsChanged)
+    Q_PROPERTY(bool subtitleSearchAvailable READ subtitleSearchAvailable NOTIFY tracksChanged)
     Q_PROPERTY(bool subtitlesEnabled READ subtitlesEnabled NOTIFY tracksChanged)
     Q_PROPERTY(QStringList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
@@ -248,6 +252,10 @@ public:
     Q_INVOKABLE void skipActiveSegment();
     Q_INVOKABLE void dismissActiveSegment();
     Q_INVOKABLE QVariantMap trickplayForSeconds(double seconds) const;
+    void setSubtitleSources(SourceHub *hub, ProviderRegistry *registry);
+    bool subtitleSearchAvailable() const;
+    Q_INVOKABLE void downloadSubtitle(QString candidateId, QString language);
+    Q_INVOKABLE void cancelSubtitleSearch();
     void setTrickplayService(TrickplayService *service);
     // Tell the transport that the host is fetching other network data.
     void setBackgroundNetwork(bool active);
@@ -375,6 +383,8 @@ public:
     void setMpvConfigPolicy(const MpvConfigPolicy& policy);
 
 signals:
+    void subtitleLoaded(bool saved);
+    void subtitleFailed(const QString& code);
     void visibleChanged();
     void sessionActiveChanged();
     void positionChanged();
@@ -728,7 +738,36 @@ private:
     PlaybackTrackState m_tracks;
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;
-    int m_initialSubtitleAdds = 0;
+    struct AddedSubtitle {
+        QString path;
+        MediaStreamInfo info;
+        bool saved = false;
+        bool select = false;
+        QString candidateId;
+        int mpvId = -1;
+        bool notify = false;
+    };
+    SourceHub *m_subtitleHub = nullptr;
+    ProviderRegistry *m_subtitleRegistry = nullptr;
+    QString m_subtitleScope;
+    QList<AddedSubtitle> m_addedSubtitles;
+    QList<AddedSubtitle> m_restoreSubtitles;
+    QHash<quint64, int> m_initialSidecars;
+    QList<int> m_failedSidecars;
+    QHash<quint64, AddedSubtitle> m_loadingSubtitles;
+    QList<AddedSubtitle> m_readySubtitles;
+    quint64 m_subtitleSerial = 0;
+    QString m_restoreSidecar;
+    void beginSidecars();
+    void subtitleReply(quint64 id, bool success);
+    void finishSubtitleAdds(const ParsedPlaybackTracks *tracks);
+    void addSubtitleFile(AddedSubtitle added);
+    void restoreSubtitles(const ParsedPlaybackTracks& tracks);
+    void prepareSubtitles(bool sameItem);
+    QCoro::Task<void> fetchSubtitle(AddedSubtitle added, QString scope);
+    QCoro::Task<void> requestSubtitle(QString candidateId, QString language, QString scope);
+    static constexpr quint64 subtitleReplyKind = 0x7375000000000000ULL;
+    static constexpr quint64 subtitleInventory = 0x7376000000000000ULL;
     bool m_backAllowed = true;
     QString m_title;
     QString m_statusText = QStringLiteral("Ready");

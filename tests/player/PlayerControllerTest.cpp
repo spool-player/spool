@@ -11,6 +11,8 @@
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
 #include "player/MpvVideoItem.h"
+#include "provider/SourceHub.h"
+#include "providers/SubtitleFixture.h"
 #include "providers/local/LocalProvider.h"
 
 #include <QCoroFuture>
@@ -52,6 +54,7 @@
 #include <utility>
 
 extern "C" {
+#include <QScopeGuard>
 #include <mpv/client.h>
 }
 
@@ -110,6 +113,7 @@ namespace {
 } // namespace
 
 struct PlayerControllerTestAccess {
+    static void runSubtitleContract(NativeAppWindow& window, const QString& directory);
     static void runAudioLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runMixerLayoutContract(NativeAppWindow& window, const QString& mediaPath);
     static void runPreparedWebOSAudioContract(NativeAppWindow& window);
@@ -1529,6 +1533,136 @@ void Spool::PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContrac
 // file's audio and subtitle delays straight after (AppController's
 // startPlayback), while the restart still waits for its core. That core is the
 // only one built, and the item plays on it with both delays.
+void Spool::PlayerControllerTestAccess::runSubtitleContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_audioOutputMode = "null";
+    auto session = audioSession(directory, "subtitle-test", 30);
+    QTemporaryDir subtitles;
+    QFile file(subtitles.filePath("good.srt"));
+    require(file.open(QIODevice::WriteOnly), "subtitle fixture opens");
+    file.write("1\n00:00:01,000 --> 00:00:03,000\nTest\n");
+    file.close();
+    const auto missing = directory + "/missing.srt";
+    MediaStreamInfo sidecar;
+    sidecar.type = "Subtitle";
+    sidecar.language = "eng";
+    sidecar.isExternal = true;
+    sidecar.index = 8;
+    sidecar.deliveryUrl = missing;
+    session.mediaStreams.append(sidecar);
+    sidecar.index = 9;
+    sidecar.deliveryUrl = file.fileName();
+    session.mediaStreams.append(sidecar);
+    player.play(session, true);
+    waitUntil(
+        [&] { return player.fileLoaded() && !player.m_initialTrackSelectionPending; }, "sidecar inventory settles");
+    require(player.m_session.mediaStreams.size() == 1 && player.streamIndexForUiTrack("Subtitle", 1, 1) == 9,
+        "failed sidecar pruned before inventory");
+    const auto path = subtitles.filePath("added.srt");
+    require(file.copy(path), "runtime subtitle fixture");
+    sidecar.index = 42;
+    sidecar.title = "Added track";
+    sidecar.deliveryUrl = "remote";
+    int failures = 0;
+    QObject::connect(&player, &PlayerController::subtitleFailed, &player, [&] { ++failures; });
+    player.addSubtitleFile({ missing, sidecar, false, true });
+    player.addSubtitleFile({ path, sidecar, false, true });
+    player.addSubtitleFile({ path, sidecar, false, true });
+    require(player.m_session.mediaStreams.size() == 1, "pending tracks do not shift indexes");
+    waitUntil([&] { return failures == 1 && player.m_session.subtitleStreamIndex == 42; },
+        "runtime track selected and reported");
+    require(
+        player.m_addedSubtitles.size() == 1 && player.m_session.mediaStreams.size() == 2, "duplicate path loaded once");
+    player.m_addedSubtitles.first().info.index = -1;
+    session.restoreStreamSelection = true;
+    player.play(session, true, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && player.selectedSubtitleIndex() == 2
+                && player.m_session.subtitleStreamIndex == -1;
+        },
+        "unsaved selection restored by path");
+    player.m_addedSubtitles.first().saved = true;
+    sidecar.deliveryUrl = path;
+    session.mediaStreams.append(sidecar);
+    player.play(session, true, true);
+    waitUntil([&] { return player.fileLoaded() && player.m_session.subtitleStreamIndex == 42; },
+        "saved selection uses new sidecar");
+    require(player.m_addedSubtitles.isEmpty(), "saved subtitle not duplicated");
+    player.stop();
+    QTemporaryDir isolated;
+    const auto oldCredentials = qgetenv("SPOOL_CREDENTIAL_STORE_DIR");
+    const auto oldCache = qgetenv("SPOOL_CACHE_HOME");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", isolated.filePath("credentials").toUtf8());
+    qputenv("SPOOL_CACHE_HOME", isolated.path().toUtf8());
+    auto cleanup = qScopeGuard([&] {
+        if (oldCredentials.isNull())
+            qunsetenv("SPOOL_CREDENTIAL_STORE_DIR");
+        else
+            qputenv("SPOOL_CREDENTIAL_STORE_DIR", oldCredentials);
+        if (oldCache.isNull())
+            qunsetenv("SPOOL_CACHE_HOME");
+        else
+            qputenv("SPOOL_CACHE_HOME", oldCache);
+    });
+    DatabaseManager database;
+    require(database.initialize(isolated.filePath("cache.sqlite")), "subtitle database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(SubtitleFixture::install(isolated));
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    SourceHub hub(&registry);
+    auto *provider
+        = SubtitleFixture::addAccount(registry, "fixture", { { "originGrants", true }, { "subtitleSearch", true } });
+    SubtitleFixture::Server server;
+    server.body = "1\n00:00:01,000 --> 00:00:03,000\nTest\n";
+    auto consent = registry.requestAccountOrigin(provider->id(), QUrl(server.url()), "setup");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    QCoro::waitFor(std::move(consent));
+    PlayerController online(&window, nullptr, nullptr, {});
+    online.m_audioOutputMode = "null";
+    online.setSubtitleSources(&hub, &registry);
+    session.itemId = SourceHub::scoped(provider->id(), "film");
+    session.mediaStreams.clear();
+    session.restoreStreamSelection = false;
+    online.play(session, true);
+    waitUntil([&] { return online.fileLoaded(); }, "online fixture loads");
+    require(!online.subtitleSearchAvailable(), "audio has no search");
+    online.m_mediaKind = "video";
+    online.m_session.live = true;
+    require(!online.subtitleSearchAvailable(), "live has no search");
+    online.m_session.live = false;
+    online.m_localPlaylist = true;
+    require(!online.subtitleSearchAvailable(), "local playlist has no search");
+    online.m_localPlaylist = false;
+    require(online.subtitleSearchAvailable(), "video search offered by owner");
+    QString code;
+    QObject::connect(&online, &PlayerController::subtitleFailed, &online, [&](const auto& error) { code = error; });
+    auto configure = [&](const QVariantMap& result) {
+        QCoro::waitFor(provider->call("configure", { { "subtitleDownload", QVariantMap { { "result", result } } } }));
+    };
+    configure({ { "pending", "poll" }, { "retryAfterMs", 500 } });
+    online.downloadSubtitle("candidate", "eng");
+    waitUntil([&] { return !code.isEmpty(); }, "pending attempts settle");
+    require(
+        code == "subtitle_not_added" && QCoro::waitFor(provider->call("state")).value("calls").toList().size() == 12,
+        "stop at twelve attempts");
+    configure({ { "track",
+        QVariantMap { { "type", "Subtitle" }, { "external", true }, { "url", server.url() }, { "index", -1 },
+            { "fetch", QVariantMap {} } } } });
+    online.downloadSubtitle("candidate", "eng");
+    waitUntil([&] { return online.selectedSubtitleIndex() == 1 && !online.m_addedSubtitles.isEmpty(); },
+        "fixture track selected in mpv");
+    require(QFile::remove(online.m_addedSubtitles.first().path), "evict cached file");
+    session.restoreStreamSelection = true;
+    online.play(session, true, true);
+    waitUntil([&] { return server.requests.size() == 2 && online.selectedSubtitleIndex() == 1; },
+        "evicted file fetched and restored");
+    online.stop();
+}
+
 void Spool::PlayerControllerTestAccess::runRestartDelaysContract(NativeAppWindow& window, const QString& directory)
 {
     PlayerController player(&window, nullptr, nullptr, {});
@@ -1868,6 +2002,7 @@ SPOOL_TEST_MAIN("player-controller")
     config.close();
 
     NativeAppWindow window(QStringLiteral("player-controller-test"));
+    PlayerControllerTestAccess::runSubtitleContract(window, directory.path());
     PlayerControllerTestAccess::runAudioDeviceContract(window);
     PlayerControllerTestAccess::runAudioFilterTrialContract(window);
     const auto surround = audioSession(directory.path(), QStringLiteral("audio-layout"), 3, 6);
