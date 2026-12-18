@@ -7,6 +7,7 @@
 #include "player/PlayerController.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
 
 #include <QDataStream>
 #include <QDir>
@@ -92,6 +93,7 @@ export function createSource(configuration, host) {
     const log = [];
     let runtime = '1000000000';
     let failing = false;
+    let headers = {};
     const film = () => ({id: configuration.copy, title: 'The Same Film', type: 'Movie', year: 2020,
         runtimeTicks: runtime,
         variants: [{id: 'file', streams: [{index: 0, type: 'Video', codec: configuration.codec, height: 1080}]}]});
@@ -102,11 +104,12 @@ export function createSource(configuration, host) {
         details() { return {item: film()}; },
         setRuntime(args) { runtime = args.runtime; return {}; },
         failResolves(args) { failing = Boolean(args.failing); return {}; },
+        setHeaders(args) { headers = args.headers || {}; return {}; },
         resolve(args) {
             log.push({itemId: args.itemId, positionTicks: String(args.positionTicks)});
             if (failing)
                 throw new Error('source_unavailable');
-            return {url: configuration.media, playMethod: 'DirectPlay',
+            return {url: configuration.media, playMethod: 'DirectPlay', headers: headers,
                 streams: [{index: 0, type: 'Audio', codec: 'pcm_s16le', default: true}]};
         },
         report() { return {}; },
@@ -245,6 +248,80 @@ SPOOL_TEST_MAIN("playback-source-switch")
     require(f.app->playQueue()->currentItem().id == b, "the queue now holds the copy that plays");
     require(f.resolves(f.first).size() == firstResolves, "the first server is not asked again");
     waitUntil([&] { return !f.app->property("busy").toBool(); }, "the switch finishes");
+
+    // Replacing the offline download library while a download is playing must keep
+    // that play running while still clearing stale playback account tracking.
+    {
+        const QString downloadOne = f.directory.filePath(QStringLiteral("dl-one.wav"));
+        const QString downloadTwo = f.directory.filePath(QStringLiteral("dl-two.wav"));
+        require(writeSilentWav(downloadOne, 120) && writeSilentWav(downloadTwo, 120), "download wav fixtures write");
+        const QString stateRoot = f.directory.filePath(QStringLiteral("offline-state"));
+        const QString offlineAccountId = QStringLiteral("spool-downloads");
+        std::unique_ptr<LocalProvider> offlineLibrary;
+        const auto mountDownloads = [&](const QVariantList& files) {
+            f.hub->replaceSource(offlineAccountId, [&]() -> Provider * {
+                offlineLibrary.reset();
+                offlineLibrary
+                    = std::make_unique<LocalProvider>(offlineAccountId, QStringList {}, nullptr, files, stateRoot);
+                return offlineLibrary.get();
+            });
+        };
+        const auto downloadEntry = [](const QString& path, const QString& title) {
+            return QVariantMap { { QStringLiteral("path"), path },
+                { QStringLiteral("metadata"),
+                    QVariantMap { { QStringLiteral("title"), title },
+                        { QStringLiteral("type"), QStringLiteral("Audio") },
+                        { QStringLiteral("container"), QStringLiteral("wav") } } } };
+        };
+        mountDownloads({ downloadEntry(downloadOne, QStringLiteral("Download One")) });
+        offlineLibrary->scan();
+        const auto downloadedItems = QCoro::waitFor(offlineLibrary->fetchLatestItems());
+        require(downloadedItems.size() == 1, "download fixture indexed");
+        const QString dlItemId = f.hub->scoped(offlineAccountId, downloadedItems.front().id);
+        f.app->playItemIdFrom(dlItemId, 0, 0);
+        waitUntil(
+            [&] { return f.player->fileLoaded() && f.app->playingItemId() == dlItemId; }, "download playback starts");
+        mountDownloads({ downloadEntry(downloadOne, QStringLiteral("Download One")),
+            downloadEntry(downloadTwo, QStringLiteral("Download Two")) });
+        turn(100);
+        require(f.player->sessionActive() && f.player->fileLoaded() && f.app->playingItemId() == dlItemId
+                && f.player->errorText().isEmpty(),
+            "replacing spool-downloads while playing a download leaves that play running");
+        f.app->stopPlayback();
+        waitUntil([&] { return !f.player->sessionActive(); }, "download playback stops");
+        f.hub->removeSource(offlineAccountId);
+    }
+
+    // Removing and re-adding the same account must clear Playback::m_account so
+    // the next play reconnects credentialsChanged to the new provider instance.
+    {
+        f.app->playItemIdFrom(a, 0, 0);
+        waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == a; },
+            "first account loads before removal");
+        f.app->stopPlayback();
+        waitUntil([&] { return !f.player->sessionActive(); }, "first account stops before removal");
+
+        f.registry->setAccountEnabled(f.first, false);
+        waitUntil([&] { return !f.hub->source(f.first); }, "first account is removed from SourceHub");
+        f.registry->setAccountEnabled(f.first, true);
+        waitUntil([&] { return f.hub->source(f.first) != nullptr; }, "first account is re-added to SourceHub");
+
+        int credentialUpdates = 0;
+        const auto watcher = QObject::connect(
+            f.hub->playback(), &PlaybackSource::credentialsChanged, [&credentialUpdates] { ++credentialUpdates; });
+        f.configure(f.first, "setHeaders",
+            { { QStringLiteral("headers"),
+                QVariantMap { { QStringLiteral("Authorization"), QStringLiteral("Bearer v2") } } } });
+        f.app->playItemIdFrom(a, 0, 0);
+        waitUntil([&] { return f.player->fileLoaded() && f.app->playingItemId() == a; },
+            "re-added first account loads playback");
+        QCoreApplication::processEvents();
+        QObject::disconnect(watcher);
+        require(credentialUpdates >= 1, "re-pointing playback to a re-added account must reconnect credentialsChanged");
+        f.app->stopPlayback();
+        waitUntil([&] { return !f.player->sessionActive(); }, "re-added account playback stops");
+    }
+
     std::cout << "playback-source-switch: offer, dismissal and a switch at the same position passed\n";
     return 0;
 }

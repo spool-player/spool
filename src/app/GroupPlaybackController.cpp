@@ -149,7 +149,9 @@ void GroupPlaybackController::send(const QString& action, QVariantMap arguments,
 
 void GroupPlaybackController::refreshGroups()
 {
+    const quint64 generation = ++m_refreshGeneration;
     m_groups.clear();
+    m_loadingGroups = 0;
     for (Provider *source : m_hub->sources()) {
         if (!source->capabilities().testFlag(Provider::GroupPlayback))
             continue;
@@ -158,7 +160,9 @@ void GroupPlaybackController::refreshGroups()
         ++m_loadingGroups;
         Async::runScoped(
             this, m_hub->call(account, QStringLiteral("groups")),
-            [this, account, label](QVariantMap result) {
+            [this, generation, account, label](QVariantMap result) {
+                if (generation != m_refreshGeneration)
+                    return;
                 --m_loadingGroups;
                 for (const QVariant& value : result.value(QStringLiteral("items")).toList()) {
                     QVariantMap group = value.toMap();
@@ -170,7 +174,9 @@ void GroupPlaybackController::refreshGroups()
                 }
                 emit groupsChanged();
             },
-            [this](const std::exception_ptr&) {
+            [this, generation](const std::exception_ptr&) {
+                if (generation != m_refreshGeneration)
+                    return;
                 --m_loadingGroups;
                 emit groupsChanged();
             },

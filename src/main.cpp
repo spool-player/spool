@@ -1072,10 +1072,17 @@ int main(int argc, char **argv)
 #endif
 
     Spool::DatabaseManager database;
-    QObject::connect(&database, &Spool::DatabaseManager::initializationFailed, &app, [&app](const QString& message) {
-        logLine("database initialization failed: %s", qPrintable(message));
-        app.exit(1);
-    });
+    bool databaseInitFailed = false;
+    QString databaseInitError;
+    QPointer<Spool::AppController> appController;
+    QObject::connect(&database, &Spool::DatabaseManager::initializationFailed, &app,
+        [&databaseInitFailed, &databaseInitError, &appController](const QString& message) {
+            logLine("database initialization failed: %s", qPrintable(message));
+            databaseInitFailed = true;
+            databaseInitError = message;
+            if (appController)
+                appController->setStartupError(message);
+        });
     Spool::SystemPerformanceMonitor systemPerformanceMonitor;
     systemPerformanceMonitor.setAudioDecodeCpuTimeProvider([] { return Spool::platformAudioDecodeCpuTimeNs(); });
     // Start the SQLite worker before constructing the controllers. Device
@@ -1083,8 +1090,10 @@ int main(int argc, char **argv)
     {
         Spool::Diagnostics::Phase phase(QStringLiteral("startup"), QStringLiteral("database_initialize"));
         const QString databasePath = Spool::persistentDataRoot() + QStringLiteral("/cache.sqlite");
-        if (!database.initialize(databasePath))
-            return 1;
+        if (!database.initialize(databasePath)) {
+            databaseInitFailed = true;
+            databaseInitError = QStringLiteral("Could not open the application database");
+        }
     }
 
     Spool::TlsTrustController tlsTrust;
@@ -1209,6 +1218,9 @@ int main(int argc, char **argv)
     updateApplicationIcon();
 #endif
     auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    appController = controller.get();
+    if (!databaseInitError.isEmpty())
+        controller->setStartupError(databaseInitError);
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
@@ -1669,12 +1681,18 @@ int main(int argc, char **argv)
     if (launchTest) {
         QObject::connect(
             &window, &QQuickWindow::frameSwapped, &app,
-            [&app, &window, cachePath, launchTestNonce] {
+            [&app, &window, &databaseInitFailed, appController, cachePath, launchTestNonce] {
                 // frameSwapped may be emitted by the render thread. Return to
                 // the GUI thread before inspecting QML or beginning shutdown.
                 QMetaObject::invokeMethod(
                     &app,
-                    [&app, &window, cachePath, launchTestNonce] {
+                    [&app, &window, &databaseInitFailed, appController, cachePath, launchTestNonce] {
+                        if (databaseInitFailed || (appController && !appController->startupError().isEmpty())) {
+                            writeLaunchTestMarker(cachePath, launchTestNonce, "database_failed", false);
+                            Spool::Diagnostics::setInstanceState(QStringLiteral("launch_test_database_failed"));
+                            app.exit(1);
+                            return;
+                        }
                         QObject *rootObject = window.rootObject();
                         QObject *contentLayer = rootObject
                             ? rootObject->findChild<QObject *>(QStringLiteral("shellContentLayer"))
@@ -1733,7 +1751,10 @@ int main(int argc, char **argv)
             });
     }
 
-    QTimer::singleShot(1000, router.get(), [router = router.get()] { router->beginSession(false); });
+    QTimer::singleShot(1000, router.get(), [router = router.get(), &databaseInitFailed, appController] {
+        if (!databaseInitFailed && (!appController || appController->startupError().isEmpty()))
+            router->beginSession(false);
+    });
     // Caches earlier releases kept go once the window is up (at once on a
     // nearly full volume, above).
     QTimer::singleShot(15'000, &app, [cachePath] {
@@ -1777,9 +1798,10 @@ int main(int argc, char **argv)
 
     logLine("startup: entering event loop at %lld ms", static_cast<long long>(startupTimer.elapsed()));
     const int exitCode = app.exec();
+    const bool failedAtStartup = databaseInitFailed || (appController && !appController->startupError().isEmpty());
     logLine("app.exec returned: %d", exitCode);
     Spool::Diagnostics::setInstanceState(
         QStringLiteral("app_exec_returned"), { { QStringLiteral("exitCode"), exitCode } });
     Spool::Diagnostics::shutdown();
-    return exitCode;
+    return failedAtStartup ? 1 : exitCode;
 }
