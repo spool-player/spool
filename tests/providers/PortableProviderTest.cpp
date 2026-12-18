@@ -298,6 +298,11 @@ SPOOL_TEST_MAIN("portable-provider")
     require(provider->imageUrl(image).isEmpty(), "artwork without a template rejects non-HTTP tags");
     image.tag = "https://fixture.invalid/image";
     require(provider->imageUrl(image) == image.tag, "absolute HTTP artwork remains usable");
+    for (const char *loose : { "https://fixture.invalid/My Poster.jpg", "https://fixture.invalid/a|b.jpg",
+             "https://fixture.invalid/100%.jpg" }) {
+        image.tag = QString::fromLatin1(loose);
+        require(provider->imageUrl(image) == image.tag, "artwork URLs a provider left unescaped remain usable");
+    }
     {
         for (const char *badTemplate : { "file://evil.invalid/share/{tag}.jpg",
                  "spool-thumbnail://evil.invalid/share/{tag}.mkv", "file:///{tag}.jpg" }) {

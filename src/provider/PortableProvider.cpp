@@ -985,7 +985,8 @@ QString PortableProvider::imageUrl(const ImageRequest& request) const
                 { "width", QString::number(width) }, { "height", QString::number(request.fillHeight) },
                 { "quality", QString::number(request.quality) }, { "format", request.format } });
     }
-    const QUrl candidate(resolved, QUrl::StrictMode);
+    // Tolerant, as the fetch is: add-ons send poster URLs with bare spaces.
+    const QUrl candidate(resolved);
     return candidate.isValid() && !candidate.host().isEmpty()
             && (candidate.scheme() == QLatin1String("https") || candidate.scheme() == QLatin1String("http"))
         ? resolved
