@@ -2290,6 +2290,11 @@ public:
         } while (clock.elapsed() < timeout);
         throw std::runtime_error(message);
     }
+    // run()'s current phase, for a product crash that never reaches its handler.
+    void trackPhase(const QString& current)
+    {
+        phase = &current;
+    }
     QProcess app;
 
 private:
@@ -2302,6 +2307,9 @@ private:
     {
         if (!device && app.state() == QProcess::NotRunning) {
             if (app.exitStatus() == QProcess::CrashExit) {
+                // The signal skips run()'s handler, which names the phase of every other failure.
+                if (phase)
+                    std::cerr << "app-journey: failure phase " << phase->toStdString() << '\n';
                 std::cerr << "app-journey: actual product crashed; private artifacts retained at "
                           << QFileInfo(screenshotPath).absolutePath().toStdString() << std::endl;
                 SpoolTests::propagateCrash(app.exitCode());
@@ -2315,6 +2323,7 @@ private:
     QProcessEnvironment environment;
     QString screenshotPath;
     QString ocr;
+    const QString *phase = nullptr;
     QJsonObject capturedState;
     struct {
         int inputs = 0;
@@ -2631,6 +2640,7 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
                 "offline app log redaction leaked server URL or token");
         }
         Journey journey(control, environment, root.path());
+        journey.trackPhase(fixturePhase);
         journey.launch(app, fixture.origin(), deviceKind);
         journey.label("Welcome to Spool");
         journey.assertControlBoundaries();

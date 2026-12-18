@@ -95,29 +95,33 @@ namespace {
         return {};
     }
 
-    QString hdrFormatLabel(const MediaStreamInfo& stream)
-    {
-        const QString format = hdrTypeLabel(stream.videoRangeType);
-        if (!format.isEmpty())
-            return format;
-        if (stream.videoRangeType.trimmed().compare(QStringLiteral("SDR"), Qt::CaseInsensitive) == 0)
-            return {};
-        const QString rangeFormat = hdrTypeLabel(stream.videoRange);
-        if (!rangeFormat.isEmpty())
-            return rangeFormat;
-        if (stream.videoRange.trimmed().compare(QStringLiteral("SDR"), Qt::CaseInsensitive) == 0)
-            return {};
+} // namespace
 
-        // Match the PQ/HLG transfer identifiers used by playback HDR detection.
-        // PQ alone establishes HDR, not HDR10 mastering or dynamic metadata.
-        const QString transfer = stream.colorTransfer.trimmed().toLower();
-        if (transfer == QStringLiteral("hlg") || transfer.contains(QStringLiteral("b67")))
-            return QStringLiteral("HLG");
-        if (transfer == QStringLiteral("pq") || transfer.contains(QStringLiteral("2084"))
-            || stream.videoRange.trimmed().compare(QStringLiteral("HDR"), Qt::CaseInsensitive) == 0)
-            return QStringLiteral("HDR");
+QString hdrFormatLabel(const MediaStreamInfo& stream)
+{
+    const QString format = hdrTypeLabel(stream.videoRangeType);
+    if (!format.isEmpty())
+        return format;
+    if (stream.videoRangeType.trimmed().compare(QStringLiteral("SDR"), Qt::CaseInsensitive) == 0)
         return {};
-    }
+    const QString rangeFormat = hdrTypeLabel(stream.videoRange);
+    if (!rangeFormat.isEmpty())
+        return rangeFormat;
+    if (stream.videoRange.trimmed().compare(QStringLiteral("SDR"), Qt::CaseInsensitive) == 0)
+        return {};
+
+    // Match the PQ/HLG transfer identifiers used by playback HDR detection.
+    // PQ alone establishes HDR, not HDR10 mastering or dynamic metadata.
+    const QString transfer = stream.colorTransfer.trimmed().toLower();
+    if (transfer == QStringLiteral("hlg") || transfer.contains(QStringLiteral("b67")))
+        return QStringLiteral("HLG");
+    if (transfer == QStringLiteral("pq") || transfer.contains(QStringLiteral("2084"))
+        || stream.videoRange.trimmed().compare(QStringLiteral("HDR"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("HDR");
+    return {};
+}
+
+namespace {
 
     QString runtimeLabel(qint64 runtimeTicks)
     {

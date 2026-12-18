@@ -144,7 +144,7 @@ Item {
 
     function activateSegment() {
         if (overlay.focusZone === "skip")
-            return overlay.skipActiveSegment()
+            return overlay.acceptPrompt()
         if (overlay.focusZone === "skipDismiss")
             return overlay.dismissActiveSegment()
         return false

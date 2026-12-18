@@ -331,6 +331,8 @@ public:
     // TvProgram carries its channel and half-open UTC airing window.
     QString channelNumber;
     bool radio = false;
+    // False when the source only describes the title and has nothing to play.
+    bool playable = true;
     QString channelId;
     QString channelName;
     qint64 startMs = 0;
@@ -539,6 +541,8 @@ bool isMeaningfulResumePosition(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 normalizedResumeTicks(qint64 resumeTicks, qint64 runtimeTicks);
 qint64 playbackPositionTicks(double seconds);
 QVariantMap formatMediaInfo(const MovieItem& item, const QString& preferredAudioLanguage);
+// "Dolby Vision", "HDR10", "HLG", ... or empty for SDR and unknown ranges.
+QString hdrFormatLabel(const MediaStreamInfo& stream);
 
 } // namespace Spool
 
