@@ -38,10 +38,26 @@ Item {
     signal increaseRequested
     signal stepperAccepted(string text)
 
+    readonly property real baseRowHeight: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight)
+    readonly property real stepperButtonWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
+    readonly property real stepperControlHeight: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
+    readonly property real stepperValueWidth: Math.max(root.stepperEditable ? Metrics.touchTargetPx : 0, Metrics.scaled(
+                                                           root.compact ? 54 : 68), root.stepperEditable ? 0 : Math.ceil(
+                                                                                                               stepperValueLabel.implicitWidth)
+                                                                                                           + Metrics.scaled(
+                                                                                                               16))
+    readonly property real stepperTotalWidth: root.stepperVisible ? stepperButtonWidth * 2 + stepperValueWidth : 0
+    readonly property bool stepperStacked: root.stepperVisible && width > 0 && (stepperTotalWidth + (
+                                                                                    root.iconName.length > 0
+                                                                                    ? Metrics.scaled(root.compact ? 30 :
+                                                                                                                    38) : 0)
+                                                                                + Metrics.scaled(120) + Metrics.scaled(
+                                                                                    20)) > width
+
     width: parent ? parent.width : Metrics.scaled(320)
     // Keep padding inside each delegate: adjacent rows share an edge, not a
     // dead strip. Explicit row heights must still respect the touch minimum.
-    height: section ? Metrics.scaled(34) : Math.max(minimumRowHeight, rowHeight)
+    height: stepperStacked ? baseRowHeight + stepperControlHeight + Metrics.scaled(4) : baseRowHeight
 
     AppText {
         anchors.left: parent.left
@@ -57,70 +73,94 @@ Item {
     }
 
     Rectangle {
+        id: rowBackground
+        objectName: "menuRowBackground"
         anchors.fill: parent
         anchors.topMargin: Metrics.scaled(1)
         anchors.bottomMargin: Metrics.scaled(1)
         visible: !root.section
         radius: Theme.radiusSmall
-        color: root.highlighted ? Theme.focusedFill : hover.hovered && root.actionable ? Theme.bgHover : root.checked
-                                                                                         ? Theme.accentPanel :
-                                                                                           "transparent"
+        color: root.highlighted ? Theme.focusedFill : hover.hovered && root.actionable ? Theme.bgHover : "transparent"
         border.width: root.highlighted ? Theme.hoverBorderWidth : 0
         border.color: Theme.accent
         antialiasing: true
     }
 
-    RowLayout {
+    GridLayout {
         anchors.fill: parent
         anchors.leftMargin: Metrics.scaled(10)
         anchors.rightMargin: Metrics.scaled(10)
+        anchors.topMargin: root.stepperStacked ? Metrics.scaled(4) : 0
+        anchors.bottomMargin: root.stepperStacked ? Metrics.scaled(4) : 0
         visible: !root.section
-        spacing: Metrics.scaled(root.compact ? 8 : 10)
+        columns: root.stepperStacked ? 1 : 2
+        columnSpacing: Metrics.scaled(root.compact ? 8 : 10)
+        rowSpacing: Metrics.scaled(2)
 
-        MaterialIcon {
-            visible: root.iconName.length > 0
-            Layout.preferredWidth: Metrics.scaled(root.compact ? 22 : 28)
-            Layout.preferredHeight: width
-            name: root.iconName
-            iconSize: Metrics.scaled(root.compact ? 18 : 22)
-            iconColor: root.checked || root.highlighted ? Theme.accent : root.actionable ? Theme.textSecondary :
-                                                                                           Theme.textMuted
-
-        }
-
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
-            spacing: Metrics.scaled(1)
+            Layout.alignment: Qt.AlignVCenter
+            spacing: Metrics.scaled(root.compact ? 8 : 10)
 
-            AppText {
-                Layout.fillWidth: true
-                text: root.label
-                color: root.actionable || root.highlighted ? Theme.textPrimary : Theme.textSecondary
-                font.pixelSize: root.compact ? Metrics.metaSizePx + 2 : Metrics.bodySizePx + Metrics.scaled(2)
-                font.weight: root.highlighted ? Font.DemiBold : Font.Medium
-                maximumLineCount: 1
-                elide: Text.ElideRight
+            MaterialIcon {
+                visible: root.iconName.length > 0
+                Layout.preferredWidth: Metrics.scaled(root.compact ? 22 : 28)
+                Layout.preferredHeight: width
+                name: root.iconName
+                iconSize: Metrics.scaled(root.compact ? 18 : 22)
+                iconColor: root.highlighted ? Theme.accent : root.actionable ? Theme.textSecondary : Theme.textMuted
             }
-            SecondaryText {
-                objectName: root.detailObjectName
+
+            ColumnLayout {
                 Layout.fillWidth: true
-                visible: root.detail.length > 0
-                text: root.detail
-                color: root.actionable ? Theme.textSecondary : Theme.textMuted
-                font.pixelSize: root.compact ? Metrics.metaSizePx + 1 : Metrics.metaSizePx + Metrics.scaled(1)
-                maximumLineCount: 1
-                elide: Text.ElideRight
+                spacing: Metrics.scaled(1)
+
+                AppText {
+                    Layout.fillWidth: true
+                    text: root.label
+                    color: root.actionable || root.highlighted ? Theme.textPrimary : Theme.textSecondary
+                    font.pixelSize: root.compact ? Metrics.metaSizePx + 2 : Metrics.bodySizePx + Metrics.scaled(2)
+                    font.weight: root.highlighted ? Font.DemiBold : Font.Medium
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                }
+                SecondaryText {
+                    objectName: root.detailObjectName
+                    Layout.fillWidth: true
+                    visible: root.detail.length > 0
+                    text: root.detail
+                    color: root.actionable ? Theme.textSecondary : Theme.textMuted
+                    font.pixelSize: root.compact ? Metrics.metaSizePx + 1 : Metrics.metaSizePx + Metrics.scaled(1)
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                }
+            }
+
+            MaterialIcon {
+                id: checkIcon
+                objectName: "menuRowCheckIcon"
+                visible: root.checked && root.checkIconName.length > 0
+                Layout.preferredWidth: Metrics.scaled(24)
+                Layout.preferredHeight: width
+                name: root.checkIconName
+                iconSize: Metrics.scaled(21)
+                iconColor: Theme.textMuted
             }
         }
 
         RowLayout {
+            id: stepperRow
+            objectName: "menuRowStepper"
             visible: root.stepperVisible
+            Layout.alignment: root.stepperStacked ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignVCenter
             spacing: 0
 
             Item {
-                Layout.preferredWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
-                Layout.minimumWidth: Metrics.touchTargetPx
-                Layout.preferredHeight: root.height
+                id: minusButton
+                objectName: "menuRowStepperDecrease"
+                Layout.preferredWidth: root.stepperButtonWidth
+                Layout.minimumWidth: root.stepperButtonWidth
+                Layout.preferredHeight: root.stepperStacked ? root.stepperControlHeight : root.baseRowHeight
 
                 Rectangle {
                     anchors.centerIn: parent
@@ -151,17 +191,20 @@ Item {
             }
 
             Rectangle {
-                Layout.preferredWidth: Math.max(root.stepperEditable ? Metrics.touchTargetPx : 0, Metrics.scaled(
-                                                    root.compact ? 54 : 68))
-                Layout.minimumWidth: root.stepperEditable ? Metrics.touchTargetPx : 0
-                Layout.preferredHeight: root.height
+                id: stepperValueBox
+                objectName: "menuRowStepperValue"
+                Layout.preferredWidth: root.stepperValueWidth
+                Layout.minimumWidth: root.stepperValueWidth
+                Layout.preferredHeight: root.stepperStacked ? root.stepperControlHeight : root.baseRowHeight
                 radius: Theme.radiusSmall
                 color: speedInput.activeFocus ? Theme.bgPanel : "transparent"
                 border.width: root.stepperInvalid ? Theme.focusBorderWidth : 0
                 border.color: Theme.errorText
 
                 SecondaryText {
-                    anchors.fill: parent
+                    id: stepperValueLabel
+                    objectName: "menuRowStepperLabel"
+                    anchors.centerIn: parent
                     visible: !root.stepperEditable
                     text: root.stepperText
                     color: root.stepperEnabled ? Theme.textPrimary : Theme.textSecondary
@@ -218,9 +261,11 @@ Item {
             }
 
             Item {
-                Layout.preferredWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(root.compact ? 34 : 44))
-                Layout.minimumWidth: Metrics.touchTargetPx
-                Layout.preferredHeight: root.height
+                id: plusButton
+                objectName: "menuRowStepperIncrease"
+                Layout.preferredWidth: root.stepperButtonWidth
+                Layout.minimumWidth: root.stepperButtonWidth
+                Layout.preferredHeight: root.stepperStacked ? root.stepperControlHeight : root.baseRowHeight
 
                 Rectangle {
                     anchors.centerIn: parent
@@ -249,15 +294,6 @@ Item {
                     enabled: root.stepperEnabled
                 }
             }
-        }
-
-        MaterialIcon {
-            visible: root.checked && root.checkIconName.length > 0
-            Layout.preferredWidth: Metrics.scaled(24)
-            Layout.preferredHeight: width
-            name: root.checkIconName
-            iconSize: Metrics.scaled(21)
-            iconColor: Theme.accent
         }
     }
 

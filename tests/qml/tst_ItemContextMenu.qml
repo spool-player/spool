@@ -385,4 +385,33 @@ TestCase {
                                  ], "")
         compare(menu.menuOptions.length, 0)
     }
+
+    function test_opaqueGroundAndExclusiveFocusFill() {
+        const list = open({
+                              movieId: "fixture-film",
+                              itemType: "Movie",
+                              title: "Film",
+                              favorite: true,
+                              played: true
+                          })
+        settle()
+        const panel = findChild(menu, "itemContextMenuPanel")
+        verify(panel)
+        compare(panel.color.a, 1)
+        compare(panel.baseColor.a, 1)
+        const favIndex = menu.menuOptions.findIndex(entry => entry.action === "favorite")
+        verify(favIndex > 0)
+        list.currentIndex = 0
+        tryVerify(() => list.itemAtIndex(0) && list.itemAtIndex(favIndex))
+        const focusedRow = list.itemAtIndex(0)
+        const favRow = list.itemAtIndex(favIndex)
+        const focusedBg = findChild(focusedRow, "menuRowBackground")
+        const favBg = findChild(favRow, "menuRowBackground")
+        const favTick = findChild(favRow, "menuRowCheckIcon")
+        verify(focusedBg && favBg && favTick)
+        compare(focusedBg.color, ThemeModule.Theme.focusedFill)
+        compare(favBg.color.a, 0)
+        verify(favTick.visible)
+        compare(favTick.iconColor, ThemeModule.Theme.textMuted)
+    }
 }
