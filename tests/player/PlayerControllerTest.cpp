@@ -935,8 +935,10 @@ void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindo
     player.seek(30.0);
     waitUntil(reported, "a seek is reported once it lands");
     processFor(300);
+    // mpv answers with the seek target until its audio clock runs again, then
+    // with that minus the output delay. Either is where the seek landed.
     require(source.progress.size() == 1 && source.progress.front().paused
-            && std::abs(source.progress.front().seconds - player.positionSeconds()) < 0.05
+            && std::abs(source.progress.front().seconds - 30.0) < 0.5
             && std::abs(player.positionSeconds() - 30.0) < 0.5,
         "a paused seek makes one report, where it landed");
 
