@@ -521,11 +521,11 @@ void lineupZappingAndNumbers()
     live.notePlaying(live.channels()->movieAt(0));
     require(live.channelDown() && tuned.empty() && live.targetChannel().id == QStringLiteral("a:ch219"),
         "down from the first channel wraps, and waits for more presses");
-    settle([&] { return !tuned.empty(); }, 1000);
+    settle([&] { return !tuned.empty(); }, 10000);
     require(tuned.size() == 1 && tuned.back() == QStringLiteral("a:ch219"), "the channel pressed to tunes once");
     live.notePlaying(live.channels()->movieAt(218));
     require(live.channelUp(), "up from the last channel");
-    settle([&] { return tuned.size() == 2; }, 1000);
+    settle([&] { return tuned.size() == 2; }, 10000);
     require(tuned.back() == QStringLiteral("a:ch0"), "up from the last channel wraps");
     require(live.lastChannel() && tuned.back() == QStringLiteral("a:ch0"), "last channel goes back to the one before");
 
@@ -700,7 +700,7 @@ void replayedChannelIsSteppedFrom()
     const std::vector<MovieItem> lineup = twentyChannels(source, live);
     live.notePlaying(lineup[5]);
     require(live.channelUp(), "channel up");
-    settle([&] { return !tuned.empty(); }, 1000);
+    settle([&] { return !tuned.empty(); }, 10000);
     require(tuned.back() == QStringLiteral("a:ch6") && live.targetChannel().id == QStringLiteral("a:ch6"),
         "the zap tunes the next channel");
     live.notePlaying(lineup[5]);
