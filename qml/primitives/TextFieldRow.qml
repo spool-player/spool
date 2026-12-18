@@ -11,6 +11,10 @@ T.Control {
     property alias text: field.text
     property alias readOnly: field.readOnly
     property alias placeholderText: field.placeholderText
+    // What the field shows, the input method's unfinished word included. An
+    // on-screen keyboard can hold a whole word there, outside `text`, until
+    // it is finished.
+    readonly property alias displayText: field.displayText
     property int inputMethodHints: Qt.ImhNone
     property int echoMode: TextInput.Normal
     property bool secretVisible: false
