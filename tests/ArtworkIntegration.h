@@ -200,6 +200,29 @@ public:
         if (sparse)
             sparse->clear();
     }
+    Q_INVOKABLE void setSparseMediaInfo(int row, bool hasMedia)
+    {
+        if (!sparse || row < 0 || row >= sparse->rowCount())
+            return;
+        Spool::MovieItem item = sparse->itemAt(row);
+        if (hasMedia) {
+            item.runtimeTicks = 5400LL * 10000000LL;
+            item.premiereDate = QStringLiteral("2025-06-15T00:00:00Z");
+            Spool::MediaStreamInfo video;
+            video.type = QStringLiteral("Video");
+            video.codec = QStringLiteral("hevc");
+            video.width = 3840;
+            video.height = 2160;
+            Spool::MediaSourceInfo source;
+            source.streams = { video };
+            item.mediaSources = { source };
+        } else {
+            item.runtimeTicks = 0;
+            item.premiereDate.clear();
+            item.mediaSources.clear();
+        }
+        sparse->items()->replaceMovie(row, item);
+    }
     Q_INVOKABLE bool sparseRowLoaded(int row) const
     {
         return sparse && sparse->items()->isLoaded(row);

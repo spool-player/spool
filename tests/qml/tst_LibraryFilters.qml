@@ -307,4 +307,59 @@ TestCase {
         verify(!browse.loadFailed)
         verify(!errorBox.visible)
     }
+
+    function test_columnsStableAcrossFocusChipsAndKeyboard() {
+        failOnWarning(/.*/)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.clearFilters()
+        ArtworkFixture.setSparseMediaInfo(0, true)
+        ArtworkFixture.setSparseMediaInfo(1, false)
+        ThemeModule.Theme.technicalMetadataMode = "Always"
+        ThemeModule.Metrics.zoomPercent = 100
+        ThemeModule.Metrics.viewportWidth = 915
+        ThemeModule.Metrics.viewportHeight = 412
+
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        // Height sits right on the 5<->6 column boundary when mediaInfoBar toggles.
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 915,
+                                               height: 370
+                                           })
+        verify(page)
+        const grid = findChild(page, "libraryResultsGrid")
+        const infoBar = findChild(page, "libraryMediaInfoBar")
+        const chips = findChild(page, "libraryFilterChips")
+        verify(grid && infoBar && chips)
+
+        // Focused item 0 has media info -> bar visible.
+        grid.currentIndex = 0
+        tryVerify(() => infoBar.visible)
+        const columnsWithBar = page.columns
+
+        // Moving focus to item 1 (no media info -> bar hidden) must not re-flow columns.
+        grid.currentIndex = 1
+        tryVerify(() => !infoBar.visible)
+        compare(page.columns, columnsWithBar,
+                "Stepping from an item with media info to one without must not change columns")
+
+        // Moving focus back to item 0 keeps the exact same columns.
+        grid.currentIndex = 0
+        tryVerify(() => infoBar.visible)
+        compare(page.columns, columnsWithBar)
+
+        // Showing filter chips must not re-flow columns.
+        browse.setQueryListValue("genres", "Drama", true)
+        tryVerify(() => chips.visible)
+        compare(page.columns, columnsWithBar, "Showing filter chips must not change columns")
+        browse.clearFilters()
+        tryVerify(() => !chips.visible)
+        compare(page.columns, columnsWithBar, "Clearing filter chips must not change columns")
+
+        // Opening the on-screen keyboard and shrinking the page height must not re-flow columns.
+        page.inputMethodVisible = true
+        page.height = 220
+        wait(20)
+        compare(page.columns, columnsWithBar, "Opening the on-screen keyboard must not change columns")
+    }
 }

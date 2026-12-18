@@ -16,18 +16,38 @@ FocusScope {
     property string touchPreviewItemId: ""
     readonly property string lane: Metrics.lane(width)
     readonly property int baseColumns: listMode ? 1 : Metrics.columns(width)
+    property bool inputMethodVisible: Qt.inputMethod.visible
+    // Compute the vertical budget for column sizing without depending on
+    // focus-driven chrome (mediaInfoBar), filter chips, or transient keyboard
+    // height so moving focus or toggling chips never re-flows the grid.
+    readonly property real computedGridHeight: {
+        const topChrome = contentTopMargin + Metrics.scaled(44) + 12 + Metrics.scaled(6)
+        const bottomChrome = Theme.technicalMetadataMode === "Always" ? (mediaInfoBar.implicitHeight + Metrics.scaled(
+                                                                             10)) : 0
+        return Math.max(0, height - topChrome - bottomChrome)
+    }
+    property real stableGridHeight: 0
+
+    function syncStableGridHeight() {
+        if (!inputMethodVisible && computedGridHeight > 0)
+            stableGridHeight = computedGridHeight
+    }
+    onComputedGridHeightChanged: syncStableGridHeight()
+    onInputMethodVisibleChanged: syncStableGridHeight()
+
     readonly property int columns: {
         if (listMode)
             return 1
         const base = baseColumns
-        if (grid.height <= 0 || grid.width <= 0)
+        const availableHeight = stableGridHeight
+        if (availableHeight <= 0 || width <= 0)
             return base
         const labelBudget = Metrics.scaled(64)
-        const maxArtHeight = grid.height - labelBudget - grid.focusPadding * 2
+        const maxArtHeight = availableHeight - labelBudget - grid.focusPadding * 2
         if (maxArtHeight <= Metrics.scaled(60))
             return base
         const maxCellWidth = maxArtHeight / artworkAspect + Metrics.gapPx
-        const trackWidth = Math.max(1, grid.width - grid.leftMargin - grid.rightMargin)
+        const trackWidth = Math.max(1, width - Metrics.pageMarginPx - grid.leftMargin - grid.rightMargin)
         const minForHeight = Math.ceil(trackWidth / Math.max(1, maxCellWidth))
         return Math.min(12, Math.max(base, minForHeight))
     }
@@ -136,8 +156,11 @@ FocusScope {
     property var recoveryGesture: ({
                                        "key": 0
                                    })
-    Component.onCompleted: if (activeFocus)
-                               InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
+    Component.onCompleted: {
+        syncStableGridHeight()
+        if (activeFocus)
+            InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
+    }
     onActiveFocusChanged: {
         clearPendingPointerNavigation()
         if (!activeFocus)
@@ -1934,6 +1957,7 @@ FocusScope {
     // Kodi-style single-line media info for the focused item.
     TechnicalDetailsBar {
         id: mediaInfoBar
+        objectName: "libraryMediaInfoBar"
         visible: root.mediaInfo !== null && Theme.technicalMetadataMode === "Always" && hasContent
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 0
