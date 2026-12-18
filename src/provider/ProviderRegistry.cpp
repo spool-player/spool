@@ -43,6 +43,7 @@ void ProviderRegistry::reportProblem(const QString& message, bool background)
 
 namespace {
     const QString kAccountsKey = QString(ProviderAccountsKey);
+    const QString kApprovalsKey = QStringLiteral("providers/approvals/1");
     const QString kCredentialSaveError
         = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
 
@@ -451,6 +452,132 @@ void ProviderRegistry::loadModules()
     emit modulesChanged();
 }
 
+QCoro::Task<void> ProviderRegistry::loadApprovals()
+{
+    const QPointer<ProviderRegistry> guard(this);
+    const QString approvals = co_await m_database->loadSettingAsync(kApprovalsKey);
+    if (!guard)
+        co_return;
+    const QString origins = co_await m_database->loadSettingAsync(QString(ProviderOriginsKey));
+    if (!guard)
+        co_return;
+    // Anything installed while these were read is newer than what they say.
+    const QHash<QString, Approval> installed = std::exchange(m_approvals, {});
+    const QJsonObject saved = QJsonDocument::fromJson(approvals.toUtf8()).object();
+    for (auto it = saved.begin(); it != saved.end(); ++it) {
+        const QJsonObject row = it.value().toObject();
+        Approval& approval = m_approvals[it.key()];
+        approval.approved = row.value(QStringLiteral("approved")).toVariant().toStringList();
+        approval.declined = row.value(QStringLiteral("declined")).toVariant().toStringList();
+    }
+    const QJsonObject sources = QJsonDocument::fromJson(origins.toUtf8()).object();
+    for (auto it = sources.begin(); it != sources.end(); ++it) {
+        if (it.value().toObject().value(QStringLiteral("channel")) == QStringLiteral("official"))
+            m_approvals[it.key()].official = true;
+    }
+    for (auto it = installed.cbegin(); it != installed.cend(); ++it)
+        m_approvals.insert(it.key(), *it);
+    m_approvalsLoaded = true;
+    if (!installed.isEmpty())
+        saveApprovals();
+}
+
+void ProviderRegistry::saveApprovals()
+{
+    // Before the saved ones are read, writing would drop them.
+    if (!m_approvalsLoaded)
+        return;
+    QJsonObject root;
+    for (auto it = m_approvals.cbegin(); it != m_approvals.cend(); ++it) {
+        if (it->approved)
+            root.insert(it.key(),
+                QJsonObject { { QStringLiteral("approved"), QJsonArray::fromStringList(*it->approved) },
+                    { QStringLiteral("declined"), QJsonArray::fromStringList(it->declined) } });
+    }
+    m_database->saveSetting(kApprovalsKey, QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+}
+
+QStringList ProviderRegistry::grantedCapabilities(const QString& moduleId) const
+{
+    const ProviderModule *owner = module(moduleId);
+    if (!owner)
+        return {};
+    const Approval approval = m_approvals.value(moduleId);
+    // What ships inside the app is as official as the app.
+    const bool official = owner->native || (owner->bundled && !owner->overridesBundled) || approval.official;
+    QStringList granted = owner->manifest.capabilities;
+    for (const QString& name : owner->manifest.knownOptionalCapabilities()) {
+        if (official
+            || (approval.approved ? approval.approved->contains(name)
+                                  : ProviderCapabilityContract::knownBeforeApprovalRecords(name)))
+            granted.append(name);
+    }
+    return granted;
+}
+
+QStringList ProviderRegistry::capabilitiesAwaitingApproval(const QString& moduleId) const
+{
+    const ProviderModule *owner = module(moduleId);
+    if (!owner)
+        return {};
+    const QStringList granted = grantedCapabilities(moduleId);
+    const QStringList declined = m_approvals.value(moduleId).declined;
+    QStringList waiting = owner->manifest.knownOptionalCapabilities();
+    waiting.removeIf([&](const QString& name) { return granted.contains(name) || declined.contains(name); });
+    return waiting;
+}
+
+QStringList ProviderRegistry::addedCapabilities(const ProviderManifest& next) const
+{
+    const ProviderModule *installed = module(next.id);
+    const QStringList granted = grantedCapabilities(next.id);
+    const QStringList asked = installed ? installed->manifest.optionalCapabilities : QStringList {};
+    QStringList added = next.capabilities;
+    added.removeIf([&](const QString& name) { return granted.contains(name); });
+    for (const QString& name : next.knownOptionalCapabilities()) {
+        if (!granted.contains(name) && !asked.contains(name))
+            added.append(name);
+    }
+    return added;
+}
+
+void ProviderRegistry::approveCapabilities(const QString& moduleId, const QStringList& names)
+{
+    const ProviderModule *owner = module(moduleId);
+    if (!owner)
+        return;
+    QStringList granted = grantedCapabilities(moduleId);
+    QStringList approved = owner->manifest.knownOptionalCapabilities();
+    approved.removeIf([&](const QString& name) { return !granted.contains(name) && !names.contains(name); });
+    if (std::all_of(approved.cbegin(), approved.cend(), [&](const QString& name) { return granted.contains(name); }))
+        return;
+    Approval& approval = m_approvals[moduleId];
+    approval.declined.removeIf([&](const QString& name) { return approved.contains(name); });
+    approval.approved = std::move(approved);
+    saveApprovals();
+    // An account is told what it may use when it starts.
+    if (owner->runtime)
+        restartModule(moduleId);
+    emit modulesChanged();
+    emit accountsChanged();
+}
+
+void ProviderRegistry::declineCapabilities(const QString& moduleId, const QStringList& names)
+{
+    QStringList declined = capabilitiesAwaitingApproval(moduleId);
+    declined.removeIf([&](const QString& name) { return !names.contains(name); });
+    if (declined.isEmpty())
+        return;
+    const QStringList granted = grantedCapabilities(moduleId);
+    QStringList approved = module(moduleId)->manifest.knownOptionalCapabilities();
+    approved.removeIf([&](const QString& name) { return !granted.contains(name); });
+    Approval& approval = m_approvals[moduleId];
+    approval.approved = std::move(approved);
+    approval.declined += declined;
+    saveApprovals();
+    emit modulesChanged();
+}
+
 void ProviderRegistry::addNativeModule(ProviderManifest manifest, ProviderModule::NativeFactory factory, QUrl uiRoot)
 {
     ProviderModule module;
@@ -505,6 +632,9 @@ QCoro::Task<void> ProviderRegistry::restore()
 {
     QPointer<ProviderRegistry> guard(this);
     const QString stored = co_await m_database->loadSettingAsync(kAccountsKey);
+    if (!guard)
+        co_return;
+    co_await loadApprovals();
     if (!guard)
         co_return;
     const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
@@ -584,7 +714,7 @@ QCoro::Task<void> ProviderRegistry::restore()
             if (row.value(QStringLiteral("token")).toString().isEmpty())
                 continue;
             ProviderAccount account;
-            account.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            account.id = newAccountId();
             account.module = QStringLiteral("spool.jellyfin");
             account.group = row.value(QStringLiteral("serverId")).toString();
             account.key = row.value(QStringLiteral("userId")).toString() + QLatin1Char('@') + account.group;
@@ -745,8 +875,7 @@ QCoro::Task<void> ProviderRegistry::startRestored(QStringList ids)
         if (!guard)
             co_return;
         if (const auto *entry = account(id); entry && entry->enabled) {
-            const auto *owner = module(entry->module);
-            if (owner && owner->manifest.capabilities.contains(activationCapability))
+            if (grantedCapabilities(entry->module).contains(activationCapability))
                 co_await start(id);
             else
                 pending.push_back(start(id));
@@ -833,7 +962,7 @@ QCoro::Task<void> ProviderRegistry::start(
     prepared.enableOnCommit = select || candidate.enabled;
     for (const QString& origin : module.manifest.origins)
         prepared.origins.append(QUrl(origin));
-    prepared.declaredCapabilities = ProviderCapabilityContract::declarations(module.manifest.capabilities);
+    prepared.declaredCapabilities = ProviderCapabilityContract::declarations(grantedCapabilities(candidate.module));
     if (!candidate.activationFamily.isEmpty() || prepared.declaredCapabilities.value(activationCapability).toBool())
         prepared.activationApproval = std::make_shared<std::atomic_bool>(false);
     const auto native = module.native;
@@ -1452,7 +1581,7 @@ bool ProviderRegistry::recordSpeedTest(const QString& accountId, const QVariantM
 }
 
 QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std::function<bool()> admission,
-    std::function<void(qint64, qint64)> progress, quint64 expectedRevision)
+    std::function<void(qint64, qint64)> progress, quint64 expectedRevision, ProviderApproval approval)
 {
     const QString root = m_installDirectory;
     if (root.isEmpty())
@@ -1497,6 +1626,19 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     if (!directory)
         throw std::runtime_error(error.toStdString());
     const ScriptRuntime *before = m_modules.contains(id) ? m_modules[id].runtime : nullptr;
+    // A capability the replaced release already had, required or approved,
+    // needs no second approval when this one names it as optional.
+    const QStringList held = grantedCapabilities(id);
+    const QStringList declined = m_approvals.value(id).declined;
+    Approval agreed { approval == ProviderApproval::Official, QStringList {}, {} };
+    for (const QString& name : package.manifest.knownOptionalCapabilities()) {
+        if (approval != ProviderApproval::None || held.contains(name))
+            agreed.approved->append(name);
+        else if (declined.contains(name))
+            agreed.declined.append(name);
+    }
+    m_approvals.insert(id, agreed);
+    saveApprovals();
     registerPackage(package.manifest, QUrl::fromLocalFile(*directory + QLatin1Char('/')), false);
     if (before || m_modules[id].runtime)
         restartModule(id);
@@ -1530,6 +1672,8 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     }
     delete std::exchange(m_modules[moduleId].runtime, nullptr);
     m_modules.remove(moduleId);
+    m_approvals.remove(moduleId);
+    saveApprovals();
     const QString directory = QDir(m_installDirectory).filePath(moduleId);
     co_await Async::deferred(Async::background([directory] { return QDir(directory).removeRecursively(); }));
     if (!guard)
@@ -1983,7 +2127,9 @@ QVariantList ProviderRegistry::modules() const
             { QStringLiteral("bundled"), module.bundled && !module.overridesBundled },
             { QStringLiteral("removable"), !module.native && (!module.bundled || module.overridesBundled) },
             { QStringLiteral("needsAccount"), module.manifest.needsAccount() },
-            { QStringLiteral("accountCount"), int(count) }, { QStringLiteral("failed"), module.failed } });
+            { QStringLiteral("accountCount"), int(count) }, { QStringLiteral("failed"), module.failed },
+            { QStringLiteral("awaitingCapabilities"), capabilitiesAwaitingApproval(module.manifest.id) },
+            { QStringLiteral("unknownCapabilities"), module.manifest.unknownOptionalCapabilities() } });
     }
     std::sort(list.begin(), list.end(), [](const QVariant& a, const QVariant& b) {
         return a.toMap()
@@ -2052,6 +2198,21 @@ QVariantList ProviderRegistry::accounts() const
             { QStringLiteral("hasSettings"), owner && owner->manifest.ui.contains(QStringLiteral("settings")) } });
     }
     return list;
+}
+
+QString ProviderRegistry::accountScope(const QString& accountId)
+{
+    return QString(accountId).remove(QLatin1Char('-')).left(8);
+}
+
+QString ProviderRegistry::newAccountId(const std::function<QUuid()>& draw) const
+{
+    for (;;) {
+        const QString id = draw().toString(QUuid::WithoutBraces);
+        if (std::none_of(m_accounts.cbegin(), m_accounts.cend(),
+                [&](const ProviderAccount& entry) { return accountScope(entry.id) == accountScope(id); }))
+            return id;
+    }
 }
 
 QUrl ProviderRegistry::componentUrl(const QString& moduleId, const QString& role) const
@@ -2137,7 +2298,7 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
     draft.setupConfiguration = setupConfiguration;
     m_running.insert(draftId, draft);
     m_runtimeSources.insert(draftId, draftId);
-    m_running[draftId].declaredCapabilities = ProviderCapabilityContract::declarations(owner->manifest.capabilities);
+    m_running[draftId].declaredCapabilities = ProviderCapabilityContract::declarations(grantedCapabilities(moduleId));
     if (!owner->native) {
         Async::runScoped(
             this,
@@ -2340,7 +2501,7 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     }
     ProviderAccount candidate = existing == m_accounts.end() ? ProviderAccount {} : *existing;
     if (candidate.id.isEmpty())
-        candidate.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        candidate.id = newAccountId();
     candidate.module = moduleId;
     candidate.key = key;
     candidate.group = result.value(QStringLiteral("group")).toString().left(256);

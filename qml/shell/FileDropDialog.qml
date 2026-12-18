@@ -180,6 +180,9 @@ FocusScope {
                     p.isUpdate ? String(p.installedVersion) + " → " : "") + String(p.version || "") + "\n\n" + String(
                     p.summary || "") + "\n\n" + describeList("Capabilities", p.capabilities) + describeList("Network origins",
                                                                                                             p.origins)
+                + (p.unknownCapabilities && p.unknownCapabilities.length ? describeList(
+                                                                               "Asks for features this version of Spool does not have",
+                                                                               p.unknownCapabilities) : "")
                 + describeList("Added capabilities", p.addedCapabilities) + describeList("Removed capabilities",
                                                                                          p.removedCapabilities)
                 + describeList("Added origins", p.addedOrigins) + describeList("Removed origins", p.removedOrigins)

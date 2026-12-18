@@ -605,6 +605,17 @@ SPOOL_TEST_MAIN("provider-store")
         store.installInspected(update.value("token").toString());
         waitUntil([&] { return installed.contains(id); }, "renewed consent installs a local update");
         require(registry.module(id)->manifest.version == "1.1.0", "the approved local update is active");
+        const QVariantMap asking = inspect(ProviderFixture::archive(
+            ProviderFixture::withManifest(ProviderFixture::package(id, QStringLiteral("1.1.1")),
+                { { QStringLiteral("optionalCapabilities"),
+                    QJsonArray { QStringLiteral("liveTv"), QStringLiteral("fromANewerHost") } } })));
+        require(asking.value("capabilities").toStringList().contains(QStringLiteral("liveTv"))
+                && asking.value("addedCapabilities").toStringList() == QStringList { QStringLiteral("liveTv") }
+                && asking.value("unknownCapabilities").toStringList()
+                    == QStringList { QStringLiteral("fromANewerHost") }
+                && !asking.value("capabilities").toStringList().contains(QStringLiteral("fromANewerHost")),
+            "the review shows optional capabilities as added, and apart the ones this host does not have");
+        store.cancelInspection(asking.value("token").toString());
         require(inspect(first).isEmpty() && registry.module(id)->manifest.version == "1.1.0",
             "a stale local version cannot delete the active newer installation");
         {
@@ -1350,8 +1361,9 @@ SPOOL_TEST_MAIN("provider-store")
             return QString();
         }();
         int etagRevision = 0;
-        const auto release = [&](const QString& id, const QString& version) {
-            const QByteArray archive = ProviderFixture::archive(ProviderFixture::package(id, version));
+        const auto release = [&](const QString& id, const QString& version, const QJsonArray& optional = {}) {
+            const QByteArray archive = ProviderFixture::archive(ProviderFixture::withManifest(
+                ProviderFixture::package(id, version), { { QStringLiteral("optionalCapabilities"), optional } }));
             const QString file = QStringLiteral("%1-%2.tar.zst").arg(id, version);
             routes.insert("/checks.test/" + file.toUtf8(), archive);
             return entryFor(archive, id, version, QStringLiteral("https://checks.test/") + file);
@@ -1398,6 +1410,49 @@ SPOOL_TEST_MAIN("provider-store")
             return timings;
         };
         const QtMessageHandler previousHandler = qInstallMessageHandler(collectProviderLines);
+
+        const QString subtle = QStringLiteral("fixture.optional");
+        const QString vouched = QStringLiteral("fixture.vouched");
+        const QJsonArray first { QStringLiteral("liveTv") };
+        const QJsonArray later { QStringLiteral("liveTv"), QStringLiteral("lanProbe"),
+            QStringLiteral("fromANewerHost") };
+
+        // 0. Choosing a provider approves the optional capabilities it names.
+        // A later release's new ones come with an official source, and wait
+        // for the viewer from any other.
+        publish("official.json", { release(vouched, QStringLiteral("1.0.0"), first) });
+        publish("index.json", { release(subtle, QStringLiteral("1.0.0"), first) });
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            store.refresh(true);
+            waitUntil([&] { return !store.loading(); }, "the optional capability catalogues load");
+            store.install(vouched);
+            store.install(subtle);
+            waitUntil(
+                [&] { return !version(vouched).isEmpty() && !version(subtle).isEmpty() && store.busy().isEmpty(); },
+                "an official and a community provider with optional capabilities install");
+            require(registry.grantedCapabilities(subtle).contains(QStringLiteral("liveTv"))
+                    && registry.capabilitiesAwaitingApproval(subtle).isEmpty(),
+                "a community provider the viewer installed has the optional capability it names");
+            publish("official.json", { release(vouched, QStringLiteral("1.1.0"), later) });
+            publish("index.json", { release(subtle, QStringLiteral("1.1.0"), later) });
+            store.checkForUpdates(QStringLiteral("auto"));
+            waitUntil(
+                [&] {
+                    return version(vouched) == QStringLiteral("1.1.0") && version(subtle) == QStringLiteral("1.1.0")
+                        && store.busy().isEmpty();
+                },
+                "both update on their own");
+            require(registry.grantedCapabilities(vouched).contains(QStringLiteral("lanProbe"))
+                    && registry.capabilitiesAwaitingApproval(vouched).isEmpty(),
+                "an official update gets its new optional capability");
+            require(registry.grantedCapabilities(subtle).contains(QStringLiteral("liveTv"))
+                    && !registry.grantedCapabilities(subtle).contains(QStringLiteral("lanProbe"))
+                    && registry.capabilitiesAwaitingApproval(subtle) == QStringList { QStringLiteral("lanProbe") },
+                "a community update runs without its new optional capability until the viewer approves it");
+        }
+        QCoro::waitFor(registry.uninstall(vouched));
+        QCoro::waitFor(registry.uninstall(subtle));
 
         publish("official.json", { release(official, QStringLiteral("1.0.0")) });
         publish("index.json", { release(community, QStringLiteral("1.0.0")) });

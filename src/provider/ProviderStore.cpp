@@ -44,7 +44,7 @@ void ProviderStore::reportProblem(const QString& message, bool background)
 }
 
 namespace {
-    const QString kOriginsKey = QStringLiteral("providers/origins/1");
+    const QString kOriginsKey = QString(ProviderOriginsKey);
     constexpr qint64 kCatalogLimit = 2 * 1024 * 1024;
     // How long choosing a provider to set up waits for a catalogue refresh.
     constexpr std::chrono::seconds kSetupCatalogWait { 4 };
@@ -1036,7 +1036,8 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
             requestId, QStringLiteral("A local-file update must have a newer version than the installed provider."));
         co_return;
     }
-    const QStringList oldCapabilities = old ? old->manifest.capabilities : QStringList {};
+    const QStringList oldCapabilities = m_registry->grantedCapabilities(manifest.id);
+    const QStringList capabilities = manifest.capabilities + manifest.knownOptionalCapabilities();
     const QStringList oldOrigins = old ? old->manifest.origins : QStringList {};
     const auto difference = [](const QStringList& left, const QStringList& right) {
         QStringList result;
@@ -1060,10 +1061,11 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("installedVersion"), old ? old->manifest.version : QString() },
         { QStringLiteral("provenance"), QStringLiteral("local-file") },
         { QStringLiteral("installedProvenance"), provenance(manifest.id) },
-        { QStringLiteral("isUpdate"), old != nullptr }, { QStringLiteral("capabilities"), manifest.capabilities },
+        { QStringLiteral("isUpdate"), old != nullptr }, { QStringLiteral("capabilities"), capabilities },
+        { QStringLiteral("unknownCapabilities"), manifest.unknownOptionalCapabilities() },
         { QStringLiteral("origins"), manifest.origins },
-        { QStringLiteral("addedCapabilities"), difference(manifest.capabilities, oldCapabilities) },
-        { QStringLiteral("removedCapabilities"), difference(oldCapabilities, manifest.capabilities) },
+        { QStringLiteral("addedCapabilities"), difference(capabilities, oldCapabilities) },
+        { QStringLiteral("removedCapabilities"), difference(oldCapabilities, capabilities) },
         { QStringLiteral("addedOrigins"), difference(manifest.origins, oldOrigins) },
         { QStringLiteral("removedOrigins"), difference(oldOrigins, manifest.origins) },
         { QStringLiteral("warning"),
@@ -1146,7 +1148,7 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
             Qt::QueuedConnection);
     };
     try {
-        co_await m_registry->install(std::move(inspection->package), admitted, progress);
+        co_await m_registry->install(std::move(inspection->package), admitted, progress, 0, ProviderApproval::Viewer);
         if (!guard)
             co_return;
         // Publish the final byte count even if the progress callback did not.
@@ -1291,7 +1293,12 @@ QCoro::Task<void> ProviderStore::installEntry(QVariantMap entry, Origin origin, 
             qInfo("providers: %s: waiting for playback", qPrintable(id));
             co_return;
         }
-        co_await m_registry->install(*package, admitted, {}, revision);
+        // Choosing a provider agrees to what it asks for; an update from a
+        // source Spool does not vouch for gets nothing new without a review.
+        const ProviderApproval approval = origin.channel == QStringLiteral("official") ? ProviderApproval::Official
+            : m_registry->module(id)                                                   ? ProviderApproval::None
+                                                                                       : ProviderApproval::Viewer;
+        co_await m_registry->install(*package, admitted, {}, revision, approval);
         if (!guard || *cancelled)
             co_return;
         co_await loadOrigins();
