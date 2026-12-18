@@ -1584,6 +1584,7 @@ int main(int argc, char **argv)
         &window, &QQuickWindow::frameSwapped, &app, [] { QNativeInterface::QAndroidApplication::hideSplashScreen(); },
         Qt::SingleShotConnection);
 #endif
+    logLine("startup: loading QML shell at %lld ms", static_cast<long long>(startupTimer.elapsed()));
     {
         Spool::Diagnostics::Phase phase(QStringLiteral("startup"), QStringLiteral("load_qml"));
         // Load through the module registry so AOT QML units are used and
