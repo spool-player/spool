@@ -99,9 +99,10 @@ public:
         const QByteArray& demuxerMaxBackBytes = QByteArrayLiteral("32M"), bool embeddedVideo = false,
         const QByteArray& shaderCachePath = {}, const QByteArray& certificateBundlePath = {},
         RenderQuality quality = RenderQuality::Balanced, int alsaBufferMs = 40);
+    static std::vector<MpvOption> pictureOptions(const QString& mode);
     static SubtitleTextStyle subtitleTextStyle(const SubtitlePreferences& preferences, bool hdrPlayback = false);
     static std::vector<MpvOption> subtitleOptions(
-        const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback = false);
+        const SubtitlePreferences& preferences, bool subtitlesEnabled, bool hdrPlayback = false, bool dual = false);
 };
 
 } // namespace Spool

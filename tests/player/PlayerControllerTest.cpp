@@ -117,6 +117,7 @@ struct PlayerControllerTestAccess {
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
     static void runRuntimeOptionsKeepPreparedCoreContract(NativeAppWindow& window, const QString& configDirectory);
+    static void runPlayerOptionsContract(NativeAppWindow& window, const QString& directory);
     static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
@@ -1746,6 +1747,182 @@ void Spool::PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContrac
     }
 }
 
+void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+    QTemporaryDir sidecars;
+    QFile config(sidecars.filePath(QStringLiteral("mpv.conf")));
+    require(config.open(QIODevice::WriteOnly)
+            && config.write("ao=null\nsub-pos=62\nsub-ass-override=force\nsub-image-position=none\n") > 0,
+        "personal subtitle layout writes");
+    config.close();
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, sidecars.path() });
+    player.play(audioSession(directory, QStringLiteral("options"), 30), true);
+    waitUntil([&] { return player.fileLoaded(); }, "the silent options fixture loads");
+    require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Direct play"),
+        "direct audio has no picture controls");
+    player.m_session.playMethod = QStringLiteral("DirectStream");
+    require(player.playbackMethod() == QStringLiteral("Remux"), "direct stream label");
+    player.m_session.playMethod = QStringLiteral("Transcode");
+    require(player.playbackMethod() == QStringLiteral("Transcode"), "transcode without a known reason");
+    player.m_session.codecFallback = true;
+    require(player.playbackMethod() == QStringLiteral("Transcode (codec fallback)"), "known transcode reason");
+
+    // Exercise libmpv's option parser without opening a video window or hardware plane.
+    player.m_mediaKind = QStringLiteral("video");
+    require(!player.pictureModeAvailable(), "a direct Surface cannot apply mpv geometry");
+    player.m_starfishVideoOutput = true;
+    require(player.pictureModeAvailable(), "Starfish exports mpv crop regions");
+    player.setPictureMode(QStringLiteral("fill"));
+    waitUntil([&] { return mpvProperty(player, "panscan").toDouble() == 1; }, "fill crops in mpv");
+    player.setPictureMode(QStringLiteral("stretch"));
+    waitUntil([&] { return mpvProperty(player, "keepaspect") == "no"; }, "stretch ignores aspect");
+    player.setPictureMode(QStringLiteral("2.35:1"));
+    waitUntil([&] { return qAbs(mpvProperty(player, "video-aspect-override").toDouble() - 2.35) < 0.001; },
+        "mpv accepted the cinema ratio");
+    player.setPictureMode(QStringLiteral("fit"));
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "keepaspect") == "yes" && mpvProperty(player, "panscan").toDouble() == 0
+                && mpvProperty(player, "video-aspect-override").toDouble() < 0;
+        },
+        "fit restores original geometry");
+    player.m_starfishVideoOutput = false;
+    player.m_mediaKind = QStringLiteral("audio");
+
+    auto restart = player.m_session;
+    for (const auto& name : { QStringLiteral("first"), QStringLiteral("second") }) {
+        QFile file(sidecars.filePath(name + QStringLiteral(".srt")));
+        require(file.open(QIODevice::WriteOnly) && file.write("1\n00:00:00,000 --> 00:00:05,000\nHello\n\n") > 0,
+            "subtitle fixture writes");
+        file.close();
+        MediaStreamInfo stream;
+        stream.type = QStringLiteral("Subtitle");
+        stream.index = 10 + restart.mediaStreams.size();
+        stream.isExternal = true;
+        stream.deliveryUrl = file.fileName();
+        stream.title = name;
+        restart.mediaStreams.prepend(stream);
+        require(
+            player.mpvCommand({ "sub-add", QFile::encodeName(file.fileName()), "auto", name.toUtf8() }), "add sidecar");
+        waitUntil([&] { return player.subtitleTracks().size() == restart.mediaStreams.size() + 1; },
+            "sidecars load in the requested order");
+    }
+    player.selectSubtitle(1);
+    player.setSubtitleDelayMs(-250);
+    player.selectSecondarySubtitle(2);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "secondary-sid") == "2"
+                && mpvProperty(player, "secondary-sub-delay").toDouble() == -0.25;
+        },
+        "second track inherits sync");
+    player.setSubtitleDelayMs(500);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "secondary-sub-delay").toDouble() == 0.5
+                && mpvProperty(player, "sub-delay").toDouble() == 0.5;
+        },
+        "sync changes affect both tracks");
+    player.selectSubtitle(2);
+    waitUntil(
+        [&] {
+            return player.selectedSubtitleIndex() == 2 && player.secondarySubtitleIndex() == 0
+                && mpvProperty(player, "secondary-sid") == "no" && mpvProperty(player, "sid") == "2";
+        },
+        "promoting the second track frees it before selecting it");
+
+    // Phones and TVs never read a personal mpv.conf.
+    const bool personalConfig = player.usesUserMpvConfig();
+    if (personalConfig) {
+        waitUntil(
+            [&] {
+                return mpvProperty(player, "sub-pos").toDouble() == 62
+                    && mpvProperty(player, "sub-ass-override") == "force"
+                    && mpvProperty(player, "sub-image-position") == "none";
+            },
+            "turning off the translation restores the personal layout");
+    }
+    player.selectSecondarySubtitle(1);
+    waitUntil([&] { return player.secondarySubtitleIndex() == 1 && mpvProperty(player, "secondary-sid") == "1"; },
+        "translation selected");
+    auto prefs = player.m_subtitlePreferences;
+    prefs.mode = QStringLiteral("None");
+    player.setSubtitlePreferences(prefs);
+    waitUntil(
+        [&] {
+            return player.selectedSubtitleIndex() == 0 && mpvProperty(player, "sid") == "no"
+                && mpvProperty(player, "secondary-sid") == "no";
+        },
+        "settings Off clears both subtitles");
+
+    prefs.mode = QStringLiteral("Default");
+    player.setSubtitlePreferences(prefs);
+    player.selectSubtitle(2);
+    player.selectSecondarySubtitle(1);
+    waitUntil([&] { return mpvProperty(player, "secondary-sid") == "1" && player.secondarySubtitleIndex() == 1; },
+        "translation reselected");
+    // The restarts below fix the track order through that file.
+    if (!personalConfig) {
+        player.teardownMpv();
+        return;
+    }
+    // sub-add runs on mpv worker threads. Load one track before FILE_LOADED
+    // so that the other cannot race it and change the test's stream order.
+    auto& primary = restart.mediaStreams.first();
+    primary.isExternal = false;
+    require(config.open(QIODevice::Append)
+            && config.write("sub-files-append=\"" + primary.deliveryUrl.toUtf8() + "\"\n") > 0,
+        "load the primary before adding the translation");
+    config.close();
+    restart.restoreStreamSelection = true;
+    restart.subtitleStreamIndex = primary.index;
+    player.play(restart, true, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
+                && mpvProperty(player, "secondary-sid") == "2" && player.secondarySubtitleIndex() == 2;
+        },
+        "same-title restart matches the translation by title after reordering");
+    restart.itemId = QStringLiteral("alternate");
+    restart.restoreStreamSelection = false;
+    restart.switchingSource = true;
+    restart.seriesTrackPreferences = player.selectedTrackPreferences();
+    player.play(restart, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
+                && mpvProperty(player, "secondary-sid") == "2" && player.secondarySubtitleIndex() == 2;
+        },
+        "switching sources carries both tracks without a series context");
+    player.m_subtitlePreferences.mode = QStringLiteral("OnlyForced");
+    player.selectSecondarySubtitle(0);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "sub-forced-events-only") == "yes"
+                && mpvProperty(player, "secondary-sid") == "no" && player.secondarySubtitleIndex() == 0;
+        },
+        "Only forced applies while one subtitle is on");
+    player.selectSecondarySubtitle(2);
+    waitUntil([&] { return mpvProperty(player, "sub-forced-events-only") == "no"; },
+        "a chosen translation shows its ordinary lines under Only forced");
+    player.m_subtitlePreferences.mode = QStringLiteral("Default");
+    restart.mediaStreams.removeLast();
+    restart.switchingSource = false;
+    restart.restoreStreamSelection = true;
+    player.play(restart, true, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1";
+        },
+        "restart without translation restores primary");
+    require(mpvProperty(player, "secondary-sid") == "no", "missing translation stays off");
+    player.stop();
+    player.teardownMpv();
+}
+
 // A quality or track change restarts the item, and the app restores the
 // file's audio and subtitle delays straight after (AppController's
 // startPlayback), while the restart still waits for its core. That core is the
@@ -2105,6 +2282,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());
+    PlayerControllerTestAccess::runPlayerOptionsContract(window, directory.path());
     PlayerControllerTestAccess::runRestartDelaysContract(window, directory.path());
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());

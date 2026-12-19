@@ -518,6 +518,7 @@ struct PlaybackSession {
     int subtitleStreamIndex = -1;
     bool codecFallback = false;
     bool restoreStreamSelection = false;
+    bool switchingSource = false;
     // Empty when the server owns group queue policy; do not report a local mode.
     QString repeatMode = QStringLiteral("RepeatNone");
     bool shuffled = false;

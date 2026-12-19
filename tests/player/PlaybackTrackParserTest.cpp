@@ -167,6 +167,22 @@ SPOOL_TEST_MAIN("playback-track-parser")
     state.applyParsedTracks(tracks);
     require(state.selectedSubtitleIndex() == 1 && state.subtitlesEnabled(),
         "state reflects the forced track that mpv actually selected");
+    char *secondKeys[] = { const_cast<char *>("type"), const_cast<char *>("id"), const_cast<char *>("selected"),
+        const_cast<char *>("main-selection") };
+    mpv_node secondValues[] = { stringNode("sub"), intNode(19), flagNode(true), intNode(1) };
+    mpv_node_list secondMap { 4, secondValues, secondKeys };
+    mpv_node dualValues[] = { trackValues[0], listNode(MPV_FORMAT_NODE_MAP, &secondMap) };
+    mpv_node_list dualList { 2, dualValues, nullptr };
+    const auto dualNode = listNode(MPV_FORMAT_NODE_ARRAY, &dualList);
+    state.applyParsedTracks(PlaybackTrackParser::parseTracks(&dualNode));
+    require(state.selectedSubtitleIndex() == 1 && state.secondarySubtitleIndex() == 2,
+        "the second selected track must not replace the primary PGS track");
+    require(!state.secondarySubtitleCommand(1) && !state.secondarySubtitleCommand(3)
+            && state.secondarySubtitleCommand(2) == QByteArrayList { "no-osd", "set", "secondary-sid", "19" }
+            && state.secondarySubtitleCommand(0)->last() == "no",
+        "secondary track validation and mpv ids");
+    state.resetForPlayback();
+    require(state.secondarySubtitleIndex() == 0, "clear the second track between files");
     subtitleValues[2] = stringNode("  en_US  ");
     subtitleValues[3] = stringNode("English forced [PGS]");
     subtitleValues[7] = flagNode(false);

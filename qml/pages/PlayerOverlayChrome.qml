@@ -597,6 +597,12 @@ Item {
                                                                                          ? "playerSleepDetail" : ""
                         compact: menuDialog.dropdown || root.overlay.touchscreenControls
                         checked: root.overlay.menuItemSelected(index)
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.name: detail ? label + ", " + detail : label
+                        Accessible.focusable: true
+                        Accessible.focused: highlighted && visible
+                        Accessible.checked: checked
+                        Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
                         stepperVisible: root.overlay.debugAction(index) === "speed"
                         stepperEnabled: !root.overlay.syncPlayActive

@@ -15,6 +15,7 @@ struct ParsedPlaybackTracks {
     QList<int> subtitleIds { -1 };
     QList<SeriesTrackPreference> subtitlePreferences { SeriesTrackPreference {} };
     int selectedSubtitleIndex = 0;
+    int secondarySubtitleIndex = 0;
     QStringList audioLabels;
     QList<int> audioIds;
     QList<SeriesTrackPreference> audioPreferences;
