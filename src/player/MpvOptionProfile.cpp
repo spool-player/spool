@@ -838,7 +838,7 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
     const bool recolorImages = prefs.recolorImageSubtitles;
     const QByteArray disabledColor = QByteArrayLiteral("#00000000");
 
-    return {
+    std::vector<MpvOption> options {
         { "sid", !subtitlesEnabled || noSubtitles ? QByteArrayLiteral("no") : QByteArrayLiteral("auto") },
         { "slang", prefs.language.toUtf8() },
         { "alang", smartAudio ? audioLanguage.toUtf8() : QByteArray() },
@@ -852,9 +852,6 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         // With two languages, authored ASS positioning and image signs can occupy
         // the opposite edge. Reserve the top for the translation until it is off.
         { "sub-ass-override", dual ? QByteArrayLiteral("strip") : assOverride },
-        { "secondary-sub-ass-override", "strip" },
-        { "secondary-sub-pos", "0" },
-        { "secondary-sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) },
         { "sub-ass-override-colors", mpvBool(prefs.overrideTextColor) },
         { "sub-scale-signs", mpvBool(overrideGeometry) },
         { "sub-use-margins", mpvBool(prefs.allowSubtitlesInBlackBars) },
@@ -897,6 +894,13 @@ std::vector<MpvOption> MpvOptionProfile::subtitleOptions(
         { "sub-image-position",
             dual || overrideGeometry ? QByteArrayLiteral("all") : QByteArrayLiteral("bottom-block") },
     };
+    if (dual) {
+        options.push_back({ "secondary-sub-ass-override", "strip" });
+        // Keep the translation below the back button and title while controls are visible.
+        options.push_back({ "secondary-sub-pos", "15" });
+        options.push_back({ "secondary-sub-scale", QByteArray::number(style.scalePercent / 100.0, 'f', 2) });
+    }
+    return options;
 }
 
 } // namespace Spool

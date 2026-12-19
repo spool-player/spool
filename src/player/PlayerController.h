@@ -487,6 +487,7 @@ private:
     void selectTrack(TrackKind kind, int index, bool remember = true);
     bool applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults);
     void requestInitialTrackList();
+    void applyParsedTracks(const ParsedPlaybackTracks& tracks);
     void restoreInitialTrackSelection();
     enum class MpvOptionApplyMode {
         Initial,
@@ -763,6 +764,7 @@ private:
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     PlaybackTrackState m_tracks;
+    std::vector<MpvOption> m_savedSubtitleLayout;
     QString m_pictureMode = QStringLiteral("fit");
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;

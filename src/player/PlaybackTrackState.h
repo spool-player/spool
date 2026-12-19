@@ -32,7 +32,8 @@ public:
     bool hasChapters() const;
     int currentChapter() const;
 
-    void resetForPlayback(const SeriesTrackPreferences& preferences = {});
+    void resetForPlayback(const SeriesTrackPreferences& preferences = {}, bool carrySecondary = false);
+    int takeSecondarySubtitleTarget();
     std::optional<int> takeRememberedTrackTarget(TrackKind kind);
     std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
     // The playing tracks by language rather than index, to carry them to
@@ -59,6 +60,7 @@ private:
     std::optional<SeriesTrackPreference>& pendingPreference(TrackKind kind);
 
     SeriesTrackPreferences m_pendingPreferences;
+    std::optional<SeriesTrackPreference> m_pendingSecondary;
     bool m_explicitAudio = false;
     bool m_explicitSubtitle = false;
     QList<SeriesTrackPreference> m_audioPreferences;

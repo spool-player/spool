@@ -261,6 +261,8 @@ TestCase {
     }
 
     function test_playerOptions() {
+        const primary = player.selectedSubtitleIndex
+        const secondary = player.secondarySubtitleIndex
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         const findAction = action => overlay.debugOptions.findIndex(row => row.action === action)
@@ -314,6 +316,9 @@ TestCase {
         overlay.routeKey(Qt.Key_Up, "press", false)
         overlay.activate()
         compare(player.secondarySubtitleIndex, 0)
+        player.selectedSubtitleIndex = primary
+        player.secondarySubtitleIndex = secondary
+        player.pictureMode = "fit"
     }
 
     function openPage(progress) {

@@ -648,11 +648,12 @@ SPOOL_TEST_MAIN("mpv-option-profile")
 
     const auto dual = MpvOptionProfile::subtitleOptions(subtitles, true, false, true);
     require(valueFor(dual, "sub-image-position") == "all" && valueFor(dual, "sub-pos") == "75"
-            && valueFor(dual, "secondary-sub-pos") == "0" && valueFor(dual, "sub-ass-override") == "strip"
+            && valueFor(dual, "secondary-sub-pos") == "15" && valueFor(dual, "sub-ass-override") == "strip"
             && valueFor(dual, "secondary-sub-scale") == valueFor(dual, "sub-scale"),
         "dual subtitles reserve separate edges for text and bitmap tracks");
 
     const auto subtitleOptions = MpvOptionProfile::subtitleOptions(subtitles, true);
+    require(valueFor(subtitleOptions, "secondary-sub-scale").isEmpty(), "single subtitles leave secondary scale alone");
     require(valueFor(subtitleOptions, "sid") == "auto", "enabled subtitles should select automatic subtitle tracks");
     require(valueFor(subtitleOptions, "slang") == "eng", "subtitle language was not propagated");
     require(valueFor(subtitleOptions, "alang") == "jpn",

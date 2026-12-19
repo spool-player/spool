@@ -44,8 +44,14 @@ int PlaybackTrackState::currentChapter() const
     return m_currentChapter;
 }
 
-void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferences)
+void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferences, bool carrySecondary)
 {
+    m_pendingSecondary.reset();
+    if (carrySecondary) {
+        const auto preference = m_subtitlePreferences.value(m_secondarySubtitleIndex);
+        if (preference.occurrence > 0)
+            m_pendingSecondary = preference;
+    }
     m_pendingPreferences = preferences;
     m_explicitAudio = false;
     m_explicitSubtitle = false;
@@ -59,6 +65,12 @@ void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferen
     m_audioTracks.clear();
     m_audioIds.clear();
     m_selectedAudioIndex = -1;
+}
+
+int PlaybackTrackState::takeSecondarySubtitleTarget()
+{
+    const auto preference = std::exchange(m_pendingSecondary, std::nullopt);
+    return preference ? m_subtitlePreferences.indexOf(*preference) : -1;
 }
 
 const QList<SeriesTrackPreference>& PlaybackTrackState::trackPreferences(TrackKind kind) const

@@ -1752,6 +1752,13 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     PlayerController player(&window, nullptr, nullptr, {});
     player.m_idleMpvPreparationEnabled = false;
     player.m_audioOutputMode = QStringLiteral("null");
+    QTemporaryDir sidecars;
+    QFile config(sidecars.filePath(QStringLiteral("mpv.conf")));
+    require(config.open(QIODevice::WriteOnly)
+            && config.write("ao=null\nsub-pos=62\nsub-ass-override=force\nsub-image-position=none\n") > 0,
+        "personal subtitle layout writes");
+    config.close();
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, sidecars.path() });
     player.play(audioSession(directory, QStringLiteral("options"), 30), true);
     waitUntil([&] { return player.fileLoaded(); }, "the silent options fixture loads");
     require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Direct play"),
@@ -1785,12 +1792,21 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     player.m_starfishVideoOutput = false;
     player.m_mediaKind = QStringLiteral("audio");
 
+    auto restart = player.m_session;
     for (const auto& name : { QStringLiteral("first"), QStringLiteral("second") }) {
-        QFile file(directory + QLatin1Char('/') + name + QStringLiteral(".srt"));
+        QFile file(sidecars.filePath(name + QStringLiteral(".srt")));
         require(file.open(QIODevice::WriteOnly) && file.write("1\n00:00:00,000 --> 00:00:05,000\nHello\n\n") > 0,
             "subtitle fixture writes");
         file.close();
-        require(player.mpvCommand({ "sub-add", QFile::encodeName(file.fileName()), "auto" }), "add sidecar");
+        MediaStreamInfo stream;
+        stream.type = QStringLiteral("Subtitle");
+        stream.index = 10 + restart.mediaStreams.size();
+        stream.isExternal = true;
+        stream.deliveryUrl = file.fileName();
+        stream.title = name;
+        restart.mediaStreams.prepend(stream);
+        require(
+            player.mpvCommand({ "sub-add", QFile::encodeName(file.fileName()), "auto", name.toUtf8() }), "add sidecar");
     }
     waitUntil([&] { return player.subtitleTracks().size() == 3; }, "both tracks are available");
     player.selectSubtitle(1);
@@ -1810,8 +1826,69 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
         },
         "sync changes affect both tracks");
     player.selectSubtitle(2);
-    waitUntil([&] { return mpvProperty(player, "secondary-sid") == "no" && mpvProperty(player, "sid") == "2"; },
+    waitUntil(
+        [&] {
+            return player.selectedSubtitleIndex() == 2 && player.secondarySubtitleIndex() == 0
+                && mpvProperty(player, "secondary-sid") == "no" && mpvProperty(player, "sid") == "2";
+        },
         "promoting the second track frees it before selecting it");
+
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "sub-pos").toDouble() == 62 && mpvProperty(player, "sub-ass-override") == "force"
+                && mpvProperty(player, "sub-image-position") == "none";
+        },
+        "turning off the translation restores the personal layout");
+    player.selectSecondarySubtitle(1);
+    waitUntil([&] { return player.secondarySubtitleIndex() == 1 && mpvProperty(player, "secondary-sid") == "1"; },
+        "translation selected");
+    auto prefs = player.m_subtitlePreferences;
+    prefs.mode = QStringLiteral("None");
+    player.setSubtitlePreferences(prefs);
+    waitUntil(
+        [&] {
+            return player.selectedSubtitleIndex() == 0 && mpvProperty(player, "sid") == "no"
+                && mpvProperty(player, "secondary-sid") == "no";
+        },
+        "settings Off clears both subtitles");
+
+    prefs.mode = QStringLiteral("Default");
+    player.setSubtitlePreferences(prefs);
+    player.selectSubtitle(2);
+    player.selectSecondarySubtitle(1);
+    waitUntil([&] { return mpvProperty(player, "secondary-sid") == "1" && player.secondarySubtitleIndex() == 1; },
+        "translation reselected");
+    restart.restoreStreamSelection = true;
+    restart.subtitleStreamIndex = restart.mediaStreams.first().index;
+    player.play(restart, true, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
+                && mpvProperty(player, "secondary-sid") == "2";
+        },
+        "same-title restart matches the translation by title after reordering");
+    restart.itemId = QStringLiteral("alternate");
+    restart.restoreStreamSelection = false;
+    restart.switchingSource = true;
+    restart.seriesTrackPreferences = player.selectedTrackPreferences();
+    restart.mediaStreams.swapItemsAt(0, 1);
+    player.play(restart, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "2"
+                && mpvProperty(player, "secondary-sid") == "1";
+        },
+        "switching sources carries both tracks without a series context");
+    restart.mediaStreams.removeFirst();
+    restart.switchingSource = false;
+    restart.restoreStreamSelection = true;
+    player.play(restart, true, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1";
+        },
+        "restart without translation restores primary");
+    require(mpvProperty(player, "secondary-sid") == "no", "missing translation stays off");
     player.stop();
     player.teardownMpv();
 }

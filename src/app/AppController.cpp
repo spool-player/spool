@@ -1879,8 +1879,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     }
     // Another copy of the same title: stream indexes differ between files,
     // languages do not.
-    if (carriedTracks)
+    if (carriedTracks) {
+        session.switchingSource = true;
         session.seriesTrackPreferences = *carriedTracks;
+    }
     if (restartActive) {
         // Stop/navigation during negotiation must not resurrect this stream.
         if (!m_player->sessionActive() || m_activePlaybackItem.id != playItem.id) {
