@@ -464,9 +464,24 @@ including an unencrypted-HTTP warning. Approval updates the worker allowlist
 and persists without restarting the source; denial or stale consent grants
 nothing. Certificate trust remains separate.
 
+`provider.allowOrigin(url, { domain: true })` asks instead for the URL's
+registrable domain and its servers: "Allow real-debrid.com and its servers?".
+Approval lets the account reach that domain and every subdomain over HTTPS and
+WSS on port 443, from `host.http`, sockets and the player; another port needs
+its own exact grant. The registrable
+domain comes from the Public Suffix List. A host that is itself a public suffix
+(`github.io`, `vercel.app`), an IP address, plain HTTP, a local-network name, a
+special-use name (`.test`, `.invalid`, `.onion`, `.internal`, `example.com`) or
+a wildcard-DNS or per-user namespace (`nip.io`, `sslip.io`, `xip.io`,
+`traefik.me`, `localtest.me`, `lvh.me`, `plex.direct`) gets the exact-origin
+prompt instead. The promise resolves `{ domain }` when a
+domain was granted and `{ origin }` otherwise; without the option it resolves
+`{ origin }`. Grants stay per account.
+
 A playback `resolve` URL must be on an origin the account was granted. A
-manifest `*` origin covers public HTTPS hosts. A new origin asks the viewer the
-same way, and the play continues once they allow it. The host refuses it with
+manifest `*` origin covers public HTTPS hosts. A new media host asks the viewer
+the same way, for its registrable domain where it has one, and the play
+continues once they allow it. The host refuses it with
 `origin_denied` and does not ask when the account lacks `originGrants`, the URL
 is plain HTTP and the account has no HTTP origin, or the host is on the local
 network and the account has no local origin. The local-network rule reads the

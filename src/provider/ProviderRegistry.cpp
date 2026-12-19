@@ -4,6 +4,7 @@
 #include "../common/AsyncTask.h"
 #include "../diagnostics/Diagnostics.h"
 #include "../platform/CredentialStore.h"
+#include "MediaDomain.h"
 #include "PortableProvider.h"
 #include "ProviderCapabilityContract.h"
 #include "ProviderExtensionData.h"
@@ -1375,7 +1376,8 @@ void ProviderRegistry::rememberPlaybackOrigin(const QString& accountId, const QU
 }
 
 // Only a digest of the origin is kept, so it is found again among the origins
-// the account may reach: a play could only have come from one of those.
+// the account may reach: a play could only have come from one of those. A host
+// covered only by a domain grant stays unnamed until this session plays.
 QUrl ProviderRegistry::lastPlaybackOrigin(const QString& accountId) const
 {
     const QString key = m_networkEndpoints.value(accountId).toString();
@@ -1978,6 +1980,11 @@ bool ProviderRegistry::accountOriginAllowed(const QString& accountId, const QUrl
     for (const QUrl& approved : running->origins) {
         if (approved.toString() == QStringLiteral("*"))
             continue;
+        if (const QString domain = grantedDomain(approved); !domain.isEmpty()) {
+            if (domainCovers(domain, candidate))
+                return true;
+            continue;
+        }
         try {
             if (candidate == grantOrigin(approved))
                 return true;
@@ -2325,11 +2332,14 @@ QObject *ProviderRegistry::beginSetup(const QString& moduleId, const QString& ac
     QVariantMap setupContext;
     QVariantMap setupConfiguration;
     if (existingAccount) {
+        // A granted domain names a set of hosts, never the account's server.
+        const QList<QUrl>& origins = existingAccount->origins;
+        const auto server = std::find_if(
+            origins.cbegin(), origins.cend(), [](const QUrl& origin) { return grantedDomain(origin).isEmpty(); });
         setupContext = { { QStringLiteral("accountId"), accountId }, { QStringLiteral("purpose"), purpose },
             { QStringLiteral("serverId"), existingAccount->group },
             { QStringLiteral("serverName"), existingAccount->detail },
-            { QStringLiteral("serverOrigin"),
-                existingAccount->origins.isEmpty() ? QString() : existingAccount->origins.front().toString() } };
+            { QStringLiteral("serverOrigin"), server == origins.cend() ? QString() : server->toString() } };
         setupConfiguration = { { QStringLiteral("setupContext"), setupContext },
             { QStringLiteral("setupAccount"), existingAccount->configuration } };
     }
@@ -2445,6 +2455,7 @@ QCoro::Task<bool> ProviderRegistry::requestNetworkConsent(QString sourceId, QStr
         { QStringLiteral("provider"), owner ? owner->manifest.name : running->module },
         { QStringLiteral("account"), entry ? plainLine(entry->label) : QString() },
         { QStringLiteral("origin"), origin.toString(QUrl::FullyEncoded) },
+        { QStringLiteral("domain"), grantedDomain(origin) },
         { QStringLiteral("unencrypted"), origin.scheme() == QStringLiteral("http") } };
     emit networkConsentChanged();
     co_return co_await qCoro(future).result();
@@ -2492,23 +2503,31 @@ QCoro::Task<void> ProviderRegistry::requestMediaOrigin(QString accountId, QUrl u
     if ((localHost(origin) && !lan) || (origin.scheme() == QStringLiteral("http") && !plain)
         || !hasCapability(accountId, QStringLiteral("originGrants")))
         throw std::runtime_error("origin_denied");
-    co_await requestAccountOrigin(std::move(accountId), origin);
+    co_await requestAccountOrigin(std::move(accountId), url, {}, true);
 }
 
-QCoro::Task<void> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl url, QString scope)
+QCoro::Task<QUrl> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl url, QString scope, bool domain)
 {
-    const QUrl origin = grantOrigin(url);
+    QUrl origin = grantOrigin(url);
     const auto running = m_running.constFind(accountId);
     if (running == m_running.cend() || running->draft || !running->provider
         || !hasCapability(accountId, QStringLiteral("originGrants")))
         throw std::runtime_error("unsupported_capability");
-    if (running->origins.contains(origin))
-        co_return;
+    // A registrable domain and its servers where one exists: never a bare
+    // public suffix, an address, plain HTTP or a local-network name.
+    if (const QString registrable = domain && !localHost(origin) ? registrableDomain(origin) : QString();
+        !registrable.isEmpty())
+        origin = domainGrant(registrable);
+    // A domain request is settled only by the domain's own entry: an exact
+    // grant for this host must not pass for the domain.
+    if (running->origins.contains(origin) || (grantedDomain(origin).isEmpty() && accountOriginAllowed(accountId, url)))
+        co_return origin;
     const quint64 generation = running->generation;
     const quint64 revision = running->networkRevision;
     const quint64 capabilityRevision = running->capabilityRevisions.value(QStringLiteral("originGrants"));
     QPointer<ProviderRegistry> guard(this);
-    if (!co_await requestNetworkConsent(accountId, scope, QStringLiteral("origin"), origin))
+    const QString kind = grantedDomain(origin).isEmpty() ? QStringLiteral("origin") : QStringLiteral("domain");
+    if (!co_await requestNetworkConsent(accountId, scope, kind, origin))
         throw std::runtime_error("origin_denied");
     if (!guard || m_running.value(accountId).generation != generation
         || m_running.value(accountId).networkRevision != revision)
@@ -2537,6 +2556,7 @@ QCoro::Task<void> ProviderRegistry::requestAccountOrigin(QString accountId, QUrl
     if (!m_running[accountId].origins.contains(origin))
         m_running[accountId].origins.append(origin);
     persist();
+    co_return origin;
 }
 
 QCoro::Task<void> ProviderRegistry::allowLanDiscovery(QString draftId, QString scope)
