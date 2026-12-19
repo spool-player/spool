@@ -576,6 +576,17 @@ QSet<QString> ProviderRegistry::keptAccountIds() const
     return ids;
 }
 
+QString ProviderRegistry::keptAccountsNotice() const
+{
+    if (m_unloadedAccounts.empty())
+        return {};
+    return m_unloadedAccounts.size() == 1
+        ? tr("A saved account is waiting because its service did not load. Add the service again to get it back.")
+        : tr("%1 saved accounts are waiting because their service did not load. Add the service again to get them "
+             "back.")
+              .arg(m_unloadedAccounts.size());
+}
+
 ProviderAccount *ProviderRegistry::account(const QString& id)
 {
     const auto found = std::find_if(m_accounts.begin(), m_accounts.end(), [&](const auto& a) { return a.id == id; });

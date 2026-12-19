@@ -78,6 +78,7 @@ class ProviderRegistry final : public QObject {
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(bool restored READ restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
+    Q_PROPERTY(QString keptAccountsNotice READ keptAccountsNotice NOTIFY accountsChanged)
     Q_PROPERTY(QVariantMap networkConsent READ networkConsent NOTIFY networkConsentChanged)
     // Some server's viewers wait for an explicit choice at startup.
     Q_PROPERTY(bool startupChoicePending READ startupChoicePending NOTIFY accountsChanged)
@@ -123,6 +124,8 @@ public:
     // accountList() and the saved accounts whose source did not load: what is
     // kept per account is kept for these.
     QSet<QString> keptAccountIds() const;
+    // Says that saved accounts wait for their source; empty when none do.
+    QString keptAccountsNotice() const;
 
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.

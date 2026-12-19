@@ -362,6 +362,7 @@ void missingSource(const QString& directory)
         QCoro::waitFor(registry.restore());
         require(registry.accounts().size() == 1 && registry.keptAccountIds() == QSet<QString> { account, other },
             "an account without its source is not shown, but kept");
+        require(!registry.keptAccountsNotice().isEmpty(), "the viewer is told that an account is waiting");
         SettingsController settings(&database, nullptr, nullptr);
         SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
         QCoro::waitFor(sync.loadLocalAsync());
@@ -405,7 +406,8 @@ void missingSource(const QString& directory)
             && accounts.front().configuration.value(u"user"_s) == u"second"_s,
         "the same account returns, signed in, when its source is installed");
     require(!accounts.front().enabled, "a profile that is asked for at startup is not chosen by an install");
-    require(registry.keptAccountIds() == QSet<QString> { other }, "the returned account is there once");
+    require(registry.keptAccountIds() == QSet<QString> { other } && registry.keptAccountsNotice().isEmpty(),
+        "the returned account is there once");
     require(
         accounts.front().id == other && registry.accounts().front().toMap().value(u"connectionState"_s) != u"failed"_s,
         "an earlier unreadable sign-in does not block the account");
