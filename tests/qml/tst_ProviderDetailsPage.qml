@@ -126,6 +126,12 @@ TestCase {
                         version: "0.2.1"
                     }
                 ]
+        fixture.store.updateInfo = ({
+                                        "example.server": {
+                                            state: "available",
+                                            version: "0.2.1"
+                                        }
+                                    })
         fixture.settings.values = ({
                                        "providers/updates": "ask"
                                    })
@@ -233,7 +239,7 @@ TestCase {
         for (let i = 1; i < order.length; ++i)
             verify(yOf(order[i - 1]) < yOf(order[i]), order[i - 1] + " comes before " + order[i])
         compare(control("updateSectionHeader").title, "Jellyfin provider")
-        compare(control("providerVersion").text, "Version 0.2.0")
+        compare(control("updateVersion").text, "Version 0.2.0")
         compare(control("personRow:a2").description, "PIN needed. Open this profile to change its settings.")
         compare(control("startupRow").valueText, "Whoever watched last")
         compare(page.controls()[page.controls().length - 1].focusKey, "removeProvider")
@@ -246,7 +252,8 @@ TestCase {
                  set: "set-media"
              })
         const expected = ["back", "issue:libraries_failing", "person:a1", "person:a2", "addProfile", "accountSettings",
-                          "playback", "home", "startup", "update:install", "remove:a1", "remove:a2", "removeProvider"]
+                          "playback", "home", "startup", "update:primary", "update:check", "update:policy", "remove:a1",
+                          "remove:a2", "removeProvider"]
         compare(page.controls().map(item => item.focusKey), expected)
         compare(focusedKey(), "issue:libraries_failing")
         keyClick(Qt.Key_Up)
@@ -262,9 +269,9 @@ TestCase {
         compare(focusedKey(), "removeProvider")
         keyClick(Qt.Key_Left)
         compare(focusedKey(), "removeProvider", "Left and Right do not move")
-        for (let i = 0; i < 3; ++i)
+        for (let i = 0; i < 5; ++i)
             keyClick(Qt.Key_Up)
-        compare(focusedKey(), "update:install")
+        compare(focusedKey(), "update:primary")
         keyClick(Qt.Key_Return)
         compare(fixture.called("update"), ["example.server"])
     }
@@ -305,7 +312,8 @@ TestCase {
         verify(!control("startupRow").visible)
         verify(!texts(page).some(text => text.indexOf("PIN") >= 0), "no PIN sentence")
         compare(page.controls().map(item => item.focusKey), ["back", "issue:addons_blocked", "accountSettings",
-                                                             "playback", "home", "remove:s1", "removeProvider"])
+                                                             "playback", "home", "update:check", "update:policy",
+                                                             "remove:s1", "removeProvider"])
         compare(control("issueText:addons_unused").text, "1 add-on isn't used by Spool")
         compare(control("removePersonRow:s1").title, "Remove alex@example.com from this device…",
                 "a person named for the provider goes by the account instead")
@@ -337,7 +345,8 @@ TestCase {
         compare(control("detailsTitle").text, "Jellyfin")
         verify(!control("settingsGroup").visible)
         verify(!control("statusGroup").visible)
-        compare(page.controls().map(item => item.focusKey), ["back", "addAccount", "update:install", "removeProvider"])
+        compare(page.controls().map(item => item.focusKey), ["back", "addAccount", "update:primary", "update:check",
+                                                             "update:policy", "removeProvider"])
         keyClick(Qt.Key_Return)
         compare(fixture.called("beginSetup"), [["example.server", "", "addProfile"]])
         tap("removeProviderRow")

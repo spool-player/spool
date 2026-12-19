@@ -255,7 +255,9 @@ KeyRouter {
                                                                                                           ? mediaInfoOverlayLoader.item :
                                                                                                             playerExpanded
                                                                                                             ? videoSurface :
-                                                                                                              navigationTarget
+                                                                                                              providerReviewLoader.item
+                                                                                                              ? providerReviewLoader.item :
+                                                                                                                navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -441,6 +443,42 @@ KeyRouter {
         function onComponentRequested(context) {
             root.providerOverlay = context
         }
+    }
+
+    // An update that asks for more access waits for the viewer's OK.
+    property string providerReviewId: ""
+
+    Connections {
+        target: Store
+        function onReviewRequested(id) {
+            root.providerReviewId = id
+        }
+        function onUpdateWaiting(id, name) {
+            toast.show(name + " will update when playback ends.")
+        }
+    }
+
+    ProviderUpdateNotices {
+        held: root.playerHoldsScreen
+        onNotify: (message, detailsId) => {
+            if (detailsId.length === 0) {
+                toast.show(message, toast.actionDurationMs)
+                return
+            }
+            toast.showAction(message, "What's new", function () {
+                root.pushRoute("providerDetails", {
+                                   "moduleId": detailsId
+                               })
+            }, toast.actionDurationMs, true)
+        }
+    }
+
+    function closeProviderReview() {
+        providerReviewId = ""
+        Qt.callLater(function () {
+            if (root.activeTarget)
+                InputKeys.focus(root.activeTarget)
+        })
     }
 
     function resolveNetworkConsent(approved) {
@@ -857,6 +895,8 @@ KeyRouter {
             RemoteTargets.confirmLeaveGroup(false)
             return true
         }
+        if (providerReviewLoader.item)
+            return providerReviewLoader.item.back()
         if (providerOverlay) {
             providerOverlay.close()
             return true
@@ -887,6 +927,8 @@ KeyRouter {
             closeMediaInfo()
             return true
         }
+        if (navigationTarget === updatePrompt && updatePrompt.visibleNow)
+            return updatePrompt.back()
         if (root.playerExpanded) {
             if (miniPlayer.canMinimize) {
                 root.minimizeAudioPlayback()
@@ -1058,6 +1100,15 @@ KeyRouter {
         navigationTarget = navBar
         InputKeys.focus(navBar)
         navBar.focusCurrent()
+    }
+
+    // Down from the end of Home: the way back to a prompt left with Up.
+    function focusUpdatePrompt() {
+        if (!updatePrompt.visibleNow)
+            return false
+        navigationTarget = updatePrompt
+        InputKeys.focus(updatePrompt)
+        return true
     }
 
     function focusContent() {
@@ -1542,12 +1593,53 @@ KeyRouter {
         }
 
         ProviderUpdatePrompt {
+            id: updatePrompt
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.safeBottomPx + Metrics.scaled(24)
+            // Above whatever bars share the bottom edge with the page.
+            anchors.bottomMargin: root.safeBottomPx + contentLayer.height - routeStack.y - routeStack.height + Metrics.scaled(
+                                      24)
+            // Out of the way while its own question is asked in full.
             shown: root.chromeRoute === "home" && !root.playerHoldsScreen && App.initialized
+                   && root.providerReviewId.length === 0
             z: 65
+            // A remote can only answer what has focus. Touch leaves it alone.
+            onFocusRequested: {
+                if (!visibleNow || !Metrics.keyboardFocusActive || root.textInputActive || root.activeTarget
+                        !== root.navigationTarget || root.navigationTarget !== routeStack)
+                    return
+                root.navigationTarget = updatePrompt
+                InputKeys.focus(updatePrompt)
+            }
+            onLeaveRequested: if (root.navigationTarget === updatePrompt)
+                                  root.focusContent()
+            onVisibleNowChanged: if (!visibleNow && root.navigationTarget === updatePrompt)
+                                     root.focusContent()
+        }
+
+        Loader {
+            id: providerReviewLoader
+            anchors.fill: parent
+            z: 60
+            active: root.providerReviewId.length > 0
+            sourceComponent: ProviderReviewDialog {
+                readonly property var entry: Store.updateInfo[root.providerReviewId] || ({})
+                readonly property var module: Providers.modules.find(candidate => candidate.id
+                                                                                  === root.providerReviewId) || null
+                providerName: module ? module.name : root.providerReviewId
+                version: String(entry.version || "")
+                changes: entry.changes || []
+                notes: String(entry.notes || "")
+                // The offer can be withdrawn while the question is open.
+                onVersionChanged: if (version.length === 0)
+                                      Qt.callLater(root.closeProviderReview)
+                onAccepted: {
+                    Store.approveUpdate(root.providerReviewId)
+                    root.closeProviderReview()
+                }
+                onDismissed: root.closeProviderReview()
+            }
         }
 
         Loader {

@@ -26,6 +26,9 @@ Item {
     // read twice.
     readonly property int defaultDurationMs: 2400
     readonly property int briefDurationMs: 1100
+    // News with something to open stays long enough to reach for it.
+    readonly property int actionDurationMs: 7000
+    readonly property int displayedDurationMs: timer.interval
 
     function display(text, duration, assertive, error, scoped) {
         message = text
@@ -60,14 +63,16 @@ Item {
         pending = next
     }
 
-    function showAction(text, label, callback) {
+    // An undo is urgent and brief by default; news that happened on its own
+    // (an update installed) passes a longer duration and is announced politely.
+    function showAction(text, label, callback, durationMs, polite) {
         const normalized = String(text || "")
         if (normalized.length === 0)
             return
         actionText = String(label || "")
         actionCallback = callback
         pending = []
-        display(normalized, defaultDurationMs, true)
+        display(normalized, durationMs > 0 ? durationMs : defaultDurationMs, !polite)
     }
 
     function triggerAction() {

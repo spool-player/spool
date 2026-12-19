@@ -488,6 +488,7 @@ SPOOL_TEST_MAIN("provider-store")
         store.refresh(true);
         store.checkForUpdates(QStringLiteral("auto"));
         store.startUpdateSchedule();
+        store.checkNow();
         store.setForeground(false);
         store.setForeground(true);
         store.addFromUrl(QStringLiteral("feed.test"));
@@ -1331,6 +1332,332 @@ SPOOL_TEST_MAIN("provider-store")
         }
     }
 
+    // Updates keep themselves current and say so: the schedule, conditional
+    // requests, installs at a quiet moment, "Not now", and the review of
+    // access a community provider adds.
+    {
+        const QUrl base(QStringLiteral("https://cadence.test/"));
+        const QString cadence = QStringLiteral("fixture.cadence");
+        const QString gate = QStringLiteral("fixture.gate");
+        int etagRevision = 0;
+        const auto release = [&](const QString& id, const QString& version, const QStringList& origins = {},
+                                 const QString& notes = {}) {
+            auto contents = ProviderFixture::package(id, version);
+            if (!origins.isEmpty()) {
+                QJsonObject manifest
+                    = QJsonDocument::fromJson(contents.files.value(QStringLiteral("manifest.json"))).object();
+                manifest.insert(QStringLiteral("origins"), QJsonArray::fromStringList(origins));
+                contents.files.insert(QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson());
+            }
+            const QByteArray archive = ProviderFixture::archive(contents);
+            const QString file = QStringLiteral("%1-%2.tar.zst").arg(id, version);
+            routes.insert("/cadence.test/" + file.toUtf8(), archive);
+            QVariantMap entry = entryFor(archive, id, version, QStringLiteral("https://cadence.test/") + file);
+            if (!notes.isEmpty())
+                entry.insert(QStringLiteral("notes"), notes);
+            return entry;
+        };
+        const auto publish = [&](const QByteArray& name, const QVariantList& entries) {
+            const QByteArray path = "/cadence.test/" + name;
+            routes.insert(path, catalog(entries));
+            etags.insert(path, '"' + QByteArray::number(++etagRevision) + '"');
+        };
+        const auto checkOnce = [&](ProviderStore& store) {
+            store.checkNow();
+            require(store.checking(), "a check starts at once");
+            waitUntil([&] { return !store.checking(); }, "the check finishes");
+        };
+        const auto info = [](ProviderStore& store, const QString& id) { return store.updateInfo().value(id).toMap(); };
+        const auto version = [&](const QString& id) {
+            const ProviderModule *module = registry.module(id);
+            return module ? module->manifest.version : QString();
+        };
+        const auto settle = [](std::chrono::milliseconds duration) {
+            QEventLoop loop;
+            QTimer::singleShot(duration, &loop, &QEventLoop::quit);
+            loop.exec();
+        };
+        struct Updated {
+            QString id;
+            QString version;
+            bool background;
+        };
+        QList<Updated> updates;
+        const auto watch = [&](ProviderStore& store) {
+            QObject::connect(&store, &ProviderStore::updated,
+                [&](const QString& id, const QString&, const QString& version, bool background) {
+                    updates.append({ id, version, background });
+                });
+        };
+
+        publish("official.json", { release(cadence, QStringLiteral("1.0.0")) });
+        publish("index.json", { release(gate, QStringLiteral("1.0.0")) });
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            store.refresh(true);
+            waitUntil([&] { return !store.loading(); }, "the cadence catalogues load");
+            store.install(cadence);
+            store.install(gate);
+            waitUntil([&] { return !version(cadence).isEmpty() && !version(gate).isEmpty(); },
+                "an official and a community provider install");
+        }
+
+        // A release published after the launch check is found by the
+        // periodic one and installed, saying it happened in the background.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            ProviderUpdateSchedule::Timings timings;
+            timings.launchDelay = std::chrono::milliseconds(10);
+            timings.period = std::chrono::milliseconds(200);
+            timings.jitter = std::chrono::milliseconds(0);
+            store.setUpdateTimings(timings);
+            watch(store);
+            store.setUpdatePolicy(QStringLiteral("auto"));
+            store.startUpdateSchedule();
+            waitUntil([&] { return info(store, cadence).value("checkedAt").toLongLong() > 0 && !store.checking(); },
+                "the launch check finishes");
+            require(store.updates().isEmpty() && info(store, cadence).value("checkError").toString().isEmpty(),
+                "nothing is new at launch");
+            const qint64 beforeInstall = QDateTime::currentMSecsSinceEpoch();
+            publish(
+                "official.json", { release(cadence, QStringLiteral("1.1.0"), {}, QStringLiteral("Fixes skipping.")) });
+            waitUntil([&] { return !updates.isEmpty(); }, "the periodic check finds the later release");
+            require(updates.size() == 1 && updates.first().id == cadence && updates.first().version == "1.1.0"
+                    && updates.first().background && version(cadence) == QStringLiteral("1.1.0"),
+                "an automatic install replaces the provider and says it did so in the background");
+            const QVariantMap current = info(store, cadence);
+            require(current.value("state") == "current" && current.value("installedVersion") == "1.1.0"
+                    && current.value("previousVersion") == "1.0.0" && current.value("notes") == "Fixes skipping."
+                    && current.value("installedAt").toLongLong() >= beforeInstall,
+                "the provider says what it runs, what it replaced, when, and what is new");
+        }
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            waitUntil([&] { return info(store, cadence).value("installedAt").toLongLong() > 0; },
+                "when it was installed is remembered across launches");
+        }
+
+        // Ask first lists a release and does not install it; an unchanged
+        // catalogue answers 304 and still counts, offering the same release.
+        publish("official.json", { release(cadence, QStringLiteral("1.2.0")) });
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            checkOnce(store);
+            require(store.updates().size() == 1 && version(cadence) == QStringLiteral("1.1.0")
+                    && info(store, cadence).value("state") == "available"
+                    && info(store, cadence).value("version") == "1.2.0",
+                "ask first offers the release without installing it");
+            const int before = notModified;
+            const qint64 checkedBefore = info(store, cadence).value("checkedAt").toLongLong();
+            settle(std::chrono::milliseconds(5));
+            checkOnce(store);
+            require(notModified > before, "the second check is answered 304");
+            require(info(store, cadence).value("checkError").toString().isEmpty()
+                    && info(store, cadence).value("checkedAt").toLongLong() > checkedBefore
+                    && store.updates().size() == 1
+                    && store.updates().first().toMap().value("version") == QStringLiteral("1.2.0"),
+                "a 304 is a successful check that reuses what the catalogue said");
+
+            // "Not now" holds for this version, across launches.
+            store.dismissUpdate(cadence);
+            require(store.updates().first().toMap().value("dismissed").toBool(), "not now dismisses this version");
+        }
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            checkOnce(store);
+            require(store.updates().size() == 1 && store.updates().first().toMap().value("dismissed").toBool(),
+                "the dismissal is remembered by the next launch");
+            publish("official.json", { release(cadence, QStringLiteral("1.3.0")) });
+            checkOnce(store);
+            require(store.updates().size() == 1 && store.updates().first().toMap().value("version") == "1.3.0"
+                    && !store.updates().first().toMap().value("dismissed").toBool(),
+                "a newer version is offered again");
+        }
+
+        // Only when I check: no background request at all, but the button works.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            ProviderUpdateSchedule::Timings timings;
+            timings.launchDelay = std::chrono::milliseconds(10);
+            timings.foregroundDelay = std::chrono::milliseconds(10);
+            store.setUpdateTimings(timings);
+            store.setUpdatePolicy(QStringLiteral("manual"));
+            requested.clear();
+            store.startUpdateSchedule();
+            store.setForeground(false);
+            store.setForeground(true);
+            settle(std::chrono::milliseconds(150));
+            require(requested.isEmpty() && info(store, cadence).value("checkedAt").toLongLong() == 0,
+                "only when I check makes no background request");
+            checkOnce(store);
+            require(requested.contains("/cadence.test/official.json") && store.updates().size() == 1,
+                "the button still checks");
+        }
+
+        // Leaving "Only when I check" on a device that never checked checks soon.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            ProviderUpdateSchedule::Timings timings;
+            timings.launchDelay = std::chrono::milliseconds(10);
+            timings.foregroundDelay = std::chrono::milliseconds(10);
+            store.setUpdateTimings(timings);
+            store.setUpdatePolicy(QStringLiteral("manual"));
+            store.startUpdateSchedule();
+            settle(std::chrono::milliseconds(50));
+            requested.clear();
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            waitUntil([&] { return requested.contains("/cadence.test/official.json") && !store.checking(); },
+                "switching to ask first checks like a return to the foreground");
+        }
+
+        // A catalogue that does not answer fails only what updates from it.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            const QByteArray index = "/cadence.test/index.json";
+            const QByteArray catalogue = routes.take(index);
+            const QByteArray tag = etags.take(index);
+            checkOnce(store);
+            routes.insert(index, catalogue);
+            etags.insert(index, tag);
+            const QVariantMap failed = info(store, gate);
+            const QVariantMap answered = info(store, cadence);
+            require(failed.value("checkError") == QStringLiteral("Couldn't reach the provider store")
+                    && failed.value("checkedAt").toLongLong() == 0,
+                "the community provider says its store did not answer");
+            require(answered.value("checkError").toString().isEmpty() && answered.value("checkedAt").toLongLong() > 0
+                    && answered.value("state") == "available",
+                "the official provider was checked and still offers its release");
+        }
+
+        // An automatic install waits while something plays.
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            watch(store);
+            updates.clear();
+            store.setUpdatePolicy(QStringLiteral("auto"));
+            store.setPlaybackActive(true);
+            checkOnce(store);
+            settle(std::chrono::milliseconds(100));
+            require(info(store, cadence).value("state") == "waiting" && version(cadence) == QStringLiteral("1.1.0")
+                    && updates.isEmpty(),
+                "an automatic install waits for playback to finish");
+            store.setPlaybackActive(false);
+            waitUntil([&] { return !updates.isEmpty(); }, "the install runs once playback stops");
+            require(updates.first().background && version(cadence) == QStringLiteral("1.3.0"),
+                "and installs the waiting release in the background");
+        }
+
+        // An update the viewer asks for while something plays waits too, and
+        // says so once.
+        publish("official.json", { release(cadence, QStringLiteral("1.3.5")) });
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            watch(store);
+            updates.clear();
+            QStringList waits;
+            QObject::connect(
+                &store, &ProviderStore::updateWaiting, [&](const QString& id, const QString&) { waits.append(id); });
+            store.setUpdatePolicy(QStringLiteral("ask"));
+            checkOnce(store);
+            store.setPlaybackActive(true);
+            store.update(cadence);
+            store.update(cadence);
+            settle(std::chrono::milliseconds(100));
+            require(info(store, cadence).value("state") == "waiting" && version(cadence) == QStringLiteral("1.3.0")
+                    && store.busy().isEmpty() && waits == QStringList { cadence },
+                "an update pressed during playback installs nothing and says once that it waits");
+            store.setPlaybackActive(false);
+            waitUntil([&] { return version(cadence) == QStringLiteral("1.3.5"); }, "it installs when playback ends");
+            require(updates.size() == 1 && !updates.first().background, "as the viewer's own update");
+        }
+
+        // A community update that adds an origin waits for the viewer in every
+        // policy; the same change from the official store does not.
+        publish(
+            "index.json", { release(gate, QStringLiteral("1.1.0"), { QStringLiteral("https://api.example.com") }) });
+        publish("official.json",
+            { release(cadence, QStringLiteral("1.4.0"), { QStringLiteral("https://api.example.com") }) });
+        {
+            ProviderStore store(&registry, &database, &network, base);
+            watch(store);
+            updates.clear();
+            QStringList reviews;
+            QObject::connect(&store, &ProviderStore::reviewRequested, [&](const QString& id) { reviews.append(id); });
+            store.setUpdatePolicy(QStringLiteral("auto"));
+            checkOnce(store);
+            waitUntil([&] { return info(store, gate).value("state") == "review" && version(cadence) == "1.4.0"; },
+                "the community update waits for review while the official one installs");
+            require(version(gate) == QStringLiteral("1.0.0")
+                    && info(store, gate).value("changes").toStringList()
+                        == QStringList { QStringLiteral("Can now connect to api.example.com") },
+                "the held update names the access it adds");
+            require(info(store, cadence).value("changes").toStringList()
+                    == QStringList { QStringLiteral("Can now connect to api.example.com") },
+                "the official update says what it added after installing");
+            require(reviews.isEmpty(), "a background hold asks nobody");
+            store.updateAll();
+            store.update(gate);
+            require(reviews == QStringList { gate } && store.busy().isEmpty(),
+                "updating a held provider asks for review instead of installing");
+            store.approveUpdate(gate);
+            waitUntil([&] { return version(gate) == QStringLiteral("1.1.0"); }, "an approved update installs");
+            require(std::any_of(updates.cbegin(), updates.cend(),
+                        [&](const Updated& update) { return update.id == gate && !update.background; }),
+                "an approved update is the viewer's own");
+        }
+
+        // Notes: one plain sentence or two, or nothing.
+        {
+            const QByteArray bytes = v1;
+            const auto entry = [&](const QString& id, const QVariant& notes) {
+                QVariantMap result
+                    = entryFor(bytes, id, QStringLiteral("1.0.0"), QStringLiteral("https://cadence.test/x.tar.zst"));
+                result.insert(QStringLiteral("notes"), notes);
+                return result;
+            };
+            QVariantMap withRelease = entry(QStringLiteral("notes.release"), QStringLiteral("The old release"));
+            withRelease.insert(QStringLiteral("releases"),
+                QVariantList { QVariantMap { { QStringLiteral("version"), QStringLiteral("2.0.0") },
+                    { QStringLiteral("url"), QStringLiteral("https://cadence.test/y.tar.zst") },
+                    { QStringLiteral("sha256"), QString(64, QLatin1Char('a')) },
+                    { QStringLiteral("notes"), QStringLiteral("The new release") } } });
+            QVariantMap releaseWithout = withRelease;
+            releaseWithout.insert(QStringLiteral("id"), QStringLiteral("notes.silent"));
+            QVariantList releases = releaseWithout.value(QStringLiteral("releases")).toList();
+            QVariantMap silent = releases.first().toMap();
+            silent.remove(QStringLiteral("notes"));
+            releaseWithout.insert(QStringLiteral("releases"), QVariantList { silent });
+            publish("official.json",
+                { entry(QStringLiteral("notes.trimmed"), QStringLiteral("  Fixes skipping.  ")),
+                    entry(QStringLiteral("notes.longest"), QString(300, QLatin1Char('a'))),
+                    entry(QStringLiteral("notes.long"), QString(301, QLatin1Char('a'))),
+                    entry(QStringLiteral("notes.link"), QStringLiteral("Read more at https://example.com")),
+                    entry(QStringLiteral("notes.lines"), QStringLiteral("One\nTwo")),
+                    entry(QStringLiteral("notes.reordered"), QStringLiteral("Safe \u202eetadpu")),
+                    entry(QStringLiteral("notes.hebrew"), QStringLiteral("\u05e9\u05dc\u05d5\u05dd\u200f!")),
+                    entry(QStringLiteral("notes.number"), 3), withRelease, releaseWithout });
+            ProviderStore store(&registry, &database, &network, base);
+            store.refresh(false);
+            waitUntil([&] { return !store.loading(); }, "the notes catalogue loads");
+            QHash<QString, QVariant> notes;
+            for (const QVariant& value : store.official())
+                notes.insert(value.toMap().value("id").toString(), value.toMap().value("notes"));
+            require(notes.value("notes.trimmed") == QStringLiteral("Fixes skipping."), "notes are trimmed");
+            require(notes.value("notes.longest").toString().size() == 300, "300 characters is enough");
+            require(!notes.value("notes.long").isValid() && !notes.value("notes.link").isValid()
+                    && !notes.value("notes.lines").isValid() && !notes.value("notes.number").isValid(),
+                "notes that are too long, link out, span lines or are not text are dropped");
+            require(!notes.value("notes.reordered").isValid() && notes.value("notes.hebrew").isValid(),
+                "notes that reorder other text are dropped, right-to-left ones are not");
+            require(notes.value("notes.release") == QStringLiteral("The new release")
+                    && !notes.value("notes.silent").isValid(),
+                "a chosen release brings its own notes, never the entry's");
+        }
+    }
+
     // Update checks cannot silently miss: they repeat, retry what failed,
     // fail one source at a time, follow a catalogue however it arrives, wait
     // for playback, log every decision, and update bundled providers from
@@ -1637,6 +1964,15 @@ SPOOL_TEST_MAIN("provider-store")
             require(offered(store, bundled) == "900.1.0",
                 "a bundled provider only the community catalogue lists is offered from it");
             store.update(bundled);
+            // A community release that asks for more access than the bundled
+            // copy had waits for the viewer's OK first.
+            waitUntil(
+                [&] {
+                    return store.updateInfo().value(bundled).toMap().value("state") == "review"
+                        || version(bundled) == QStringLiteral("900.1.0");
+                },
+                "the community release is installed or held for review");
+            store.approveUpdate(bundled);
             waitUntil([&] { return version(bundled) == QStringLiteral("900.1.0") && store.busy().isEmpty(); },
                 "and installs from it");
             require(registry.module(bundled)->overridesBundled, "over the bundled copy");

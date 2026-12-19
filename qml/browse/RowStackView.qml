@@ -56,6 +56,7 @@ FocusScope {
     // Nothing above the first row: the host decides where focus goes, which
     // is the navigation bar on a page and the search field on a sheet.
     signal edgeUp
+    signal edgeDown
 
     readonly property alias count: sectionList.count
     readonly property alias contentY: sectionList.contentY
@@ -216,6 +217,8 @@ FocusScope {
         if (next < 0) {
             if (direction < 0)
                 root.edgeUp()
+            else
+                root.edgeDown()
             return true
         }
         currentSection = next
