@@ -14,8 +14,16 @@ QtObject {
         if (!view || !item)
             return
         Qt.callLater(function () {
-            if (view && item)
-                view.positionViewAtChild(item, Flickable.Contain)
+            if (!view || !item || !view.contentItem)
+                return
+            const top = item.mapToItem(view.contentItem, 0, 0).y
+            const bottom = top + item.height
+            const maxY = Math.max(0, view.contentHeight - view.height)
+            const margin = Math.min(Metrics.scaled(24), view.height * 0.1)
+            if (top < view.contentY + margin)
+                view.contentY = Math.max(0, top - margin)
+            else if (bottom > view.contentY + view.height - margin)
+                view.contentY = Math.min(maxY, bottom - view.height + margin)
         })
     }
 

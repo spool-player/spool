@@ -94,6 +94,7 @@ public:
     Q_INVOKABLE void cancelDetailRequests();
     Q_INVOKABLE void cancelPersonRequests();
     Q_INVOKABLE QVariantMap detailMediaInfo(const QString& preferredAudioLanguage) const;
+    Q_INVOKABLE QVariantMap mediaInfoForItem(const Spool::MovieItem& item, const QString& preferredAudioLanguage) const;
     Q_INVOKABLE void prepareLinkedItem(const QString& itemId, const QString& title, const QString& itemType,
         const QString& seriesId = {}, const QString& seriesName = {}, const QString& seasonId = {});
     void updateResumeTicks(const QString& itemId, qint64 positionTicks);

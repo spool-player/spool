@@ -120,6 +120,7 @@ FocusScope {
             spacing: Metrics.scaled(22)
 
             ImageCard {
+                objectName: "personPortraitCard"
                 Layout.preferredWidth: root.portraitWidth
                 Layout.preferredHeight: Math.round(root.portraitWidth * 1.22)
                 Layout.alignment: Qt.AlignTop
