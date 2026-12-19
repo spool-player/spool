@@ -599,6 +599,37 @@ TestCase {
         compare(titleItem.maximumLineCount, 3)
         setViewport(412, 915, 100)
         compare(titleItem.maximumLineCount, 3)
+
+        // Resident page reuse: switching from a Movie (breadcrumbs hidden) back
+        // to an Episode must reveal both breadcrumb links without a visibility deadlock.
+        const film = {
+            "movieId": "01234567:detail-film-reuse",
+            "itemType": "Movie",
+            "title": "Horizon Drift",
+            "playable": true
+        }
+        content.detailItem = film
+        shellFixture.routeArgs = {
+            "itemId": film.movieId,
+            "itemType": "Movie",
+            "title": film.title,
+            "snapshot": film
+        }
+        tryCompare(seriesLink, "visible", false)
+        compare(seasonLink.visible, false)
+
+        content.detailItem = episode
+        shellFixture.routeArgs = {
+            "itemId": episode.movieId,
+            "itemType": "Episode",
+            "title": episode.title,
+            "seriesId": episode.seriesId,
+            "seriesName": episode.seriesName,
+            "seasonId": episode.seasonId,
+            "snapshot": episode
+        }
+        tryCompare(seriesLink, "visible", true)
+        compare(seasonLink.visible, true)
     }
 
     function test_personPageOpenedFromCastCardKeepsSamePortrait() {

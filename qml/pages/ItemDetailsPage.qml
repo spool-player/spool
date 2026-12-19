@@ -1046,12 +1046,12 @@ FocusScope {
 
     function focusZones() {
         const zones = []
-        if (typeText === "Episode" && seriesLink.visible && seasonLink.visible) {
+        if (typeText === "Episode" && showSeriesLink && showSeasonLink) {
             zones.push("breadcrumb")
         } else {
-            if (seriesLink.visible)
+            if (showSeriesLink)
                 zones.push("series")
-            if (seasonLink.visible)
+            if (showSeasonLink)
                 zones.push("season")
         }
         zones.push("actions")
@@ -1743,7 +1743,7 @@ FocusScope {
         id: heldBackdrop
         anchors.fill: parent
         fillMode: Image.PreserveAspectCrop
-        visible: root.backgroundArt.length > 0 && backdrop.status !== Image.Ready
+        visible: !root.showCompactArt && root.backgroundArt.length > 0 && backdrop.status !== Image.Ready
         opacity: status === Image.Ready ? 0.34 : 0
         asynchronous: true
         cache: true
@@ -1752,7 +1752,8 @@ FocusScope {
     Image {
         id: backdrop
         anchors.fill: parent
-        source: root.backgroundArt
+        source: root.showCompactArt ? "" : root.backgroundArt
+        visible: !root.showCompactArt
         fillMode: Image.PreserveAspectCrop
         opacity: status === Image.Ready ? 0.34 : 0
         asynchronous: true
@@ -1763,6 +1764,7 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
+        visible: !root.showCompactArt
         gradient: Gradient {
             GradientStop {
                 position: 0.0
@@ -1781,6 +1783,7 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
+        visible: !root.showCompactArt
         gradient: Gradient {
             orientation: Gradient.Horizontal
             GradientStop {
@@ -1907,7 +1910,8 @@ FocusScope {
                     Flow {
                         id: breadcrumbFlow
                         Layout.fillWidth: true
-                        visible: seriesLink.visible || seasonLink.visible
+                        Layout.leftMargin: -seriesLink.padX
+                        visible: root.showSeriesLink || root.showSeasonLink
                         spacing: Metrics.scaled(4)
 
                         DetailLink {
