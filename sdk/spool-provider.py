@@ -38,10 +38,12 @@ CAPABILITIES = {"search", "userState", "reporting", "segments", "streamQuality",
                 "artworkOwners", "suggestions", "playbackPreferences", "settingsStorage", "itemActions",
                 "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata",
                 "originGrants", "lanProbe", "accountActivation", "liveTv"}
+MAX_OPTIONAL_CAPABILITIES = 64
 UI_ROLES = {"login", "settings", "picker"}
 ROOTS = ("manifest.json", "LICENSE", "NOTICE", "logic", "ui", "assets")
 NATIVE_MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\0asm")
 ID = re.compile(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+")
+CAPABILITY = re.compile(r"[a-z][A-Za-z0-9]{0,47}")
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
 
 
@@ -109,6 +111,16 @@ def validate(files: dict[str, bytes]) -> dict:
     for capability in capabilities:
         if not isinstance(capability, str) or capability not in CAPABILITIES:
             fail("manifest.capabilities must contain only known capability names")
+        if capability in declared:
+            fail(f"duplicate capability: {capability}")
+        declared.add(capability)
+    # A name only a newer Spool knows is fine here: older hosts ignore it.
+    optional = manifest.get("optionalCapabilities", [])
+    if not isinstance(optional, list) or len(optional) > MAX_OPTIONAL_CAPABILITIES:
+        fail(f"manifest.optionalCapabilities must be an array of at most {MAX_OPTIONAL_CAPABILITIES} names")
+    for capability in optional:
+        if not isinstance(capability, str) or not CAPABILITY.fullmatch(capability):
+            fail("manifest.optionalCapabilities names must match [a-z][A-Za-z0-9]{0,47}")
         if capability in declared:
             fail(f"duplicate capability: {capability}")
         declared.add(capability)

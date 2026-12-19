@@ -120,6 +120,15 @@ SPOOL_TEST_MAIN("source-hub")
     require(hub.accountOf(QStringLiteral("unscoped")).isEmpty()
             && SourceHub::rawId(QStringLiteral("unscoped")) == QStringLiteral("unscoped"),
         "unscoped ids belong to nobody");
+#ifdef QT_NO_DEBUG // A debug build asserts instead.
+    {
+        LocalProvider impostor(a.left(8) + QStringLiteral("-0000-4000-8000-000000000001"), { fixtures }, &app);
+        emit registry.sourceStarted(&impostor);
+        require(hub.accountOf(hub.scoped(impostor.id(), QStringLiteral("local"))) == a && hub.source(a)
+                && hub.source(a)->id() == a && hub.sources().size() == 4,
+            "an account whose scope is taken never replaces the one that holds it");
+    }
+#endif
     const QVariantMap friendlyOrigin = hub.originOf(hub.scoped(remote, QStringLiteral("lib")));
     require(friendlyOrigin.value(QStringLiteral("serverName")).toString() == QStringLiteral("Family Media")
             && friendlyOrigin.value(QStringLiteral("address")).toString() == QStringLiteral("family.example:8096"),

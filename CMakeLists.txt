@@ -1167,7 +1167,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             stremio-addon-provider tests/providers/StremioAddonTest.cpp)
     endif()
     list(APPEND SPOOL_TESTS_providers
-        provider-update-schedule tests/providers/ProviderUpdateScheduleTest.cpp)
+        provider-update-schedule tests/providers/ProviderUpdateScheduleTest.cpp
+        provider-capability-contract tests/providers/ProviderCapabilityContractTest.cpp)
     set(SPOOL_TESTS_player
         media-segment-tracker tests/player/MediaSegmentTrackerTest.cpp
         playback-timeline tests/player/PlaybackTimelineTest.cpp

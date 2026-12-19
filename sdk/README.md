@@ -49,8 +49,14 @@ assets/            icon and anything else the screens show
 - `format: 3` is the only package schema gate. The manifest has no `api` or
   `extensions` fields; packages containing either are rejected.
 - `capabilities` is required: an array of at most 25 known names, with no
-  duplicate or non-string entries. Use `[]` when there are no optional features.
+  duplicate or non-string entries. A host that does not know one refuses the
+  package. Use `[]` when the provider needs none.
   Account availability is reported separately; see [Capabilities](#capabilities).
+- `optionalCapabilities` names features the provider uses where the host has
+  them: at most 64 names matching `[a-z][A-Za-z0-9]{0,47}`, none repeated or
+  also in `capabilities`. See [Optional capabilities](#optional-capabilities).
+- An unknown `ui` role is ignored, so a screen for a newer host does not stop
+  an older one. Its path must still be a valid QML path.
 
 ```
 python3 sdk/spool-provider.py build path/to/provider           # dist/<id>-<version>.szo
@@ -402,8 +408,8 @@ describe() {
 
 Effective account support is **declared AND offered === true**. Missing or false
 flags disable that feature; omitting the map means no offers, not baseline
-defaults. Offer maps have at most 25 known keys and only boolean values.
-Malformed offers are rejected fail-closed. To refresh availability, emit
+defaults. Offer maps have at most 64 keys; a known key's value is a boolean, and
+an unknown key is ignored. Malformed offers are rejected fail-closed. To refresh availability, emit
 `host.emit('capabilitiesChanged', {capabilities: currentOffers})`. This replaces
 the whole account offer map, rather than merging it. Malformed events withdraw
 all offers. Losing support cancels tracked calls and updates controls; regranting
@@ -419,9 +425,71 @@ Unrecognized custom operation names still belong to the provider's own policy.
 When `artworkOwners` is unavailable, retain own artwork and ordinary series/album
 fallback without inherited child tags.
 
-Provider and host builds cut over together against this current prerelease
-contract. Older contracts are not supported: no aliases, version negotiation,
-missing-host notices or compatibility-status operation.
+### Optional capabilities
+
+List a feature in `optionalCapabilities` when the provider works without it.
+One release then serves hosts from before and after the feature:
+
+```json
+"capabilities": ["search", "reporting"], "optionalCapabilities": ["liveTv"]
+```
+
+A name this host knows is declared like one in `capabilities`; a name it does
+not know is dropped. `host.capabilities` therefore says which optional features
+this host has, and is the only way to ask. **Offer only names present in
+`host.capabilities`**, because hosts already in the field (up to 0.12) refuse a
+whole offer map with an unknown key:
+
+```js
+const offers = { search: true, reporting: true };
+if (host.capabilities.liveTv) offers.liveTv = hasChannels;
+```
+
+A known name can also be absent because the viewer has not approved it. Official
+providers always get the optional features the host has. A community, linked or
+local-file provider gets those the viewer saw when installing it; one added by
+an update, or first recognised by a newer host, stays absent until they approve
+it. Approval restarts the account, so reading `host.capabilities` once is enough.
+
+### Compatibility
+
+Hosts and providers are released separately, so either may be the newer one.
+There is no contract version, negotiation or alias. These rules keep every
+release working with both:
+
+- **New fields are optional.** A field added to an argument or a result may be
+  absent, and its absence means what happened before the field existed.
+- **A new argument that narrows a result is never added to an existing
+  operation.** An older provider would ignore it and return the wider result,
+  which looks right and is wrong. It becomes a new operation, which the host
+  probes and an older provider answers with `unsupported_operation`, or a new
+  capability.
+- **A new event type carries only what is safe to miss.** A host that does not
+  know an event ignores it.
+- **IDs, tokens and cursors are stored and logged.** Whatever a provider hands
+  the host to pass back (`id`, `entryId`, `variantId`, cursors) never contains a
+  credential or a URL.
+- **An account's `key` never changes.** See [Account keys](#account-keys).
+- **Only `format` and `capabilities` fail closed.** A host refuses a package for
+  another `format` or for a required capability it does not know. Everything
+  else it does not recognise, it ignores.
+- **A removal or a changed meaning is `format: 4`.** A field, operation, event or
+  capability keeps its meaning for as long as the format is 3.
+
+### Account keys
+
+The `account` value a login screen passes to `complete()` is the account's
+permanent identity, stored as its `key`. With the provider's `id` it is how Spool
+recognises the account when its viewer signs in again, and the only name for it
+that means the same on every device.
+
+- It is the same on every device and after the account is removed and added again.
+- It never contains a credential, an address or anything else that can change.
+- A release must not change how it is built, not even its letter case. A
+  different key is a different account: the old one keeps the sign-in, track
+  choices, queue and history, and a second one appears beside it.
+
+Pin the format with a test. Jellyfin, Emby and Plex use `userId@serverId`.
 
 ### Optional network facilities
 

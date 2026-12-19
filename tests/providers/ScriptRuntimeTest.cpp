@@ -2,6 +2,8 @@
 #include "TestAwait.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "provider/ProviderCapabilityContract.h"
+#include "provider/ProviderPackage.h"
 #include "provider/ScriptBridge.h"
 
 #include <QCoreApplication>
@@ -223,6 +225,18 @@ SPOOL_TEST_MAIN("script-runtime")
             require(baseline.value("capabilities").toMap().isEmpty() && baseline.value("frozen").toBool(),
                 "a source without declarations cannot inherit another source's capabilities");
         }
+
+        // A provider learns which optional features this host has from the map.
+        const auto manifest = Spool::ProviderManifest::parse(R"({"format": 3, "id": "fixture.test", "name": "Test",
+            "version": "1.0.0", "entry": "logic/provider.mjs", "capabilities": ["search"],
+            "optionalCapabilities": ["liveTv", "fromANewerHost"]})");
+        require(manifest.has_value(), "a manifest with optional capabilities parses");
+        QCoro::waitFor(runtime.addSource("optional", {}, {},
+            Spool::ProviderCapabilityContract::declarations(
+                manifest->capabilities + manifest->knownOptionalCapabilities())));
+        require(QCoro::waitFor(runtime.call("optional", "inspect")).value("capabilities").toMap()
+                == QVariantMap { { "search", true }, { "liveTv", true } },
+            "host.capabilities lists a known optional name and omits an unknown one");
 
         QList<QVariantMap> events;
         QObject::connect(&runtime, &ScriptRuntime::event, &app,

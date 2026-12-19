@@ -24,7 +24,7 @@ namespace {
 
     QString prefixOf(const QString& accountId)
     {
-        return QString(accountId).remove(QLatin1Char('-')).left(kPrefix);
+        return ProviderRegistry::accountScope(accountId);
     }
 
     // Round-robin, so every account is represented near the top of a row.
@@ -653,6 +653,15 @@ int SourceHub::inFlightRequests() const
 void SourceHub::addSource(Provider *provider)
 {
     const QString accountId = provider->id();
+    // Every ID and route of the account already here would silently change
+    // hands; the registry never gives two accounts one scope.
+    const auto holder = m_entries.constFind(prefixOf(accountId));
+    const bool taken = holder != m_entries.cend() && holder->accountId != accountId;
+    Q_ASSERT_X(!taken, "SourceHub::addSource", "two accounts share one ID scope");
+    if (taken) {
+        qCritical("providers: an account was not added: its ID scope belongs to another account");
+        return;
+    }
     const bool browse = accountEnabled(accountId);
     m_transientlyUnavailableAccounts.remove(accountId);
     m_entries.insert(prefixOf(accountId), { accountId, provider, browse });
@@ -1089,7 +1098,7 @@ QVariantList SourceHub::baselineItemActions(const QString& itemId, const QString
     const auto owner = std::find_if(accounts.begin(), accounts.end(), [&](const auto& a) { return a.id == account; });
     const ProviderModule *module = owner == accounts.end() ? nullptr : m_registry->module(owner->module);
     QVariantList actions;
-    if (!module || module->manifest.capabilities.contains(QStringLiteral("itemActions")))
+    if (!module || m_registry->grantedCapabilities(owner->module).contains(QStringLiteral("itemActions")))
         return actions;
     for (const QVariant& value : module->manifest.actions) {
         const QVariantMap action = value.toMap();
