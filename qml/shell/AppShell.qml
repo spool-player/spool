@@ -1105,9 +1105,10 @@ KeyRouter {
     // Down from the end of Home: the way back to a prompt left with Up.
     function focusUpdatePrompt() {
         if (!updatePrompt.visibleNow)
-            return
+            return false
         navigationTarget = updatePrompt
         InputKeys.focus(updatePrompt)
+        return true
     }
 
     function focusContent() {
@@ -1596,7 +1597,9 @@ KeyRouter {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.safeBottomPx + Metrics.scaled(24)
+            // Above whatever bars share the bottom edge with the page.
+            anchors.bottomMargin: root.safeBottomPx + contentLayer.height - routeStack.y - routeStack.height + Metrics.scaled(
+                                      24)
             // Out of the way while its own question is asked in full.
             shown: root.chromeRoute === "home" && !root.playerHoldsScreen && App.initialized
                    && root.providerReviewId.length === 0

@@ -106,6 +106,9 @@ TestCase {
         property int promptRequests: 0
         function focusUpdatePrompt() {
             promptRequests += 1
+            return true
+        }
+        function focusNavBar() {
         }
     }
 
@@ -116,6 +119,7 @@ TestCase {
         const page = openPage("Home")
         page.shell = shellFixture
         tryCompare(page, "contentReady", true)
+        shellFixture.promptRequests = 0
         const stack = findItem(page, item => typeof item.focusPreferred === "function")
         verify(stack.focusPreferred("libraries"))
         tryVerify(() => stack.activeFocus)
@@ -125,6 +129,18 @@ TestCase {
             wait(0)
         }
         verify(shellFixture.promptRequests > 0)
+    }
+
+    function test_downOnAnEmptyHomeAsksForThePrompt() {
+        HomeSearchFixture.prepare(false)
+        const page = openPage("Home")
+        page.shell = shellFixture
+        tryCompare(page, "contentReady", true)
+        shellFixture.promptRequests = 0
+        verify(page.routeKey(Qt.Key_Up, "press", false))
+        compare(shellFixture.promptRequests, 0)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        compare(shellFixture.promptRequests, 1)
     }
 
     function test_searchNavigationAndRetry() {
