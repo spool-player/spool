@@ -27,6 +27,25 @@ TestCase {
     QtObject {
         id: group
         property bool enabled: false
+        property bool loadingGroups: false
+        property var groups: []
+        property int refreshCount: 0
+        signal groupChanged
+        function refreshGroups() {
+            ++refreshCount
+        }
+    }
+    QtObject {
+        id: providers
+        property var accounts: [
+            {
+                id: "acct-1",
+                label: "Audit Viewer",
+                providerName: "Jellyfin",
+                running: true,
+                enabled: true
+            }
+        ]
     }
     Component {
         id: barComponent
@@ -49,6 +68,7 @@ TestCase {
         SurfaceFixture.install("ProviderCapabilities", capabilities)
         SurfaceFixture.install("RemoteTargets", remote)
         SurfaceFixture.install("Group", group)
+        SurfaceFixture.install("Providers", providers)
     }
     function init() {
         ThemeModule.Metrics.keyboardFocusActive = true
@@ -56,6 +76,10 @@ TestCase {
         capabilities.groupPlayback = false
         remote.available = false
         remote.selectedTargetId = ""
+        group.enabled = false
+        group.loadingGroups = false
+        group.groups = []
+        group.refreshCount = 0
         navSpy.clear()
         contentSpy.clear()
         bar = createTemporaryObject(barComponent, testCase)
@@ -218,5 +242,39 @@ TestCase {
         bar.currentRoute = "search"
         bar.focusCurrent()
         verify(button("Search").selected && button("Search").activeFocus)
+    }
+
+    function test_watchTogetherOpensOnFirstActivation_data() {
+        return [
+                    {
+                        tag: "top-after-edge-change",
+                        initialEdge: "bottom",
+                        edge: "top"
+                    },
+                    {
+                        tag: "bottom-after-edge-change",
+                        initialEdge: "top",
+                        edge: "bottom"
+                    }
+                ]
+    }
+    function test_watchTogetherOpensOnFirstActivation(data) {
+        capabilities.groupPlayback = true
+        bar.edge = data.initialEdge
+        bar.edge = data.edge
+        bar.focusIndex(bar.lastIndex())
+        verify(button("Watch together").activeFocus)
+        bar.activate()
+        tryVerify(() => bar.groupMenuOpen)
+        const loader = findChild(bar, "groupMenuLoader")
+        const groupMenu = findChild(bar, "groupMenu")
+        const list = findChild(bar, "groupMenuList")
+        verify(loader && groupMenu && list)
+        tryVerify(() => groupMenu.visible && loader.height > 40 && groupMenu.height > 40)
+        tryVerify(() => list.activeFocus && list.currentIndex >= 0)
+        verify(groupMenu.isActionable(groupMenu.entries[list.currentIndex]))
+        compare(group.refreshCount, 1)
+        verify(bar.back())
+        compare(bar.groupMenuOpen, false)
     }
 }

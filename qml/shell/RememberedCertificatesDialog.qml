@@ -64,7 +64,7 @@ FocusScope {
         width: Math.min(parent.width - Metrics.scaled(72), Metrics.scaled(760))
         height: Math.min(parent.height - Metrics.scaled(72), Metrics.scaled(600))
         elevated: true
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
 
         ColumnLayout {
             anchors.fill: parent
