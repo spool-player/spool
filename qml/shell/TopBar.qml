@@ -26,7 +26,12 @@ FocusScope {
 
     readonly property bool groupMenuOpen: groupMenuLoader.item ? groupMenuLoader.item.menuOpen : false
     property bool groupMenuLoaded: false
+    property bool groupMenuOpenPending: false
     readonly property bool groupVisible: ProviderCapabilities.groupPlayback
+    onGroupVisibleChanged: if (!groupVisible) {
+                               groupMenuOpenPending = false
+                               groupMenuLoaded = false
+                           }
     readonly property string selectedRoute: currentRoute === "libraryGrid" ? "home" : currentRoute
 
     // A rail cell is never narrower than the button inside it, so hit areas
@@ -81,12 +86,16 @@ FocusScope {
         if (!groupVisible)
             return
         remoteMenuOpen = false
-        groupMenuLoaded = true
-        if (groupMenuLoader.item)
-            groupMenuLoader.item.openMenu()
+        if (!groupMenuLoader.item) {
+            groupMenuOpenPending = true
+            groupMenuLoaded = true
+            return
+        }
+        groupMenuLoader.item.openMenu()
     }
 
     function closeGroupMenu(restoreFocus) {
+        groupMenuOpenPending = false
         if (groupMenuLoader.item)
             groupMenuLoader.item.closeMenu()
         if (restoreFocus !== false && groupVisible)
@@ -171,6 +180,8 @@ FocusScope {
         onTapped: eventPoint => {
             if (!root.containsGroupPoint(root, eventPoint.position.x, eventPoint.position.y))
                 root.closeGroupMenu(false)
+            if (root.remoteMenuOpen && !root.containsRemotePoint(root, eventPoint.position.x, eventPoint.position.y))
+                root.closeRemoteMenu(false)
         }
     }
 
@@ -243,6 +254,7 @@ FocusScope {
                     selected: root.selectedRoute === modelData.route
                     onClicked: {
                         root.closeGroupMenu(false)
+                        root.closeRemoteMenu(false)
                         root.navigate(modelData.route)
                     }
                 }
@@ -311,19 +323,26 @@ FocusScope {
 
     Loader {
         id: groupMenuLoader
-        width: Metrics.scaled(340)
-        anchors.top: root.edge === "bottom" ? undefined : parent.bottom
-        anchors.bottom: root.edge === "bottom" ? parent.top : undefined
-        anchors.right: parent.right
-        anchors.topMargin: Metrics.scaled(6)
-        anchors.bottomMargin: Metrics.scaled(6)
-        anchors.rightMargin: Metrics.scaled(14)
+        objectName: "groupMenuLoader"
+        width: Math.min(root.width - Metrics.scaled(28), Metrics.scaled(340))
+        height: item ? item.preferredMenuHeight : 0
+        // Avoid mutually exclusive anchors: cached QML can retain both during
+        // edge changes and calculate a negative menu height.
+        x: root.width - width - Metrics.scaled(14)
+        y: root.edge === "bottom" ? -height - Metrics.scaled(6) : root.height + Metrics.scaled(6)
         z: 50
         active: root.groupVisible && root.groupMenuLoaded
         sourceComponent: GroupMenu {
+            maximumHeight: root.parent ? Math.max(Metrics.scaled(160), root.parent.height - root.height - Metrics.scaled(
+                                                      20)) : 0
             onRequestClose: root.closeGroupMenu()
         }
-        onLoaded: item.openMenu()
+        onLoaded: {
+            if (root.groupMenuOpenPending) {
+                root.groupMenuOpenPending = false
+                item.openMenu()
+            }
+        }
     }
     function openRemoteMenu() {
         closeGroupMenu(false)
@@ -348,12 +367,14 @@ FocusScope {
     }
     Loader {
         id: remoteMenuLoader
+        objectName: "remoteMenuLoader"
         active: root.remoteMenuOpen
         width: Math.min(root.width - Metrics.scaled(28), Metrics.scaled(560))
-        height: Math.min(item ? item.preferredMenuHeight : Metrics.scaled(360), Math.max(Metrics.scaled(200),
-                                                                                         root.parent.height
-                                                                                         - root.height - Metrics.scaled(
-                                                                                             20)))
+        height: Math.min(item ? item.preferredMenuHeight : Metrics.scaled(360), Math.max(Metrics.scaled(200), (root.parent
+                                                                                                               ? root.parent.height :
+                                                                                                                 Metrics.scaled(
+                                                                                                                     720)) - root.height
+                                                                                         - Metrics.scaled(20)))
         // Avoid mutually exclusive anchors: cached QML can retain both during
         // edge changes and calculate a negative menu height.
         x: root.width - width - Metrics.scaled(10)

@@ -259,4 +259,58 @@ TestCase {
         verify(fallbackOverlay)
         compare(fallbackOverlay.episodeCode(), "S02E03–E04")
     }
+
+    function test_streamSummaryNeverRepeatsHeading() {
+        const source = {
+            name: "4K HDR10 Remux",
+            container: "mkv",
+            streams: [
+                {
+                    type: "Video",
+                    displayTitle: "4K HEVC HDR10",
+                    title: "4K HEVC HDR10",
+                    index: 0,
+                    codec: "hevc",
+                    width: 3840,
+                    height: 2160,
+                    frameRate: 23.976,
+                    videoRange: "HDR",
+                    bitRate: 22000000,
+                    isDefault: true
+                },
+                {
+                    type: "Audio",
+                    displayTitle: "English - Dolby Digital+ 5.1",
+                    title: "English - Dolby Digital+ 5.1",
+                    index: 1,
+                    codec: "eac3",
+                    channels: 6,
+                    language: "eng",
+                    bitRate: 640000,
+                    isDefault: true
+                },
+                {
+                    type: "Subtitle",
+                    displayTitle: "English (SDH)",
+                    title: "English (SDH)",
+                    index: 2,
+                    codec: "subrip",
+                    language: "eng",
+                    isDefault: true
+                }
+            ]
+        }
+        publish(source)
+        for (const stream of source.streams) {
+            const heading = overlay.streamHeading(stream)
+            const summary = overlay.streamSummary(stream)
+            verify(summary.indexOf(heading) === -1, "summary '" + summary + "' must not repeat heading '" + heading
+                   + "'")
+            verify(Utils.text(overlay, heading))
+            verify(Utils.text(overlay, summary))
+        }
+        compare(overlay.streamSummary(source.streams[0]), "HEVC · 3840x2160 · 23.976 fps · HDR · 22 Mbps")
+        compare(overlay.streamSummary(source.streams[1]), "EAC3 · 6 channels · eng · 640 kbps")
+        compare(overlay.streamSummary(source.streams[2]), "SUBRIP · eng")
+    }
 }

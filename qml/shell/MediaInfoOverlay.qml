@@ -10,7 +10,7 @@ OverlayDialog {
     id: root
 
     preferredWidth: 1120
-    preferredHeight: 800
+    minimumHeight: 240
     padding: 28
     panelColor: Theme.bgRaised
     property var item: ({})
@@ -136,6 +136,9 @@ OverlayDialog {
             parts.push(stream.profile)
         return parts.join(" / ")
     }
+    function streamHeading(stream) {
+        return text(stream.displayTitle).trim() || text(stream.type || "Stream") + " stream"
+    }
     function streamSummary(stream) {
         const parts = []
         const c = codec(stream)
@@ -158,8 +161,10 @@ OverlayDialog {
             parts.push(stream.pixelFormat)
         if (stream.language)
             parts.push(stream.language)
-        if (stream.title)
-            parts.push(stream.title)
+        const heading = streamHeading(stream).toLowerCase()
+        const streamTitle = text(stream.title).trim()
+        if (streamTitle.length > 0 && heading.indexOf(streamTitle.toLowerCase()) < 0)
+            parts.push(streamTitle)
         const br = bitrate(stream.bitRate)
         if (br.length > 0)
             parts.push(br)
@@ -317,6 +322,8 @@ OverlayDialog {
 
         Layout.fillWidth: true
         Layout.fillHeight: true
+        Layout.minimumHeight: 0
+        Layout.preferredHeight: infoColumn.implicitHeight
         contentWidth: width
         contentHeight: infoColumn.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
@@ -405,7 +412,7 @@ OverlayDialog {
                                         }
                                         AppText {
                                             Layout.fillWidth: true
-                                            text: stream.displayTitle || root.text(stream.type || "Stream") + " stream"
+                                            text: root.streamHeading(stream)
                                             font.pixelSize: Metrics.bodySizePx
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
@@ -413,6 +420,7 @@ OverlayDialog {
                                     }
                                     AppText {
                                         Layout.fillWidth: true
+                                        visible: text.length > 0
                                         text: root.streamSummary(stream)
                                         color: Theme.textSecondary
                                         font.pixelSize: Metrics.bodySizePx - 1

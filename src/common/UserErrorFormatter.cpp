@@ -52,6 +52,8 @@ namespace {
         if (matches(head,
                 R"(\b(?:http(?:/[0-9.]+)?[\s_:=-]*|status(?: code)?[\s_:=-]*)401\b|\b401\s+unauthorized\b|\b(?:auth_required|invalid_token|invalid_config|unauthorized|authentication failed|sign.in expired|session expired|expired sign.in|expired authentication)\b)"))
             return Category::SignInExpired;
+        if (matches(head, R"(\borigin_denied\b)"))
+            return Category::OriginDenied;
         if (matches(head, R"(\b(?:tls|ssl|tls_error|ssl_error|certificate|cert_verify|handshake)\b)"))
             return Category::Tls;
         if (matches(head, R"(\b(?:timeout|timed out|operation_timeout)\b)"))
@@ -101,6 +103,8 @@ QString UserErrorFormatter::format(const QString& detail, Context context)
             return QStringLiteral("This account doesn't have permission to do that.");
         case Category::SignInExpired:
             return QStringLiteral("Your sign-in has expired. Sign in again in Spool.");
+        case Category::OriginDenied:
+            return QStringLiteral("Spool was not allowed to connect to that server.");
         case Category::Tls:
             return QStringLiteral(
                 "Spool could not verify the server's certificate. Check the server's security settings.");
@@ -153,6 +157,8 @@ QString UserErrorFormatter::categoryName(Category category)
         return QStringLiteral("sign_in_expired");
     case Category::Permission:
         return QStringLiteral("permission");
+    case Category::OriginDenied:
+        return QStringLiteral("origin_denied");
     case Category::BadRequest:
         return QStringLiteral("bad_request");
     case Category::MediaUnavailable:
