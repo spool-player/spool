@@ -1834,12 +1834,17 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
         },
         "promoting the second track frees it before selecting it");
 
-    waitUntil(
-        [&] {
-            return mpvProperty(player, "sub-pos").toDouble() == 62 && mpvProperty(player, "sub-ass-override") == "force"
-                && mpvProperty(player, "sub-image-position") == "none";
-        },
-        "turning off the translation restores the personal layout");
+    // Phones and TVs never read a personal mpv.conf.
+    const bool personalConfig = player.usesUserMpvConfig();
+    if (personalConfig) {
+        waitUntil(
+            [&] {
+                return mpvProperty(player, "sub-pos").toDouble() == 62
+                    && mpvProperty(player, "sub-ass-override") == "force"
+                    && mpvProperty(player, "sub-image-position") == "none";
+            },
+            "turning off the translation restores the personal layout");
+    }
     player.selectSecondarySubtitle(1);
     waitUntil([&] { return player.secondarySubtitleIndex() == 1 && mpvProperty(player, "secondary-sid") == "1"; },
         "translation selected");
@@ -1859,6 +1864,11 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     player.selectSecondarySubtitle(1);
     waitUntil([&] { return mpvProperty(player, "secondary-sid") == "1" && player.secondarySubtitleIndex() == 1; },
         "translation reselected");
+    // The restarts below fix the track order through that file.
+    if (!personalConfig) {
+        player.teardownMpv();
+        return;
+    }
     // sub-add runs on mpv worker threads. Load one track before FILE_LOADED
     // so that the other cannot race it and change the test's stream order.
     auto& primary = restart.mediaStreams.first();
