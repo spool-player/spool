@@ -202,11 +202,14 @@ PlayQueueController::PlayQueueController(PlaybackSource *api, QObject *parent)
     connect(&m_saveTimer, &QTimer::timeout, this, &PlayQueueController::flushPersistence);
     connect(this, &PlayQueueController::queueChanged, this, [this] {
         ++m_persistenceGeneration;
-        if (m_waiting && !m_suppressPersistenceSave && showsWaitingQueue()) {
-            // Playing on, Repeat and Shuffle do not give up the rows that wait.
+        if (m_waiting && !m_suppressPersistenceSave && m_localQueue) {
+            // Playing on and editing do not give up the rows that wait.
             if (m_deferredRestorePending)
                 m_deferredRestoreGeneration = m_persistenceGeneration;
-            saveWaitingQueue();
+            if (showsWaitingQueue())
+                saveWaitingQueue();
+            else
+                rebuildWaitingQueue();
             return;
         }
         if (!m_suppressPersistenceSave) {
@@ -268,16 +271,13 @@ void PlayQueueController::flushPersistence()
     QJsonArray items;
     QJsonArray order;
     for (size_t i = 0; i < m_entries.size(); ++i) {
-        items.append(QJsonObject { { QStringLiteral("id"), m_entries[i].id },
-            { QStringLiteral("playlistItemId"), m_entries[i].playlistItemId },
-            { QStringLiteral("userQueued"), bool(m_userQueued[i]) } });
+        items.append(savedRow(i));
         order.append(m_order[i]);
     }
     const QJsonObject root { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
         { QStringLiteral("currentIndex"), currentIndex() }, { QStringLiteral("order"), order },
         { QStringLiteral("shuffled"), m_shuffled }, { QStringLiteral("repeatMode"), m_repeatMode } };
-    m_database->saveSetting(
-        QString::fromLatin1(kQueueStateKey), QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+    writeState(root);
 }
 
 void PlayQueueController::keepWaitingQueue(const QString& payload, const std::vector<int>& remap)
@@ -328,11 +328,118 @@ void PlayQueueController::saveWaitingQueue()
         m_waiting->shownCurrent = current;
     }
     saved.insert(QStringLiteral("repeatMode"), m_repeatMode);
-    if (saved == m_waiting->saved || !m_database || !m_persistenceEnabled)
+    if (saved == m_waiting->saved)
         return;
     m_waiting->saved = saved;
-    m_database->saveSetting(
-        QString::fromLatin1(kQueueStateKey), QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
+    writeState(saved);
+}
+
+// Saves the edited rows with the waiting ones, each of which stays behind the
+// row it followed. False when nothing waits any more.
+bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped)
+{
+    const auto key = [](const QString& id, const QString& playlistId) { return playlistId + QLatin1Char('\n') + id; };
+    const QJsonArray before = m_waiting->saved.value(QStringLiteral("items")).toArray();
+    std::vector<bool> shown(static_cast<size_t>(before.size()), false);
+    QHash<QString, QList<int>> known;
+    for (const int row : m_waiting->rows) {
+        shown[static_cast<size_t>(row)] = true;
+        const QJsonObject item = before.at(row).toObject();
+        known[key(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("playlistItemId")).toString())]
+            .append(row);
+    }
+    std::vector<int> origin;
+    QSet<int> remaining;
+    for (const MovieItem& entry : m_entries) {
+        const auto rows = known.find(key(entry.id, entry.playlistItemId));
+        origin.push_back(rows == known.end() || rows->isEmpty() ? -1 : rows->takeFirst());
+        remaining.insert(origin.back());
+    }
+    QHash<int, QList<int>> following;
+    int previous = -1;
+    for (int row = 0; row < before.size(); ++row) {
+        if (shown[static_cast<size_t>(row)]) {
+            if (remaining.contains(row))
+                previous = row;
+        } else if (!dropped || !dropped(before.at(row).toObject().value(QStringLiteral("id")).toString())) {
+            following[previous].append(row);
+        }
+    }
+    if (following.isEmpty()) {
+        m_waiting.reset();
+        clearDeferredRestore();
+        return false;
+    }
+    QJsonArray items;
+    std::vector<int> rows;
+    std::vector<int> waiting;
+    const auto placeFollowing = [&](int row) {
+        for (const int waits : following.value(row)) {
+            waiting.push_back(static_cast<int>(items.size()));
+            items.append(before.at(waits));
+        }
+    };
+    placeFollowing(-1);
+    for (size_t i = 0; i < m_entries.size(); ++i) {
+        rows.push_back(static_cast<int>(items.size()));
+        items.append(savedRow(i));
+        if (origin[i] >= 0)
+            placeFollowing(origin[i]);
+    }
+    QJsonArray order;
+    if (m_shuffled) {
+        for (const int row : m_order)
+            order.append(rows[static_cast<size_t>(row)]);
+        for (const int row : waiting)
+            order.append(row);
+    } else {
+        for (int row = 0; row < items.size(); ++row)
+            order.append(row);
+    }
+    const int current = currentIndex();
+    m_waiting->rows = std::move(rows);
+    m_waiting->shownCurrent = current;
+    m_waiting->saved
+        = QJsonObject { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
+              { QStringLiteral("currentIndex"), current >= 0 ? m_waiting->rows[static_cast<size_t>(current)] : 0 },
+              { QStringLiteral("order"), order }, { QStringLiteral("shuffled"), m_shuffled },
+              { QStringLiteral("repeatMode"), m_repeatMode } };
+    writeState(m_waiting->saved);
+    return true;
+}
+
+QJsonObject PlayQueueController::savedRow(size_t index) const
+{
+    return { { QStringLiteral("id"), m_entries[index].id },
+        { QStringLiteral("playlistItemId"), m_entries[index].playlistItemId },
+        { QStringLiteral("userQueued"), bool(m_userQueued[index]) } };
+}
+
+void PlayQueueController::writeState(const QJsonObject& state)
+{
+    if (m_database && m_persistenceEnabled)
+        m_database->saveSetting(QString::fromLatin1(kQueueStateKey),
+            QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact)));
+}
+
+void PlayQueueController::forgetItems(const std::function<bool(const QString&)>& owned)
+{
+    // What is saved but not in this model, as during a group, cannot be told apart.
+    const bool known = m_localQueue && m_persistenceEnabled && (m_waiting || !m_entries.empty());
+    if (!known)
+        discardPersistedQueue();
+    for (int row = count() - 1; row >= 0; --row) {
+        if (owned(m_entries[static_cast<size_t>(row)].id))
+            removeItem(row);
+    }
+    if (!known || (m_waiting && rebuildWaitingQueue(owned)))
+        return;
+    if (m_entries.empty()) {
+        discardPersistedQueue();
+    } else {
+        m_persistenceDirty = true;
+        flushPersistence();
+    }
 }
 
 void PlayQueueController::clearDeferredRestore()
@@ -859,6 +966,7 @@ void PlayQueueController::clear()
             discardPersistedQueue();
         return;
     }
+    m_waiting.reset();
     m_localQueue = m_persistenceEnabled;
     const int previousCurrent = currentIndex();
     beginResetModel();
@@ -902,6 +1010,7 @@ bool PlayQueueController::playNow(const std::vector<MovieItem>& items, int start
 
     cancelEpisodeSuccessors();
     const int previousCurrent = currentIndex();
+    m_waiting.reset();
     beginResetModel();
     m_entries = std::move(nextEntries);
     m_localQueue = m_persistenceEnabled;

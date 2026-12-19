@@ -59,6 +59,8 @@ public:
     ~SettingsSyncController() override;
     QCoro::Task<void> loadLocalAsync();
     void loadFailed();
+    // The sync account is saved, although this session does not have it.
+    bool accountKept() const;
     bool enabled() const
     {
         return m_enabled;

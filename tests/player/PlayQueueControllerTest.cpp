@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPromise>
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -252,6 +253,127 @@ void testPersistence()
     require(playedOn.count() == 4 && playedOn.repeatMode() == QStringLiteral("RepeatAll")
             && playedOn.shuffled() == wasShuffled && playedOn.itemAt(playedOn.currentIndex()).playlistItemId == playing,
         "the rows come back around the item, Repeat and Shuffle the viewer chose meanwhile");
+
+    // Editing keeps them too, each behind the row it followed.
+    const auto savedIds = [&] {
+        QStringList ids;
+        const auto state = QJsonDocument::fromJson(stored().toUtf8()).object();
+        for (const auto& row : state.value("items").toArray())
+            ids.append(row.toObject().value("playlistItemId").toString());
+        return ids;
+    };
+    const auto waitingQueue = [&](PlayQueueController& queue, bool& recovered) {
+        database.saveSetting(key, saved);
+        queue.setPersistenceDatabase(&database);
+        QCoro::waitFor(
+            queue.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+                auto items = co_await resolve(std::move(ids));
+                if (!recovered) {
+                    items.items = { entries[0] };
+                    items.hadTransientFailures = true;
+                    items.deferredAccounts = { QStringLiteral("offline-account") };
+                }
+                co_return items;
+            }));
+        require(queue.count() == 2 && queue.hasDeferredRestore(), "two of four rows wait");
+    };
+    database.saveSetting(key, saved);
+    const QStringList all = savedIds();
+    {
+        PlayQueueController edited;
+        bool recovered = false;
+        waitingQueue(edited, recovered);
+        const QString removed = edited.itemAt(1).playlistItemId;
+        edited.removeItem(1);
+        QStringList left = all;
+        left.removeOne(removed);
+        require(edited.hasDeferredRestore() && savedIds() == left, "removing a row removes that row only");
+        edited.addToQueue(item(QStringLiteral("0123abcd:added"), QStringLiteral("Added")));
+        edited.setShuffled(!edited.shuffled());
+        require(edited.hasDeferredRestore() && savedIds().size() == 4, "an added row joins the saved queue");
+        const QString playing = edited.itemAt(edited.currentIndex()).id;
+        edited.removeItem(edited.currentIndex() == 0 ? 1 : 0);
+        recovered = true;
+        QCoro::waitFor(edited.retryDeferredRestore(QStringLiteral("offline-account")));
+        require(
+            edited.count() == 3 && edited.itemAt(edited.currentIndex()).id == playing && !edited.hasDeferredRestore(),
+            "an edited queue is whole again around what was playing");
+    }
+    {
+        PlayQueueController any;
+        bool recovered = false;
+        waitingQueue(any, recovered);
+        QStringList waits = all;
+        for (int row = 0; row < any.count(); ++row)
+            waits.removeOne(any.itemAt(row).playlistItemId);
+        // The saved place may be a waiting row; from here on it is what plays.
+        any.playAt(any.currentIndex() == 0 ? 1 : 0);
+        QRandomGenerator random(7);
+        for (int step = 0; step < 400; ++step) {
+            const int rows = any.count();
+            switch (random.bounded(6)) {
+            case 0:
+                any.addToQueue(item(QStringLiteral("0123abcd:new-%1").arg(step), QStringLiteral("New")));
+                break;
+            case 1:
+                if (rows > 0)
+                    any.removeItem(random.bounded(rows));
+                break;
+            case 2:
+                if (rows > 1)
+                    any.moveItem(random.bounded(rows), random.bounded(rows));
+                break;
+            case 3:
+                any.setShuffled(!any.shuffled());
+                break;
+            case 4:
+                any.next();
+                break;
+            default:
+                any.playNext(item(QStringLiteral("0123abcd:next-%1").arg(step), QStringLiteral("Next")));
+            }
+            const auto state = QJsonDocument::fromJson(stored().toUtf8()).object();
+            QSet<int> order;
+            for (const auto& row : state.value("order").toArray())
+                order.insert(row.toInt());
+            const QStringList ids = savedIds();
+            const int size = static_cast<int>(ids.size());
+            const bool playingSaved = any.count() == 0
+                || state.value("items").toArray().at(state.value("currentIndex").toInt()).toObject().value("id")
+                    == any.itemAt(any.currentIndex()).id;
+            require(any.hasDeferredRestore() && size == any.count() + waits.size() && order.size() == size
+                    && !order.contains(size) && !order.contains(-1) && playingSaved
+                    && std::ranges::all_of(waits, [&](const QString& id) { return ids.contains(id); }),
+                "no sequence of edits loses a waiting row or leaves an invalid queue");
+        }
+        PlayQueueController reread;
+        reread.setPersistenceDatabase(&database);
+        qsizetype asked = 0;
+        QCoro::waitFor(reread.restorePersistedQueue([&](QStringList ids) {
+            asked = ids.size();
+            return resolve(std::move(ids));
+        }));
+        require(asked == any.count() + waits.size(), "the next launch reads all of it");
+    }
+    {
+        PlayQueueController signedOut;
+        bool recovered = false;
+        waitingQueue(signedOut, recovered);
+        const QString shown = signedOut.itemAt(0).id;
+        signedOut.forgetItems([&](const QString& id) { return id == shown; });
+        require(signedOut.count() == 0 && savedIds().size() == 2 && signedOut.hasDeferredRestore(),
+            "signing out of one account leaves what waits for another");
+        signedOut.forgetItems([](const QString&) { return true; });
+        require(stored().isEmpty() && !signedOut.hasDeferredRestore(), "signing out of that one too clears it");
+    }
+    {
+        PlayQueueController replaced;
+        bool recovered = false;
+        waitingQueue(replaced, recovered);
+        replaced.playNow(entries[0]);
+        replaced.flushPersistence();
+        require(savedIds().size() == 1 && !replaced.hasDeferredRestore(), "another queue replaces this one entirely");
+    }
 
     database.saveSetting(key, saved);
     PlayQueueController bounded;

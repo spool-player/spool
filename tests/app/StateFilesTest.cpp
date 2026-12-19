@@ -518,6 +518,7 @@ void unreadableDatabase(const QString& directory)
         "nor is the choice of sync account, or what it leaves alone");
     sync.retry();
     SpoolTests::waitUntil([&] { return sync.accountId() == account; }, "Retry reads the sync state again");
+    require(sync.status() == u"unloaded"_s, "its account is called unavailable, not removed");
 }
 }
 

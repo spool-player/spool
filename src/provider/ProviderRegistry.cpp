@@ -593,7 +593,8 @@ QStringList ProviderRegistry::expectedAccountIds() const
 QString ProviderRegistry::keptAccountsNotice() const
 {
     if (m_restoreFailed)
-        return tr("Your saved accounts could not be read. They were left unchanged. Restart Spool to try again.");
+        return tr("Your saved accounts could not be read. They were left unchanged, and accounts added now are not "
+                  "kept. Restart Spool to try again.");
     if (m_unloadedAccounts.empty())
         return {};
     return m_unloadedAccounts.size() == 1

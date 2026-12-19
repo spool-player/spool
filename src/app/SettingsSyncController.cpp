@@ -349,6 +349,11 @@ QVariantMap SettingsSyncController::states() const
     return result;
 }
 
+bool SettingsSyncController::accountKept() const
+{
+    return m_registry->accountListUnreadable() || m_registry->keptAccountIds().contains(m_accountId);
+}
+
 QString SettingsSyncController::status() const
 {
     if (m_loadFailed)
@@ -390,7 +395,7 @@ QString SettingsSyncController::status() const
                 return QStringLiteral("pending");
         return QStringLiteral("synced");
     }
-    return m_registry->keptAccountIds().contains(m_accountId) ? QStringLiteral("unloaded") : QStringLiteral("removed");
+    return accountKept() ? QStringLiteral("unloaded") : QStringLiteral("removed");
 }
 
 QString SettingsSyncController::summary() const
@@ -618,7 +623,7 @@ void SettingsSyncController::setEnabled(bool enabled)
 
 void SettingsSyncController::setAccountId(const QString& id)
 {
-    if (m_loadFailed) {
+    if (m_loadFailed || m_registry->accountListUnreadable()) {
         emit changed();
         return;
     }
@@ -843,7 +848,7 @@ void SettingsSyncController::reconcileAccounts()
             }
             break;
         }
-        if (!found && m_registry->keptAccountIds().contains(m_accountId)) {
+        if (!found && accountKept()) {
             // Its source did not load. Keep everything until it is back.
             m_storageAvailable = false;
             const auto state = QStringLiteral("unloaded");
@@ -853,7 +858,7 @@ void SettingsSyncController::reconcileAccounts()
                 m_confirmed.clear();
                 m_settings->cancelRemoteApplications({}, false);
             }
-        } else if (!found && m_registry->restored() && !m_registry->accountListUnreadable()) {
+        } else if (!found && m_registry->restored()) {
             invalidate();
             m_keys.clear();
             m_replica.clear();
