@@ -286,6 +286,13 @@ public:
     void prepareForBackground();
     void teardownForBackground();
     void resyncForForeground();
+    // Call after anything that pauses on the way out: the platform may cut the
+    // network or kill the app soon, so the position goes out now.
+    void reportForBackground();
+    PlaybackReporter *reporter()
+    {
+        return &m_reporter;
+    }
     Q_INVOKABLE void toggleDebugOsd();
     Q_INVOKABLE void toggleSubtitles();
     Q_INVOKABLE void cycleSubtitles();
@@ -400,6 +407,7 @@ signals:
         bool autoAdvanceAllowed);
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
     void playbackStopSettled(quint64 reportId);
+    void playbackStopAccepted(quint64 reportId);
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
     void playbackInterrupted(
@@ -540,6 +548,10 @@ private:
         });
     }
     void startProgressReporting();
+    void sendProgressReport(bool paused);
+    void reportProgressNow(bool paused, bool checkpoint);
+    // Reads mpv's position first: the last observation can trail it.
+    void refreshPositionThenReport(const char *reason);
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool sampleSettledPlaybackPosition();
@@ -556,7 +568,7 @@ private:
     void updateMediaSegment();
     void setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt);
     void updateUiPositionTimer();
-    void requestMpvPositionRefresh(const char *reason);
+    bool requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
     double seekAnchorPosition();
     void resetPlaybackUiState();
@@ -617,6 +629,11 @@ private:
     std::shared_future<void> m_retiringMpv;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
+    quint64 m_positionRefreshSerial = 0;
+    std::optional<double> m_checkpointSeconds;
+    bool m_reportAfterPositionRefresh = false;
+    // Where the last report said playback is paused.
+    std::optional<double> m_pausedReportSeconds;
     QTimer m_playerStatsTimer;
     QTimer m_networkTimer;
     QTimer m_idleStreamingMemoryTimer;

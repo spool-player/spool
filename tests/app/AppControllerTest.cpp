@@ -2,11 +2,15 @@
 // with, what a remote "add to queue" leaves alone, and when item changes make
 // the library grid fetch again.
 #include "app/AppController.h"
+#include "../player/AudioSession.h"
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestWait.h"
 #include "app/BrowseSessionController.h"
+#include "app/ContentModelController.h"
+#include "app/HomeModelController.h"
 #include "app/RemoteTargetsController.h"
+#include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "models/MovieGridModel.h"
 #include "platform/NativeAppWindow.h"
@@ -23,6 +27,7 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <clocale>
 #include <functional>
 #include <iostream>
 
@@ -44,7 +49,7 @@ public:
     QString account;
     int errorToasts = 0;
 
-    Fixture()
+    explicit Fixture(bool reporting = true, bool secondSource = false)
     {
         require(directory.isValid(), "fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
@@ -54,6 +59,10 @@ public:
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("itemActions"));
         capabilities.append(QStringLiteral("remoteTargets"));
+        if (!capabilities.contains(QStringLiteral("userState")))
+            capabilities.append(QStringLiteral("userState"));
+        if (!reporting)
+            capabilities.removeAt(capabilities.toVariantList().indexOf(QStringLiteral("reporting")));
         manifest.insert(QStringLiteral("capabilities"), capabilities);
         package.files[QStringLiteral("manifest.json")] = QJsonDocument(manifest).toJson();
         package.manifest = *ProviderManifest::parse(package.files.value(QStringLiteral("manifest.json")));
@@ -72,9 +81,12 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
+    const played = [], reports = [], starts = [];
+    let offline = false;
+    let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true}}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
@@ -89,6 +101,23 @@ export function createSource(configuration, sourceHost) {
                 sourceHost.emit('changed', {itemId: id});
             return {};
         },
+        position(args) {
+            items[args.id].resumeTicks = String(args.ticks);
+            offline = !!args.offline;
+            return {};
+        },
+        resume() {
+            ++reads;
+            if (offline) throw new Error('offline');
+            return {items: Object.values(items).filter(item => Number(item.resumeTicks) > 0), exhausted: true};
+        },
+        nextUp() { return {items: [], exhausted: true}; },
+        report(args) {
+            return gated(args.event + ':' + args.itemId, () => {
+                reports.push(args.event);
+                return {};
+            });
+        },
         rename(args) { items[args.id].title = args.title; return {}; },
         hold(args) { held[args.call] = held[args.call] || []; return {}; },
         release(args) {
@@ -101,14 +130,20 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {browses: browses, remoteCommands: remoteCommands, held: waiting};
+            return {reports, starts, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
+        played(args) {
+            return gated('played:' + args.itemId, () => { played.push(args.itemId); return {}; });
+        },
+        favorite() { return {}; },
+        progress() { reports.push('clear'); return {}; },
         items(args) {
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
         },
         resolve(args) {
+            starts.push(args.positionTicks);
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -128,8 +163,13 @@ export function createSource(configuration, sourceHost) {
     };
 }
 )JS");
+        if (!reporting)
+            package.files[QStringLiteral("logic/provider.mjs")].replace("reporting: true", "reporting: false");
         const QString installs = directory.filePath(QStringLiteral("providers"));
         require(ProviderPackage::install(package, installs).has_value(), "fixture provider installs");
+        const auto other = ProviderFixture::package(QStringLiteral("fixture.other"));
+        if (secondSource)
+            require(ProviderPackage::install(other, installs).has_value(), "second fixture provider installs");
         registry = std::make_unique<ProviderRegistry>(&database);
         registry->setInstallDirectory(installs);
         registry->loadModules();
@@ -142,6 +182,12 @@ export function createSource(configuration, sourceHost) {
                 { QStringLiteral("configuration"), QVariantMap {} } });
         registry->useAccount(account);
         waitUntil([&] { return hub->sources().size() == 1; }, "the account starts");
+        if (secondSource) {
+            registry->finishSetup({},
+                { { "module", other.manifest.id }, { "account", "b" }, { "group", "b" }, { "label", "b" },
+                    { "configuration", QVariantMap {} } });
+            waitUntil([&] { return hub->sources().size() == 2; }, "the second account starts");
+        }
         window = std::make_unique<NativeAppWindow>(QStringLiteral("app-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
@@ -189,6 +235,30 @@ export function createSource(configuration, sourceHost) {
     int heldCalls(const QString& call)
     {
         return stats().value(QStringLiteral("held")).toMap().value(call).toInt();
+    }
+
+    void position(qint64 ticks, bool offline = false)
+    {
+        QCoro::waitFor(hub->call(
+            account, QStringLiteral("position"), { { "id", "m1" }, { "ticks", ticks }, { "offline", offline } }));
+    }
+
+    QStringList reports()
+    {
+        return stats().value(QStringLiteral("reports")).toStringList();
+    }
+
+    void play()
+    {
+        QFile config(directory.filePath(QStringLiteral("mpv.conf")));
+        require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "silent playback config");
+        config.close();
+        player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+        auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
+        session.itemId = scoped(QStringLiteral("m1"));
+        session.startTimeTicks = 100'000'000;
+        player->play(session);
+        waitUntil([&] { return player->sampledPositionSeconds().value_or(0) >= 9; }, "playback starts at ten seconds");
     }
 
     void remotePlay(const QStringList& ids, const QString& mode)
@@ -454,6 +524,167 @@ void itemChangesRefreshOnlyTheGridOnScreen()
     require(f.browses() == before + 1, "Back to the grid refreshes it once");
 }
 
+// An item changed on another device while its details are open.
+void itemChangesRefreshOpenDetails()
+{
+    Fixture f;
+    f.app->content()->loadItemDetail(f.scoped(QStringLiteral("m2")));
+    waitUntil([&] { return f.app->content()->detailItem().title == QStringLiteral("Movie 2"); }, "the details load");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("rename"),
+        { { QStringLiteral("id"), QStringLiteral("m2") }, { QStringLiteral("title"), QStringLiteral("Renamed") } }));
+    f.changeItems({ QStringLiteral("m2") });
+    waitUntil([&] { return f.app->content()->detailItem().title == QStringLiteral("Renamed"); },
+        "the open details follow the change");
+}
+
+// Closing the app waits for a write on its way to the source, but not forever.
+void quittingFinishesReports()
+{
+    Fixture f;
+    const auto playedItems = [&f] { return f.stats().value(QStringLiteral("played")).toStringList(); };
+    QElapsedTimer elapsed;
+    elapsed.start();
+    f.app->finishReports(20000);
+    require(elapsed.elapsed() < 5000, "with nothing to send, quitting does not wait");
+
+    f.hold(QStringLiteral("played:m1"));
+    f.app->itemState()->setPlayed(f.scoped(QStringLiteral("m1")), true);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("played:m1")) == 1; }, "the write reaches the provider");
+    f.app->finishReports(50);
+    require(playedItems().isEmpty(), "a source that does not answer cannot hold the app open");
+    QTimer::singleShot(100, f.app.get(), [&f] { f.release(QStringLiteral("played:m1")); });
+    f.app->finishReports(20000);
+    require(playedItems() == QStringList { QStringLiteral("m1") }, "quitting waits for the write to land");
+}
+
+void queueFollowsSource()
+{
+    Fixture f;
+    f.position(100'000'000);
+    f.app->playQueue()->playNow(f.movies(2), 0);
+    f.position(400'000'000);
+    f.changeItems({ QStringLiteral("m1") });
+    turn(900);
+    f.app->playQueueItem(1);
+    waitUntil([&] { return !f.busy(); }, "queue playback negotiated");
+    require(f.stats().value("starts").toStringList() == QStringList { "400000000" },
+        "selecting a queued movie resumes at the new remote position");
+    f.app->playFromModel(f.app->playQueue(), 1, true);
+    waitUntil([&] { return !f.busy(); }, "explicit restart negotiated");
+    require(f.stats().value("starts").toStringList().last() == "0", "explicit play from start stays at zero");
+}
+
+void failedFeedPreservesState()
+{
+    Fixture f;
+    f.position(100'000'000);
+    f.app->home()->refreshPlaybackRows();
+    auto *rows = f.app->home()->resumeItems();
+    waitUntil([&] { return rows->count() == 1; }, "resume shelf loaded");
+    auto item = rows->get(0);
+    f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
+    f.position(0, true);
+    const int before = f.stats().value("reads").toInt();
+    f.app->itemState()->refreshFromSource();
+    waitUntil([&] { return f.stats().value("reads").toInt() > before; }, "offline refresh attempted");
+    turn(200);
+    require(rows->count() == 1 && f.hub->applyLocalPlaybackState(item) && item.resumeTicks == 200'000'000,
+        "a failed feed retains its rows and local override");
+    f.position(0);
+    f.app->itemState()->refreshFromSource();
+    waitUntil([&] { return !rows->count(); }, "a successful empty feed clears the old row");
+    require(!f.hub->applyLocalPlaybackState(item), "successful feed releases local state");
+}
+
+void sourceHiddenFromHomeStillReconciles()
+{
+    // Home never hides its only source.
+    Fixture f(true, true);
+    f.position(100'000'000);
+    auto item = f.movies(2).at(1);
+    require(f.app->home()->setProviderShown(QStringLiteral("fixture.app-controller"), false), "the source is hidden");
+    require(!f.app->home()->includesItem(item.id), "the account is hidden from Home");
+    f.app->itemState()->applyResumeTicks(item.id, 200'000'000);
+    f.changeItems({ "m1" });
+    waitUntil([&] { return !f.hub->applyLocalPlaybackState(item); },
+        "a change elsewhere reaches an account that Home does not show");
+}
+
+void stopAndEdit()
+{
+    Fixture f;
+    f.play();
+    f.hold("stop:m1");
+    f.player->stop();
+    waitUntil([&] { return f.heldCalls("stop:m1") == 1; }, "the playback stop reached the provider");
+    f.app->itemState()->clearProgress(f.scoped("m1"));
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    turn(100);
+    require(!f.reports().contains("clear") && f.stats().value("played").toList().empty(),
+        "a manual mutation waits for the outstanding stop");
+    f.release("stop:m1");
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the manual writes finish");
+    require(f.reports().endsWith("clear") && !f.stats().value("played").toList().empty(),
+        "clear and played land after stop");
+}
+
+void editAfterFailedStop()
+{
+    Fixture f;
+    auto item = f.movies(2).at(1);
+    const auto other = f.scoped("m0");
+    item.coveredItemIds = { item.id, other };
+    f.app->itemState()->recordPlaybackStopped(item, item.id, 100'000'000, false, {}, 7);
+    f.app->itemState()->clearProgress(item.id);
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "clear succeeds after failed stop");
+    f.changeItems({ "m1", "m0" });
+    turn(3200);
+    MovieItem probe;
+    probe.id = item.id;
+    require(!f.hub->applyLocalPlaybackState(probe), "a successful edit supersedes a failed stop for that item");
+    probe.id = other;
+    require(f.hub->applyLocalPlaybackState(probe), "the other covered item remains protected");
+}
+
+void stopAcceptance(bool reporting)
+{
+    Fixture f(reporting);
+    auto item = f.movies(2).at(1);
+    f.play();
+    f.hold("stop:m1");
+    f.player->stop();
+    require(f.hub->applyLocalPlaybackState(item) && item.resumeTicks > 0, "the stop protects a local resume point");
+    if (reporting) {
+        waitUntil([&] { return f.heldCalls("stop:m1") == 1; }, "stop held for acceptance");
+        f.changeItems({ "m1" });
+        turn(700);
+        require(f.hub->applyLocalPlaybackState(item), "an echo cannot release an in-flight stop");
+        f.release("stop:m1");
+        waitUntil([&] { return !f.hub->applyLocalPlaybackState(item); }, "a real accepted stop releases the override");
+    } else {
+        turn(2700);
+        f.app->itemState()->refreshFromSource();
+        turn(800);
+        require(f.hub->applyLocalPlaybackState(item), "a non-reporting account keeps its local resume point");
+    }
+}
+
+void lifecycle(QGuiApplication& application)
+{
+    Fixture f;
+    f.play();
+    emit application.applicationStateChanged(Qt::ApplicationHidden);
+    turn(400);
+    require(f.reports().contains("progress"), "hiding the application reports playback without waiting for a tick");
+    emit application.applicationStateChanged(Qt::ApplicationActive);
+    f.hold("stop:m1");
+    QTimer::singleShot(0, &application, &QCoreApplication::quit);
+    QTimer::singleShot(200, f.app.get(), [&] { f.release("stop:m1"); });
+    application.exec();
+    require(!f.player->sessionActive() && f.reports().endsWith("stop"),
+        "application exit stops playback and drains the held stop");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("app-controller")
@@ -462,12 +693,23 @@ SPOOL_TEST_MAIN("app-controller")
     qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
 #endif
     QGuiApplication application(argc, argv);
+    std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     shuffleStartsAnywhere();
     shuffleToRemoteKeepsLocalQueue();
     remoteAppendKeepsPendingPlays();
     failedResolveEndsLoading();
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
+    itemChangesRefreshOpenDetails();
+    quittingFinishesReports();
+    queueFollowsSource();
+    failedFeedPreservesState();
+    sourceHiddenFromHomeStillReconciles();
+    stopAndEdit();
+    editAfterFailedStop();
+    stopAcceptance(true);
+    stopAcceptance(false);
+    lifecycle(application);
     std::cout << "app-controller: shuffle, remote queueing, failed plays and browse refresh passed\n";
     return 0;
 }
