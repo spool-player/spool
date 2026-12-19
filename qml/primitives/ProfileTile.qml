@@ -20,8 +20,14 @@ FocusScope {
     property bool busy: false
     property bool addTile: false
     property bool focused: activeFocus
+    // A small tile for a strip of people under a card: the avatar shrinks
+    // while the name keeps a readable width, and the provider stamp goes.
+    property bool compact: false
 
-    readonly property int labelHeight: Metrics.scaled(addTile || detail.length === 0 ? 34 : 52)
+    readonly property int labelHeight: compact ? Metrics.scaled(addTile || detail.length === 0 ? 26 : 42) : Metrics.scaled(addTile
+                                                                                                                           || detail.length
+                                                                                                                           === 0 ? 34 :
+                                                                                                                                   52)
 
     readonly property string initial: {
         const name = String(username).trim()
@@ -41,7 +47,7 @@ FocusScope {
     signal accepted
     signal contextRequested
 
-    width: tileSize
+    width: compact ? Math.max(tileSize, Metrics.scaled(96), Metrics.touchTargetPx) : tileSize
     height: tileSize + labelHeight + (errorText.length > 0 ? errorLabel.implicitHeight + Metrics.scaled(8) : 0)
     focus: true
     focusPolicy: Qt.StrongFocus
@@ -87,8 +93,8 @@ FocusScope {
         Rectangle {
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: Metrics.scaled(8)
-            width: Metrics.scaled(28)
+            anchors.margins: Metrics.scaled(root.compact ? 2 : 8)
+            width: Metrics.scaled(root.compact ? 20 : 28)
             height: width
             radius: width / 2
             visible: root.badgeIcon.length > 0
@@ -99,7 +105,7 @@ FocusScope {
             MaterialIcon {
                 anchors.centerIn: parent
                 name: root.badgeIcon
-                iconSize: Metrics.scaled(16)
+                iconSize: Metrics.scaled(root.compact ? 12 : 16)
                 iconColor: root.badgeAlert ? Theme.errorText : Theme.textSecondary
             }
         }
@@ -119,7 +125,7 @@ FocusScope {
             anchors.margins: Metrics.scaled(6)
             width: Math.min(Metrics.scaled(28), Math.round(root.tileSize * 0.24))
             height: width
-            visible: !root.addTile && root.providerName.length > 0
+            visible: !root.compact && !root.addTile && root.providerName.length > 0
             source: root.providerIcon
             name: root.providerName
             seed: root.providerId
@@ -175,7 +181,7 @@ FocusScope {
 
     Column {
         anchors.top: avatar.bottom
-        anchors.topMargin: Metrics.scaled(12)
+        anchors.topMargin: Metrics.scaled(root.compact ? 6 : 12)
         anchors.left: parent.left
         anchors.right: parent.right
         spacing: Metrics.scaled(2)
@@ -184,7 +190,7 @@ FocusScope {
             width: parent.width
             text: root.username
             color: root.focused ? Theme.textPrimary : Theme.textSecondary
-            font.pixelSize: Metrics.scaled(16)
+            font.pixelSize: Metrics.scaled(root.compact ? 14 : 16)
             font.weight: Font.DemiBold
             horizontalAlignment: Text.AlignHCenter
             maximumLineCount: 1
@@ -196,7 +202,7 @@ FocusScope {
             visible: !root.addTile && root.detail.length > 0
             text: root.detail
             color: root.detailColor
-            font.pixelSize: Metrics.scaled(13)
+            font.pixelSize: Metrics.scaled(root.compact ? 12 : 13)
             horizontalAlignment: Text.AlignHCenter
             maximumLineCount: 1
             elide: Text.ElideRight

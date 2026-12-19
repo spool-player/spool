@@ -411,12 +411,15 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ProviderIssue.cpp
+    src/provider/ProviderIssue.h
     src/provider/ProviderMediaPage.cpp
     src/provider/ProviderMediaPage.h
     src/provider/ProviderPackage.cpp
     src/provider/ProviderPackage.h
     src/provider/ProviderQmlCache.cpp
     src/provider/ProviderQmlCache.h
+    src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
@@ -728,6 +731,10 @@ qt_add_qml_module(spool
         qml/pages/AddProviderPage.qml
         qml/pages/ProviderScreenPage.qml
         qml/pages/ProviderDetailsPage.qml
+        qml/pages/ProviderUpdateSection.qml
+        qml/pages/SourceCard.qml
+        qml/pages/IssueLine.qml
+        qml/pages/SourceActions.js
         qml/primitives/ActionButton.qml
         qml/primitives/AppText.qml
         qml/primitives/AtomicViewReveal.qml
@@ -1141,6 +1148,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         script-bridge tests/providers/ScriptBridgeTest.cpp
         portable-provider tests/providers/PortableProviderTest.cpp
         provider-media-page tests/providers/ProviderMediaPageTest.cpp
+        provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
@@ -1176,6 +1184,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-track-parser tests/player/PlaybackTrackParserTest.cpp
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
+        audio-route-lookup tests/platform/AudioRouteLookupTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
         android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
@@ -1577,6 +1586,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             source-menu tests/qml/tst_SourceMenu.qml
             details-pages tests/qml/tst_DetailsPages.qml
             library-filters tests/qml/tst_LibraryFilters.qml
+            live-tv-guide tests/qml/tst_LiveTvGuide.qml
             settings-navigation tests/qml/tst_SettingsNavigation.qml
             audio-filters-page tests/qml/tst_AudioFiltersPage.qml
             settings-sync-page tests/qml/tst_SettingsSyncPage.qml
@@ -1601,6 +1611,13 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         )
         list(APPEND SPOOL_QML_TESTS
             diagnostics-export-dialog tests/qml/tst_DiagnosticsExportDialog.qml
+        )
+
+        # Accounts list and source details, with in-QML fakes for the registry.
+        list(APPEND SPOOL_QML_TESTS
+            accounts-page tests/qml/tst_AccountsPage.qml
+            provider-details-page tests/qml/tst_ProviderDetailsPage.qml
+            source-actions tests/qml/tst_SourceActions.qml
         )
 
         # Register component and integration selectors inside the GUI binary.
@@ -1651,6 +1668,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_LibraryFilters.qml
+                tests/qml/tst_LiveTvGuide.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
                 tests/qml/tst_PlayerChaptersPanel.qml
                 tests/qml/tst_PlayerSkipSegment.qml
@@ -1663,6 +1681,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 app/icons/png/spool/64.png
         )
 
+        qt_add_resources(spool-e2e-tests "accounts_qml_tests"
+            PREFIX "/qt/qml/Spool"
+            FILES
+                tests/qml/tst_AccountsPage.qml
+                tests/qml/tst_ProviderDetailsPage.qml
+                tests/qml/tst_SourceActions.qml
+                tests/qml/AccountsFixture.qml
+                tests/qml/TestScreenshot.qml
+        )
+
         set(qml_registry "${CMAKE_CURRENT_BINARY_DIR}/generated/QmlTestSelectors.cpp")
         file(WRITE "${qml_registry}" "#include \"TestMain.h\"\n#include <QByteArray>\nint spoolRunQml(int, char **, const char *);\nnamespace {\n")
         list(LENGTH SPOOL_QML_TESTS SPOOL_QML_TEST_COUNT)
@@ -1671,17 +1699,20 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
+            endif()
+            if(qml_test_name MATCHES "^(accounts-page|provider-details-page|source-actions)$")
+                set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             endif()
             set(qml_environment "")
             if(qml_test_name STREQUAL "route-stack")
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "details-pages")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
-            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|source-menu)$")
+            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|source-menu|live-tv-guide)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
@@ -1693,6 +1724,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")
+            elseif(qml_test_name MATCHES "^(accounts-page|provider-details-page)$")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             endif()
             file(APPEND "${qml_registry}" "int test${qml_index}(int argc, char **argv) { ${qml_environment} return spoolRunQml(argc, argv, \"${qml_input}\"); }\nconst bool registered${qml_index} = SpoolTests::registerTest(\"${qml_test_name}\", &test${qml_index});\n")
         endforeach()

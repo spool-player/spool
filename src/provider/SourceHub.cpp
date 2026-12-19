@@ -938,10 +938,10 @@ QVariantMap SourceHub::homeProviderStatus(const QStringList& hiddenModuleIds) co
         if (!shownEligible && hiddenEligible) {
             effective.clear();
             message = QStringLiteral("None of the providers turned on for Home has a signed-in profile, so Home is "
-                                     "showing all providers. Turn one on or reconnect in Profiles & servers.");
+                                     "showing all providers. Turn one on or reconnect in Accounts.");
         } else if (shownEligible && disconnected && homeSources({ hiddenModuleIds }).empty()) {
             message = QStringLiteral("The providers turned on for Home are temporarily disconnected. "
-                                     "Reconnect in Profiles & servers or turn on another provider.");
+                                     "Reconnect in Accounts or turn on another provider.");
         }
     }
     return { { QStringLiteral("hiddenModuleIds"), effective }, { QStringLiteral("message"), message } };

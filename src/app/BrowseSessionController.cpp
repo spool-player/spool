@@ -225,6 +225,7 @@ void BrowseSessionController::reset()
 void BrowseSessionController::resetPaging(const QString& cacheKey)
 {
     clearStale();
+    clearLoadError();
     m_cacheKey = cacheKey;
     m_loadingMore = false;
     m_hasMore = false;
@@ -243,6 +244,7 @@ void BrowseSessionController::beginRefresh()
     // The caller retires in-flight fetches, not the rows already on screen.
     // Keep loaded blocks and the index, but free slots owned by those fetches.
     clearStale();
+    clearLoadError();
     m_blockTimer.stop();
     cancelPendingRetries();
     m_pendingBlocks.clear();
@@ -315,6 +317,7 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     }
     if (!append)
         m_seenCursors.clear();
+    clearLoadError();
     if (!page.exhausted)
         m_seenCursors.insert(*page.nextCursor);
     m_nextCursor = page.exhausted ? std::nullopt : page.nextCursor;
@@ -710,6 +713,35 @@ void BrowseSessionController::setLoadingMore(bool loading)
         return;
     m_loadingMore = loading;
     emit pagingChanged();
+}
+
+bool BrowseSessionController::failLoad(const QString& message)
+{
+    setLoadingMore(false);
+    if (m_items.rowCount() > 0)
+        return false;
+    const QString normalized = message.trimmed().isEmpty()
+        ? QStringLiteral("Spool could not complete this action. Try again.")
+        : message.trimmed();
+    if (m_loadError != normalized) {
+        m_loadError = normalized;
+        emit loadErrorChanged();
+    }
+    return true;
+}
+
+void BrowseSessionController::clearLoadError()
+{
+    if (m_loadError.isEmpty())
+        return;
+    m_loadError.clear();
+    emit loadErrorChanged();
+}
+
+void BrowseSessionController::retry()
+{
+    clearLoadError();
+    emit reloadRequested();
 }
 
 void BrowseSessionController::prefetchVisibleRange(int firstIndex, int lastIndex)

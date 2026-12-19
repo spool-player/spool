@@ -157,6 +157,26 @@ SPOOL_TEST_MAIN("router-controller")
     require(!recoveredSession.recoveryPending(), "recovery acknowledgement clears pending state");
     recoveredSession.markCleanShutdown();
 
+    // A source's page reopens on the same source, not on its provider's page.
+    {
+        Spool::RouterController detailsSession;
+        detailsSession.beginSession(false);
+        detailsSession.reset(QStringLiteral("home"));
+        detailsSession.push(QStringLiteral("providerDetails"),
+            { { QStringLiteral("moduleId"), QStringLiteral("example.server") },
+                { QStringLiteral("set"), QStringLiteral("set-media") } });
+        detailsSession.requestRecoveryOnNextLaunch(QStringLiteral("memoryReclaim"));
+        detailsSession.markCleanShutdown();
+    }
+    Spool::RouterController recoveredDetails;
+    recoveredDetails.beginSession(true);
+    require(recoveredDetails.route() == QStringLiteral("providerDetails")
+            && recoveredDetails.args().value(QStringLiteral("moduleId")) == QStringLiteral("example.server")
+            && recoveredDetails.args().value(QStringLiteral("set")) == QStringLiteral("set-media"),
+        "a recovered source page keeps its provider and its source");
+    recoveredDetails.finishRecovery();
+    recoveredDetails.markCleanShutdown();
+
     {
         // A grid checkpoints its focus each time it settles; each write of the
         // settings file costs two fsyncs and a rename on the GUI thread.

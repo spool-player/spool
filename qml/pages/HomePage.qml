@@ -342,7 +342,7 @@ FocusScope {
             }
             ActionButton {
                 id: accountsButton
-                text: "Profiles & servers"
+                text: "Accounts"
                 onClicked: if (root.shell)
                                root.shell.pushRoute("accounts")
             }
