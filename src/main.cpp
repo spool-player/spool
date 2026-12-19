@@ -1246,8 +1246,10 @@ int main(int argc, char **argv)
                 if (account.enabled && providers.sourceRunning(account.id))
                     visible.insert(account.id);
             }
-            history->setAccounts(retained, visible);
+            history->setAccounts(retained, visible, providers.accountListSaved());
         });
+    QObject::connect(
+        &providers, &Spool::ProviderRegistry::restoreFailed, controller.get(), &Spool::AppController::setStartupError);
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);

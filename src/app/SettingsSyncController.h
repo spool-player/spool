@@ -58,6 +58,7 @@ public:
         std::optional<QByteArray> testDeviceId = std::nullopt);
     ~SettingsSyncController() override;
     QCoro::Task<void> loadLocalAsync();
+    void loadFailed();
     bool enabled() const
     {
         return m_enabled;
@@ -219,6 +220,8 @@ private:
     qint64 m_lastFailure = -30000;
     bool m_enabled = true;
     bool m_loaded = false;
+    // What was saved could not be read: it is neither used nor replaced.
+    bool m_loadFailed = false;
     bool m_foreground = true;
     bool m_busy = false;
     bool m_requested = false;

@@ -576,6 +576,20 @@ QSet<QString> ProviderRegistry::keptAccountIds() const
     return ids;
 }
 
+QStringList ProviderRegistry::expectedAccountIds() const
+{
+    QStringList ids;
+    for (const ProviderAccount& account : m_accounts) {
+        if (account.enabled)
+            ids.append(account.id);
+    }
+    for (const QJsonObject& row : m_unloadedAccounts) {
+        if (row.value(QStringLiteral("enabled")).toBool(true))
+            ids.append(row.value(QStringLiteral("id")).toString());
+    }
+    return ids;
+}
+
 QString ProviderRegistry::keptAccountsNotice() const
 {
     if (m_unloadedAccounts.empty())
@@ -649,9 +663,17 @@ QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(s
 QCoro::Task<void> ProviderRegistry::restore()
 {
     QPointer<ProviderRegistry> guard(this);
-    const QString stored = co_await m_database->loadSettingAsync(kAccountsKey);
+    const QVariantMap read = co_await m_database->loadValuesAsync({ kAccountsKey });
     if (!guard)
         co_return;
+    m_restoreFailed = read.isEmpty();
+    if (m_restoreFailed) {
+        emit restoreFailed(QStringLiteral(
+            "Spool could not read your saved accounts. They were left unchanged; restart to try again."));
+        co_return;
+    }
+    const QString stored = read.value(kAccountsKey).toString();
+    m_accountListSaved = !stored.isEmpty();
     const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
     m_activationOptions = root.value(QStringLiteral("activationOptions")).toObject().toVariantMap();
     m_startupChoices = root.value(QStringLiteral("startup")).toObject().toVariantMap();
@@ -1293,6 +1315,9 @@ void ProviderRegistry::restartModule(const QString& moduleId)
 
 void ProviderRegistry::persist(bool credentials)
 {
+    // The saved list is unknown, so a save would drop the accounts in it.
+    if (m_restoreFailed)
+        return;
     QJsonArray rows;
     QSet<QString> ids;
     QHash<QString, QString> secrets;
@@ -1336,7 +1361,13 @@ void ProviderRegistry::persist(bool credentials)
         [this, guard, credentials, ids, secrets, removed, stored = m_savedAccountIds](QFuture<bool> result) {
             const bool committed = result.resultCount() > 0 && result.result();
             if (committed)
-                QMetaObject::invokeMethod(this, [this, ids] { m_savedAccountIds = ids; }, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, ids] {
+                        m_savedAccountIds = ids;
+                        m_accountListSaved = true;
+                    },
+                    Qt::QueuedConnection);
             if (!credentials)
                 return;
             QHash<QString, QString> saving = secrets;

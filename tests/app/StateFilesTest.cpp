@@ -33,6 +33,7 @@
 #include <QTimeZone>
 
 #include <algorithm>
+#include <optional>
 #include <qcoro/qcorotask.h>
 
 using namespace Qt::StringLiterals;
@@ -325,7 +326,7 @@ void databaseSample(const QString& directory)
 void missingSource(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
-    const QString other = u"0123abcd-0000-4000-8000-000000000002"_s;
+    const QString other = u"4567cdef-0000-4000-8000-000000000002"_s;
     const QString group = u"[\"fixture.gone\",\"group\",\"server-2\"]"_s;
     const QJsonObject here { { "id", account }, { "module", "fixture.native" }, { "key", "user-1" },
         { "group", "server-1" }, { "label", "Viewer" }, { "enabled", true } };
@@ -359,10 +360,20 @@ void missingSource(const QString& directory)
         ProviderRegistry registry(&database);
         add(registry, u"fixture.native"_s);
         SourceHub hub(&registry);
+        const QStringList queued { SourceHub::scoped(account, u"film"_s), SourceHub::scoped(u"gone"_s, u"film"_s) };
+        std::optional<SourceHub::ItemLookup> early;
+        QObject::connect(&registry, &ProviderRegistry::restoredChanged, &hub,
+            [&] { early = QCoro::waitFor(hub.fetchItemLookup(queued)); });
         QCoro::waitFor(registry.restore());
+        require(early && early->transientFailedAccounts == QStringList { account } && early->hadTransientFailures,
+            "items of an account wait until its source has started, those of an unknown account do not");
+        require(!QCoro::waitFor(hub.fetchItemLookup(queued)).hadTransientFailures, "a started source answers for them");
         require(registry.accounts().size() == 1 && registry.keptAccountIds() == QSet<QString> { account, other },
             "an account without its source is not shown, but kept");
         require(!registry.keptAccountsNotice().isEmpty(), "the viewer is told that an account is waiting");
+        const auto lookup = QCoro::waitFor(hub.fetchItemLookup({ SourceHub::scoped(other, u"film"_s) }));
+        require(lookup.transientFailedAccounts == QStringList { other } && lookup.hadTransientFailures,
+            "its items wait for it too, so the saved play queue keeps them");
         SettingsController settings(&database, nullptr, nullptr);
         SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
         QCoro::waitFor(sync.loadLocalAsync());
@@ -412,6 +423,96 @@ void missingSource(const QString& directory)
         accounts.front().id == other && registry.accounts().front().toMap().value(u"connectionState"_s) != u"failed"_s,
         "an earlier unreadable sign-in does not block the account");
 }
+
+// Runs sql beside the app's own connection, as damage or another program would.
+void alter(const QString& path, const QString& sql)
+{
+    {
+        auto other = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"alter"_s);
+        other.setDatabaseName(path);
+        require(other.open(), "the saved database opens a second time");
+        QSqlQuery query(other);
+        require(query.exec(sql), "the saved database is altered");
+        other.close();
+    }
+    QSqlDatabase::removeDatabase(u"alter"_s);
+}
+
+void addNativeSource(ProviderRegistry& registry, const QString& directory)
+{
+    ProviderManifest manifest;
+    manifest.id = u"fixture.native"_s;
+    manifest.name = u"Example"_s;
+    manifest.version = u"1.0.0"_s;
+    registry.addNativeModule(manifest, [directory](const QString& source, const QVariantMap&, QObject *parent) {
+        return new LocalProvider(source, { directory }, parent);
+    });
+}
+
+// Storage that cannot be opened looks like a device without accounts. The
+// history beside it belongs to accounts that will be back.
+void missingDatabase(const QString& directory)
+{
+    const QString file = QDir(directory).filePath(u"watch-history.json"_s);
+    write(file, sample("watch-history-1.json"));
+    const QByteArray before = read(file);
+    require(QDir(directory).mkpath(u"state.sqlite"_s), "the saved database is unavailable");
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "the session starts without it");
+    ProviderRegistry registry(&database);
+    QCoro::waitFor(registry.restore());
+    require(registry.restored() && registry.accounts().isEmpty() && !registry.accountListSaved(),
+        "a session without saved accounts knows that it has no list");
+    WatchHistoryModel history(file);
+    history.setAccounts(registry.keptAccountIds(), {}, registry.accountListSaved());
+    require(read(file) == before, "history survives a session that could not read the accounts");
+    require(!history.hasHistory(), "and is not shown to anyone meanwhile");
+    history.setAccounts({}, {});
+    require(read(file) != before, "history of an account the viewer removed still goes");
+}
+
+// A read that fails says nothing about what was saved.
+void unreadableDatabase(const QString& directory)
+{
+    const QString state = QDir(directory).filePath(u"state.sqlite"_s);
+    const QString key = QString(ProviderAccountsKey);
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
+    const QString saved = QString::fromUtf8(QJsonDocument(
+        QJsonObject { { "format", 2 },
+            { "accounts",
+                QJsonArray { QJsonObject { { "id", account }, { "module", "fixture.native" }, { "key", "user-1" },
+                    { "group", "server-1" }, { "label", "Viewer" }, { "enabled", true } } } } })
+            .toJson(QJsonDocument::Compact));
+    const QVariantMap controls { { u"settingsSync/accountId"_s, account }, { u"settingsSync/enabled"_s, u"true"_s },
+        { u"settingsSync/overrides"_s, uR"({"playback/volume":false})"_s } };
+    QCoro::waitFor(database.saveSettings(controls));
+    require(database.commitSetting(key, saved).result(), "an account is saved");
+
+    alter(state, u"ALTER TABLE kv RENAME TO kv_away"_s);
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    QString failure;
+    QObject::connect(&registry, &ProviderRegistry::restoreFailed, [&](const QString& message) { failure = message; });
+    QCoro::waitFor(registry.restore());
+    require(!registry.restored() && !failure.isEmpty(), "unreadable accounts are reported, not taken for none");
+    SettingsController settings(&database, nullptr, nullptr);
+    SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
+    QCoro::waitFor(sync.loadLocalAsync());
+    require(sync.status() == u"saveFailed"_s, "settings sync stops when its state cannot be read");
+
+    alter(state, u"ALTER TABLE kv_away RENAME TO kv"_s);
+    registry.finishSetup({},
+        { { u"module"_s, u"fixture.native"_s }, { u"account"_s, u"user-9"_s }, { u"label"_s, u"Added later"_s },
+            { u"configuration"_s, QVariantMap {} } });
+    sync.setEnabled(false);
+    database.flush();
+    require(QCoro::waitFor(database.loadSettingAsync(key)) == saved, "the unread account list is not overwritten");
+    require(QCoro::waitFor(database.loadValuesAsync(controls.keys())) == controls,
+        "nor is the choice of sync account, or what it leaves alone");
+    sync.retry();
+    SpoolTests::waitUntil([&] { return sync.accountId() == account; }, "Retry reads the sync state again");
+}
 }
 
 SPOOL_TEST_MAIN("state-files")
@@ -427,6 +528,8 @@ SPOOL_TEST_MAIN("state-files")
     historyRules(directory(u"history"_s));
     databaseSample(directory(u"database"_s));
     missingSource(directory(u"missing-source"_s));
+    missingDatabase(directory(u"missing-database"_s));
+    unreadableDatabase(directory(u"unreadable-database"_s));
 
     DatabaseManager database;
     require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");

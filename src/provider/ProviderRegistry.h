@@ -113,6 +113,15 @@ public:
     {
         return m_restored;
     }
+    // False while storage holds no account list, as when it is unavailable or
+    // was reset: accounts missing here were then not removed by the viewer.
+    bool accountListSaved() const
+    {
+        return m_accountListSaved;
+    }
+    // Accounts whose source is meant to run: while it does not, what belongs to
+    // them is unavailable, not gone.
+    QStringList expectedAccountIds() const;
     bool hasAccounts() const
     {
         return !m_accounts.empty();
@@ -217,6 +226,9 @@ signals:
     void modulesChanged();
     void accountsChanged();
     void restoredChanged();
+    // The saved accounts could not be read. They stay as they are, and
+    // nothing is restored or saved.
+    void restoreFailed(const QString& message);
     // All startup source attempts have settled, including unavailable accounts.
     void startupSourcesReady();
     void capabilitiesChanged(const QString& accountId);
@@ -370,6 +382,8 @@ private:
     // rather than accounts whose valid configuration happens to be empty.
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
+    bool m_restoreFailed = false;
+    bool m_accountListSaved = false;
     QStringList m_removedAccounts;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these

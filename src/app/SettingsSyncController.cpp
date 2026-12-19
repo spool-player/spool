@@ -143,6 +143,10 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
         QStringLiteral("settingsSync/accountId"), QStringLiteral("settingsSync/overrides"), RecoveryStateKey });
     if (!guard)
         co_return;
+    if (controls.isEmpty()) {
+        loadFailed();
+        co_return;
+    }
     m_enabled = controls.value(QStringLiteral("settingsSync/enabled"), QStringLiteral("true")).toString()
         != QStringLiteral("false");
     m_accountId = controls.value(QStringLiteral("settingsSync/accountId")).toString();
@@ -150,10 +154,14 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
         m_overrides = parseMap(controls.value(QStringLiteral("settingsSync/overrides")).toString(), 64 * 1024);
         m_audioFilterRecovery = parseMap(controls.value(RecoveryStateKey).toString(), 64 * 1024);
         if (!m_accountId.isEmpty()) {
-            const auto stored = co_await m_database->loadSettingAsync(stateKey(m_accountId));
+            const auto stored = co_await m_database->loadValuesAsync({ stateKey(m_accountId) });
             if (!guard)
                 co_return;
-            restoreLedger(stored);
+            if (stored.isEmpty()) {
+                loadFailed();
+                co_return;
+            }
+            restoreLedger(stored.first().toString());
         }
     } catch (const std::exception&) {
         if (!guard)
@@ -735,8 +743,18 @@ void SettingsSyncController::resolveAudioLibraryChoice(const QString& choice)
     emit changed();
 }
 
+void SettingsSyncController::loadFailed()
+{
+    m_loadFailed = true;
+    m_persistenceFailed = true;
+    m_problem = tr("Saved settings sync state could not be read. Sync is paused; Retry, or restart Spool.");
+    emit changed();
+}
+
 void SettingsSyncController::persistControls(QVariantMap extra)
 {
+    if (m_loadFailed)
+        return;
     auto serialized = serializedControls();
     for (auto it = extra.cbegin(); it != extra.cend(); ++it)
         serialized.insert(it.key(), it.value());
@@ -864,6 +882,15 @@ void SettingsSyncController::refresh()
 
 void SettingsSyncController::retry()
 {
+    if (m_loadFailed) {
+        m_loadFailed = false;
+        m_persistenceFailed = false;
+        m_problem.clear();
+        Async::runScoped(
+            this, loadLocalAsync(), [this] { schedule(0, true); }, [this](const std::exception_ptr&) { loadFailed(); },
+            "read settings sync state again");
+        return;
+    }
     if (m_persistenceFailed) {
         ++m_controlWrites;
         Async::runScoped(
