@@ -130,7 +130,7 @@ FocusScope {
         const backdropUrl = Art.url(item, "backdrop", Math.max(1, Math.ceil(width)))
         return backdropUrl.length > 0 ? backdropUrl : Art.url(item, "poster", Math.max(1, Math.ceil(width)))
     }
-    readonly property bool showCompactArt: compactLane
+    readonly property bool showCompactArt: compactLane && (compactHeaderArt.length > 0 || detailsPending)
     readonly property int compactHeaderHeight: showCompactArt ? Math.round(width * 9 / 16) : 0
     readonly property int regularPosterWidth: Math.min(Math.round(width * 0.24), Metrics.scaled(240))
     readonly property bool regularPosterCandidate: regularLane && !albumDetail && typeText !== "Episode"
@@ -158,14 +158,15 @@ FocusScope {
                                             === "trailers" || focusZone === "extras" || focusZone === "similar"
     readonly property var focusedRowMediaItem: {
         void contextModelRevision
-        if (focusZone === "context" && contextRow && contextRow.currentIndex >= 0)
-            return ModelAccess.at(Content.detailSeasons, contextRow.currentIndex)
-        if (focusZone === "trailers" && trailersRow && trailersRow.currentIndex >= 0)
-            return ModelAccess.at(Content.detailTrailers, trailersRow.currentIndex)
-        if (focusZone === "extras" && extrasRow && extrasRow.currentIndex >= 0)
-            return ModelAccess.at(Content.detailExtras, extrasRow.currentIndex)
-        if (focusZone === "similar" && similarRow && similarRow.currentIndex >= 0)
-            return ModelAccess.at(Content.detailSimilarItems, similarRow.currentIndex)
+        void rowsModelRevision
+        if (focusZone === "context" && contextRowIndex >= 0 && contextCount > 0)
+            return ModelAccess.at(Content.detailSeasons, contextRowIndex)
+        if (focusZone === "trailers" && trailersRowIndex >= 0 && trailerCount > 0)
+            return ModelAccess.at(Content.detailTrailers, trailersRowIndex)
+        if (focusZone === "extras" && extrasRowIndex >= 0 && extraCount > 0)
+            return ModelAccess.at(Content.detailExtras, extrasRowIndex)
+        if (focusZone === "similar" && similarRowIndex >= 0 && similarCount > 0)
+            return ModelAccess.at(Content.detailSimilarItems, similarRowIndex)
         return null
     }
     readonly property var technicalInfo: {
@@ -301,7 +302,14 @@ FocusScope {
     property string breadcrumbFocus: "series"
     property bool routeRefreshScheduled: false
     property int contextModelRevision: 0
+    property int rowsModelRevision: 0
+    property int contextRowIndex: 0
+    property int trailersRowIndex: 0
+    property int extrasRowIndex: 0
+    property int similarRowIndex: 0
+    property bool albumHasMultipleDiscs: false
 
+    onAlbumDetailChanged: updateAlbumDiscState()
     onContextRowChanged: Qt.callLater(positionContextRow)
 
     focus: true
@@ -808,12 +816,47 @@ FocusScope {
     Connections {
         target: Content.detailSimilarItems
         function onModelReset() {
+            root.rowsModelRevision += 1
             root.updateDetailCounts()
         }
         function onRowsInserted() {
+            root.rowsModelRevision += 1
             root.updateDetailCounts()
         }
         function onRowsRemoved() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+    }
+
+    Connections {
+        target: Content.detailTrailers
+        function onModelReset() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsInserted() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsRemoved() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+    }
+
+    Connections {
+        target: Content.detailExtras
+        function onModelReset() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsInserted() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsRemoved() {
+            root.rowsModelRevision += 1
             root.updateDetailCounts()
         }
     }
@@ -846,18 +889,41 @@ FocusScope {
         return false
     }
 
+    function updateAlbumDiscState() {
+        if (!albumDetail || contextCount <= 1) {
+            albumHasMultipleDiscs = false
+            return
+        }
+        let firstDisc = 0
+        for (let i = 0; i < contextCount; ++i) {
+            const track = ModelAccess.at(Content.detailSeasons, i)
+            const disc = Number(track && track.seasonNumber || 0)
+            if (disc > 0) {
+                if (firstDisc === 0)
+                    firstDisc = disc
+                else if (disc !== firstDisc) {
+                    albumHasMultipleDiscs = true
+                    return
+                }
+            }
+        }
+        albumHasMultipleDiscs = firstDisc > 1
+    }
+
     function updateDetailCounts() {
+        updateAlbumDiscState()
+        contextRowIndex = contextCount > 0 ? Math.max(0, Math.min(contextRowIndex, contextCount - 1)) : 0
+        similarRowIndex = similarCount > 0 ? Math.max(0, Math.min(similarRowIndex, similarCount - 1)) : 0
+        trailersRowIndex = trailerCount > 0 ? Math.max(0, Math.min(trailersRowIndex, trailerCount - 1)) : -1
+        extrasRowIndex = extraCount > 0 ? Math.max(0, Math.min(extrasRowIndex, extraCount - 1)) : -1
         if (contextRow)
-            contextRow.currentIndex = contextCount > 0 ? Math.max(0, Math.min(contextRow.currentIndex, contextCount - 1)) :
-                                                         0
+            contextRow.currentIndex = contextRowIndex
         if (similarRow)
-            similarRow.currentIndex = similarCount > 0 ? Math.max(0, Math.min(similarRow.currentIndex, similarCount - 1)) :
-                                                         0
+            similarRow.currentIndex = similarRowIndex
         if (trailersRow)
-            trailersRow.currentIndex = trailerCount > 0 ? Math.max(0, Math.min(trailersRow.currentIndex, trailerCount
-                                                                               - 1)) : -1
+            trailersRow.currentIndex = trailersRowIndex
         if (extrasRow)
-            extrasRow.currentIndex = extraCount > 0 ? Math.max(0, Math.min(extrasRow.currentIndex, extraCount - 1)) : -1
+            extrasRow.currentIndex = extrasRowIndex
         if (routeActive && ((focusZone === "trailers" && trailerCount === 0) || (focusZone === "extras" && extraCount
                                                                                  === 0)))
             focusDefaultAction()
@@ -887,6 +953,10 @@ FocusScope {
             return
         loadedDetailKey = key
         contextPositionPending = true
+        contextRowIndex = 0
+        similarRowIndex = 0
+        trailersRowIndex = 0
+        extrasRowIndex = 0
         if (contextRow)
             contextRow.currentIndex = 0
         if (similarRow)
@@ -1099,23 +1169,28 @@ FocusScope {
         if (!target)
             return false
         focusZone = zone
-        if (zone === "actions")
+        let selfPositioned = false
+        if (zone === "actions") {
             focusActionIndex(actionIndex)
-        else if (zone === "metadata")
+            selfPositioned = true
+        } else if (zone === "metadata") {
             metadataPanel.focusPanel()
-        else if (zone === "context")
+        } else if (zone === "context") {
             contextRow.focusList()
-        else if (zone === "people")
+            selfPositioned = albumDetail
+        } else if (zone === "people") {
             peopleRow.focusList()
-        else if (zone === "trailers")
+        } else if (zone === "trailers") {
             trailersRow.focusList()
-        else if (zone === "extras")
+        } else if (zone === "extras") {
             extrasRow.focusList()
-        else if (zone === "similar")
+        } else if (zone === "similar") {
             similarRow.focusList()
-        else
+        } else {
             InputKeys.focus(target)
-        InputKeys.positionChild(detailsFlick, target)
+        }
+        if (!selfPositioned)
+            InputKeys.positionChild(detailsFlick, target)
         return true
     }
 
@@ -1626,7 +1701,11 @@ FocusScope {
 
     function trackNumberText(track, index) {
         const n = Number(track && track.episodeNumber || 0)
-        return String(n > 0 ? n : index + 1)
+        const trackText = String(n > 0 ? n : index + 1)
+        if (!albumHasMultipleDiscs)
+            return trackText
+        const disc = Number(track && track.seasonNumber || 0)
+        return disc > 0 ? disc + "-" + trackText : trackText
     }
 
     function trackArtistText(track) {
@@ -1821,19 +1900,20 @@ FocusScope {
             }
         }
 
-        ColumnLayout {
+        Item {
             id: contentColumn
             width: detailsFlick.width
+            implicitHeight: hero.height + Metrics.sectionGapPx + detailRowsLoader.height
             height: implicitHeight
-            spacing: Metrics.sectionGapPx
 
             Item {
                 id: hero
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(heroCopy.y + heroCopy.implicitHeight + root.contentMargin * 0.5,
-                                                 stillPanel.visible ? stillPanel.y + stillPanel.height
-                                                                      + root.contentMargin * 0.5 : 0,
-                                                 compactHeader.visible ? compactHeader.height : 0)
+                width: parent.width
+                height: Math.max(heroCopy.y + heroCopy.implicitHeight + root.contentMargin * 0.5, stillPanel.visible ? stillPanel.y
+                                                                                                                       + stillPanel.height
+                                                                                                                       + root.contentMargin
+                                                                                                                       * 0.5 : 0,
+                                 compactHeader.visible ? compactHeader.height : 0)
 
                 Item {
                     id: compactHeader
@@ -2234,18 +2314,19 @@ FocusScope {
 
             Loader {
                 id: detailRowsLoader
-                Layout.fillWidth: true
+                y: hero.height + Metrics.sectionGapPx
+                width: parent.width
                 property bool forced: false
                 readonly property int estimatedRowHeight: Math.round(root.rowPosterWidth * 1.5) + Metrics.scaled(94)
                 readonly property int estimatedRows: Number(root.showContextRow || root.reserveContextRow) + Number(
                                                          root.showPeopleRow) + Number(root.showSimilarRow) + Number(
                                                          root.trailerCount > 0) + Number(root.extraCount > 0)
-                active: forced || detailsFlick.contentY + detailsFlick.height * 1.5 >= y
+                active: forced || root.focusInOtherRow || detailsFlick.contentY + root.height * 1.5 >= y
                 // zoneTarget() needs the rows to exist synchronously when it
                 // forces them for focus; flipping asynchronous off completes
                 // a pending incubation in place.
                 asynchronous: !forced
-                Layout.preferredHeight: item ? item.implicitHeight : estimatedRows * estimatedRowHeight
+                height: status === Loader.Ready && item ? item.implicitHeight : estimatedRows * estimatedRowHeight
 
                 sourceComponent: Item {
                     id: detailRowsArea
@@ -2300,6 +2381,14 @@ FocusScope {
                                                                                           "Loading episodes...")
                         useSeriesPoster: root.typeText === "Series"
                         preferEpisodeTitle: !root.contextPosterCards
+                        onCurrentIndexChanged: {
+                            if (!root.albumDetail)
+                                root.contextRowIndex = currentIndex
+                        }
+                        Component.onCompleted: {
+                            if (!root.albumDetail && root.contextRowIndex > 0)
+                                currentIndex = root.contextRowIndex
+                        }
                         onActiveFocusChanged: {
                             if (activeFocus)
                                 root.focusZone = "context"
@@ -2322,9 +2411,65 @@ FocusScope {
 
                         property int currentIndex: 0
                         readonly property int count: root.contextCount
+                        readonly property int rowHeight: Math.max(Metrics.controlHeightPx, Metrics.scaled(44)
+                                                                  + Metrics.scaled(14))
+                        readonly property int rowSpacing: Metrics.scaled(4)
+                        readonly property int rowStride: rowHeight + rowSpacing
+                        readonly property int totalListHeight: count > 0 ? count * rowHeight + (count - 1) * rowSpacing :
+                                                                           0
+                        readonly property real listTopInFlick: detailRowsLoader.y + detailRowsArea.contextY
+                                                               + trackListArea.y
+                        readonly property real viewTop: detailsFlick.contentY - listTopInFlick
+                        readonly property real viewBottom: viewTop + Math.max(rowStride, root.height)
+                        readonly property int windowBuffer: 3
+                        readonly property int rawFirst: Math.floor(viewTop / Math.max(1, rowStride)) - windowBuffer
+                        readonly property int rawLast: Math.ceil(viewBottom / Math.max(1, rowStride)) + windowBuffer
+                        readonly property bool hasVisibleWindow: root.albumDetail && count > 0 && rawLast >= 0
+                                                                 && rawFirst < count
+                        readonly property int windowFirst: hasVisibleWindow ? Math.max(0, rawFirst) : 0
+                        readonly property int windowLast: hasVisibleWindow ? Math.min(count - 1, rawLast) : -1
+                        readonly property int maxPoolSize: Math.ceil(Math.max(rowStride, root.height) / Math.max(1,
+                                                                                                                 rowStride))
+                                                           + windowBuffer * 2 + 2
+                        readonly property int poolSize: hasVisibleWindow ? Math.min(count, maxPoolSize) : 0
+
+                        onCurrentIndexChanged: {
+                            if (root.albumDetail)
+                                root.contextRowIndex = currentIndex
+                        }
+                        Component.onCompleted: {
+                            if (root.albumDetail && root.contextRowIndex > 0)
+                                currentIndex = root.contextRowIndex
+                        }
 
                         function rowItemAt(index) {
-                            return index >= 0 && index < trackRepeater.count ? trackRepeater.itemAt(index) : null
+                            if (index < windowFirst || index > windowLast || poolSize <= 0)
+                                return null
+                            const item = trackRepeater.itemAt(index % poolSize)
+                            return item && item.trackIndex === index ? item : null
+                        }
+
+                        function positionCurrentTrackRow() {
+                            if (!detailsFlick || !detailsFlick.contentItem || !albumTracksItem.visible
+                                    || root.focusZone !== "context")
+                                return
+                            if (currentIndex < 0 || currentIndex >= count)
+                                return
+                            const listTop = trackListArea.mapToItem(detailsFlick.contentItem, 0, 0).y
+                            const rowTop = listTop + currentIndex * rowStride
+                            const rowBottom = rowTop + rowHeight
+                            const headerTop = albumTracksItem.mapToItem(detailsFlick.contentItem, 0, 0).y
+                            const margin = Math.min(Metrics.scaled(24), detailsFlick.height * 0.1)
+                            const includeHeader = currentIndex === 0 && (rowBottom - headerTop) <= Math.max(0,
+                                                                                                            detailsFlick.height
+                                                                                                            - margin
+                                                                                                            * 2)
+                            const targetTop = includeHeader ? headerTop : rowTop
+                            const maxY = Math.max(0, detailsFlick.contentHeight - detailsFlick.height)
+                            if (targetTop < detailsFlick.contentY + margin)
+                                detailsFlick.contentY = Math.max(0, targetTop - margin)
+                            else if (rowBottom > detailsFlick.contentY + detailsFlick.height - margin)
+                                detailsFlick.contentY = Math.min(maxY, rowBottom - detailsFlick.height + margin)
                         }
 
                         function focusList() {
@@ -2332,9 +2477,8 @@ FocusScope {
                                 return false
                             currentIndex = Math.max(0, Math.min(currentIndex, count - 1))
                             InputKeys.focus(albumTracksItem)
-                            const target = rowItemAt(currentIndex)
-                            if (target)
-                                InputKeys.positionChild(detailsFlick, target)
+                            positionCurrentTrackRow()
+                            Qt.callLater(albumTracksItem.positionCurrentTrackRow)
                             return true
                         }
 
@@ -2348,9 +2492,8 @@ FocusScope {
                             if (key === Qt.Key_Up) {
                                 if (currentIndex > 0) {
                                     currentIndex -= 1
-                                    const target = rowItemAt(currentIndex)
-                                    if (target)
-                                        InputKeys.positionChild(detailsFlick, target)
+                                    positionCurrentTrackRow()
+                                    Qt.callLater(albumTracksItem.positionCurrentTrackRow)
                                     return true
                                 }
                                 return root.moveFocusZone(-1)
@@ -2358,9 +2501,8 @@ FocusScope {
                             if (key === Qt.Key_Down) {
                                 if (currentIndex + 1 < count) {
                                     currentIndex += 1
-                                    const target = rowItemAt(currentIndex)
-                                    if (target)
-                                        InputKeys.positionChild(detailsFlick, target)
+                                    positionCurrentTrackRow()
+                                    Qt.callLater(albumTracksItem.positionCurrentTrackRow)
                                     return true
                                 }
                                 return root.moveFocusZone(1)
@@ -2377,7 +2519,7 @@ FocusScope {
                             if (currentIndex < 0 || currentIndex >= count || !root.shell)
                                 return false
                             const track = root.contextTrackAt(currentIndex)
-                            return Boolean(root.shell.openItemMenu(track, rowItemAt(currentIndex), {
+                            return Boolean(root.shell.openItemMenu(track, rowItemAt(currentIndex) || albumTracksItem, {
                                                                        "model": Content.detailSeasons,
                                                                        "index": currentIndex,
                                                                        "source": "album",
@@ -2386,56 +2528,84 @@ FocusScope {
                                                                    }))
                         }
 
-                        ColumnLayout {
+                        Item {
                             id: tracksColumn
+                            readonly property int gap: Metrics.scaled(10)
                             width: parent.width
-                            spacing: Metrics.scaled(10)
+                            implicitHeight: tracksHeader.height + (root.contextCount > 0 ? gap
+                                                                                           + albumTracksItem.totalListHeight :
+                                                                                           root.reserveContextRow ? gap
+                                                                                                                    + tracksLoadingLabel.implicitHeight :
+                                                                                                                    0)
+                            height: implicitHeight
 
                             SectionHeader {
-                                Layout.fillWidth: true
+                                id: tracksHeader
+                                width: parent.width
                                 height: Metrics.scaled(44)
                                 title: root.contextRowTitle()
                             }
 
                             SecondaryText {
-                                Layout.fillWidth: true
+                                id: tracksLoadingLabel
+                                width: parent.width
+                                y: tracksHeader.height + tracksColumn.gap
                                 visible: root.contextCount === 0 && root.reserveContextRow
                                 text: "Loading tracks..."
                                 color: Theme.textMuted
                                 font.pixelSize: Metrics.bodySizePx
                             }
 
-                            ColumnLayout {
-                                id: trackListColumn
-                                Layout.fillWidth: true
+                            Item {
+                                id: trackListArea
+                                width: parent.width
+                                y: tracksHeader.height + tracksColumn.gap
+                                height: albumTracksItem.totalListHeight
                                 visible: root.contextCount > 0
-                                spacing: Metrics.scaled(4)
 
                                 Repeater {
                                     id: trackRepeater
-                                    model: root.albumDetail ? root.contextCount : 0
+                                    model: albumTracksItem.poolSize
 
                                     delegate: MediaListRow {
                                         id: trackRow
                                         objectName: "albumTrackRow"
                                         required property int index
-                                        readonly property var trackItem: root.contextTrackAt(index)
+                                        readonly property int slotCount: Math.max(1, albumTracksItem.poolSize)
+                                        readonly property int trackIndex: {
+                                            const first = albumTracksItem.windowFirst
+                                            const offset = ((index - (first % slotCount)) + slotCount) % slotCount
+                                            return first + offset
+                                        }
+                                        readonly property bool inWindow: trackIndex >= albumTracksItem.windowFirst
+                                                                         && trackIndex <= albumTracksItem.windowLast
+                                        readonly property var trackItem: inWindow ? root.contextTrackAt(trackIndex) : (
+                                                                                        {})
 
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: implicitHeight
+                                        visible: inWindow
+                                        x: 0
+                                        y: inWindow ? trackIndex * albumTracksItem.rowStride : 0
+                                        width: trackListArea.width
+                                        height: albumTracksItem.rowHeight
                                         item: trackItem
                                         kind: "square"
-                                        leadingText: root.trackNumberText(trackItem, index)
-                                        subtitleOverride: root.trackArtistText(trackItem)
-                                        trailingText: root.trackDurationText(trackItem && trackItem.runtimeTicks)
+                                        leadingText: inWindow ? root.trackNumberText(trackItem, trackIndex) : ""
+                                        leadingWidth: root.albumHasMultipleDiscs ? Metrics.scaled(40) : Metrics.scaled(
+                                                                                       26)
+                                        subtitleOverride: inWindow ? root.trackArtistText(trackItem) : ""
+                                        trailingText: inWindow ? root.trackDurationText(trackItem
+                                                                                        && trackItem.runtimeTicks) : ""
                                         suppressDefaultSubtitle: true
                                         fallbackIcon: "music_note"
-                                        highlighted: Metrics.keyboardFocusActive && albumTracksItem.activeFocus
-                                                     && albumTracksItem.currentIndex === index
+                                        highlighted: inWindow && Metrics.keyboardFocusActive
+                                                     && albumTracksItem.activeFocus && albumTracksItem.currentIndex
+                                                     === trackIndex
                                         onActivated: {
+                                            if (!inWindow)
+                                                return
                                             root.focusZone = "context"
-                                            albumTracksItem.currentIndex = index
-                                            root.openContextItem(index)
+                                            albumTracksItem.currentIndex = trackIndex
+                                            root.openContextItem(trackIndex)
                                         }
                                     }
                                 }
@@ -2480,6 +2650,9 @@ FocusScope {
                         cardWidth: root.rowLandscapeWidth
                         cardGap: root.rowGap
                         enabledRow: root.trailerCount > 0
+                        onCurrentIndexChanged: root.trailersRowIndex = currentIndex
+                        Component.onCompleted: if (root.trailersRowIndex >= 0)
+                                                   currentIndex = root.trailersRowIndex
                         onActiveFocusChanged: {
                             if (activeFocus)
                                 root.focusZone = "trailers"
@@ -2501,6 +2674,9 @@ FocusScope {
                         cardWidth: root.rowLandscapeWidth
                         cardGap: root.rowGap
                         enabledRow: root.extraCount > 0
+                        onCurrentIndexChanged: root.extrasRowIndex = currentIndex
+                        Component.onCompleted: if (root.extrasRowIndex >= 0)
+                                                   currentIndex = root.extrasRowIndex
                         onActiveFocusChanged: {
                             if (activeFocus)
                                 root.focusZone = "extras"
@@ -2526,6 +2702,9 @@ FocusScope {
                         reserveWhenEmpty: root.reserveSimilarRow
                         useSeriesPoster: root.typeText !== "Episode"
                         preferEpisodeTitle: root.typeText === "Episode"
+                        onCurrentIndexChanged: root.similarRowIndex = currentIndex
+                        Component.onCompleted: if (root.similarRowIndex > 0)
+                                                   currentIndex = root.similarRowIndex
                         onActiveFocusChanged: {
                             if (activeFocus)
                                 root.focusZone = "similar"

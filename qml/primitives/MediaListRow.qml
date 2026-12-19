@@ -18,6 +18,7 @@ Item {
     property string titleOverride: ""
     property string subtitleOverride: ""
     property string leadingText: ""
+    property real leadingWidth: Metrics.scaled(26)
     property string trailingText: ""
     property bool suppressDefaultSubtitle: false
     property string fallbackIcon: ""
@@ -81,8 +82,6 @@ Item {
             const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
             return count > 0 ? (count === 1 ? "1 item" : count + " items") : yearText
         }
-        if (type === "Audio")
-            return ""
         return yearText
     }
 
@@ -124,7 +123,8 @@ Item {
 
         SecondaryText {
             visible: row.leadingText.length > 0
-            Layout.preferredWidth: Metrics.scaled(26)
+            Layout.minimumWidth: row.leadingWidth
+            Layout.preferredWidth: Math.max(row.leadingWidth, implicitWidth)
             Layout.alignment: Qt.AlignVCenter
             horizontalAlignment: Text.AlignRight
             text: row.leadingText

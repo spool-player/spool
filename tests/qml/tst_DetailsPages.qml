@@ -214,6 +214,13 @@ TestCase {
         }
     }
 
+    Component {
+        id: mediaListRowComponent
+        Primitives.MediaListRow {
+            width: 600
+        }
+    }
+
     function initTestCase() {
         SurfaceFixture.install("Sources", sources)
         SurfaceFixture.install("App", app)
@@ -226,6 +233,7 @@ TestCase {
     }
 
     function init() {
+        failOnWarning(/Binding loop detected/)
         ThemeModule.Theme.reducedMotion = true
         ThemeModule.Theme.technicalMetadataMode = "Always"
         ThemeModule.Metrics.keyboardFocusActive = true
@@ -462,7 +470,7 @@ TestCase {
             "playable": true
         }
 
-        // Compact lane (412x915): header visible with non-zero 16:9 size, and loading art does not shift title.
+        // Compact lane (412x915): a loaded item with no artwork shows no empty header.
         const bareFilm = {
             "movieId": "01234567:detail-bare",
             "itemType": "Movie",
@@ -473,16 +481,70 @@ TestCase {
         openDetails(bareFilm, 412, 915, 100)
         const compactArt = findChild(page, "detailCompactHeader")
         const titleItem = findChild(page, "detailTitle")
-        verify(compactArt !== null && compactArt.visible)
-        verify(compactArt.width === 412 && compactArt.height === Math.round(412 * 9 / 16))
+        verify(compactArt !== null)
+        compare(compactArt.visible, false, "loaded item with no artwork must not show an empty compact header")
+        compare(compactArt.height, 0)
         verify(titleItem !== null)
-        const titleYBefore = titleItem.mapToItem(page, 0, 0).y
+        verify(titleItem.mapToItem(page, 0, 0).y < 80, "title must start at the top when no artwork exists")
+        page.destroy()
+
+        // Compact lane (412x915): while details are still loading, space stays reserved and art arrival does not shift the title.
+        setViewport(412, 915, 100)
+        content.detailItem = ({})
+        content.detailItemBusy = true
+        shellFixture.route = "itemDetails"
+        shellFixture.routeArgs = {
+            "itemId": bareFilm.movieId,
+            "itemType": bareFilm.itemType,
+            "title": bareFilm.title,
+            "snapshot": bareFilm
+        }
+        page = createTemporaryObject(detailsComponent, testCase, {
+                                         "width": testCase.width,
+                                         "height": testCase.height
+                                     })
+        verify(page)
+        page.forceActiveFocus()
+        const loadingHeader = findChild(page, "detailCompactHeader")
+        const loadingTitle = findChild(page, "detailTitle")
+        verify(loadingHeader !== null && loadingHeader.visible)
+        compare(loadingHeader.width, 412)
+        compare(loadingHeader.height, Math.round(412 * 9 / 16))
+        verify(loadingTitle !== null)
+        const titleYBefore = loadingTitle.mapToItem(page, 0, 0).y
         content.detailItem = Object.assign({}, bareFilm, {
                                                "backdropTag": "backdrop",
                                                "posterTag": "poster"
                                            })
+        content.detailItemBusy = false
         tryVerify(() => page.compactHeaderArt.length > 0)
-        compare(titleItem.mapToItem(page, 0, 0).y, titleYBefore)
+        verify(loadingHeader.visible)
+        compare(loadingTitle.mapToItem(page, 0, 0).y, titleYBefore)
+        page.destroy()
+
+        // Compact lane (412x915): when pending details settle with no artwork, the reserved header collapses.
+        setViewport(412, 915, 100)
+        content.detailItem = ({})
+        content.detailItemBusy = true
+        shellFixture.route = "itemDetails"
+        shellFixture.routeArgs = {
+            "itemId": bareFilm.movieId,
+            "itemType": bareFilm.itemType,
+            "title": bareFilm.title,
+            "snapshot": bareFilm
+        }
+        page = createTemporaryObject(detailsComponent, testCase, {
+                                         "width": testCase.width,
+                                         "height": testCase.height
+                                     })
+        verify(page)
+        const pendingHeader = findChild(page, "detailCompactHeader")
+        const pendingTitle = findChild(page, "detailTitle")
+        verify(pendingHeader !== null && pendingHeader.visible)
+        content.detailItem = bareFilm
+        content.detailItemBusy = false
+        tryCompare(pendingHeader, "visible", false)
+        verify(pendingTitle.mapToItem(page, 0, 0).y < 80)
         page.destroy()
 
         // Regular lanes: tablet (1024x768), phone landscape (915x412), desktop 150% (1440x900 @ 150).
@@ -675,6 +737,12 @@ TestCase {
             "resolution": "4K UHD",
             "hdr": "HDR10"
         }
+        content.itemInfoById = {
+            "01234567:detail-similar-1": {
+                "resolution": "1080p",
+                "runtime": "1:45"
+            }
+        }
         const resumingFilm = {
             "movieId": "01234567:detail-resuming",
             "itemType": "Movie",
@@ -692,15 +760,14 @@ TestCase {
         const progressLabelsWide = visibleTexts(page).filter(t => t.text.indexOf("1m of 2m") >= 0)
         compare(progressLabelsWide.length, 1, "progress must appear only once when artwork is shown")
 
-        // Technical strip shows page's film on actions, hides/updates when focus moves to More Like This.
+        // Technical strip shows page's film on actions and follows focused item in More Like This.
         const techBar = findChild(page, "detailTechnicalBar")
         verify(techBar !== null && techBar.visible)
         compare(techBar.info.resolution, "4K UHD")
 
         page.focusNamedZone("similar")
-        tryVerify(() => page.focusZone === "similar")
-        verify(!techBar.visible || techBar.info.resolution !== "4K UHD",
-               "technical strip must not show page film metadata while More Like This has focus")
+        tryVerify(() => page.focusZone === "similar" && techBar.visible && techBar.info && techBar.info.resolution
+                        === "1080p")
 
         // Compact lane (no side art progress bar): progress appears once, under Resume.
         setViewport(412, 915, 100)
@@ -723,5 +790,403 @@ TestCase {
 
         iconBtn.selected = true
         compare(glyph.iconColor, ThemeModule.Theme.accent)
+    }
+
+    function detailsFlickable(rootPage) {
+        const flicks = allItems(rootPage, item => item.contentY !== undefined && item.contentHeight !== undefined
+                                                  && item.flicking !== undefined)
+        return flicks.length > 0 ? flicks[0] : null
+    }
+
+    function focusedTrackRow(rootPage, trackIndex) {
+        const rows = allItems(rootPage, item => item.objectName === "albumTrackRow" && item.visible)
+        for (let i = 0; i < rows.length; ++i) {
+            if (rows[i].item && String(rows[i].item.movieId || "") === "01234567:detail-track-" + trackIndex)
+                return rows[i]
+        }
+        return null
+    }
+
+    function test_albumTracksEntryScrollsFocusedRowIntoViewOnAllLanes() {
+        for (let i = 0; i < 60; ++i) {
+            seasonsModel.append({
+                                    "movieId": "01234567:detail-track-" + i,
+                                    "itemType": "Audio",
+                                    "title": "Track " + (i + 1),
+                                    "albumArtist": "Klara Lin",
+                                    "episodeNumber": i + 1,
+                                    "runtimeTicks": 1800000000,
+                                    "year": 2025,
+                                    "albumId": "01234567:detail-album",
+                                    "albumPrimaryImageTag": "cover",
+                                    "playable": true
+                                })
+        }
+        similarModel.append({
+                                "movieId": "01234567:detail-similar-album",
+                                "itemType": "MusicAlbum",
+                                "title": "Related Album",
+                                "year": 2024,
+                                "posterTag": "cover",
+                                "playable": false
+                            })
+        const album = {
+            "movieId": "01234567:detail-album",
+            "itemType": "MusicAlbum",
+            "title": "Long Concert",
+            "albumArtist": "Klara Lin",
+            "year": 2025,
+            "posterTag": "cover",
+            "playable": false
+        }
+        const lanes = [
+                  {
+                      "w": 412,
+                      "h": 915,
+                      "name": "compact"
+                  },
+                  {
+                      "w": 1024,
+                      "h": 768,
+                      "name": "regular"
+                  },
+                  {
+                      "w": 1440,
+                      "h": 900,
+                      "name": "wide"
+                  }
+              ]
+        for (const viewport of lanes) {
+            openDetails(album, viewport.w, viewport.h, 100)
+            const flick = detailsFlickable(page)
+            verify(flick !== null)
+            // Materialise rows once so we can set remembered indices cleanly.
+            press(page, Qt.Key_Down)
+            tryVerify(() => page.focusZone === "context" && page.contextRow !== null)
+
+            for (const remembered of [0, 30, 59]) {
+                // Enter from above (actions row at top of page).
+                page.contextRow.currentIndex = remembered
+                page.focusDefaultAction()
+                tryVerify(() => page.focusZone === "actions" && flick.contentY <= 1)
+                press(page, Qt.Key_Down)
+                let row = null
+                tryVerify(() => {
+                    if (page.focusZone !== "context" || page.contextRow.currentIndex !== remembered)
+                        return false
+                    row = focusedTrackRow(page, remembered)
+                    if (!row || row.height <= 0)
+                        return false
+                    const rect = row.mapToItem(flick, 0, 0)
+                    return rect.y >= -1 && rect.y + row.height <= flick.height + 1
+                }, 2000, viewport.name + " from above index " + remembered + " must be fully visible")
+
+                // Enter from below (similar row below the track list).
+                page.focusNamedZone("similar")
+                tryVerify(() => page.focusZone === "similar" && flick.contentY > 100, 2000, viewport.name
+                + " entering similar below tracks must scroll down")
+                press(page, Qt.Key_Up)
+                row = null
+                tryVerify(() => {
+                    if (page.focusZone !== "context" || page.contextRow.currentIndex !== remembered)
+                        return false
+                    row = focusedTrackRow(page, remembered)
+                    if (!row || row.height <= 0)
+                        return false
+                    const rect = row.mapToItem(flick, 0, 0)
+                    return rect.y >= -1 && rect.y + row.height <= flick.height + 1
+                }, 2000, viewport.name + " from below index " + remembered + " must be fully visible")
+            }
+            page.destroy()
+        }
+    }
+
+    function test_technicalStripScrollAndFocusThroughRowsNoBindingLoop() {
+        similarModel.append({
+                                "movieId": "01234567:detail-sim-1",
+                                "itemType": "Movie",
+                                "title": "SIM1",
+                                "year": 2023,
+                                "posterTag": "poster",
+                                "playable": true
+                            })
+        similarModel.append({
+                                "movieId": "01234567:detail-sim-2",
+                                "itemType": "Movie",
+                                "title": "SIM2",
+                                "year": 2024,
+                                "posterTag": "poster",
+                                "playable": true
+                            })
+        trailersModel.append({
+                                 "movieId": "01234567:detail-trailer-1",
+                                 "itemType": "Video",
+                                 "title": "Official Trailer",
+                                 "year": 2025,
+                                 "thumbTag": "thumb",
+                                 "playable": true
+                             })
+        content.detailInfo = {
+            "resolution": "4K UHD",
+            "hdr": "HDR10"
+        }
+        content.itemInfoById = {
+            "01234567:detail-sim-1": {
+                "resolution": "1080p"
+            },
+            "01234567:detail-sim-2": {
+                "resolution": "720p"
+            }
+        }
+        const film = {
+            "movieId": "01234567:detail-loop-film",
+            "itemType": "Movie",
+            "title": "Horizon Drift",
+            "year": 2025,
+            "overview":
+            "A long multi-line overview describing an expedition across distant seas, strange weather, quiet harbors, and forgotten lighthouses along the northern coast.",
+            "genres": ["Drama", "Sci-Fi"],
+            "studios": ["Northlight Pictures"],
+            "people": [
+                {
+                    "id": "01234567:dir-1",
+                    "name": "Avery Chen",
+                    "type": "Director",
+                    "role": ""
+                },
+                {
+                    "id": "01234567:wri-1",
+                    "name": "Samira Patel",
+                    "type": "Writer",
+                    "role": ""
+                }
+            ],
+            "posterTag": "poster",
+            "backdropTag": "backdrop",
+            "playable": true
+        }
+        // Compact height keeps rows below initial fold until scrolled in.
+        openDetails(film, 412, 420, 100)
+        const flick = detailsFlickable(page)
+        const techBar = findChild(page, "detailTechnicalBar")
+        verify(flick !== null && techBar !== null)
+        tryVerify(() => techBar.visible && techBar.info && techBar.info.resolution === "4K UHD")
+        compare(page.similarRow, null, "rows should start unmaterialised below the fold")
+
+        // Scroll rows into view naturally (without forcing the loader), then step back
+        // to the activation boundary so toggling the technical bar exercises the
+        // flick height -> loader active -> focused item chain.
+        tryVerify(() => {
+            flick.contentY = Math.max(0, flick.contentHeight - flick.height)
+            return page.trailersRow !== null && page.similarRow !== null
+        })
+
+        const loader = page.similarRow.parent ? page.similarRow.parent.parent : null
+        verify(loader !== null)
+        // Focus trailers (bar hidden, full viewport height), then scroll right to the
+        // band where bar visibility changes flick.height * 1.5 across loader.y, and move
+        // focus into similar (bar becomes visible -> shrinks flick.height).
+        page.trailersRow.forceActiveFocus()
+        tryVerify(() => page.focusZone === "trailers" && !techBar.visible)
+        const boundaryY = Math.max(0, loader.y - page.height * 1.5 + 20)
+        flick.contentY = Math.min(Math.max(0, flick.contentHeight - flick.height), boundaryY)
+        tryVerify(() => page.similarRow !== null)
+
+        page.similarRow.forceActiveFocus()
+        tryVerify(() => page.focusZone === "similar" && techBar.visible && techBar.info.resolution === "1080p")
+
+        press(page, Qt.Key_Right)
+        tryVerify(() => page.similarRow.currentIndex === 1 && techBar.visible && techBar.info.resolution === "720p")
+
+        press(page, Qt.Key_Up)
+        tryVerify(() => page.focusZone === "trailers" && !techBar.visible)
+
+        press(page, Qt.Key_Up)
+        tryVerify(() => page.focusZone === "people" && !techBar.visible)
+
+        press(page, Qt.Key_Up)
+        tryVerify(() => page.focusZone === "metadata" && techBar.visible && techBar.info.resolution === "4K UHD")
+
+        press(page, Qt.Key_Up)
+        tryVerify(() => page.focusZone === "actions" && techBar.visible && techBar.info.resolution === "4K UHD")
+    }
+
+    function test_albumTracksVirtualized300TracksAndRowsBelowReachable() {
+        for (let i = 0; i < 300; ++i) {
+            seasonsModel.append({
+                                    "movieId": "01234567:detail-track-" + i,
+                                    "itemType": "Audio",
+                                    "title": "Track " + (i + 1),
+                                    "albumArtist": "Klara Lin",
+                                    "episodeNumber": i + 1,
+                                    "runtimeTicks": 1800000000,
+                                    "year": 2025,
+                                    "albumId": "01234567:detail-big-album",
+                                    "albumPrimaryImageTag": "cover",
+                                    "playable": true
+                                })
+        }
+        similarModel.append({
+                                "movieId": "01234567:detail-below-1",
+                                "itemType": "MusicAlbum",
+                                "title": "Next Album",
+                                "year": 2025,
+                                "posterTag": "cover",
+                                "playable": false
+                            })
+        const album = {
+            "movieId": "01234567:detail-big-album",
+            "itemType": "MusicAlbum",
+            "title": "Complete Anthology",
+            "albumArtist": "Klara Lin",
+            "year": 2025,
+            "posterTag": "cover",
+            "playable": false
+        }
+        openDetails(album, 1440, 900, 100)
+        const flick = detailsFlickable(page)
+        verify(flick !== null)
+
+        press(page, Qt.Key_Down)
+        tryVerify(() => page.focusZone === "context" && focusedTrackRow(page, 0) !== null)
+        const initialDelegates = allItems(page, item => item.objectName === "albumTrackRow").length
+        verify(initialDelegates > 0 && initialDelegates < 60, "300-track album must virtualise delegates (got "
+               + initialDelegates + ")")
+
+        // Scroll to the middle of the album: track 150 appears, delegate count stays bounded.
+        flick.contentY = Math.round(flick.contentHeight * 0.5)
+        tryVerify(() => focusedTrackRow(page, 150) !== null)
+        const midDelegates = allItems(page, item => item.objectName === "albumTrackRow").length
+        verify(midDelegates > 0 && midDelegates < 60, "middle viewport must keep delegates bounded (got "
+               + midDelegates + ")")
+
+        // Navigate to the final track, verify it is visible and Down reaches the row below.
+        page.contextRow.currentIndex = 299
+        page.focusNamedZone("context")
+        tryVerify(() => {
+            const last = focusedTrackRow(page, 299)
+            if (!last)
+                return false
+            const rect = last.mapToItem(flick, 0, 0)
+            return rect.y >= -1 && rect.y + last.height <= flick.height + 1
+        }, 2000, "final track must be scrolled fully into view")
+        const endDelegates = allItems(page, item => item.objectName === "albumTrackRow").length
+        verify(endDelegates > 0 && endDelegates < 60, "end viewport must keep delegates bounded (got " + endDelegates
+               + ")")
+
+        press(page, Qt.Key_Down)
+        tryVerify(() => {
+            if (page.focusZone !== "similar" || !page.similarRow || !page.similarRow.activeFocus)
+                return false
+            const simRect = page.similarRow.mapToItem(flick, 0, 0)
+            return simRect.y < flick.height && simRect.y + page.similarRow.height > 0
+        }, 2000, "row below 300 tracks must stay reachable and scroll into view")
+    }
+
+    function test_multiDiscAlbumShowsDiscNumbersAndSingleDiscOmitsThem() {
+        // Single-disc album with seasonNumber === 1 must not prefix "1-".
+        for (let i = 1; i <= 2; ++i) {
+            seasonsModel.append({
+                                    "movieId": "01234567:detail-single-" + i,
+                                    "itemType": "Audio",
+                                    "title": "Single Track " + i,
+                                    "albumArtist": "Klara Lin",
+                                    "seasonNumber": 1,
+                                    "episodeNumber": i,
+                                    "runtimeTicks": 1800000000,
+                                    "playable": true
+                                })
+        }
+        const album = {
+            "movieId": "01234567:detail-disc-album",
+            "itemType": "MusicAlbum",
+            "title": "Double Concerto",
+            "albumArtist": "Klara Lin",
+            "year": 2025,
+            "posterTag": "cover",
+            "playable": false
+        }
+        openDetails(album, 1440, 900, 100)
+        press(page, Qt.Key_Down)
+        let rows = []
+        tryVerify(() => {
+            rows = allItems(page, item => item.objectName === "albumTrackRow" && item.visible)
+            return rows.length === 2
+        })
+        compare(rows[0].leadingText, "1")
+        compare(rows[1].leadingText, "2")
+        page.destroy()
+
+        // Two-disc album: tracks carry disc numbers in seasonNumber (1 and 2).
+        seasonsModel.clear()
+        const multiTracks = [
+                  {
+                      "id": "d1t1",
+                      "disc": 1,
+                      "track": 1,
+                      "title": "Opening"
+                  },
+                  {
+                      "id": "d1t2",
+                      "disc": 1,
+                      "track": 2,
+                      "title": "Interlude"
+                  },
+                  {
+                      "id": "d2t1",
+                      "disc": 2,
+                      "track": 1,
+                      "title": "Second Movement"
+                  },
+                  {
+                      "id": "d2t2",
+                      "disc": 2,
+                      "track": 2,
+                      "title": "Finale"
+                  }
+              ]
+        for (const t of multiTracks) {
+            seasonsModel.append({
+                                    "movieId": "01234567:detail-" + t.id,
+                                    "itemType": "Audio",
+                                    "title": t.title,
+                                    "albumArtist": "Klara Lin",
+                                    "seasonNumber": t.disc,
+                                    "episodeNumber": t.track,
+                                    "runtimeTicks": 1800000000,
+                                    "playable": true
+                                })
+        }
+        openDetails(album, 1440, 900, 100)
+        press(page, Qt.Key_Down)
+        tryVerify(() => {
+            rows = allItems(page, item => item.objectName === "albumTrackRow" && item.visible)
+            return rows.length === 4
+        })
+        rows.sort((a, b) => a.y - b.y)
+        compare(rows[0].leadingText, "1-1")
+        compare(rows[1].leadingText, "1-2")
+        compare(rows[2].leadingText, "2-1")
+        compare(rows[3].leadingText, "2-2")
+    }
+
+    function test_libraryListRowShowsTrackYear() {
+        const audioItem = {
+            "movieId": "01234567:detail-audio-row",
+            "itemType": "Audio",
+            "title": "Prelude for Rain",
+            "year": 2025
+        }
+        const row = createTemporaryObject(mediaListRowComponent, testCase, {
+                                              "item": audioItem,
+                                              "kind": "square"
+                                          })
+        verify(row !== null)
+        compare(row.subtitleText(), "2025")
+        const texts = visibleTexts(row).map(t => t.text)
+        verify(texts.indexOf("2025") >= 0, "library list view track row must show its year")
+
+        row.suppressDefaultSubtitle = true
+        compare(row.subtitleText(), "")
     }
 }
