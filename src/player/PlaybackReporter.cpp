@@ -2,6 +2,8 @@
 
 #include "../common/AsyncTask.h"
 
+#include <algorithm>
+
 namespace Spool {
 
 namespace {
@@ -36,7 +38,28 @@ void PlaybackReporter::start(const PlaybackSession& session, double playbackRate
     m_progressPending = false;
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
-    sendStart();
+    const auto report = m_report;
+    report->startInFlight = true;
+    const auto begin = [this, report] {
+        report->startInFlight = false;
+        if (report->active && report == m_report)
+            sendStart();
+        else
+            sendStopIfReady(report);
+    };
+    if (!deferUntilStopped(session.itemId, begin))
+        begin();
+}
+
+bool PlaybackReporter::deferUntilStopped(const QString& itemId, std::function<void()> write)
+{
+    const auto stop = m_stopTails.value(itemId);
+    if (!stop)
+        return false;
+    stop->waiting.append(std::move(write));
+    if (stop->stopRetryWaiting)
+        finishStop(stop);
+    return true;
 }
 
 bool PlaybackReporter::setStreamIndexes(int audioStreamIndex, int subtitleStreamIndex)
@@ -66,14 +89,15 @@ void PlaybackReporter::reportProgress(qint64 positionTicks, bool paused, double 
     if (!m_report || !m_report->active || !m_api)
         return;
 
+    // A fresh snapshot supersedes the retry, even if it is another pause.
+    m_progressRetryTimer.stop();
     m_pendingPositionTicks = positionTicks;
     m_pendingPaused = paused;
     m_pendingPlaybackRate = playbackRate;
     m_pendingVolume = volume;
     m_pendingMuted = muted;
     m_progressPending = true;
-    if (!m_report->progressInFlight && !m_progressRetryTimer.isActive())
-        sendProgress();
+    sendProgress();
 }
 
 quint64 PlaybackReporter::stop(qint64 positionTicks, bool failed, double playbackRate, bool watched)
@@ -88,11 +112,6 @@ quint64 PlaybackReporter::stop(qint64 positionTicks, bool failed, double playbac
     report->stopFailed = failed;
     report->stopPlaybackRate = playbackRate;
     report->watched = watched;
-    const ReportPtr predecessor = m_stopTails.value(report->session.itemId);
-    if (predecessor) {
-        report->predecessor = predecessor;
-        predecessor->successor = report;
-    }
     m_stopTails.insert(report->session.itemId, report);
     m_startRetryTimer.stop();
     m_progressRetryTimer.stop();
@@ -101,10 +120,15 @@ quint64 PlaybackReporter::stop(qint64 positionTicks, bool failed, double playbac
     return report->id;
 }
 
+bool PlaybackReporter::stopInFlight() const
+{
+    return std::any_of(
+        m_stopTails.cbegin(), m_stopTails.cend(), [](const ReportPtr& report) { return !report->stopRetryWaiting; });
+}
+
 void PlaybackReporter::sendStopIfReady(const ReportPtr& report)
 {
-    if (!report->stopPending || report->startInFlight || report->progressInFlight
-        || (report->predecessor && !report->predecessor->stopFinished))
+    if (!report->stopPending || report->startInFlight || report->progressInFlight)
         return;
     report->stopPending = false;
     if (!m_api) {
@@ -121,6 +145,9 @@ bool PlaybackReporter::contextCurrent(const ReportPtr& report) const
 
 void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
 {
+    if (report->stopFinished)
+        return;
+    report->stopRetryWaiting = false;
     if (!contextCurrent(report)) {
         report->watched = false;
         finishStop(report);
@@ -130,7 +157,11 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
         this,
         m_api->reportPlaybackStopped(
             report->session, report->stopPositionTicks, report->stopFailed, report->stopPlaybackRate),
-        [this, report]() { finishStop(report); },
+        [this, report]() {
+            if (contextCurrent(report) && report->context->reportsPlayback())
+                emit stopAccepted(report->id);
+            finishStop(report);
+        },
         [this, report, attempt](const std::exception_ptr& error) {
             if (!contextCurrent(report)) {
                 report->watched = false;
@@ -139,10 +170,11 @@ void PlaybackReporter::sendStop(const ReportPtr& report, int attempt)
             }
             qWarning() << "player: playback stop report attempt" << attempt << "failed:" << exceptionMessage(error);
             emit reportFailed(QStringLiteral("playback stop"), exceptionMessage(error));
-            if (attempt >= kMaxStopReportAttempts) {
+            if (!report->waiting.isEmpty() || attempt >= kMaxStopReportAttempts) {
                 finishStop(report);
                 return;
             }
+            report->stopRetryWaiting = true;
             QTimer::singleShot(kReportRetryDelayMs, this, [this, report, attempt]() { sendStop(report, attempt + 1); });
         },
         "playback stop report");
@@ -153,14 +185,13 @@ void PlaybackReporter::finishStop(const ReportPtr& report)
     if (report->stopFinished)
         return;
     report->stopFinished = true;
-    report->predecessor.reset();
     if (m_stopTails.value(report->session.itemId) == report)
         m_stopTails.remove(report->session.itemId);
     if (report->watched)
         emit watchedPersistenceRequested(report->session.itemId, report->id);
     emit stopSettled(report->id);
-    if (const ReportPtr successor = report->successor.lock())
-        sendStopIfReady(successor);
+    for (const auto& write : std::exchange(report->waiting, {}))
+        write();
 }
 
 void PlaybackReporter::sendStart()
@@ -223,8 +254,12 @@ void PlaybackReporter::sendProgress()
         [this, report](const std::exception_ptr& error) {
             report->progressInFlight = false;
             if (report == m_report && report->active) {
-                m_progressPending = true;
-                m_progressRetryTimer.start();
+                if (m_progressPending)
+                    sendProgress();
+                else {
+                    m_progressPending = true;
+                    m_progressRetryTimer.start();
+                }
             }
             qWarning() << "player: playback progress report failed:" << exceptionMessage(error);
             emit reportFailed(QStringLiteral("playback progress"), exceptionMessage(error));

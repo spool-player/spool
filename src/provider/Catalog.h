@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QVariantMap>
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -73,7 +74,8 @@ public:
     virtual QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) = 0;
 
     // Locally observed user state outranks asynchronously hydrated snapshots
-    // until this catalog session/account is reset. Resume writes do not change
+    // until the source reports a change to the item, the app returns after a
+    // while away, or the account is reset. Resume writes do not change
     // watched state: a short replay of a watched item remains watched.
     void recordLocalResumeTicks(const QString& itemId, qint64 positionTicks)
     {
@@ -111,6 +113,11 @@ public:
         if (state->played)
             item.played = *state->played;
         return true;
+    }
+    // The source's own state counts again for these items.
+    void releaseLocalPlaybackState(const std::function<bool(const QString&)>& released)
+    {
+        m_localPlaybackState.removeIf([&released](const auto& entry) { return released(entry.key()); });
     }
     void clearLocalPlaybackState(const QString& itemIdPrefix = {})
     {
