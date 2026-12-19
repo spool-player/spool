@@ -254,8 +254,7 @@ TestCase {
         tryVerify(() => overlay.browsePanel && overlay.browsePanel.visible)
         overlay.visible = false
         overlay.visible = true
-        wait(0)
-        verify(!overlay.queuePanelVisible)
+        tryVerify(() => !overlay.queuePanelVisible)
         verify(!overlay.browsePanelVisible)
         verify(!overlay.browsePanel)
         compare(overlay.focusZone, "timeline")
@@ -274,11 +273,21 @@ TestCase {
         player.pictureMode = "stretch"
         player.secondarySubtitleIndex = 3
         overlay.openMenu("debug")
-        compare(overlay.menuDetail(findAction("stats")), "Remux")
-        overlay.activateMenuItem(findAction("picture"))
-        compare(overlay.menuKind, "picture")
-        const menu = Utils.find(overlay, item => typeof item.clampEnabled === "function" && item.count === 6)
+        const menu = Utils.find(overlay, item => typeof item.clampEnabled === "function" && item.count
+                                                 === overlay.debugOptions.length)
         verify(menu)
+        const chooseWithRemote = action => {
+            const index = findAction(action)
+            verify(index > 0)
+            tryCompare(menu, "currentIndex", 0)
+            for (let i = 0; i < index; ++i)
+                overlay.routeKey(Qt.Key_Down, "press", false)
+            compare(menu.currentIndex, index)
+            overlay.activate()
+            compare(overlay.menuKind, action)
+        }
+        compare(overlay.menuDetail(findAction("stats")), "Remux")
+        chooseWithRemote("picture")
         tryCompare(menu, "currentIndex", 2)
         verify(overlay.menuItemSelected(2))
         tryVerify(() => menu.currentItem && menu.currentItem.Accessible.focused)
@@ -289,8 +298,7 @@ TestCase {
         compare(player.pictureMode, "fill")
         compare(overlay.menuKind, "")
         overlay.openMenu("debug")
-        overlay.activateMenuItem(findAction("secondary"))
-        compare(overlay.menuKind, "secondary")
+        chooseWithRemote("secondary")
         compare(overlay.menuOptions.map(choice => choice.track), [0, 2, 3])
         tryCompare(menu, "currentIndex", 2)
         verify(overlay.menuItemSelected(2))
