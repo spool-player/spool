@@ -29,6 +29,11 @@ QVariantMap ContentModelController::detailMediaInfo(const QString& preferredAudi
     return formatMediaInfo(m_detailItem, preferredAudioLanguage);
 }
 
+QVariantMap ContentModelController::mediaInfoForItem(const MovieItem& item, const QString& preferredAudioLanguage) const
+{
+    return formatMediaInfo(item, preferredAudioLanguage);
+}
+
 QVariantList ContentModelController::personItemRows() const
 {
     QVariantList rows;
