@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../app/StreamingCachePolicy.h"
+#include "../common/RequestGeneration.h"
 #include "../media/MediaTypes.h"
 #include "../platform/MpvConfigPolicy.h"
 #include "../platform/PlatformSystemProbes.h"
@@ -13,6 +14,7 @@
 #include "PlaybackTimeline.h"
 #include "PlaybackTrackState.h"
 #include "RenderTargetProfile.h"
+#include "SubtitleSync.h"
 
 #include <QByteArray>
 #include <QByteArrayList>
@@ -94,6 +96,10 @@ class PlayerController final : public QObject {
     Q_PROPERTY(int fileAudioDelayMs READ fileAudioDelayMs WRITE setFileAudioDelayMs NOTIFY fileAudioDelayMsChanged)
     Q_PROPERTY(int effectiveAudioDelayMs READ effectiveAudioDelayMs NOTIFY effectiveAudioDelayMsChanged)
     Q_PROPERTY(int subtitleDelayMs READ subtitleDelayMs WRITE setSubtitleDelayMs NOTIFY subtitleDelayMsChanged)
+    Q_PROPERTY(bool autoSubtitleSyncAvailable READ autoSubtitleSyncAvailable NOTIFY autoSubtitleSyncAvailableChanged)
+    Q_PROPERTY(bool autoSubtitleSyncBusy READ autoSubtitleSyncBusy NOTIFY autoSubtitleSyncStateChanged)
+    Q_PROPERTY(QString autoSubtitleSyncStatus READ autoSubtitleSyncStatus NOTIFY autoSubtitleSyncStateChanged)
+    Q_PROPERTY(double autoSubtitleSyncConfidence READ autoSubtitleSyncConfidence NOTIFY autoSubtitleSyncStateChanged)
     Q_PROPERTY(QString audioOutputMode READ audioOutputMode WRITE setAudioOutputMode NOTIFY audioOutputModeChanged)
     Q_PROPERTY(int volume READ volume WRITE setVolume NOTIFY volumeChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY volumeChanged)
@@ -324,6 +330,13 @@ public:
     Q_INVOKABLE void setAudioDelayMs(int delayMs);
     Q_INVOKABLE void setFileAudioDelayMs(int delayMs);
     Q_INVOKABLE void setSubtitleDelayMs(int delayMs);
+    void setSubtitleSynchronizer(std::unique_ptr<SubtitleSynchronizer> synchronizer);
+    bool autoSubtitleSyncAvailable() const;
+    bool autoSubtitleSyncBusy() const;
+    QString autoSubtitleSyncStatus() const;
+    double autoSubtitleSyncConfidence() const;
+    Q_INVOKABLE void runAutoSubtitleSync();
+    Q_INVOKABLE void cancelAutoSubtitleSync();
     Q_INVOKABLE void setAudioOutputMode(const QString& mode);
     void setAlsaBufferMs(int milliseconds);
     void setAudioPassthrough(const QString& mode);
@@ -419,6 +432,8 @@ signals:
     void fileAudioDelayMsChanged();
     void effectiveAudioDelayMsChanged();
     void subtitleDelayMsChanged();
+    void autoSubtitleSyncAvailableChanged();
+    void autoSubtitleSyncStateChanged();
     void audioOutputModeChanged();
     void volumeChanged();
     void playbackSpeedChanged();
@@ -794,6 +809,12 @@ private:
     std::optional<MediaSegmentTracker::Action> m_segmentPrompt;
     std::optional<double> m_segmentSeekFrom;
     bool m_groupPlaybackActive = false;
+    std::unique_ptr<SubtitleSynchronizer> m_subtitleSynchronizer;
+    RequestGeneration m_subtitleSyncGeneration;
+    SubtitleSyncCancelToken m_subtitleSyncCancelToken;
+    bool m_autoSubtitleSyncBusy = false;
+    QString m_autoSubtitleSyncStatus;
+    double m_autoSubtitleSyncConfidence = 0.0;
 };
 
 } // namespace Spool

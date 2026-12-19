@@ -49,6 +49,7 @@
     "tests/platform/WindowsCredentialStoreTest.cpp": "Windows-only selector (Credential Manager chunking); database-manager and provider-registry run CredentialStore on the Keychain",
     "tests/player/AudioFiltersTest.cpp": "uses only MpvOptionProfile::audioFilter, which has no platform branch; mpv-option-profile runs the mobile options",
     "tests/player/RenderTargetProfileTest.cpp": "uses only the MpvOption type; mpv-option-profile runs the mobile options",
+    "tests/player/SubtitleSyncTest.cpp": "subtitle sync stub and availability wiring have no Apple mobile branch; it reaches PlayerController only to wire the synchronizer",
     "tests/providers/ProviderExtensionDataTest.cpp": "ScriptBridge's one mobile branch (discovery) runs in script-runtime-network",
     "tests/providers/ScriptBridgeTest.cpp": "discovery cases stop before the mobile branch; script-runtime-network runs it",
     "tests/providers/ScriptRuntimeTest.cpp": "ScriptBridge's one mobile branch (discovery) runs in script-runtime-network",

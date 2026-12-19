@@ -77,6 +77,7 @@ enum class SettingTarget {
     AutoSkipCredits,
     SubtitleLanguage,
     SubtitleMode,
+    SubtitleAutoSync,
     SubtitleStyling,
     SubtitleTextWeight,
     SubtitleTextItalic,

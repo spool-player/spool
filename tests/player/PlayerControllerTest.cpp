@@ -6,6 +6,7 @@
 #include "app/SettingsController.h"
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
+#include "common/AsyncTask.h"
 #include "common/TlsTrust.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformPaths.h"
@@ -119,6 +120,7 @@ struct PlayerControllerTestAccess {
     static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
+    static void runAutoSubtitleSyncContract(NativeAppWindow& window, const QString& directory);
 
     static bool holdsCore(const PlayerController& player)
     {
@@ -1814,6 +1816,99 @@ void offlineVideoPlayDoesNotBlockGuiThread(const QString& directory)
 }
 #endif
 
+void Spool::PlayerControllerTestAccess::runAutoSubtitleSyncContract(NativeAppWindow& window, const QString& directory)
+{
+    class FakeSync final : public SubtitleSynchronizer {
+    public:
+        FakeSync(SubtitleSyncResult result, int delayMs = 0)
+            : m_result(std::move(result))
+            , m_delayMs(delayMs)
+        {
+        }
+        bool isAvailable() const override
+        {
+            return true;
+        }
+        QString backendName() const override
+        {
+            return QStringLiteral("fake-player-test");
+        }
+        QCoro::Task<SubtitleSyncResult> synchronize(SubtitleSyncRequest, SubtitleSyncCancelToken cancelToken) override
+        {
+            const auto result = m_result;
+            const int delayMs = m_delayMs;
+            co_return co_await Async::deferred(
+                Async::background([result, delayMs, cancelToken]() -> SubtitleSyncResult {
+                    if (delayMs > 0)
+                        QThread::msleep(static_cast<unsigned long>(delayMs));
+                    if (cancelToken.isCancelled()) {
+                        return {
+                            .status = SubtitleSyncStatus::Cancelled,
+                            .offsetMs = 0,
+                            .confidence = 0.0,
+                            .segments = {},
+                            .message = QStringLiteral("Cancelled"),
+                        };
+                    }
+                    return result;
+                }));
+        }
+
+    private:
+        SubtitleSyncResult m_result;
+        int m_delayMs = 0;
+    };
+
+    PlayerController player(&window, nullptr, nullptr, QString());
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+
+    const PlaybackSession session = audioSession(directory, QStringLiteral("auto-sub-sync"), 8);
+    player.play(session);
+    waitUntil([&] { return player.fileLoaded(); }, "auto-sub-sync session loads");
+
+    ParsedPlaybackTracks tracks;
+    tracks.subtitleLabels = { QStringLiteral("Off"), QStringLiteral("English") };
+    tracks.subtitleIds = { -1, 1 };
+    tracks.subtitlePreferences = { SeriesTrackPreference {}, SeriesTrackPreference {} };
+    tracks.selectedSubtitleIndex = 1;
+    player.m_tracks.applyParsedTracks(tracks);
+
+    player.runAutoSubtitleSync();
+    require(player.subtitleDelayMs() == 0, "stub auto-sync leaves subtitle delay untouched");
+
+    player.setSubtitleSynchronizer(std::make_unique<FakeSync>(SubtitleSyncResult {
+        .status = SubtitleSyncStatus::Succeeded,
+        .offsetMs = 420,
+        .confidence = 0.93,
+        .segments = {},
+        .message = {},
+    }));
+    player.runAutoSubtitleSync();
+    waitUntil([&] { return !player.autoSubtitleSyncBusy(); }, "fake auto-sync finishes");
+    require(player.subtitleDelayMs() == 420, "fake auto-sync applies offset through subtitleDelayMs");
+    waitUntil([&] { return std::abs(mpvProperty(player, "sub-delay").toDouble() - 0.42) < 0.0005; },
+        "fake auto-sync propagates offset to mpv sub-delay");
+    require(player.autoSubtitleSyncConfidence() > 0.9, "fake auto-sync exposes confidence");
+
+    player.setSubtitleSynchronizer(std::make_unique<FakeSync>(
+        SubtitleSyncResult {
+            .status = SubtitleSyncStatus::Succeeded,
+            .offsetMs = -900,
+            .confidence = 0.99,
+            .segments = {},
+            .message = {},
+        },
+        80));
+    player.runAutoSubtitleSync();
+    player.cancelAutoSubtitleSync();
+    waitUntil([&] { return !player.autoSubtitleSyncBusy(); }, "cancelled auto-sync settles");
+    require(player.subtitleDelayMs() == 420, "cancelling auto-sync preserves previous subtitle delay");
+
+    player.stop();
+    player.teardownMpv();
+}
+
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
 void writeFixture(const QString& path, const QByteArray& contents)
 {
@@ -2026,6 +2121,7 @@ SPOOL_TEST_MAIN("player-controller")
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
     durationIsAnnouncedOnChangeOnly(directory.path(), window);
+    PlayerControllerTestAccess::runAutoSubtitleSyncContract(window, directory.path());
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && !defined(SPOOL_WEBOS)
     customCacheBudgetDuringPreparation(directory.path(), window);
 #endif

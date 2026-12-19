@@ -95,6 +95,8 @@ SettingsController::SettingsController(
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
     if (m_player) {
+        connect(m_player, &PlayerController::autoSubtitleSyncAvailableChanged, this,
+            &SettingsController::autoSubtitleSyncAvailableChanged);
         connect(m_player, &PlayerController::audioFilterOutputChanged, this, [this] {
             refreshAudioFilterChain();
             emit audioFiltersChanged();
@@ -1032,6 +1034,11 @@ bool SettingsController::nightModeAvailable() const
     return std::any_of(m_audioFilters.filters.cbegin(), m_audioFilters.filters.cend(), isNightFilter);
 }
 
+bool SettingsController::autoSubtitleSyncAvailable() const
+{
+    return m_player && m_player->autoSubtitleSyncAvailable();
+}
+
 QString SettingsController::currentAudioFilterOutput() const
 {
     return m_player ? m_player->audioFilterOutput() : QString();
@@ -1744,6 +1751,7 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
     case SettingTarget::RememberSeriesAudioTrack:
     case SettingTarget::AutoSkipIntro:
     case SettingTarget::AutoSkipCredits:
+    case SettingTarget::SubtitleAutoSync:
         break;
     case SettingTarget::SubtitleLanguage:
         m_subtitlePreferences.language = value.toString();
