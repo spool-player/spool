@@ -107,6 +107,12 @@ namespace {
                     || url.scheme() == QStringLiteral("spool-thumbnail")));
     }
 
+    bool validApprovedLocalArtworkUrl(const QUrl& url)
+    {
+        return url.isValid() && url.userInfo().isEmpty() && url.port() == -1 && url.fragment().isEmpty()
+            && (url.isLocalFile() || url.scheme() == QLatin1String("spool-thumbnail"));
+    }
+
     QString cacheKeyForUrl(const QUrl& url)
     {
         return url.toString(QUrl::FullyEncoded);
@@ -128,10 +134,11 @@ public:
 
     // A render whose image is already on its way, for another tile or as a
     // prefetch, waits for that response rather than asking a second time.
-    void fetchRender(int requestId, QUrl url, QString key, QByteArray headers)
+    void fetchRender(int requestId, QUrl url, QString key, QByteArray headers, bool approvedLocal = false)
     {
         ensureNetwork();
-        if (!m_network || !validArtworkUrl(url)) {
+        const bool valid = approvedLocal ? validApprovedLocalArtworkUrl(url) : validArtworkUrl(url);
+        if (!m_network || !valid) {
             deliverRender(requestId, {}, QStringLiteral("Invalid artwork URL"), false);
             return;
         }
@@ -945,7 +952,8 @@ void ArtworkService::prefetch(const QStringList& urls, bool retarget)
         // Generated thumbnails and authenticated playback previews load on
         // demand, without speculative decoding or unscoped HTTP requests.
         const QString scheme = QUrl(url).scheme();
-        if (scheme == QLatin1String("spool-thumbnail") || scheme == QLatin1String("spool-artwork"))
+        if (scheme == QLatin1String("spool-thumbnail") || scheme == QLatin1String("spool-artwork")
+            || scheme == QLatin1String("file"))
             continue;
         const QString key = cacheKeyForUrl(QUrl(url));
         if (key.isEmpty() || !m_byteCache || !m_byteCache->get(key).isEmpty())
@@ -1016,7 +1024,9 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
         headers = resource.headers;
     }
     const QString key = artworkCacheKey(identity, url, headers);
-    if (!validArtworkUrl(url)) {
+    const bool approvedLocal
+        = !validArtworkUrl(url) && validApprovedLocalArtworkUrl(url) && m_source && m_source->allowsLocalArtwork(url);
+    if (!validArtworkUrl(url) && !approvedLocal) {
         if (response)
             response->finish({}, QStringLiteral("Invalid artwork URL"));
         return 0;
@@ -1061,10 +1071,10 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
         }));
         return requestId;
     }
-    invokeWorker(
-        [requestId, url = std::move(url), key, headers = std::move(headers)](ArtworkFetchWorker *worker) mutable {
-            worker->fetchRender(requestId, std::move(url), key, std::move(headers));
-        });
+    invokeWorker([requestId, url = std::move(url), key, headers = std::move(headers), approvedLocal](
+                     ArtworkFetchWorker *worker) mutable {
+        worker->fetchRender(requestId, std::move(url), key, std::move(headers), approvedLocal);
+    });
     return requestId;
 }
 

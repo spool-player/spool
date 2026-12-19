@@ -25,6 +25,11 @@ public:
     void clear();
 
     double position() const;
+    // The resume seed until mpv supplies a sample. Seek targets only drive the UI.
+    double confirmedPosition() const
+    {
+        return m_confirmedSeconds;
+    }
     // Extrapolation needs an accepted mpv sample after reset or a seek. The
     // UI need not run a timer while the tracker is still holding a target.
     bool canEstimatePosition() const;
@@ -58,6 +63,7 @@ public:
     bool update(double seconds);
 
 private:
+    double m_confirmedSeconds = 0.0;
     double m_positionSeconds = 0.0;
     double m_durationSeconds = 0.0;
     quint64 m_issuedSeeks = 0;

@@ -460,7 +460,9 @@ QJsonObject LocalCommandServer::state() const
             QJsonObject { { QStringLiteral("active"), player->sessionActive() },
                 { QStringLiteral("loaded"), player->fileLoaded() }, { QStringLiteral("paused"), player->paused() },
                 { QStringLiteral("muted"), player->muted() }, { QStringLiteral("ready"), player->playbackReady() },
-                { QStringLiteral("title"), player->title() },
+                // The last session's title outlives it; like the system media
+                // controls, name only what is playing.
+                { QStringLiteral("title"), player->sessionActive() ? player->title() : QString() },
                 { QStringLiteral("pauseCommand"), player->pauseCommandState() },
                 { QStringLiteral("positionSampleAgeMs"), player->positionSampleAgeMs() },
                 { QStringLiteral("mpvEventAgeMs"), player->mpvEventAgeMs() },
@@ -778,14 +780,18 @@ void LocalCommandServer::typeOnIOS(
 QJsonObject LocalCommandServer::idleState() const
 {
     QJsonArray pending = SceneQuery::pendingWork(m_window);
-    if (m_app->property("busy").toBool())
+    // A provider screen or a connection prompt waits for a person, not for
+    // work. The operation that raised it stays busy until they answer, so it
+    // is named as awaited input instead of holding idle open.
+    const QJsonArray awaiting = SceneQuery::awaitedInput(m_window);
+    if (m_app->property("busy").toBool() && awaiting.isEmpty())
         pending.append(QStringLiteral("app-busy"));
     if (m_app->browse()->loadingMore())
         pending.append(QStringLiteral("browse-loading"));
     if (m_pointerButtons != Qt::NoButton)
         pending.append(QStringLiteral("pointer-held"));
     return { { QStringLiteral("idle"), pending.isEmpty() }, { QStringLiteral("pending"), pending },
-        { QStringLiteral("route"), m_router->route() } };
+        { QStringLiteral("awaitingInput"), awaiting }, { QStringLiteral("route"), m_router->route() } };
 }
 
 void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
@@ -1234,9 +1240,19 @@ void LocalCommandServer::dispatch(QIODevice *socket, const QJsonObject& request)
             invalid(QStringLiteral("Release the held pointer button before another press"));
             return;
         }
+        // Dialogs are modal: a scrim takes every click meant for the page
+        // beneath. Say so rather than report a click that reached nothing.
+        const QPointF point = inView.first().visible.center();
+        if (const QQuickItem *cover = SceneQuery::cover(m_window, inView.first().item, point,
+                button == QStringLiteral("right") ? Qt::RightButton : Qt::LeftButton)) {
+            reject(socket, id, QStringLiteral("blocked"),
+                QStringLiteral("The selected control is covered by %1, which would take the click")
+                    .arg(SceneQuery::coverName(cover)));
+            return;
+        }
         QJsonObject target = SceneQuery::describe(inView.first());
-        deliverPointer(button == QStringLiteral("right") ? QStringLiteral("right-click") : QStringLiteral("click"),
-            inView.first().visible.center());
+        deliverPointer(
+            button == QStringLiteral("right") ? QStringLiteral("right-click") : QStringLiteral("click"), point);
         done({ { QStringLiteral("activated"), target }, { QStringLiteral("state"), state() } });
     } else if (command == QStringLiteral("open")) {
         // Opens an item through the shell, with the same route, model and

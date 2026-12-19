@@ -134,7 +134,6 @@ FocusScope {
         width: root.panelWidth
         open: root.visible && root.placementReady
         openHeight: root.panelHeight
-        baseColor: Theme.floatingPanel
         border.color: Theme.borderStrong
         opacity: open ? 1 : 0
 

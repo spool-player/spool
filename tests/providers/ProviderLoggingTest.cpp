@@ -110,6 +110,21 @@ SPOOL_TEST_MAIN("provider-logging")
         require(
             lines.at(2).text.contains("<dropped:message-limit>") && lines.at(3).text.contains("<dropped:field-limit>"),
             "oversized values are replaced without exposing a credential prefix");
+        const auto codes = QCoro::waitFor(runtime.call("private-account-name", "codes"));
+        lines = takeMessages();
+        require(lines.size() == codes.value("count").toInt(), "every error-code case reaches the native log sink");
+        require(
+            lines.at(0).text.contains(R"("code":"http_404")") && lines.at(0).text.contains(R"("operation":"browse")"),
+            "a provider error code field survives the field and native log sanitizers");
+        require(lines.at(1).text.contains("code=redirect_origin_not_allowed")
+                && lines.at(1).text.contains(R"("reason":"network_error")"),
+            "error codes in the message text and reason fields survive");
+        for (const auto& secret : { "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6", "7KQ2", "http_404", "123456" }) {
+            for (qsizetype index = 2; index < lines.size(); ++index)
+                require(
+                    !lines.at(index).text.contains(secret) && lines.at(index).text.contains("<redacted:credential>"),
+                    "code values outside the error vocabulary and other credential fields stay redacted");
+        }
         const auto late = QCoro::waitFor(runtime.call("private-account-name", "lateCredentials"));
         lines = takeMessages();
         require(

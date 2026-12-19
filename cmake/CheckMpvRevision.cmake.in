@@ -1,0 +1,17 @@
+# Run again at build and test time. Either the checkout or the library
+# behind an unchanged prefix can move after configuration.
+execute_process(COMMAND "@GIT_EXECUTABLE@" -C "@MPV_ACTIVE_SOURCE_DIR@" rev-parse --verify HEAD
+    OUTPUT_VARIABLE mpv_head OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+
+# mpv/common/meson.build embeds git describe --abbrev=9 (possibly longer
+# for uniqueness). Inspect the version without starting a player or display.
+file(STRINGS "@pkgcfg_lib_MPV_mpv@" mpv_version REGEX "mpv v[^ ]+-g[0-9a-f]+" LIMIT_COUNT 1)
+string(REGEX MATCH "-g([0-9a-f]+)(-dirty)?$" mpv_suffix "${mpv_version}")
+set(mpv_revision "${CMAKE_MATCH_1}")
+string(LENGTH "${mpv_revision}" mpv_length)
+if(mpv_length LESS 9 OR NOT mpv_head MATCHES "^${mpv_revision}")
+    message(FATAL_ERROR
+        "libmpv revision mismatch: @pkgcfg_lib_MPV_mpv@ reports '${mpv_version}', "
+        "expected mpv HEAD ${mpv_head}. Remove donor paths from PKG_CONFIG_PATH and "
+        "CMAKE_PREFIX_PATH, rebuild libmpv for this checkout and reconfigure Spool.")
+endif()

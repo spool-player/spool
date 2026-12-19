@@ -169,7 +169,29 @@ endif()
 message(STATUS "${spool_splash_output}")
 
 
+# FindPkgConfig otherwise retains a previous worktree's libmpv even
+# after the native shell has populated the current checkout's prefix.
+if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND NOT SPOOL_WEBOS AND NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+    unset(__pkg_config_checked_MPV CACHE)
+    unset(pkgcfg_lib_MPV_mpv CACHE)
+    unset(SPOOL_CURL_TEST_MPV CACHE)
+endif()
 spool_resolve_platform_dependencies()
+
+# Immutable Nix sources have no Git metadata. Only native checkouts
+# can compare the embedded git describe revision with the submodule.
+if(TARGET PkgConfig::MPV AND NOT CMAKE_CROSSCOMPILING AND EXISTS "${MPV_ACTIVE_SOURCE_DIR}/.git")
+    find_package(Git REQUIRED)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${MPV_ACTIVE_SOURCE_DIR}"
+        rev-parse --absolute-git-dir OUTPUT_VARIABLE mpv_git_dir
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mpv_git_dir}/HEAD")
+    set(mpv_check "${CMAKE_CURRENT_BINARY_DIR}/CheckMpvRevision.cmake")
+    configure_file(cmake/CheckMpvRevision.cmake.in "${mpv_check}" @ONLY)
+    include("${mpv_check}")
+    add_custom_target(check-mpv-revision COMMAND "${CMAKE_COMMAND}" -P "${mpv_check}" VERBATIM)
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${mpv_check}")
+endif()
 
 # Core never includes src/providers/ (native providers); every media source
 # is reached through src/provider/. tools/check-module-seam.sh enforces it
@@ -454,6 +476,9 @@ set(SPOOL_CORE_SOURCES
 )
 
 add_library(spool-core STATIC ${SPOOL_CORE_SOURCES})
+if(TARGET check-mpv-revision)
+    add_dependencies(spool-core check-mpv-revision)
+endif()
 
 # Raw preview decoding uses the same libjpeg selected by the Qt toolchain,
 # never a bundled second codec. The compact scene-graph textures use QRhi.
@@ -1049,6 +1074,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         launch-parameters tests/app/LaunchParametersTest.cpp
+        startup-database-failure tests/app/StartupDatabaseFailureTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
@@ -1540,6 +1566,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             item-activation tests/qml/tst_ItemActivation.qml
             model-access tests/qml/tst_ModelAccess.qml
             tls-trust-dialogs tests/qml/tst_TlsTrustDialogs.qml
+            startup-failure-dialog tests/qml/tst_StartupFailureDialog.qml
             nav-grid tests/qml/tst_NavGrid.qml
             grid-pointer-area tests/qml/tst_GridPointerArea.qml
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml
@@ -1727,7 +1754,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_tests_properties(package-audit webos-tooling PROPERTIES LABELS traditional)
             # Exercise the actual curl scheduler/counters, not just its exposed
             # option values. Meson tests are disabled in packaged native builds.
-            find_library(SPOOL_CURL_TEST_MPV NAMES mpv HINTS ${MPV_LIBRARY_DIRS} REQUIRED)
+            set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
             add_test(NAME curl-transport
                 COMMAND "${Python3_EXECUTABLE}" "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
                     --libmpv "${SPOOL_CURL_TEST_MPV}" -v)

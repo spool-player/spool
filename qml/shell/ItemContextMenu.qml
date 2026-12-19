@@ -480,13 +480,24 @@ FocusScope {
                          root.backdropDismissArmed = true
     }
 
+    // A cheap lift off the page; a blurred shadow costs too much on a TV.
+    Rectangle {
+        x: menuPanel.x - Metrics.scaled(2)
+        y: menuPanel.y + Metrics.scaled(6)
+        width: menuPanel.width + Metrics.scaled(4)
+        height: menuPanel.height
+        radius: menuPanel.radius + Metrics.scaled(2)
+        color: "#66000000"
+        visible: menuPanel.visible
+    }
+
     PopupMenuPanel {
         id: menuPanel
         objectName: root.libraryContext ? "libraryContextMenuPanel" : "itemContextMenuPanel"
         width: root.menuPanelWidth
         open: root.opened
         openHeight: root.menuPanelHeight
-        baseColor: Theme.floatingPanel
+        border.color: Theme.borderStrong
 
         MenuListView {
             id: menuList

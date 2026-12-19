@@ -16,6 +16,7 @@ public:
         Tls,
         SignInExpired,
         Permission,
+        OriginDenied,
         BadRequest,
         MediaUnavailable,
         Playback,

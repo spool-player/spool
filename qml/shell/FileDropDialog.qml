@@ -264,7 +264,7 @@ FocusScope {
         width: Math.min(parent.width - 24, Metrics.scaled(760))
         height: Math.min(parent.height - 24, Metrics.scaled(700))
         elevated: true
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
         PopupShield {}
         ColumnLayout {
             anchors.fill: parent

@@ -469,6 +469,52 @@ FocusScope {
         return dispatchNormalized(event, key, phase, repeat || pressContinuesHold(key))
     }
 
+    // When enabled (desktop/non-touch shells), pointer clicks and actual
+    // cursor movement turn Metrics.pointerActive back on after key input.
+    property bool trackDesktopPointer: false
+
+    PointHandler {
+        enabled: router.trackDesktopPointer
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onActiveChanged: if (active) {
+                             Metrics.coarsePointer = false
+                             Metrics.keyboardFocusActive = true
+                             Metrics.pointerActive = true
+                         }
+    }
+
+    HoverHandler {
+        id: desktopHover
+        property point lastScenePosition: Qt.point(-1, -1)
+        property bool hasScenePosition: false
+        enabled: router.trackDesktopPointer
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onHoveredChanged: {
+            if (hovered) {
+                lastScenePosition = point.scenePosition
+                hasScenePosition = true
+                Metrics.coarsePointer = false
+                Metrics.keyboardFocusActive = true
+                Metrics.pointerActive = true
+            } else {
+                hasScenePosition = false
+            }
+        }
+        onPointChanged: {
+            if (!hovered)
+                return
+            const pos = point.scenePosition
+            const moved = !hasScenePosition || pos.x !== lastScenePosition.x || pos.y !== lastScenePosition.y
+            lastScenePosition = pos
+            hasScenePosition = true
+            if (moved && !Metrics.pointerActive) {
+                Metrics.coarsePointer = false
+                Metrics.keyboardFocusActive = true
+                Metrics.pointerActive = true
+            }
+        }
+    }
+
     Keys.onPressed: event => {
         // A key press means the pointer is no longer what is being used, which
         // is the only reliable signal that a pointer which vanished without a

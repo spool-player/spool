@@ -56,7 +56,7 @@ FocusScope {
     }
 
     Component.onCompleted: Qt.callLater(function () {
-        InputKeys.focus(root.focusConfirm ? confirmButton : cancelButton)
+        InputKeys.focus(root.focusConfirm || !cancelButton.visible ? confirmButton : cancelButton)
     })
 
     Rectangle {
@@ -74,7 +74,7 @@ FocusScope {
         width: Math.min(parent.width - Metrics.scaled(96), Metrics.scaled(560))
         height: content.implicitHeight + Metrics.scaled(48)
         elevated: true
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
 
         PopupShield {}
 
@@ -118,6 +118,7 @@ FocusScope {
                     Layout.fillWidth: buttonLayout.columns === 1
                     Layout.minimumWidth: 0
                     Layout.maximumWidth: content.width
+                    visible: root.cancelText.length > 0
                     text: root.cancelText
                     onClicked: root.dismissed()
                 }

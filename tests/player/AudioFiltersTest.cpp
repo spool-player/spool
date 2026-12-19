@@ -197,6 +197,17 @@ SPOOL_TEST_MAIN("audio-filters")
     require(file && file->definition() == original.definition(), "exported filter files round-trip");
     require(!AudioFilterSharing::readFile(QUrl(QStringLiteral("https://example.com/filter.json")), error),
         "the file importer cannot fetch remote files");
+#ifndef Q_OS_WIN
+    {
+        const QUrl uncUrl
+            = QUrl::fromLocalFile(QStringLiteral("/") + directory.filePath(QStringLiteral("unc.spoolfilter")));
+        require(!uncUrl.host().isEmpty(), "UNC test URL carries a host");
+        require(
+            AudioFilterSharing::writeFile(uncUrl, original).isEmpty(), "filter export writes a user-selected UNC file");
+        const auto uncFile = AudioFilterSharing::readFile(uncUrl, error);
+        require(uncFile && uncFile->definition() == original.definition(), "user-selected UNC filter files round-trip");
+    }
+#endif
 
     auto forbidden = original;
     forbidden.chain = QStringLiteral("volume=1[output];amovie=secret");

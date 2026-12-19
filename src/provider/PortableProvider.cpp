@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <QPointer>
 #include <QPromise>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSet>
 #include <QUrl>
@@ -133,6 +134,29 @@ namespace {
             }
         }
         return sanitizeMediaSegments(std::move(segments));
+    }
+
+    // Whether playing this URL stays on the device, leaving no origin to grant:
+    // a plain or relative path, which mpv opens as a file, or a file: URL. A
+    // network share path (//host/x) or any other scheme does not qualify.
+    bool playsFromDevice(const QString& url)
+    {
+        const auto share = [](QStringView path) {
+            const auto slash = [](QChar c) { return c == QLatin1Char('/') || c == QLatin1Char('\\'); };
+            return path.size() > 1 && slash(path.at(0)) && slash(path.at(1));
+        };
+        static const QRegularExpression prefix(QStringLiteral(R"(\A([^/\\]*):)"));
+        const auto scheme = prefix.match(url);
+        if (!scheme.hasMatch())
+            return !url.isEmpty() && !share(url);
+#ifdef Q_OS_WIN
+        static const QRegularExpression drive(QStringLiteral(R"(\A[A-Za-z]:[/\\])"));
+        if (drive.match(url).hasMatch())
+            return true;
+#endif
+        const QUrl file(url, QUrl::StrictMode);
+        return file.isValid() && file.scheme() == QStringLiteral("file") && file.authority().isEmpty()
+            && !file.path().isEmpty() && !share(file.path(QUrl::FullyDecoded));
     }
 
     // Every operation but describe is optional: one a provider leaves out
@@ -266,7 +290,9 @@ public:
         // in the order they are added, so the streams are kept in that order.
         // A subtitle file mpv cannot fetch is left out rather than shifting
         // every track after it; one on another origin would take this
-        // stream's credentials with it.
+        // stream's credentials with it, and one for a file on the device stays
+        // on the device too.
+        const bool fromDevice = playsFromDevice(session.url);
         const QUrl streamOrigin
             = QUrl(session.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
         QList<MediaStreamInfo> externalSubtitles;
@@ -278,7 +304,8 @@ public:
             }
             const QUrl url(info.deliveryUrl, QUrl::StrictMode);
             if (info.type == QStringLiteral("Subtitle") && url.isValid()
-                && url.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == streamOrigin)
+                && url.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment) == streamOrigin
+                && (!fromDevice || playsFromDevice(info.deliveryUrl)))
                 externalSubtitles.append(info);
         }
         session.mediaStreams.append(externalSubtitles);
@@ -311,6 +338,26 @@ public:
         session.trickplay.url = trickplay.value(QStringLiteral("url")).toString();
         session.trickplay.headers = headerLines(trickplay.value(QStringLiteral("headers")).toMap());
 
+        // Spool plays only origins the account was granted. A new one (a
+        // provider resolving a stream onto another media host) asks the viewer,
+        // naming the host, and the play goes on once they allow it. A file on
+        // the device has no origin to ask about.
+        const QUrl media(session.url, QUrl::StrictMode);
+        if (!fromDevice && !m_owner->m_registry->accountOriginAllowed(m_owner->m_accountId, media)) {
+            QByteArray refused;
+            try {
+                co_await m_owner->m_registry->requestMediaOrigin(m_owner->m_accountId, media);
+            } catch (const std::exception& error) {
+                refused = error.what();
+            }
+            if (guard && (!refused.isEmpty() || generation != m_resolveGeneration))
+                co_await closeSuperseded(item, result);
+            if (!guard || generation != m_resolveGeneration)
+                throw std::runtime_error("source_changed");
+            if (!refused.isEmpty())
+                throw std::runtime_error(refused.toStdString());
+        }
+
         const QByteArray headers = headerLines(result.value(QStringLiteral("headers")).toMap());
         const QUrl origin = QUrl(session.url).adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
         m_owner->m_registry->rememberPlaybackOrigin(m_owner->m_accountId, origin);
@@ -332,6 +379,11 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString seriesId) override
     {
         return m_owner->fetchEpisodes(std::move(seriesId));
+    }
+
+    bool reportsPlayback() const override
+    {
+        return m_owner->m_capabilities.testFlag(PlaybackReporting);
     }
 
     QCoro::Task<void> reportPlaybackStart(PlaybackSession session, double rate, int volume, bool muted) override
@@ -379,7 +431,7 @@ private:
 
     QCoro::Task<void> report(QString event, PlaybackSession session, qint64 positionTicks, QVariantMap args)
     {
-        if (!m_owner->m_capabilities.testFlag(PlaybackReporting))
+        if (!reportsPlayback())
             co_return;
         args.insert(QStringLiteral("event"), event);
         args.insert(QStringLiteral("itemId"), session.itemId);
@@ -974,16 +1026,24 @@ QString PortableProvider::imageUrl(const ImageRequest& request) const
 {
     if (request.tag.isEmpty())
         return {};
+    QString resolved;
     // A provider with no template sends absolute image URLs as the tag.
-    if (m_artworkTemplate.isEmpty())
-        return request.tag.startsWith(QStringLiteral("https://")) || request.tag.startsWith(QStringLiteral("http://"))
-            ? request.tag
-            : QString();
-    const int width = request.fillWidth > 0 ? request.fillWidth : request.maxWidth;
-    return fill(m_artworkTemplate,
-        { { "itemId", request.itemId }, { "type", request.imageType }, { "tag", request.tag },
-            { "width", QString::number(width) }, { "height", QString::number(request.fillHeight) },
-            { "quality", QString::number(request.quality) }, { "format", request.format } });
+    if (m_artworkTemplate.isEmpty()) {
+        resolved = request.tag;
+    } else {
+        const int width = request.fillWidth > 0 ? request.fillWidth : request.maxWidth;
+        resolved = fill(m_artworkTemplate,
+            { { "itemId", request.itemId }, { "type", request.imageType }, { "tag", request.tag },
+                { "width", QString::number(width) }, { "height", QString::number(request.fillHeight) },
+                { "quality", QString::number(request.quality) }, { "format", request.format } });
+    }
+    // Tolerant, as the fetch is: add-ons send poster URLs with bare spaces.
+    const QUrl candidate(resolved);
+    if (!candidate.isValid() || candidate.host().isEmpty()
+        || (candidate.scheme() != QLatin1String("https") && candidate.scheme() != QLatin1String("http")))
+        return {};
+    // ImageCard recognises the scheme in lower case only.
+    return candidate.scheme() + resolved.mid(resolved.indexOf(QLatin1Char(':')));
 }
 
 } // namespace Spool

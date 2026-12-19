@@ -13,6 +13,9 @@ FocusScope {
     property bool overlay: false
     readonly property var provider: context ? Providers.modules.find(m => m.id === context.moduleId) : null
     readonly property Item screen: loader.item
+    readonly property Item activeScreen: screen && screen.screen ? screen.screen : screen && screen.item ? screen.item :
+                                                                                                           screen
+
     property var loadedContext: null
     property bool embedded: false
     signal finished(var result, bool cancelled)
@@ -92,9 +95,20 @@ FocusScope {
 
     Item {
         id: frame
+        objectName: "providerSurfaceFrame"
         anchors.centerIn: parent
+        readonly property real maxOverlayHeight: Math.max(0, parent.height - Metrics.pageMarginPx * 2)
+        readonly property real headerHeight: header.visible ? Metrics.pageMarginPx + header.height : 0
+        readonly property real screenPreferredHeight: root.activeScreen && root.activeScreen.preferredOverlayHeight > 0
+                                                      ? root.activeScreen.preferredOverlayHeight : 0
+        readonly property real desiredOverlayHeight: screenPreferredHeight > 0 ? headerHeight + Metrics.scaled(12) + screenPreferredHeight :
+                                                                                 Metrics.scaled(820)
+        readonly property bool showCloseButton: !root.overlay || !(root.activeScreen
+                                                                   && root.activeScreen.hidesOverlayCloseButton
+                                                                   === true)
         width: root.overlay ? Math.min(parent.width - Metrics.pageMarginPx * 2, Metrics.scaled(760)) : parent.width
-        height: root.overlay ? Math.min(parent.height - Metrics.pageMarginPx * 2, Metrics.scaled(820)) : parent.height
+        height: root.overlay ? Math.min(maxOverlayHeight, Math.max(Metrics.scaled(220), desiredOverlayHeight)) :
+                               parent.height
 
         Rectangle {
             anchors.fill: parent
@@ -114,6 +128,8 @@ FocusScope {
             height: visible ? Metrics.touchTargetPx : 0
 
             IconButton {
+                objectName: "providerSurfaceCloseButton"
+                visible: frame.showCloseButton
                 anchors.verticalCenter: parent.verticalCenter
                 iconName: root.overlay ? "close" : "arrow_back"
                 accessibleName: root.overlay ? "Close" : "Back"

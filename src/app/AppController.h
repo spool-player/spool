@@ -65,6 +65,7 @@ class AppController final : public QObject {
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
+    Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
     Q_PROPERTY(bool initialized READ initialized NOTIFY initializedChanged)
     Q_PROPERTY(QString connectionSpeedDescription READ connectionSpeedDescription NOTIFY streamingQualityChanged)
 
@@ -164,6 +165,9 @@ public:
 
     Q_INVOKABLE void initialize();
     void shutdown();
+    // Waits for the last stop report and item writes on their way to a source,
+    // which go with the providers. Runs its own event loop.
+    void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
@@ -232,6 +236,12 @@ public:
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
+    QString startupError() const
+    {
+        return m_startupError;
+    }
+    void setStartupError(const QString& message);
+    Q_INVOKABLE void quitWithFailure();
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE QString diagnosticsPreview() const;
     Q_INVOKABLE QString saveDiagnosticsReport();
@@ -282,6 +292,7 @@ signals:
     void playbackSourcesChanged();
     void bufferingPromptChanged();
     void errorTextChanged();
+    void startupErrorChanged();
     void initializedChanged();
     void aggressiveMemoryPressure();
     void toastMessage(const QString& message, bool isError);
@@ -325,7 +336,8 @@ private:
     QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
-        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {});
+        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
+        bool resumeQueueItem = false);
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -358,6 +370,7 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
+    void playbackStartFailed(const std::exception_ptr& error);
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
     // Into the group's queue while in a group, otherwise the local one.
@@ -405,6 +418,7 @@ private:
     ArtworkService *m_artwork = nullptr;
     PlayerController *m_player = nullptr;
     PlayQueueController *m_playQueue = nullptr;
+    QSet<QString> m_staleQueueItems;
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
@@ -461,10 +475,14 @@ private:
     MovieItem m_upNextItem;
     bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
+    // Wall-clock time the app left the foreground; a monotonic clock stops
+    // while the device sleeps.
+    qint64 m_awaySinceMs = 0;
     QTimer m_sleepTimer;
     bool m_initialized = false;
     QString m_busyText;
     QString m_errorText;
+    QString m_startupError;
     ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
     RequestGeneration m_libraryFilterOptionsGeneration;

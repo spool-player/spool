@@ -235,4 +235,80 @@ TestCase {
                     && view.currentItem.y + view.currentItem.height <= view.contentY + view.height + 1
         })
     }
+
+    function test_longPositionReadoutDoesNotIntersectStepperButtons_data() {
+        return [
+                    {
+                        tag: "desktop",
+                        width: 1280
+                    },
+                    {
+                        tag: "compact-phone",
+                        width: 412
+                    }
+                ]
+    }
+    function test_longPositionReadoutDoesNotIntersectStepperButtons(data) {
+        remote.selectTarget("account/target")
+        remote.positionTicks = String((1 * 3600 + 24 * 60 + 32) * 10000000)
+        remote.runtimeTicks = String((2 * 3600 + 18 * 60 + 45) * 10000000)
+        const item = createTemporaryObject(pageComponent, testCase, {
+                                               width: data.width,
+                                               height: 720
+                                           })
+        verify(item)
+        compare(item.stepperLabel("seek"), "1:24:32 / 2:18:45")
+        const view = findChild(item, "remoteControlsList")
+        verify(view)
+        const seekIndex = item.rows.findIndex(row => row.key === "seek")
+        verify(seekIndex >= 0)
+        view.positionViewAtIndex(seekIndex, ListView.Contain)
+        let seekRow = null
+        tryVerify(() => {
+            seekRow = view.itemAtIndex(seekIndex)
+            return seekRow !== null
+        })
+        const minus = findChild(seekRow, "menuRowStepperDecrease")
+        const label = findChild(seekRow, "menuRowStepperLabel")
+        const plus = findChild(seekRow, "menuRowStepperIncrease")
+        verify(minus && label && plus)
+        tryVerify(() => label.width > 0 && minus.width > 0 && plus.width > 0)
+        const minusBox = minus.mapToItem(seekRow, 0, 0, minus.width, minus.height)
+        const labelBox = label.mapToItem(seekRow, 0, 0, label.width, label.height)
+        const plusBox = plus.mapToItem(seekRow, 0, 0, plus.width, plus.height)
+        compare(label.text, "1:24:32 / 2:18:45")
+        verify(minusBox.x + minusBox.width <= labelBox.x + 0.5, "minus button intersects readout: " + (minusBox.x
+                                                                                                       + minusBox.width)
+               + " > " + labelBox.x)
+        verify(labelBox.x + labelBox.width <= plusBox.x + 0.5, "readout intersects plus button: " + (labelBox.x
+                                                                                                     + labelBox.width)
+               + " > " + plusBox.x)
+        verify(plusBox.x + plusBox.width <= seekRow.width + 0.5, "stepper exceeds row width: " + (plusBox.x
+                                                                                                  + plusBox.width)
+               + " > " + seekRow.width)
+    }
+
+    function test_keyHintHiddenWhenPointerOrTouchActive() {
+        const prevKeyboard = Metrics.keyboardFocusActive
+        const prevPointer = Metrics.pointerActive
+        const prevCoarse = Metrics.coarsePointer
+        try {
+            const item = page()
+            const hint = findChild(item, "remoteControlHint")
+            verify(hint)
+            Metrics.keyboardFocusActive = true
+            Metrics.pointerActive = false
+            Metrics.coarsePointer = false
+            compare(hint.visible, !Platform.touchscreen)
+            Metrics.pointerActive = true
+            compare(hint.visible, false)
+            Metrics.pointerActive = false
+            Metrics.coarsePointer = true
+            compare(hint.visible, false)
+        } finally {
+            Metrics.keyboardFocusActive = prevKeyboard
+            Metrics.pointerActive = prevPointer
+            Metrics.coarsePointer = prevCoarse
+        }
+    }
 }
