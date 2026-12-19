@@ -441,8 +441,8 @@ FocusScope {
                 onCountChanged: Qt.callLater(root.repair)
                 onHasHeaderActionChanged: Qt.callLater(root.repair)
                 // This view is already inset by its host; use its usable width.
-                cardWidth: Math.round(Metrics.rowCardWidth(root.width) * (cardKind === "poster" || cardKind === "square"
-                                                                          ? 1 : Metrics.landscapeCardRatio))
+                cardWidth: cardKind === "poster" || cardKind === "square" ? Metrics.rowCardWidth(root.width) : Metrics.rowLandscapeCardWidth(
+                                                                                root.width)
 
                 cardGap: Metrics.gapPx
                 wheelFlickable: sectionList

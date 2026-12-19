@@ -43,8 +43,10 @@ FocusScope {
                                                                                                             280), Math.ceil(
                                                                                                             channelNameSample.advanceWidth)
                                                                                                         + Metrics.scaled(
-                                                                                                            124))) : Metrics.scaled(
-                                                                                               200)
+                                                                                                            124))) : Math.min(
+                                                                                               Math.round(root.width
+                                                                                                          * 0.45), Metrics.scaled(
+                                                                                                   200))
     readonly property int rowHeight: Metrics.scaled(64)
 
     TextMetrics {
