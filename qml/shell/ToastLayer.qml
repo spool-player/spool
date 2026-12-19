@@ -15,6 +15,15 @@ Item {
     property var router: typeof Router !== "undefined" ? Router : null
     property var browse: typeof Browse !== "undefined" ? Browse : null
     property var liveTv: typeof LiveTv !== "undefined" ? LiveTv : null
+    // What already stands at the foot of the window: the bars, then the update
+    // card or an open menu on top of them. Toasts clear the tallest.
+    property real chromeInset: 0
+    property real cardTop: 0
+    property real menuTop: 0
+    readonly property real bottomInset: {
+        const covered = Math.max(cardTop, menuTop)
+        return covered > 0 ? covered + Metrics.scaled(12) : chromeInset > 0 ? chromeInset + Metrics.scaled(16) : 0
+    }
 
     function clearAction() {
         actionText = ""
@@ -155,10 +164,11 @@ Item {
     }
 
     Surface {
+        id: toastSurface
         objectName: "toastSurface"
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: Metrics.scaled(34)
+        anchors.bottomMargin: root.bottomInset > 0 ? root.bottomInset : Metrics.scaled(34)
         width: Math.min(parent.width - Metrics.pageMarginPx * 2, toastContent.implicitWidth + Metrics.scaled(42))
         height: Math.max(Metrics.controlHeightPx, toastContent.implicitHeight + Metrics.scaled(24))
         visible: root.message.length > 0
@@ -167,18 +177,21 @@ Item {
                                      Theme.border
         elevated: true
 
-        RowLayout {
+        GridLayout {
             id: toastContent
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: Metrics.scaled(21)
             anchors.rightMargin: Metrics.scaled(21)
-            spacing: Metrics.scaled(16)
+            columns: root.actionText.length > 0 && toastSurface.width < Metrics.scaled(380) ? 1 : 2
+            columnSpacing: Metrics.scaled(16)
+            rowSpacing: Metrics.scaled(8)
 
             AppText {
                 objectName: "toastMessage"
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: root.message
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: text
@@ -189,7 +202,9 @@ Item {
 
             ActionButton {
                 visible: root.actionText.length > 0
-                Layout.alignment: Qt.AlignVCenter
+                minimumWidth: 0
+                Layout.alignment: toastContent.columns === 1 ? Qt.AlignRight : Qt.AlignVCenter
+                Layout.maximumWidth: Math.max(0, toastContent.width)
                 text: root.actionText
                 kind: "flat"
                 onClicked: root.triggerAction()

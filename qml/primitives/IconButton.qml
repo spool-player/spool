@@ -59,6 +59,7 @@ T.Control {
         antialiasing: true
 
         Rectangle {
+            visible: border.width > 0
             anchors.fill: parent
             anchors.margins: -Metrics.scaled(4)
             radius: parent.radius + Metrics.scaled(4)

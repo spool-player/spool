@@ -97,13 +97,14 @@ Item {
 
     function handleControlsKey(key) {
         const zone = overlay.focusZone
+        const visibleActions = overlay.barActions !== undefined ? overlay.barActions : overlay.actions
         if (key === Qt.Key_Up) {
             overlay.showControls(zone === "actions" ? "timeline" : zone === "timeline" && overlay.segmentPromptVisible
                                                       ? "skip" : "back")
             return true
         }
         if (key === Qt.Key_Down) {
-            if (zone === "actions" && overlay.actions[overlay.actionIndex] === "pause") {
+            if (zone === "actions" && visibleActions[overlay.actionIndex] === "pause") {
                 overlay.openAudioSync()
                 return true
             }
@@ -135,7 +136,7 @@ Item {
             else if (overlay.focusZone === "timeline")
                 overlay.seekBy(10)
             else if (overlay.focusZone === "actions")
-                overlay.actionIndex = Math.min(overlay.actions.length - 1, overlay.actionIndex + 1)
+                overlay.actionIndex = Math.min(visibleActions.length - 1, overlay.actionIndex + 1)
             overlay.showControls(overlay.focusZone)
             return true
         }

@@ -1963,8 +1963,9 @@ FocusScope {
         anchors.bottomMargin: 0
         anchors.right: parent.right
         anchors.rightMargin: 0
-        width: root.listMode ? grid.cellWidth - Metrics.gapPx : Math.max(0, grid.width - grid.leftMargin
-                                                                         - grid.rightMargin)
+        width: Math.min(parent.width, root.listMode ? grid.cellWidth - Metrics.gapPx : Math.max(0, grid.width
+                                                                                                - grid.leftMargin
+                                                                                                - grid.rightMargin))
 
         height: implicitHeight
         info: root.mediaInfo

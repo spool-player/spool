@@ -105,14 +105,18 @@ T.Control {
 
         SecondaryText {
             anchors.left: parent.left
+            anchors.right: parent.right
             anchors.top: parent.top
             anchors.leftMargin: row.textInset + Metrics.scaled(1)
+            anchors.rightMargin: Metrics.scaled(15)
             anchors.topMargin: Metrics.scaled(7)
             visible: row.label.length > 0
             text: row.label
             color: Theme.textSecondary
             font.pixelSize: Metrics.metaSizePx + Metrics.scaled(2)
             font.weight: Font.Medium
+            maximumLineCount: 1
+            elide: Text.ElideRight
         }
     }
 

@@ -18,6 +18,7 @@ SettingRow {
 
     valueText: selectedText
     valueTextVisible: false
+    compactFooterTrailingCount: 1
 
     function move(direction) {
         if (options.length <= 0)
@@ -33,10 +34,14 @@ SettingRow {
         readonly property int sidePadding: Metrics.scaled(14)
 
         Layout.alignment: Qt.AlignVCenter
+        Layout.fillWidth: root.compactLayout
+        Layout.minimumWidth: 0
         // Hug the value instead of always reserving the widest field: short
         // answers like "Blue" should not sit in a field of empty chrome. The
         // row layout reserves this space so long labels cannot run under it.
-        Layout.preferredWidth: Math.min(root.availableWidth * 0.5, Math.max(Metrics.scaled(140), Math.min(valueLabel.implicitWidth
+        Layout.preferredWidth: root.compactLayout ? -1 : Math.min(root.availableWidth * 0.5, Math.max(Metrics.scaled(
+                                                                                                          140), Math.min(
+                                                                                                          valueLabel.implicitWidth
                                                                                                           + chevron.width
                                                                                                           + sidePadding
                                                                                                           * 2 + Metrics.scaled(
