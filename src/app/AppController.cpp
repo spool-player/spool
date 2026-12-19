@@ -427,6 +427,7 @@ AppController::AppController(
     });
     connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this,
         [this] { showErrorToast(tr("Could not save watch history on this device.")); });
+    connect(&m_watchHistory, &WatchHistoryModel::savedHistoryLocked, this, &AppController::showErrorToast);
     connect(m_player, &PlayerController::playbackCheckpoint, this,
         [this](const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched) {
             if (m_historyPlaybackItem.id == itemId)

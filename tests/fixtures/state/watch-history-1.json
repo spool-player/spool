@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "accountId": "0123abcd-0000-4000-8000-000000000001",
+      "itemId": "0123abcd:episode-1",
+      "title": "Pilot",
+      "series": "Example Show",
+      "episode": "S1 E1",
+      "artworkId": "0123abcd:show",
+      "artworkTag": "tag-1",
+      "positionTicks": 6000000000,
+      "durationTicks": 24000000000,
+      "completed": false,
+      "watchedAt": 1700000000000
+    },
+    {
+      "accountId": "0123abcd-0000-4000-8000-000000000001",
+      "itemId": "0123abcd:film",
+      "title": "Example Film",
+      "series": "",
+      "episode": "",
+      "artworkId": "0123abcd:film",
+      "artworkTag": "tag-2",
+      "positionTicks": 54000000000,
+      "durationTicks": 54000000000,
+      "completed": true,
+      "watchedAt": 1690000000000
+    }
+  ]
+}

@@ -1,0 +1,344 @@
+// What Spool saved before, it still reads: tests/fixtures/state holds one
+// sample of every saved format. Changing a format adds a sample, it never edits
+// one. Newer and damaged files are never overwritten.
+#include "../providers/ProviderFixture.h"
+#include "TestMain.h"
+#include "TestRequire.h"
+#include "TestWait.h"
+#include "app/DownloadManager.h"
+#include "app/SettingsController.h"
+#include "app/SettingsSyncController.h"
+#include "cache/DatabaseManager.h"
+#include "common/StateFile.h"
+#include "media/MediaTypes.h"
+#include "models/WatchHistoryModel.h"
+#include "player/PlayQueueController.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/ProviderStore.h"
+#include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QTimeZone>
+
+#include <algorithm>
+#include <qcoro/qcorotask.h>
+
+using namespace Qt::StringLiterals;
+using namespace Spool;
+
+namespace {
+using SpoolTests::require;
+
+const QString account = u"0123abcd-0000-4000-8000-000000000001"_s;
+
+QByteArray read(const QString& path)
+{
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "read a saved file");
+    return file.readAll();
+}
+
+void write(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "write a saved file");
+}
+
+QByteArray sample(const char *name)
+{
+    return read(SpoolTests::fixturePath("tests/fixtures/state/") + QString::fromLatin1(name));
+}
+
+QStringList setAside(const QString& directory, const QString& name)
+{
+    return QDir(directory).entryList({ name + u".unreadable-*"_s }, QDir::Files, QDir::Name);
+}
+
+MovieItem film()
+{
+    MovieItem item;
+    item.id = u"0123abcd:film"_s;
+    item.title = u"Example Film"_s;
+    return item;
+}
+
+QVariant field(const WatchHistoryModel& history, int row, WatchHistoryModel::Role role)
+{
+    return history.data(history.index(row), role);
+}
+
+void historyRules(const QString& directory)
+{
+    const QString name = u"watch-history.json"_s;
+    const QString path = QDir(directory).filePath(name);
+    const auto play = [](WatchHistoryModel& history) {
+        history.setAccounts({ account }, { account });
+        history.record(account, film(), 100, 200, false);
+        history.record(account, film(), 200, 200, true);
+    };
+
+    const QByteArray newer = R"({"version":99,"entries":{"shape":"unknown"}})";
+    write(path, newer);
+    {
+        WatchHistoryModel history(path);
+        QStringList notices;
+        int failures = 0;
+        QObject::connect(&history, &WatchHistoryModel::savedHistoryLocked, &history,
+            [&](const QString& notice) { notices.append(notice); });
+        QObject::connect(&history, &WatchHistoryModel::saveFailed, &history, [&] { ++failures; });
+        require(!history.hasHistory(), "a newer watch history starts empty");
+        play(history);
+        require(history.resumePosition(account, film().id) == 0, "this session still remembers what it played");
+        history.setAccounts({}, {});
+        history.clearAll();
+        require(notices.size() == 1 && notices.front().contains(u"newer version"_s) && failures == 0,
+            "the viewer is told once that the history was left unchanged");
+    }
+    require(read(path) == newer && setAside(directory, name).isEmpty(), "a newer watch history is left untouched");
+
+    QFile::remove(path);
+    {
+        WatchHistoryModel history(path);
+        play(history);
+        write(path, newer);
+        MovieItem another = film();
+        another.id = u"0123abcd:another"_s;
+        history.record(account, another, 9'000'000'000, 36'000'000'000, false);
+        require(history.resumePosition(account, another.id) == 9'000'000'000, "playing on still works");
+    }
+    require(read(path) == newer, "what a newer Spool saves while this one runs is left untouched");
+
+    // A folder in its place stands for a file that cannot be read for a moment.
+    QFile::remove(path);
+    {
+        WatchHistoryModel history(path);
+        int failures = 0;
+        QObject::connect(&history, &WatchHistoryModel::saveFailed, &history, [&] { ++failures; });
+        history.setAccounts({ account }, { account });
+        require(QDir().mkpath(path), "block the watch history");
+        history.record(account, film(), 100, 200, false);
+        require(failures == 1 && QDir().rmdir(path), "a save that cannot read the file fails");
+        play(history);
+        require(failures == 1 && QFile::exists(path), "the next save works again");
+    }
+
+    // A copy from a clock that was ahead must not push out the one just made.
+    write(path + u".unreadable-29990101T000000000Z"_s, "ahead");
+    for (const QByteArray& damaged : { QByteArray("{\"version\":1,"), QByteArray(), QByteArray("{\"entries\":[]}"),
+             QByteArray("{\"version\":\"1\"}"), QByteArray("[1]") }) {
+        write(path, damaged);
+        {
+            WatchHistoryModel history(path);
+            play(history);
+        }
+        const QStringList copies = setAside(directory, name);
+        require(!copies.isEmpty() && copies.size() <= StateFile::MaxSetAside
+                && std::ranges::any_of(
+                    copies, [&](const QString& copy) { return read(QDir(directory).filePath(copy)) == damaged; }),
+            "a damaged watch history is set aside, and three copies are kept");
+        WatchHistoryModel reloaded(path);
+        reloaded.setAccounts({ account }, { account });
+        require(reloaded.rowCount() == 1, "a new watch history is written after the damaged one");
+    }
+    require(setAside(directory, name).size() == StateFile::MaxSetAside, "older damaged copies are removed");
+}
+
+void downloadRules(SourceHub& hub, const QString& directory)
+{
+    const QString name = u"downloads.json"_s;
+    const QString path = QDir(directory).filePath(name);
+    const QByteArray newer = R"({"version":99,"jobs":{"shape":"unknown"}})";
+    write(path, newer);
+    {
+        DownloadManager downloads(&hub, directory);
+        require(downloads.problem().contains(u"newer version"_s), "a newer download list is reported");
+        const QString destination = downloads.destination();
+        downloads.setEnabled(false);
+        downloads.setEnabled(true);
+        require(downloads.problem().contains(u"newer version"_s), "turning downloads on keeps the report");
+        QStringList toasts;
+        QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
+            [&](const QString& message, bool) { toasts.append(message); });
+        downloads.start(film().id, { { u"id"_s, u"original"_s } });
+        if (DownloadManager::supported())
+            require(toasts == QStringList { downloads.problem() } && downloads.problem().contains(u"newer version"_s),
+                "a download is refused with the reason");
+        require(downloads.jobs().isEmpty(), "no download starts that could not be remembered");
+        downloads.setDestination(QUrl::fromLocalFile(QDir(directory).filePath(u"elsewhere"_s)));
+        downloads.resetDestination();
+        downloads.clearFinished();
+        require(downloads.destination() == destination, "the download folder cannot change while the list is locked");
+    }
+    require(read(path) == newer && setAside(directory, name).isEmpty(), "a newer download list is left untouched");
+
+    QFile::remove(path);
+    {
+        DownloadManager downloads(&hub, directory);
+        write(path, newer);
+        downloads.clearFinished();
+    }
+    require(read(path) == newer, "a list a newer Spool saves while this one runs is left untouched");
+
+    const QByteArray damaged = "{\"version\":2,\"jobs\":[";
+    write(path, damaged);
+    {
+        DownloadManager downloads(&hub, directory);
+        require(downloads.problem().isEmpty(), "a damaged download list does not block downloads");
+    }
+    const QStringList copies = setAside(directory, name);
+    require(copies.size() == 1 && read(QDir(directory).filePath(copies.front())) == damaged,
+        "a damaged download list is set aside");
+    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 2,
+        "a new download list is written after the damaged one");
+}
+
+void jsonSamples(SourceHub& hub, const QString& directory)
+{
+    const QString list = QDir(directory).filePath(u"downloads.json"_s);
+    write(list, sample("downloads-1.json"));
+    {
+        DownloadManager downloads(&hub, directory);
+        const QVariantMap job = downloads.statusFor(u"0123abcd:film"_s);
+        require(downloads.jobs().size() == 1 && job.value(u"title"_s) == u"Example Film"_s
+                && job.value(u"state"_s) == u"paused"_s && job.value(u"total"_s).toLongLong() == 2048,
+            "download list version 1 loads");
+#ifdef Q_OS_UNIX
+        require(downloads.destination() == u"/example/downloads"_s, "version 1 keeps the download folder");
+#endif
+    }
+    write(list, sample("downloads-2.json"));
+    {
+        DownloadManager downloads(&hub, directory);
+        const QVariantMap episode = downloads.statusFor(u"0123abcd:episode-1"_s);
+        const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
+        require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"paused"_s
+                && episode.value(u"total"_s).toLongLong() == 2048,
+            "download list version 2 loads, and an interrupted download is paused");
+        require(downloads.statusFor(u"0123abcd:episode-2"_s).value(u"id"_s) == episode.value(u"id"_s),
+            "a download still covers every episode in its file");
+        require(gone.value(u"state"_s) == u"failed"_s, "a download whose file is gone says so");
+    }
+
+    const QString path = QDir(directory).filePath(u"watch-history.json"_s);
+    write(path, sample("watch-history-1.json"));
+    WatchHistoryModel history(path);
+    history.setAccounts({ account }, { account });
+    require(history.rowCount() == 2 && field(history, 0, WatchHistoryModel::TitleRole) == u"Pilot"_s
+            && field(history, 0, WatchHistoryModel::SeriesRole) == u"Example Show"_s
+            && field(history, 0, WatchHistoryModel::EpisodeRole) == u"S1 E1"_s
+            && field(history, 0, WatchHistoryModel::LastWatchedRole).toDateTime()
+                == QDateTime::fromMSecsSinceEpoch(1'700'000'000'000, QTimeZone::UTC)
+            && field(history, 1, WatchHistoryModel::CompletedRole).toBool()
+            && history.resumePosition(account, u"0123abcd:episode-1"_s) == 6'000'000'000,
+        "watch history version 1 loads");
+}
+
+void databaseSample(const QString& directory)
+{
+    {
+        auto raw = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"state-sample"_s);
+        raw.setDatabaseName(QDir(directory).filePath(u"state.sqlite"_s));
+        require(raw.open(), "sample database opens");
+        for (const QString& line : QString::fromUtf8(sample("state-3.sql")).split(u'\n', Qt::SkipEmptyParts)) {
+            QSqlQuery query(raw);
+            if (!line.startsWith(u"--"_s))
+                require(query.exec(line), "sample statement runs");
+        }
+        raw.close();
+    }
+    QSqlDatabase::removeDatabase(u"state-sample"_s);
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "state schema 3 opens");
+    const auto tracks = QCoro::waitFor(database.loadSeriesTrackPreferences({ account, u"0123abcd:show"_s }));
+    require(tracks.audio && tracks.audio->key == u"jpn"_s && tracks.audio->occurrence == 1 && !tracks.subtitle,
+        "saved track choices load");
+
+    const QString installs = QDir(directory).filePath(u"providers"_s);
+    require(ProviderPackage::install(ProviderFixture::package(u"fixture.store"_s), installs).has_value(),
+        "sample source installs");
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    ProviderManifest native;
+    native.id = u"fixture.native"_s;
+    native.name = u"Example"_s;
+    native.version = u"1.0.0"_s;
+    registry.addNativeModule(native, [directory](const QString& id, const QVariantMap&, QObject *parent) {
+        return new LocalProvider(id, { directory }, parent);
+    });
+    registry.loadModules();
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    const QVariantList accounts = registry.accounts();
+    require(accounts.size() == 1 && accounts.front().toMap().value(u"id"_s) == account
+            && accounts.front().toMap().value(u"label"_s) == u"Viewer"_s,
+        "saved accounts load");
+
+    QNetworkAccessManager network;
+    ProviderStore store(&registry, &database, &network, QUrl(u"https://store.example/"_s));
+    const auto origin = [&store] {
+        for (const QVariant& row : store.installedProviders())
+            if (row.toMap().value(u"id"_s) == u"fixture.store"_s)
+                return row.toMap().value(u"provenance"_s).toString();
+        return QString();
+    };
+    SpoolTests::waitUntil([&] { return origin() == u"url"_s; }, "where a source came from loads");
+
+    PlayQueueController queue;
+    queue.setPersistenceDatabase(&database);
+    QCoro::waitFor(queue.restorePersistedQueue([](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        std::vector<MovieItem> items;
+        for (const QString& id : ids) {
+            MovieItem item;
+            item.id = id;
+            item.title = id;
+            item.itemType = u"Movie"_s;
+            item.playable = true;
+            items.push_back(item);
+        }
+        co_return PlayQueueController::ResolvedItems { std::move(items), false };
+    }));
+    require(queue.count() == 3 && queue.currentIndex() == 1 && queue.shuffled() && queue.repeatMode() == u"RepeatAll"_s
+            && queue.itemAt(0).playlistItemId == u"entry-a"_s && queue.isUserQueued(0) && !queue.isUserQueued(1),
+        "the saved play queue loads");
+
+    SettingsController settings(&database, nullptr, nullptr);
+    SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
+    QCoro::waitFor(sync.loadLocalAsync());
+    require(!sync.enabled() && sync.accountId() == account, "settings sync choices load");
+}
+}
+
+SPOOL_TEST_MAIN("state-files")
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir root;
+    require(root.isValid(), "isolated state directory exists");
+    const auto directory = [&root](const QString& name) {
+        require(QDir(root.path()).mkpath(name), "state directory exists");
+        return root.filePath(name);
+    };
+    qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+    historyRules(directory(u"history"_s));
+    databaseSample(directory(u"database"_s));
+
+    DatabaseManager database;
+    require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    downloadRules(hub, directory(u"downloads-rules"_s));
+    jsonSamples(hub, directory(u"samples"_s));
+    return 0;
+}

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../common/StateFile.h"
+
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QSet>
@@ -65,6 +67,9 @@ signals:
     void filterChanged();
     void countChanged();
     void saveFailed();
+    // Once a session: the saved history must be left as it is, so what is
+    // watched now is only remembered until Spool closes.
+    void savedHistoryLocked(const QString& notice);
 
 private:
     struct Entry {
@@ -88,12 +93,15 @@ private:
     };
 
     void load();
-    bool save(const std::vector<Entry>& entries) const;
+    bool save(const std::vector<Entry>& entries);
+    bool locked() const;
     void replace(std::vector<Entry> entries);
     void rebuildRows();
     bool accountVisible(const QString& account) const;
 
     const QString m_filePath;
+    StateFile::Status m_fileStatus = StateFile::Status::Missing;
+    bool m_lockAnnounced = false;
     std::vector<Entry> m_entries;
     std::vector<int> m_rows;
     std::optional<QSet<QString>> m_retained;

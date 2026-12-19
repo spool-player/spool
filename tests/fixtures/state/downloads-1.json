@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "destination": "/example/downloads",
+  "jobs": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "itemId": "0123abcd:film",
+      "title": "Example Film",
+      "option": { "id": "original", "label": "Original" },
+      "path": "/example/downloads/Example Film.mp4",
+      "temporary": "/example/downloads/Example Film.mp4.part",
+      "metadata": { "title": "Example Film", "type": "Movie" },
+      "state": "paused",
+      "error": "",
+      "received": "512",
+      "total": "2048"
+    }
+  ]
+}

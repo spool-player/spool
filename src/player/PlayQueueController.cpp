@@ -42,6 +42,9 @@ namespace {
         const QJsonValue current = root.value(QStringLiteral("currentIndex"));
         const QJsonValue shuffled = root.value(QStringLiteral("shuffled"));
         const QString repeat = root.value(QStringLiteral("repeatMode")).toString();
+        // A queue from another version is dropped on purpose, newer ones too: it
+        // is a convenience for this session and must not keep playback waiting.
+        // Anything the user would miss goes through StateFile instead.
         if (!version.isDouble() || version.toDouble() != kQueueStateVersion || !current.isDouble() || !shuffled.isBool()
             || !root.value(QStringLiteral("items")).isArray() || !root.value(QStringLiteral("order")).isArray()
             || (repeat != QStringLiteral("RepeatNone") && repeat != QStringLiteral("RepeatAll")

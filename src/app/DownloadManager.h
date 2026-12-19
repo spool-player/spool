@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../common/StateFile.h"
 #include "../provider/DownloadSource.h"
 #include <QHash>
 #include <QObject>
@@ -62,7 +63,7 @@ public:
     }
     QString problem() const
     {
-        return m_problem;
+        return m_problem.isEmpty() ? lockedNotice() : m_problem;
     }
     // A multi-episode row names the other items of its file and the file, so
     // a download of any of them counts as this item's download.
@@ -106,6 +107,9 @@ private:
     void finish(const std::shared_ptr<Job>& job, const QString& error = {}, bool keepPartial = false);
     void resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job>>& jobs);
     bool persist();
+    StateFile openList();
+    // Empty unless the saved list is locked.
+    QString lockedNotice() const;
     void restore();
     // The job already holding this file, if one is underway or complete.
     std::shared_ptr<Job> liveJobFor(
@@ -116,12 +120,16 @@ private:
     QString m_dataRoot;
     QString m_destination;
     QString m_problem;
+    // Locked: the saved list stays as it is. Nothing is written and no download
+    // starts, because neither could be remembered.
+    StateFile::Status m_listStatus = StateFile::Status::Missing;
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;
     static constexpr int maximumActiveDownloads = 2;
+    static constexpr int listVersion = 2;
     bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
     mutable QVariantList m_libraryFilesSnapshot;

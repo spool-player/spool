@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "destination": "/example/downloads",
+  "jobs": [
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "itemId": "0123abcd:episode-1",
+      "title": "Example Show S1 E1–E2",
+      "option": { "id": "original", "label": "Original" },
+      "destination": "/example/other",
+      "etag": "\"example-1\"",
+      "lastModified": "Mon, 01 Jan 2024 00:00:00 GMT",
+      "path": "/example/other/Example Show S1 E1-E2.mkv",
+      "temporary": "/example/other/Example Show S1 E1-E2.mkv.part",
+      "metadata": {
+        "title": "Example Show S1 E1–E2",
+        "type": "Episode",
+        "coveredItemIds": ["0123abcd:episode-1", "0123abcd:episode-2"],
+        "mediaFileId": "0123abcd:file-1"
+      },
+      "state": "downloading",
+      "error": "",
+      "received": "512",
+      "total": "2048"
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "itemId": "0123abcd:gone",
+      "title": "Deleted Film",
+      "option": { "id": "original", "label": "Original" },
+      "destination": "/example/downloads",
+      "etag": "",
+      "lastModified": "",
+      "path": "/example/downloads/Deleted Film.mp4",
+      "temporary": "",
+      "metadata": { "title": "Deleted Film", "type": "Movie" },
+      "state": "complete",
+      "error": "",
+      "received": "2048",
+      "total": "2048"
+    }
+  ]
+}
