@@ -1,7 +1,6 @@
 #include "DownloadManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
-#include "../common/StateFile.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
 #include "../platform/AndroidDownloadStorage.h"
@@ -224,7 +223,7 @@ void DownloadManager::setEnabled(bool enabled)
     if (!enabled)
         cancelAll();
     else
-        m_problem = m_lockedNotice;
+        m_problem.clear();
     if (guard)
         emit enabledChanged();
     if (guard)
@@ -337,11 +336,11 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
             emit toastRequested(m_problem, true);
         return;
     }
-    if (!m_lockedNotice.isEmpty()) {
-        m_problem = m_lockedNotice;
+    if (const QString notice = lockedNotice(); !notice.isEmpty()) {
+        m_problem = notice;
         emit changed();
         if (guard)
-            emit toastRequested(m_lockedNotice, true);
+            emit toastRequested(notice, true);
         return;
     }
     const bool selected = itemId == m_selectionItemId;
@@ -1135,10 +1134,33 @@ void DownloadManager::chooseFolder()
 {
     m_androidStorage->chooseFolder();
 }
+StateFile DownloadManager::openList()
+{
+    StateFile file = StateFile::open(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")), listVersion);
+    m_listStatus = file.status;
+    return file;
+}
+QString DownloadManager::lockedNotice() const
+{
+    switch (m_listStatus) {
+    case StateFile::Status::Newer:
+        return tr("The download list is from a newer version of Spool and was left unchanged.");
+    case StateFile::Status::Unavailable:
+        return tr("The download list could not be read and was left unchanged.");
+    default:
+        return {};
+    }
+}
 bool DownloadManager::persist()
 {
-    if (!m_lockedNotice.isEmpty()) {
-        m_problem = m_lockedNotice;
+    if (lockedNotice().isEmpty() && openList().status == StateFile::Status::Unavailable) {
+        // Busy for a moment, not locked: the next save tries again.
+        m_listStatus = StateFile::Status::Ready;
+        m_problem = tr("Could not save the download list.");
+        return false;
+    }
+    if (const QString notice = lockedNotice(); !notice.isEmpty()) {
+        m_problem = notice;
         return false;
     }
     QDir().mkpath(m_dataRoot);
@@ -1169,13 +1191,7 @@ bool DownloadManager::persist()
 }
 void DownloadManager::restore()
 {
-    const StateFile file = StateFile::open(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")), listVersion);
-    if (file.locked()) {
-        m_lockedNotice = file.status == StateFile::Status::Newer
-            ? tr("The download list is from a newer version of Spool and was left unchanged.")
-            : tr("The download list could not be read and was left unchanged.");
-        m_problem = m_lockedNotice;
-    }
+    const StateFile file = openList();
     const QJsonObject& root = file.root;
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
     if (!savedDestination.isEmpty()

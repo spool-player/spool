@@ -31,6 +31,7 @@
 #include <QTemporaryDir>
 #include <QTimeZone>
 
+#include <algorithm>
 #include <qcoro/qcorotask.h>
 
 using namespace Qt::StringLiterals;
@@ -106,6 +107,34 @@ void historyRules(const QString& directory)
     }
     require(read(path) == newer && setAside(directory, name).isEmpty(), "a newer watch history is left untouched");
 
+    QFile::remove(path);
+    {
+        WatchHistoryModel history(path);
+        play(history);
+        write(path, newer);
+        MovieItem another = film();
+        another.id = u"0123abcd:another"_s;
+        history.record(account, another, 9'000'000'000, 36'000'000'000, false);
+        require(history.resumePosition(account, another.id) == 9'000'000'000, "playing on still works");
+    }
+    require(read(path) == newer, "what a newer Spool saves while this one runs is left untouched");
+
+    // A folder in its place stands for a file that cannot be read for a moment.
+    QFile::remove(path);
+    {
+        WatchHistoryModel history(path);
+        int failures = 0;
+        QObject::connect(&history, &WatchHistoryModel::saveFailed, &history, [&] { ++failures; });
+        history.setAccounts({ account }, { account });
+        require(QDir().mkpath(path), "block the watch history");
+        history.record(account, film(), 100, 200, false);
+        require(failures == 1 && QDir().rmdir(path), "a save that cannot read the file fails");
+        play(history);
+        require(failures == 1 && QFile::exists(path), "the next save works again");
+    }
+
+    // A copy from a clock that was ahead must not push out the one just made.
+    write(path + u".unreadable-29990101T000000000Z"_s, "ahead");
     for (const QByteArray& damaged : { QByteArray("{\"version\":1,"), QByteArray(), QByteArray("{\"entries\":[]}"),
              QByteArray("{\"version\":\"1\"}"), QByteArray("[1]") }) {
         write(path, damaged);
@@ -115,7 +144,8 @@ void historyRules(const QString& directory)
         }
         const QStringList copies = setAside(directory, name);
         require(!copies.isEmpty() && copies.size() <= StateFile::MaxSetAside
-                && read(QDir(directory).filePath(copies.back())) == damaged,
+                && std::ranges::any_of(
+                    copies, [&](const QString& copy) { return read(QDir(directory).filePath(copy)) == damaged; }),
             "a damaged watch history is set aside, and three copies are kept");
         WatchHistoryModel reloaded(path);
         reloaded.setAccounts({ account }, { account });
@@ -151,6 +181,14 @@ void downloadRules(SourceHub& hub, const QString& directory)
         require(downloads.destination() == destination, "the download folder cannot change while the list is locked");
     }
     require(read(path) == newer && setAside(directory, name).isEmpty(), "a newer download list is left untouched");
+
+    QFile::remove(path);
+    {
+        DownloadManager downloads(&hub, directory);
+        write(path, newer);
+        downloads.clearFinished();
+    }
+    require(read(path) == newer, "a list a newer Spool saves while this one runs is left untouched");
 
     const QByteArray damaged = "{\"version\":2,\"jobs\":[";
     write(path, damaged);

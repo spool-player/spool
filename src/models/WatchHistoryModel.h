@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../common/StateFile.h"
+
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QSet>
@@ -91,13 +93,14 @@ private:
     };
 
     void load();
-    bool save(const std::vector<Entry>& entries) const;
+    bool save(const std::vector<Entry>& entries);
+    bool locked() const;
     void replace(std::vector<Entry> entries);
     void rebuildRows();
     bool accountVisible(const QString& account) const;
 
     const QString m_filePath;
-    QString m_lockedNotice;
+    StateFile::Status m_fileStatus = StateFile::Status::Missing;
     bool m_lockAnnounced = false;
     std::vector<Entry> m_entries;
     std::vector<int> m_rows;

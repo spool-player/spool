@@ -10,16 +10,23 @@
 namespace Spool {
 
 namespace {
+    // False when the file is still in place.
     bool setAside(const QString& path)
     {
         const QFileInfo info(path);
         const QString prefix = info.fileName() + QStringLiteral(".unreadable-");
         const QString time = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd'T'HHmmsszzz'Z'"));
-        if (!QFile::rename(path, info.dir().filePath(prefix + time)))
-            return false;
-        // The time in the name sorts oldest first.
-        const QStringList copies = info.dir().entryList({ prefix + u'*' }, QDir::Files, QDir::Name);
-        for (qsizetype i = 0; i + StateFile::MaxSetAside < copies.size(); ++i)
+        QString name = prefix + time;
+        for (int i = 1; i < 10 && info.dir().exists(name); ++i)
+            name = prefix + time + u'-' + QString::number(i);
+        // Another Spool may have moved it first.
+        if (!QFile::rename(path, info.dir().filePath(name)))
+            return !QFile::exists(path);
+        // The time in the name sorts oldest first, unless the clock was moved:
+        // the copy just made always stays.
+        QStringList copies = info.dir().entryList({ prefix + u'*' }, QDir::Files, QDir::Name);
+        copies.removeOne(name);
+        for (qsizetype i = 0; i + StateFile::MaxSetAside - 1 < copies.size(); ++i)
             QFile::remove(info.dir().filePath(copies.at(i)));
         return true;
     }

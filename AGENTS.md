@@ -64,11 +64,12 @@ compatibility shims for older provider/host builds.
 
 ## Saved State
 
-- Every store of something the user would miss carries a version. A version this
+- A new store of something the user would miss carries a version. A version this
   build does not know is left alone and not written for the session, and the
   viewer is told once: another build of Spool may have written it. A store that
-  cannot be read is set aside, never overwritten. JSON files get all of this
-  from `src/common/StateFile.h`. The play queue is the one deliberate exception.
+  cannot be read is set aside, never overwritten. A JSON file gets all of this
+  from `src/common/StateFile.h`, opened again before each write. The play queue
+  is a deliberate exception.
 - A format change adds a sample to `tests/fixtures/state/` and keeps loading the
   old ones (`tests/app/StateFilesTest.cpp`). Never edit a sample. Samples hold
   invented IDs and hosts only.

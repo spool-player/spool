@@ -29,7 +29,8 @@ struct StateFile {
     static constexpr int MaxSetAside = 3;
 
     // Reads path, whose "version" may be 1 to newestVersion. A file that is not
-    // such a document is renamed "<name>.unreadable-<UTC time>".
+    // such a document is renamed "<name>.unreadable-<UTC time>". Call it again
+    // before each write: another Spool may have saved in the meantime.
     static StateFile open(const QString& path, int newestVersion);
 };
 

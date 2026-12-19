@@ -29,6 +29,8 @@
      "reaches": "platformDefaultArtworkFormat() from AppleMobilePlatform"},
     {"name": "download-manager", "source": "tests/app/DownloadManagerTest.cpp", "platforms": ["ios", "tvos"],
      "reaches": "DownloadManager's iOS/tvOS mobile(), folder-choice and app-data destination branches"},
+    {"name": "state-files", "source": "tests/app/StateFilesTest.cpp", "platforms": ["ios", "tvos"],
+     "reaches": "DownloadManager's iOS/tvOS destination and the saved files in the app's sandbox"},
     {"name": "tvos-credentials", "source": "tests/platform/TvOSRuntimeSmoke.mm", "platforms": ["tvos"],
      "reaches": "Keychain round trip and sandbox persistence in a fresh tvOS process"}
   ],

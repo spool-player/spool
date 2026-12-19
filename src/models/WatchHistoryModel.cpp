@@ -1,6 +1,5 @@
 #include "WatchHistoryModel.h"
 
-#include "../common/StateFile.h"
 #include "../media/MediaTypes.h"
 
 #include <QDir>
@@ -249,12 +248,15 @@ void WatchHistoryModel::rebuildRows()
 
 void WatchHistoryModel::replace(std::vector<Entry> entries)
 {
-    if (!m_lockedNotice.isEmpty() && !std::exchange(m_lockAnnounced, true))
-        emit savedHistoryLocked(m_lockedNotice);
     if (!save(entries)) {
         emit saveFailed();
         return;
     }
+    if (locked() && !std::exchange(m_lockAnnounced, true))
+        emit savedHistoryLocked(m_fileStatus == StateFile::Status::Newer
+                ? tr("Watch history is from a newer version of Spool. It was left unchanged: this version cannot add "
+                     "to it or clear it.")
+                : tr("Watch history could not be read. It was left unchanged."));
     beginResetModel();
     m_entries = std::move(entries);
     rebuildRows();
@@ -265,10 +267,7 @@ void WatchHistoryModel::replace(std::vector<Entry> entries)
 void WatchHistoryModel::load()
 {
     const StateFile file = StateFile::open(m_filePath, historyVersion);
-    if (file.locked())
-        m_lockedNotice = file.status == StateFile::Status::Newer
-            ? tr("Watch history is from a newer version of Spool and was left unchanged.")
-            : tr("Watch history could not be read and was left unchanged.");
+    m_fileStatus = file.status;
 
     for (const auto& value : file.root.value(QStringLiteral("entries")).toArray()) {
         const auto row = value.toObject();
@@ -304,10 +303,22 @@ void WatchHistoryModel::load()
     });
 }
 
-bool WatchHistoryModel::save(const std::vector<Entry>& entries) const
+bool WatchHistoryModel::locked() const
 {
-    if (!m_lockedNotice.isEmpty())
-        return true; // Kept in memory only; the notice says so.
+    return m_fileStatus == StateFile::Status::Newer || m_fileStatus == StateFile::Status::Unavailable;
+}
+
+bool WatchHistoryModel::save(const std::vector<Entry>& entries)
+{
+    if (!locked()) {
+        const StateFile::Status now = StateFile::open(m_filePath, historyVersion).status;
+        // Busy for a moment, not locked: the next save tries again.
+        if (now == StateFile::Status::Unavailable)
+            return false;
+        m_fileStatus = now;
+    }
+    if (locked())
+        return true; // Kept in memory only; replace() says so.
     QJsonArray rows;
     for (const Entry& entry : entries) {
         rows.append(QJsonObject { { QStringLiteral("accountId"), entry.accountId },
