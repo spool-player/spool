@@ -381,6 +381,11 @@ public:
         return m_owner->fetchEpisodes(std::move(seriesId));
     }
 
+    bool reportsPlayback() const override
+    {
+        return m_owner->m_capabilities.testFlag(PlaybackReporting);
+    }
+
     QCoro::Task<void> reportPlaybackStart(PlaybackSession session, double rate, int volume, bool muted) override
     {
         return report(QStringLiteral("start"), session, session.startTimeTicks,
@@ -426,7 +431,7 @@ private:
 
     QCoro::Task<void> report(QString event, PlaybackSession session, qint64 positionTicks, QVariantMap args)
     {
-        if (!m_owner->m_capabilities.testFlag(PlaybackReporting))
+        if (!reportsPlayback())
             co_return;
         args.insert(QStringLiteral("event"), event);
         args.insert(QStringLiteral("itemId"), session.itemId);
