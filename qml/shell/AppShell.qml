@@ -157,17 +157,9 @@ KeyRouter {
         restoreMode: Binding.RestoreNone
     }
 
-    HoverHandler {
-        // Android can synthesize mouse hover around a touch sequence. It must
-        // not re-enable keyboard focus or resize controls between swipes.
-        enabled: !Platform.touchscreen
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onHoveredChanged: if (hovered) {
-                              Metrics.coarsePointer = false
-                              Metrics.keyboardFocusActive = true
-                              Metrics.pointerActive = true
-                          }
-    }
+    // Android can synthesize mouse hover around a touch sequence. It must
+    // not re-enable keyboard focus or resize controls between swipes.
+    trackDesktopPointer: !Platform.touchscreen
     focus: true
     backspaceNavigatesInTextInput: Platform.isTV
     webOsScanCodes: Platform.isWebOS

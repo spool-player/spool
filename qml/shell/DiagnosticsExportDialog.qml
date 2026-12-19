@@ -18,7 +18,6 @@ OverlayDialog {
 
     preferredWidth: 720
     padding: 20
-    panelColor: Theme.floatingPanel
     viewportMargin: 16
     z: 200
     Accessible.role: Accessible.Dialog

@@ -300,7 +300,11 @@ FocusScope {
         if (!isFinite(seconds))
             return "Unknown"
         const whole = Math.max(0, Math.floor(seconds))
-        return Math.floor(whole / 60) + ":" + (whole % 60 < 10 ? "0" : "") + whole % 60
+        const hours = Math.floor(whole / 3600)
+        const minutes = Math.floor((whole % 3600) / 60)
+        const secs = whole % 60
+        const pad = value => (value < 10 ? "0" : "") + value
+        return hours > 0 ? hours + ":" + pad(minutes) + ":" + pad(secs) : minutes + ":" + pad(secs)
     }
     function adjustmentValue(key) {
         return key === editingKey ? editedValue : key === "seek" ? Number(remote.positionTicks) / 10000000 : Number(
@@ -470,9 +474,14 @@ FocusScope {
                 }
             }
         }
+        readonly property bool showKeyHint: !root.compact && Metrics.keyboardFocusActive && !Metrics.pointerActive &&
+                                            !Metrics.coarsePointer && !Platform.touchscreen
         AppText {
+            id: statusBanner
+            objectName: "remoteControlHint"
             Layout.fillWidth: true
-            visible: !root.compact || root.remote.problem.length > 0 || root.remote.busy || root.editingKey.length > 0
+            visible: root.remote.problem.length > 0 || root.remote.busy || root.editingKey.length > 0
+                     || parent.showKeyHint
             text: root.remote.problem || (root.remote.busy ? "Working…" : root.editingKey
                                                              ? "Left and Right adjust. OK saves; Back cancels." :
                                                                "Up and Down choose a control. OK activates or edits.")

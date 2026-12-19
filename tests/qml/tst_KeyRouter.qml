@@ -1,10 +1,15 @@
 import QtQuick
 import QtTest
 import "../../qml/shell" as Shell
+import "../../qml/theme" as ThemeModule
 
 TestCase {
     id: testCase
     name: "KeyRouter"
+    width: 400
+    height: 300
+    visible: true
+    when: windowShown
 
     property int routeCalls: 0
     property int backCalls: 0
@@ -658,5 +663,75 @@ TestCase {
         keyRouter.heldReleaseKey = Qt.Key_Right
         verify(keyRouter.pressContinuesHold(Qt.Key_Right))
         compare(keyRouter.heldReleaseKey, 0)
+    }
+
+    Component {
+        id: pointerScrollFixture
+        Shell.KeyRouter {
+            id: host
+            width: 320
+            height: 200
+            focus: true
+            trackDesktopPointer: true
+            property alias list: listView
+            activeTarget: listTarget
+            QtObject {
+                id: listTarget
+                function routeKey(key, phase, repeat) {
+                    if (phase === "press" && key === Qt.Key_Down) {
+                        listView.currentIndex = Math.min(listView.count - 1, listView.currentIndex + 1)
+                        listView.contentY += 40
+                        return true
+                    }
+                    return false
+                }
+            }
+            ListView {
+                id: listView
+                anchors.fill: parent
+                model: 20
+                clip: true
+                delegate: Rectangle {
+                    required property int index
+                    width: listView.width
+                    height: 40
+                    color: hover.hovered ? "blue" : "black"
+                    HoverHandler {
+                        id: hover
+                    }
+                }
+            }
+        }
+    }
+
+    function test_scrollingListUnderStationaryPointerKeepsPointerInactive() {
+        const prevPointer = ThemeModule.Metrics.pointerActive
+        const prevCoarse = ThemeModule.Metrics.coarsePointer
+        const prevKeyboard = ThemeModule.Metrics.keyboardFocusActive
+        try {
+            ThemeModule.Metrics.pointerActive = false
+            const host = createTemporaryObject(pointerScrollFixture, testCase)
+            verify(host)
+            host.forceActiveFocus()
+            verify(waitForRendering(host))
+            mouseMove(host, 120, 80)
+            tryCompare(ThemeModule.Metrics, "pointerActive", true)
+            keyClick(Qt.Key_Down)
+            verify(waitForRendering(host))
+            keyClick(Qt.Key_Down)
+            verify(waitForRendering(host))
+            verify(host.list.contentY > 0)
+            // Qt delivers a hover event at the same scene position when the scene
+            // moves beneath a stationary pointer; that must not re-enable pointerActive.
+            mouseMove(host, 120, 80)
+            compare(ThemeModule.Metrics.pointerActive, false)
+            // Moving the mouse to a new scene position turns pointerActive back on.
+            mouseMove(host, 140, 80)
+            tryCompare(ThemeModule.Metrics, "pointerActive", true)
+        } finally {
+            ThemeModule.Metrics.pointerActive = prevPointer
+            ThemeModule.Metrics.coarsePointer = prevCoarse
+            ThemeModule.Metrics.keyboardFocusActive = prevKeyboard
+        }
     }
 }

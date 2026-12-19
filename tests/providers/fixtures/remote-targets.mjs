@@ -67,7 +67,7 @@ export function createSource(config, sourceHost) {
             sourceHost.emit('fixtureRemoteList', {active: true});
             const get = () => {
                 sourceHost.emit('fixtureRemoteList', {active: false});
-                const target = id => ({id, name: id, detail: 'Fixture target', commands: actions,
+                const target = id => ({id, name: id, detail: settings.detail !== undefined ? settings.detail : 'Fixture target', commands: actions,
                     origins: id === 'a' && settings.origin ? [settings.origin, 'https://never-grant.invalid'] : [],
                     queueEditing: settings.readOnly ? 'none' : 'replace', customControls: true});
                 if (settings.tooMany) return {targets: Array.from({length: 129}, (_, n) => target(String(n)))};
