@@ -1873,7 +1873,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     waitUntil(
         [&] {
             return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
-                && mpvProperty(player, "secondary-sid") == "2";
+                && mpvProperty(player, "secondary-sid") == "2" && player.secondarySubtitleIndex() == 2;
         },
         "same-title restart matches the translation by title after reordering");
     restart.itemId = QStringLiteral("alternate");
@@ -1884,9 +1884,21 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     waitUntil(
         [&] {
             return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
-                && mpvProperty(player, "secondary-sid") == "2";
+                && mpvProperty(player, "secondary-sid") == "2" && player.secondarySubtitleIndex() == 2;
         },
         "switching sources carries both tracks without a series context");
+    player.m_subtitlePreferences.mode = QStringLiteral("OnlyForced");
+    player.selectSecondarySubtitle(0);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "sub-forced-events-only") == "yes"
+                && mpvProperty(player, "secondary-sid") == "no" && player.secondarySubtitleIndex() == 0;
+        },
+        "Only forced applies while one subtitle is on");
+    player.selectSecondarySubtitle(2);
+    waitUntil([&] { return mpvProperty(player, "sub-forced-events-only") == "no"; },
+        "a chosen translation shows its ordinary lines under Only forced");
+    player.m_subtitlePreferences.mode = QStringLiteral("Default");
     restart.mediaStreams.removeLast();
     restart.switchingSource = false;
     restart.restoreStreamSelection = true;

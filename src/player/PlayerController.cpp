@@ -2765,7 +2765,10 @@ void PlayerController::selectSecondarySubtitle(int index)
                     setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
             }
         }
-        // mpv shares the forced-event filter. Only an explicit primary overrides it.
+        // mpv's forced-event filter covers both subtitles. Left on, it would hide
+        // every ordinary line of a translation the viewer has just chosen.
+        if (prefs.mode == QLatin1String("OnlyForced") && !m_tracks.explicitlySelected(TrackKind::Subtitle))
+            setAsyncMpvProperty(handle, "sub-forced-events-only", index > 0 ? "no" : "yes");
     }
     if (index > 0) {
         setAsyncMpvProperty(handle, "secondary-sub-visibility", "yes");
