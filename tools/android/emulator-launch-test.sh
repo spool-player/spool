@@ -207,12 +207,17 @@ launcher_component() {
 fail() {
   local package="$1"
   shift
-  "$ADB" logcat -d >"$ARTIFACT_DIR/$package-logcat.txt" 2>/dev/null || true
-  "$ADB" exec-out screencap -p >"$ARTIFACT_DIR/$package-screen.png" 2>/dev/null || true
+  timeout -k 1 5 "$ADB" logcat -d >"$ARTIFACT_DIR/$package-logcat.txt" 2>/dev/null || true
+  timeout -k 1 5 "$ADB" exec-out screencap -p >"$ARTIFACT_DIR/$package-screen.png" 2>/dev/null || true
   # Raw logcat can contain provider credentials; archive it, never print it.
   echo "error: $*" >&2
   echo "note: full logcat and screenshot under $ARTIFACT_DIR" >&2
   exit 1
+}
+
+capture_stacks() {
+  # adb's own user may not dump a release build. Use su on the emulator image.
+  timeout -k 1 5 "$ADB" shell "su 0 debuggerd -b \$(pidof $1)" >"$ARTIFACT_DIR/$1-thread-stacks.txt" 2>&1 || true
 }
 
 launch_category() {
@@ -241,9 +246,7 @@ launch_category() {
   "$ADB" shell dumpsys activity activities | grep -F "$component" >/dev/null ||
     fail "$package" "$package activity is not present"
   if ! "$ADB" logcat -d -s Spool:V | grep -qF 'startup: QML source loaded'; then
-    # Taken first, while the app still hangs. adb's own user may not dump the
-    # threads of a release build; su on the emulator image may.
-    "$ADB" shell "su 0 debuggerd -b \$(pidof $package)" >"$ARTIFACT_DIR/$package-thread-stacks.txt" 2>&1 || true
+    capture_stacks "$package"
     # The app's own startup trail shows the phase it stopped in.
     "$ADB" logcat -d -s Spool:V | grep -F 'startup: ' | sed -E 's#https?://[^ ]+#<url>#g' | tail -n 20 >&2 || true
     fail "$package" "$package did not load its QML scene"
@@ -263,7 +266,7 @@ launch_category() {
 }
 
 startup_trail() {
-  "$ADB" logcat -d -s Spool:V | grep -F 'startup: ' | sed -E 's#https?://[^ ]+#<url>#g' | tail -n 8 >&2 || true
+  timeout -k 1 5 "$ADB" logcat -d -s Spool:V | grep -F 'startup: ' | sed -E 's#https?://[^ ]+#<url>#g' | tail -n 8 >&2 || true
 }
 
 resumed_activity() {
@@ -276,16 +279,31 @@ resumed_activity() {
 # shown, and `input` waits until the app has handled the key.
 key_during_startup() {
   local package="$1" key="$2" component watcher
+  local prefix="$ARTIFACT_DIR/$package-$key" trigger=no input_started=no
   component="$(launcher_component "$package" android.intent.category.LAUNCHER)"
   "$ADB" shell am force-stop "$package"
   "$ADB" logcat -b all -c
   timeout 30 "$ADB" shell \
-    "logcat -s Spool:V -e 'startup: loading QML shell' -m 1 >/dev/null && input keyevent $key" \
-    >/dev/null 2>&1 &
+    "logcat -s Spool:V -e 'startup: loading QML shell' -m 1 >/dev/null || exit 1
+     echo trigger
+     input keyevent $key &
+     pid=\$!
+     echo input
+     wait \$pid" >"$prefix-watcher.txt" 2>"$prefix-watcher.err" &
   watcher=$!
   sleep 1
   "$ADB" shell am start -n "$component" >/dev/null
-  if ! wait "$watcher"; then
+  if wait "$watcher"; then
+    return 0
+  else
+    local status=$?
+    grep -qx trigger "$prefix-watcher.txt" && trigger=yes
+    grep -qx input "$prefix-watcher.txt" && input_started=yes
+    echo "$key watcher exited $status, trigger seen=$trigger, input started=$input_started" >&2
+    capture_stacks "$package"
+    timeout -k 1 5 "$ADB" shell dumpsys input >"$prefix-input.txt" 2>&1 || true
+    timeout -k 1 5 "$ADB" shell dumpsys window | grep -i focus >"$prefix-focus.txt" || true
+    timeout -k 1 5 "$ADB" shell service check media.audio_policy >"$prefix-audio-policy.txt" 2>&1 || true
     startup_trail
     fail "$package" "$package did not take $key while its shell was loading"
   fi
