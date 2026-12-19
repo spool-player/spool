@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Spool
+import "../../qml/theme" as ThemeModule
 
 TestCase {
     id: testCase
@@ -124,5 +125,241 @@ TestCase {
         verify(filter.activeFocus)
         compare(browse.query.sortBy, "CommunityRating")
         compare(browse.query.sortOrder, "Descending")
+    }
+
+    function test_filterGroupCountsAndSelectionStyles() {
+        failOnWarning(/.*/)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.clearFilters()
+        browse.setSort("SortName", "Ascending")
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 1280,
+                                               height: 800
+                                           })
+        verify(page)
+        compare(page.activeFilterCount, 0)
+        page.openFilterMenu()
+        tryVerify(() => page.filterList && page.filterList.activeFocus)
+
+        const singleChoice = ["Watched state", "Decade", "From year", "Through year", "Minimum rating"]
+        const multiChoice = ["Genres", "Status", "Video", "Features"]
+        const categories = page.filterEntries.filter(entry => entry.kind === "category")
+        verify(categories.length >= singleChoice.length)
+        for (let i = 0; i < categories.length; ++i) {
+            compare(categories[i].detail, "", "No filter set should give empty detail for group: "
+                    + categories[i].sectionName)
+            if (singleChoice.indexOf(categories[i].sectionName) >= 0)
+                compare(categories[i].selectionStyle, "radio", "Single-choice group should report radio style: "
+                        + categories[i].sectionName)
+            if (multiChoice.indexOf(categories[i].sectionName) >= 0)
+                compare(categories[i].selectionStyle, "check", "Multi-choice group should report check style: "
+                        + categories[i].sectionName)
+        }
+
+        // Choosing Unwatched sets "1 selected" on Watched state only.
+        choose(page, "filterIndex", page.filterEntries, "Watched state")
+        const watchedOptions = page.filterEntries.filter(entry => entry.kind === "scalar" && entry.sectionName
+                                                                  === "Watched state")
+        verify(watchedOptions.length === 4)
+        for (let j = 0; j < watchedOptions.length; ++j)
+            compare(watchedOptions[j].selectionStyle, "radio")
+
+        choose(page, "filterIndex", page.filterEntries, "Unwatched")
+        compare(page.activeFilterCount, 1)
+        const updatedCategories = page.filterEntries.filter(entry => entry.kind === "category")
+        for (let k = 0; k < updatedCategories.length; ++k) {
+            const group = updatedCategories[k]
+            compare(group.detail, group.sectionName === "Watched state" ? "1 selected" : "",
+                    "Only Watched state should show 1 selected, got '" + group.detail + "' for " + group.sectionName)
+        }
+    }
+
+    function test_drawerClosesOnLibraryOrRouteChange() {
+        failOnWarning(/.*/)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.clearFilters()
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 1280,
+                                               height: 800
+                                           })
+        verify(page)
+        page.openFilterMenu()
+        tryVerify(() => page.filtersOpen && page.filterList && page.filterList.activeFocus)
+        choose(page, "filterIndex", page.filterEntries, "Watched state")
+        compare(page.expandedFilterSection, "Watched state")
+
+        ArtworkFixture.switchSparseLibrary("01234567:collections", "Collections")
+        compare(page.filtersOpen, false)
+        compare(page.expandedFilterSection, "")
+
+        page.openFilterMenu()
+        tryVerify(() => page.filtersOpen)
+        page.visible = false
+        compare(page.filtersOpen, false)
+    }
+
+    function test_sortMenuToolbarRingsLandscapeFitAndListPreview() {
+        failOnWarning(/.*/)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.clearFilters()
+        ThemeModule.Metrics.zoomPercent = 100
+        ThemeModule.Metrics.viewportWidth = 412
+        ThemeModule.Metrics.viewportHeight = 915
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 412,
+                                               height: 840
+                                           })
+        verify(page)
+
+        // Tall phone portrait: sort menu fits all rows including Release date without scrolling.
+        page.openSortMenu()
+        tryVerify(() => page.sortList && page.sortList.activeFocus && page.sortList.height > 0)
+        verify(page.sortList.contentHeight <= page.sortList.height,
+               "Sort menu should fit all rows on tall viewport: contentHeight=" + page.sortList.contentHeight
+               + " height=" + page.sortList.height)
+        page.closeMenus()
+
+        // Short phone landscape: sort menu scrolls with visible ListScrollBar, and first grid card fits cleanly.
+        ThemeModule.Metrics.viewportWidth = 915
+        ThemeModule.Metrics.viewportHeight = 412
+        page.width = 915
+        page.height = 350
+        wait(50)
+        page.openSortMenu()
+        tryVerify(() => page.sortList && page.sortList.activeFocus && page.sortList.height > 0)
+        const sortScrollBar = findChild(page, "menuScrollBar")
+        verify(sortScrollBar && sortScrollBar.visible, "Short sort menu must show ListScrollBar")
+        page.closeMenus()
+
+        const grid = findChild(page, "libraryResultsGrid")
+        verify(grid)
+        tryVerify(() => grid.currentItem && grid.currentItem.focusOutlineHeight > 0)
+        verify(grid.currentItem.focusOutlineHeight <= grid.height, "Focused card focus ring ("
+               + grid.currentItem.focusOutlineHeight + ") must fit inside grid height (" + grid.height
+               + ") on phone landscape")
+
+        // Filter, Sort, View toolbar buttons use the accent focus ring.
+        ThemeModule.Metrics.viewportWidth = 1280
+        ThemeModule.Metrics.viewportHeight = 800
+        page.width = 1280
+        page.height = 800
+        wait(50)
+        const buttonNames = ["libraryViewButton", "librarySortButton", "libraryFilterButton"]
+        for (let i = 0; i < buttonNames.length; ++i) {
+            const btn = findChild(page, buttonNames[i])
+            verify(btn, "Missing toolbar button: " + buttonNames[i])
+            btn.forceActiveFocus()
+            verify(btn.activeFocus)
+            const bg = findChild(btn, "toolbarButtonBg")
+            verify(bg, "Missing toolbar button background: " + buttonNames[i])
+            compare(bg.border.color, ThemeModule.Theme.accent, buttonNames[i] + " should use Theme.accent focus border")
+        }
+
+        // List view preview shows the selected item's poster URL.
+        page.listMode = true
+        tryVerify(() => page.paneItem && page.paneItem.movieId)
+        const poster = findChild(page, "libraryListPreviewPoster")
+        verify(poster && poster.imageUrl.length > 0, "List preview must bind selected item's poster URL")
+    }
+
+    SignalSpy {
+        id: reloadSpy
+        signalName: "reloadRequested"
+    }
+
+    function test_loadFailedShowsErrorAndRetries() {
+        failOnWarning(/.*/)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.clearFilters()
+        ArtworkFixture.clearSparseItems()
+        reloadSpy.target = browse
+        reloadSpy.clear()
+
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 1280,
+                                               height: 800
+                                           })
+        verify(page)
+        page.forceActiveFocus()
+
+        verify(browse.failLoad("Spool could not complete this action. Try again."))
+        const errorBox = findChild(page, "libraryErrorPlaceholder")
+        const retryBtn = findChild(page, "libraryRetryButton")
+        const emptyText = findChild(page, "libraryEmptyText")
+        verify(errorBox && retryBtn && emptyText)
+        verify(errorBox.visible)
+        verify(!emptyText.visible)
+        compare(errorBox.title, "Couldn't load this library")
+        compare(errorBox.detail, "Spool could not complete this action. Try again.")
+        tryVerify(() => retryBtn.activeFocus)
+
+        // Activating Try again requests a reload.
+        page.activate()
+        compare(reloadSpy.count, 1)
+        verify(!browse.loadFailed)
+        verify(!errorBox.visible)
+    }
+
+    function test_columnsStableAcrossFocusChipsAndKeyboard() {
+        failOnWarning(/.*/)
+        const browse = ArtworkFixture.prepareSparseLibrary(sources, nativeWindow, settings, 32, 0)
+        browse.clearFilters()
+        ArtworkFixture.setSparseMediaInfo(0, true)
+        ArtworkFixture.setSparseMediaInfo(1, false)
+        ThemeModule.Theme.technicalMetadataMode = "Always"
+        ThemeModule.Metrics.zoomPercent = 100
+        ThemeModule.Metrics.viewportWidth = 915
+        ThemeModule.Metrics.viewportHeight = 412
+
+        const component = Qt.createComponent("qrc:/qt/qml/Spool/qml/pages/LibraryGridPage.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        // Height sits right on the 5<->6 column boundary when mediaInfoBar toggles.
+        const page = createTemporaryObject(component, testCase, {
+                                               width: 915,
+                                               height: 370
+                                           })
+        verify(page)
+        const grid = findChild(page, "libraryResultsGrid")
+        const infoBar = findChild(page, "libraryMediaInfoBar")
+        const chips = findChild(page, "libraryFilterChips")
+        verify(grid && infoBar && chips)
+
+        // Focused item 0 has media info -> bar visible.
+        grid.currentIndex = 0
+        tryVerify(() => infoBar.visible)
+        const columnsWithBar = page.columns
+
+        // Moving focus to item 1 (no media info -> bar hidden) must not re-flow columns.
+        grid.currentIndex = 1
+        tryVerify(() => !infoBar.visible)
+        compare(page.columns, columnsWithBar,
+                "Stepping from an item with media info to one without must not change columns")
+
+        // Moving focus back to item 0 keeps the exact same columns.
+        grid.currentIndex = 0
+        tryVerify(() => infoBar.visible)
+        compare(page.columns, columnsWithBar)
+
+        // Showing filter chips must not re-flow columns.
+        browse.setQueryListValue("genres", "Drama", true)
+        tryVerify(() => chips.visible)
+        compare(page.columns, columnsWithBar, "Showing filter chips must not change columns")
+        browse.clearFilters()
+        tryVerify(() => !chips.visible)
+        compare(page.columns, columnsWithBar, "Clearing filter chips must not change columns")
+
+        // Opening the on-screen keyboard and shrinking the page height must not re-flow columns.
+        page.inputMethodVisible = true
+        page.height = 220
+        wait(20)
+        compare(page.columns, columnsWithBar, "Opening the on-screen keyboard must not change columns")
     }
 }

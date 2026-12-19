@@ -4,11 +4,15 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "SourceActions.js" as SourceActions
 
-// Who is watching, server by server. Viewers that are alternatives to one
-// another -- the users of one server, or one provider's activation family --
-// form a set: one person in it watches at a time, and the set decides what
-// happens at startup. Independent sets appear on Home together.
+// Every connected source in one list: what is connected, who is watching, and
+// whether anything needs the viewer. One card per source (a server and its
+// people, or one account of an account-type provider) with one labelled action
+// and a More menu; rare actions live on the source's own page.
+//
+// Opened at launch it asks who's watching for the sources that wait for a
+// choice; opened after a sign-in it asks how that source should start.
 FocusScope {
     id: root
 
@@ -21,8 +25,9 @@ FocusScope {
 
     property string pendingAccountId: ""
     property string notice: ""
+    property var menuSource: null
     property var menuPerson: null
-    property string startupMenuSet: ""
+    property var removingSource: null
     property var removingPerson: null
     property bool onboardingAsked: false
     property string onboardingViewerId: ""
@@ -33,53 +38,29 @@ FocusScope {
         onboardingAsked = false
     }
 
-    function moduleFor(id) {
-        return Providers.modules.find(module => module.id === id) || null
+    readonly property string updatePolicy: String(Settings.value("providers/updates") || "")
+    readonly property bool compact: !Metrics.laneAtLeast(root.width, "regular")
+
+    readonly property var sources: {
+        const all = SourceActions.buildSources(Providers.accounts)
+        if (!startupMode)
+            return all
+        // Sources waiting for a choice come first.
+        return all.filter(source => source.waiting).concat(all.filter(source => !source.waiting))
     }
 
-    readonly property var sections: {
-        const result = []
-        for (const account of Providers.accounts) {
-            let section = result.find(entry => entry.key === account.profileSet)
-            if (!section) {
-                section = {
-                    key: account.profileSet,
-                    moduleId: account.moduleId,
-                    providerName: String(account.providerName),
-                    iconUrl: account.iconUrl,
-                    profiles: Boolean(account.profiles),
-                    startupMode: String(account.startupMode || ""),
-                    servers: [],
-                    people: []
-                }
-                result.push(section)
-            }
-            const server = String(account.detail || "")
-            if (server.length > 0 && section.servers.indexOf(server) < 0)
-                section.servers.push(server)
-            let person = section.people.find(entry => entry.key === account.profile)
-            if (!person) {
-                person = {
-                    key: account.profile,
-                    set: section.key,
-                    moduleId: account.moduleId,
-                    label: String(account.label || account.providerName),
-                    accounts: []
-                }
-                section.people.push(person)
-            }
-            person.accounts.push(account)
-        }
-        for (const section of result) {
-            section.title = section.servers.length === 1 ? section.servers[0] : section.providerName
-            section.subtitle = section.servers.length > 1 ? section.servers.join(" · ") : section.providerName
-        }
-        return result
+    function updateFor(source) {
+        const entry = SourceActions.updateFor(Store.updates, source.moduleId)
+        return SourceActions.updateNeedsViewer(entry, updatePolicy) ? entry : null
+    }
+
+    function sourceByKey(key) {
+        return sources.find(source => source.key === key) || null
     }
 
     function person(key) {
-        for (const section of sections) {
-            const found = section.people.find(entry => entry.key === key)
+        for (const source of sources) {
+            const found = source.people.find(entry => entry.key === key)
             if (found)
                 return found
         }
@@ -87,8 +68,8 @@ FocusScope {
     }
 
     function personOf(accountId) {
-        for (const section of sections) {
-            for (const entry of section.people) {
+        for (const source of sources) {
+            for (const entry of source.people) {
                 if (entry.accounts.some(account => account.id === accountId))
                     return entry
             }
@@ -96,58 +77,9 @@ FocusScope {
         return null
     }
 
-    function stateOf(entry) {
-        const rows = entry ? entry.accounts : []
-        if (rows.some(account => account.removing))
-            return "removing"
-        if (rows.some(account => account.pending))
-            return "pending"
-        if (rows.some(account => account.needsSignIn))
-            return "signIn"
-        if (rows.some(account => account.connectionState === "failed"))
-            return "failed"
-        if (rows.some(account => account.running && account.enabled))
-            return "active"
-        if (rows.some(account => account.locked))
-            return "locked"
-        if (rows.some(account => account.connectionState === "choose"))
-            return "choose"
-        if (rows.some(account => account.enabled && account.connectionState === "starting"))
-            return "starting"
-        return "available"
-    }
-
-    function stateLabel(state) {
-        switch (state) {
-        case "removing":
-            return "Removing…"
-        case "pending":
-            return "Opening…"
-        case "active":
-            return "Watching"
-        case "signIn":
-            return "Sign in again"
-        case "failed":
-            return "Connection issue"
-        case "locked":
-            return "PIN required"
-        case "starting":
-            return "Connecting…"
-        default:
-            return ""
-        }
-    }
-
     function errorOf(entry) {
         const failing = entry ? entry.accounts.find(account => String(account.errorText || "").length > 0) : null
         return failing ? String(failing.errorText) : ""
-    }
-
-    readonly property string statusText: {
-        const pending = pendingAccountId.length > 0 ? personOf(pendingAccountId) : null
-        if (pending)
-            return "Opening " + pending.label + "… Complete any PIN request, or cancel."
-        return notice
     }
 
     Connections {
@@ -172,29 +104,33 @@ FocusScope {
             }
             // A removed profile needs no explanation; a cancelled one does.
             if (entry && root.errorOf(entry).length === 0) {
-                const section = root.sections.find(candidate => candidate.key === entry.set)
-                const active = section ? section.people.find(person => root.stateOf(person) === "active") : null
+                const source = root.sourceByKey(entry.set)
+                const active = source ? source.people.find(person => person.state === "watching") : null
                 root.notice = active ? "Nothing changed. " + active.label + " is still watching." : "Nothing changed."
             }
         }
+    }
+
+    function reconnect(entry) {
+        const context = Providers.beginSetup(entry.moduleId, entry.accounts[0].id, "reconnect")
+        if (context)
+            shell.openProviderScreen(context)
     }
 
     function openPerson(entry) {
         if (!entry || pendingAccountId.length > 0)
             return
         notice = ""
-        const state = stateOf(entry)
-        if (state === "removing")
-            return
-        if (state === "pending")
+        const state = entry.state
+        if (state === "removing" || state === "opening")
             return
         if (onboardingActive)
             onboardingViewerId = entry.accounts[0].id
         if (state === "signIn") {
-            shell.openProviderScreen(Providers.beginSetup(entry.moduleId, entry.accounts[0].id, "reconnect"))
+            reconnect(entry)
             return
         }
-        if (state === "active") {
+        if (state === "watching") {
             if (onboardingActive) {
                 onboardingAsked = true
                 return
@@ -209,6 +145,13 @@ FocusScope {
         Providers.useAccount(account.id)
     }
 
+    function cancelSource(source) {
+        for (const account of source.accounts) {
+            if (account.pending)
+                Providers.cancelActivation(account.id)
+        }
+    }
+
     function cancelPending() {
         const entry = pendingAccountId.length > 0 ? personOf(pendingAccountId) : null
         for (const account of entry ? entry.accounts : [])
@@ -216,111 +159,123 @@ FocusScope {
         return Boolean(entry)
     }
 
-    function personActions(entry) {
-        const state = stateOf(entry)
-        if (state === "removing")
-            return []
-        const actions = []
-        if (state === "pending")
-            actions.push({
-                             label: "Cancel opening",
-                             value: "cancel"
-                         })
-        else if (state === "signIn")
-            actions.push({
-                             label: "Sign in again",
-                             value: "signIn"
-                         })
-        else if (state === "failed")
-            actions.push({
-                             label: "Try again",
-                             value: "open"
-                         })
-        else if (state !== "active")
-            actions.push({
-                             label: "Watch as " + entry.label,
-                             value: "open"
-                         })
-        const running = entry.accounts.find(account => account.running && account.enabled)
-        if (running && running.hasSettings)
-            actions.push({
-                             label: "Account settings",
-                             value: "settings"
-                         })
-        if (running)
-            actions.push({
-                             label: "Hide from Home",
-                             value: "hide"
-                         })
-        actions.push({
-                         label: "Remove",
-                         value: "remove"
-                     })
-        return actions
+    function openDetails(source) {
+        // Back from the details page returns to this card.
+        if (typeof Router !== "undefined" && Router.checkpoint)
+            Router.checkpoint({
+                                  rowKey: "card:" + source.key
+                              })
+        shell.pushRoute("providerDetails", {
+                            moduleId: source.moduleId,
+                            set: source.key
+                        })
     }
 
-    function runAction(entry, action) {
-        if (action === "cancel")
-            entry.accounts.forEach(account => Providers.cancelActivation(account.id))
-        else if (action === "signIn")
-            shell.openProviderScreen(Providers.beginSetup(entry.moduleId, entry.accounts[0].id, "reconnect"))
-        else if (action === "open")
-            openPerson(entry)
+    function openAccountSettings(source) {
+        const account = SourceActions.settingsAccount(source)
+        const context = account ? Providers.openSettings(account.id) : null
+        if (context)
+            shell.openProviderScreen(context)
+        else
+            notice = "This account's settings aren't available until it's open."
+    }
+
+    function addTo(source) {
+        const context = source.kind === "server" ? Providers.beginSetup(source.moduleId, source.people[0].accounts[0].id) : Providers.beginSetup(
+                                                       source.moduleId)
+        if (context)
+            shell.openProviderScreen(context)
+    }
+
+    function runIssue(source, issue) {
+        const account = SourceActions.settingsAccount(source)
+        if (!account)
+            return
+        if (issue.action === "settings")
+            openAccountSettings(source)
+        else if (issue.action === "signIn")
+            reconnect(source.current || source.people[0])
+        else if (issue.action === "retry")
+            Providers.retryAccount(account.id)
+    }
+
+    function runPrimary(source) {
+        if (!source)
+            return
+        notice = ""
+        const primary = SourceActions.primaryAction(source, updateFor(source))
+        switch (primary.action) {
+        case "cancel":
+            cancelSource(source)
+            break
+        case "signIn":
+            reconnect(source.current)
+            break
+        case "retry":
+            Providers.retryAccount(SourceActions.settingsAccount(source).id)
+            break
+        case "issue":
+            runIssue(source, primary.issue)
+            break
+        case "update":
+            Store.update(source.moduleId)
+            break
+        case "watch":
+            openPerson(primary.person)
+            break
+        default:
+            openDetails(source)
+        }
+    }
+
+    function runMore(source, action) {
+        const account = SourceActions.settingsAccount(source)
+        const people = source.current ? source.current.accounts : []
+        if (action === "manage")
+            openDetails(source)
         else if (action === "settings")
-            shell.openProviderScreen(Providers.openSettings(entry.accounts.find(account => account.running).id))
-        else if (action === "hide")
-            entry.accounts.forEach(account => Providers.setAccountEnabled(account.id, false))
+            openAccountSettings(source)
+        else if (action === "playback")
+            shell.pushRoute("settings", {
+                                "sourceId": account.id
+                            })
+        else if (action === "hide" || action === "show")
+            people.forEach(row => Providers.setAccountEnabled(row.id, action === "show"))
+        else if (action === "add")
+            addTo(source)
+        else if (action === "remove")
+            removingSource = source
+    }
+
+    function runPersonAction(entry, action) {
+        if (action === "signIn")
+            reconnect(entry)
         else if (action === "remove")
             removingPerson = entry
     }
 
-    function startupOptions(section) {
-        const active = section ? section.people.find(entry => stateOf(entry) === "active") : null
-        const options = []
-        if (active)
-            options.push({
-                             label: "Always use " + active.label + (active.accounts.some(account
-                                                                                         => account.startupDefault)
-                                                                    ? " ✓" : ""),
-                             mode: "always",
-                             account: active.accounts.find(account => account.running).id
-                         })
-        options.push({
-                         label: "Choose a profile at startup" + (section && section.startupMode === "ask" ? " ✓" : ""),
-                         mode: "ask",
-                         account: section ? section.people[0].accounts[0].id : ""
-                     })
-        return options
+    // Focus moves between real items, row by row: each card and its More
+    // button, then its strip of people, and the page ends with Add an account.
+    function cards() {
+        const result = []
+        for (let i = 0; i < sourceRepeater.count; ++i) {
+            const card = sourceRepeater.itemAt(i)
+            if (card)
+                result.push(card)
+        }
+        return result
     }
 
-    function startupText(section) {
-        if (section.startupMode === "ask")
-            return "At startup: choose a profile"
-        const pinned = section.people.find(entry => entry.accounts.some(account => account.startupDefault))
-        if (section.startupMode === "always" && pinned)
-            return "At startup: " + pinned.label
-        return "Choose startup behavior"
-    }
-
-    // Focus moves between real items: each section offers a row of header
-    // controls and a row of people, and the page ends with Add server.
     function focusRows() {
         const rows = []
-        if (cancelButton.visible)
-            rows.push([cancelButton])
-        for (let i = 0; i < sectionRepeater.count; ++i) {
-            const section = sectionRepeater.itemAt(i)
-            if (!section)
-                continue
-            const header = section.headerStops()
-            if (header.length)
-                rows.push(header)
-            const tiles = section.tileStops()
-            if (tiles.length)
-                rows.push(tiles)
-        }
-        rows.push([addServerButton])
+        for (const card of cards())
+            rows.push(...card.stopRows())
+        rows.push([addAccountButton])
         return rows
+    }
+
+    function cardOf(item) {
+        return cards().find(card => card.stopRows().some(row => row.indexOf(item) >= 0)) || null
     }
 
     function focusPosition() {
@@ -341,10 +296,9 @@ FocusScope {
         }
     }
 
-    function activeTile() {
+    function focusedStop() {
         const position = focusPosition()
-        const item = position.row >= 0 ? position.rows[position.row][position.column] : null
-        return item && item.personKey !== undefined ? item : null
+        return position.row >= 0 ? position.rows[position.row][position.column] : null
     }
 
     function visibleCandidate(items) {
@@ -381,17 +335,19 @@ FocusScope {
         if (!item)
             return
         item.forceActiveFocus()
-        const point = item.mapToItem(flick.contentItem, 0, 0)
+        lastFocus = item.focusKey
+        // A card's strip of people scrolls into view with the card.
+        const card = cardOf(item)
+        const top = item.mapToItem(flick.contentItem, 0, 0).y
+        const bottom = card && item.focusKey.startsWith("card:") ? card.mapToItem(flick.contentItem, 0, card.height).y :
+                                                                   top + item.height
         const margin = Metrics.scaled(24)
-        if (point.y - margin < flick.contentY)
-            flick.contentY = Math.max(0, point.y - margin)
-        else if (point.y + item.height + margin > flick.contentY + flick.height)
-            flick.contentY = Math.min(Math.max(0, flick.contentHeight - flick.height), point.y + item.height + margin
-                                      - flick.height)
-    }
-
-    function tileFor(key) {
-        return stopFor(key)
+        if (top - margin < flick.contentY)
+            flick.contentY = Math.max(0, top - margin)
+        else if (bottom + margin > flick.contentY + flick.height)
+            flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), Math.min(top - margin,
+                                                                                                            bottom + margin
+                                                                                                            - flick.height)))
     }
 
     function stopFor(key) {
@@ -403,36 +359,48 @@ FocusScope {
         return null
     }
 
-    // Account updates rebuild the sections; keep the remote on what it was on.
-    property string lastFocus: ""
-    onSectionsChanged: Qt.callLater(restoreFocus)
+    function tileFor(personKey) {
+        return stopFor("person:" + personKey)
+    }
+
+    // Account updates rebuild the cards; keep the remote on what it was on.
+    property string lastFocus: String(routeArgs.rowKey || "")
+    onSourcesChanged: Qt.callLater(restoreFocus)
     function restoreFocus() {
-        if (!root.activeFocus || menuLoader.active || removeConfirmation.active || onboardingDialog.active
-                || focusPosition().row >= 0)
+        if (!root.activeFocus || modalVisible || focusPosition().row >= 0)
             return
         const target = stopFor(lastFocus)
-        if (target)
+        if (target && target.visible)
             focusStop(target)
         else
             focusInitial()
     }
 
+    function needsAttention(source) {
+        return source.state === "signIn" || source.state === "failed" || source.issues.some(issue => issue.severity !== "info")
+                || Boolean(updateFor(source))
+    }
+
     function focusInitial() {
-        const rows = focusRows()
         let target = null
         if (onboardingId.length > 0) {
             const entry = personOf(onboardingViewerId || onboardingId)
-            target = entry ? tileFor(entry.key) : null
+            target = entry ? (tileFor(entry.key) || stopFor("card:" + entry.set)) : null
         }
         if (!target && startupMode) {
-            const waiting = sections.find(section => section.people.some(entry => stateOf(entry) === "choose"))
-            target = waiting ? tileFor(waiting.people[0].key) : null
+            const waiting = sources.find(source => source.waiting)
+            if (waiting) {
+                const person = waiting.people.find(entry => entry.state === "choose") || waiting.people[0]
+                target = tileFor(person.key) || stopFor("card:" + waiting.key)
+            }
         }
+        if (!target && lastFocus.length > 0)
+            target = stopFor(lastFocus)
         if (!target) {
-            const tiles = rows.find(row => row.some(item => item.personKey !== undefined))
-            target = tiles ? tiles[0] : rows[rows.length - 1][0]
+            const attention = sources.find(source => needsAttention(source))
+            target = stopFor("card:" + (attention || sources[0] || {}).key)
         }
-        focusStop(target)
+        focusStop(target || addAccountButton)
     }
 
     function routeKey(key, phase, repeat) {
@@ -465,7 +433,9 @@ FocusScope {
                 focusStop(row[next])
             return true
         }
-        const nextRow = position.row + (key === Qt.Key_Up ? -1 : 1)
+        let nextRow = position.row + (key === Qt.Key_Up ? -1 : 1)
+        while (nextRow >= 0 && nextRow < rows.length && !rows[nextRow].some(item => item.visible && item.enabled))
+            nextRow += key === Qt.Key_Up ? -1 : 1
         if (nextRow < 0) {
             if (shell && !startupMode && !Providers.startupChoicePending)
                 shell.focusNavBar()
@@ -483,21 +453,33 @@ FocusScope {
             return removeConfirmation.item.activate()
         if (menuLoader.item)
             return menuLoader.item.activate()
-        const position = focusPosition()
-        const item = position.row >= 0 ? position.rows[position.row][position.column] : null
+        const item = focusedStop()
         if (!usableStop(item))
             return recoverVisibleFocus()
         if (item.personKey !== undefined)
             openPerson(person(item.personKey))
+        else if (item.focusKey.startsWith("card:"))
+            runPrimary(cardOf(item).source)
         else
             item.clicked()
     }
 
+    // Menu, or a long OK press: the focused card's More menu, or the focused
+    // person's menu.
     function longPress() {
-        const item = activeTile()
+        if (modalVisible)
+            return false
+        const item = focusedStop()
         if (!usableStop(item))
             return recoverVisibleFocus()
-        openPersonMenu(person(item.personKey), item)
+        if (item.personKey !== undefined) {
+            openPersonMenu(person(item.personKey), item)
+            return true
+        }
+        const card = cardOf(item)
+        if (!card)
+            return false
+        openMore(card.source, card.stopRows()[0][1])
         return true
     }
 
@@ -526,42 +508,45 @@ FocusScope {
         return false
     }
 
+    property Item menuAnchor: null
+    readonly property var menuActions: menuPerson ? SourceActions.personActions(menuPerson) : menuSource
+                                                    ? SourceActions.moreActions(menuSource) : []
+
+    function openMore(source, anchor) {
+        menuPerson = null
+        menuSource = source
+        menuAnchor = anchor
+        menuLoader.active = true
+    }
+
     function openPersonMenu(entry, anchor) {
         if (!entry)
             return
-        startupMenuSet = ""
+        menuSource = null
         menuPerson = entry
         menuAnchor = anchor
         menuLoader.active = true
     }
 
-    function openStartupMenu(section, anchor) {
+    function closeMenu(focusTarget) {
+        menuLoader.active = false
         menuPerson = null
-        startupMenuSet = section.key
-        menuAnchor = anchor
-        menuLoader.active = true
+        menuSource = null
+        if (focusTarget && focusTarget.visible)
+            focusStop(focusTarget)
+        if (focusPosition().row < 0)
+            focusInitial()
     }
 
-    property Item menuAnchor: null
-    readonly property var startupMenuSection: sections.find(section => section.key === startupMenuSet) || null
     readonly property var admittedPerson: onboardingId.length > 0 ? personOf(onboardingId) : null
     readonly property bool onboardingActive: Boolean(admittedPerson && admittedPerson.accounts.some(account
                                                                                                     => account.onboarding))
     readonly property var onboardingPerson: personOf(onboardingViewerId || onboardingId)
-    readonly property bool onboardingReady: Boolean(onboardingPerson && stateOf(onboardingPerson) === "active")
-    readonly property bool onboardingPending: Boolean(admittedPerson && stateOf(admittedPerson) === "pending")
+    readonly property bool onboardingReady: Boolean(onboardingPerson && onboardingPerson.state === "watching")
+    readonly property bool onboardingPending: Boolean(admittedPerson && admittedPerson.state === "opening")
     onOnboardingPendingChanged: {
         if (onboardingPending && pendingAccountId.length === 0)
             pendingAccountId = admittedPerson.accounts.find(account => account.pending).id
-    }
-
-    function closeMenu(focusTarget) {
-        menuLoader.active = false
-        menuPerson = null
-        startupMenuSet = ""
-        focusStop(focusTarget && focusTarget.visible ? focusTarget : null)
-        if (!root.activeTile() && !addServerButton.activeFocus)
-            focusInitial()
     }
 
     onOnboardingReadyChanged: if (onboardingReady)
@@ -588,256 +573,91 @@ FocusScope {
 
     Flickable {
         id: flick
+        objectName: "accountsList"
         anchors.fill: parent
         contentWidth: width
         contentHeight: content.implicitHeight + Metrics.pageMarginPx * 2
         boundsBehavior: Flickable.StopAtBounds
+        flickDeceleration: Metrics.flickDecelerationPx
+        maximumFlickVelocity: Metrics.maximumFlickVelocityPx
         clip: true
 
         ColumnLayout {
             id: content
-            width: Math.min(flick.width - Metrics.pageMarginPx * 2, Metrics.scaled(1080))
+            width: Math.max(0, Math.min(flick.width - Metrics.pageMarginPx * 2 - scrollBar.width, Metrics.scaled(Metrics.laneAtLeast(
+                                                                                                                     root.width,
+                                                                                                                     "wide") ? 1080 :
+                                                                                                                               900)))
             x: (flick.width - width) / 2
             y: Metrics.pageMarginPx
-            spacing: Metrics.scaled(20)
+            spacing: Metrics.scaled(root.compact ? 14 : 18)
 
             AppText {
+                objectName: "accountsTitle"
                 Layout.fillWidth: true
-                Layout.topMargin: Metrics.scaled(12)
-                text: root.onboardingId.length > 0 ? "Signing in…" : root.startupMode ? "Who's watching?" :
-                                                                                        "Profiles & servers"
-
+                Layout.topMargin: Metrics.scaled(8)
+                text: root.onboardingId.length > 0 ? "Signing in…" : root.startupMode ? "Who's watching?" : "Accounts"
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 horizontalAlignment: Text.AlignHCenter
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
 
             AppText {
                 Layout.fillWidth: true
+                visible: text.length > 0
                 text: root.onboardingId.length > 0 ? "Your library opens as soon as the server answers." :
                                                      root.startupMode
                                                      ? "Choose a profile for each server that asks. Other servers are already open." :
-                                                       "One person watches on each server at a time. Independent servers appear on Home together."
+                                                       ""
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 color: Theme.textSecondary
             }
 
-            RowLayout {
+            AppText {
+                id: status
+                objectName: "accountsNotice"
                 Layout.fillWidth: true
-                visible: root.statusText.length > 0
-                spacing: Metrics.scaled(12)
-
-                AppText {
-                    id: status
-                    Layout.fillWidth: true
-                    text: root.statusText
-                    wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
-                    color: Theme.textSecondary
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                }
-                ActionButton {
-                    id: cancelButton
-                    readonly property string focusKey: "cancelPending"
-                    visible: root.pendingAccountId.length > 0
-                    kind: "flat"
-                    text: "Cancel"
-                    onClicked: {
-                        root.focusStop(cancelButton)
-                        root.cancelPending()
-                    }
-                }
+                visible: text.length > 0
+                text: root.notice
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
+                color: Theme.textSecondary
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
             }
 
             Repeater {
-                id: sectionRepeater
-                model: root.sections
+                id: sourceRepeater
+                model: root.sources
 
-                delegate: ColumnLayout {
-                    id: sectionItem
+                delegate: SourceCard {
+                    id: card
                     required property var modelData
+                    source: modelData
                     Layout.fillWidth: true
-                    spacing: Metrics.scaled(12)
-
-                    function headerStops() {
-                        return [providerSettingsButton, startupButton, addProfileButton,
-                                addServerButtonInSection].filter(item => item.visible)
-                    }
-                    function tileStops() {
-                        const tiles = []
-                        for (let i = 0; i < people.count; ++i) {
-                            const tile = people.itemAt(i)
-                            if (tile)
-                                tiles.push(tile)
-                        }
-                        return tiles
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Metrics.scaled(12)
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Metrics.scaled(12)
-
-                            ProviderIcon {
-                                Layout.preferredWidth: Metrics.scaled(36)
-                                Layout.preferredHeight: Metrics.scaled(36)
-                                source: sectionItem.modelData.iconUrl
-                                name: sectionItem.modelData.providerName
-                                seed: sectionItem.modelData.moduleId
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 0
-                                AppText {
-                                    Layout.fillWidth: true
-                                    text: sectionItem.modelData.title
-                                    font.pixelSize: Metrics.bodySizePx + 4
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
-                                SecondaryText {
-                                    Layout.fillWidth: true
-                                    text: sectionItem.modelData.subtitle
-                                    elide: Text.ElideRight
-                                }
-                            }
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: Metrics.scaled(12)
-                            ActionButton {
-                                id: providerSettingsButton
-                                readonly property string focusKey: "provider:" + sectionItem.modelData.key
-                                onActiveFocusChanged: if (activeFocus)
-                                                          root.lastFocus = focusKey
-                                kind: "flat"
-                                iconName: "settings"
-                                text: "Settings"
-                                onClicked: {
-                                    root.focusStop(providerSettingsButton)
-                                    root.shell.pushRoute("providerDetails", {
-                                                             moduleId: sectionItem.modelData.moduleId
-                                                         })
-                                }
-                            }
-                            ActionButton {
-                                id: startupButton
-                                readonly property string focusKey: "startup:" + sectionItem.modelData.key
-                                onActiveFocusChanged: if (activeFocus)
-                                                          root.lastFocus = focusKey
-                                kind: "flat"
-                                iconName: "power_settings_new"
-                                text: root.startupText(sectionItem.modelData)
-                                onClicked: {
-                                    root.focusStop(startupButton)
-                                    root.openStartupMenu(sectionItem.modelData, startupButton)
-                                }
-                            }
-                            ActionButton {
-                                id: addProfileButton
-                                readonly property string focusKey: "add:" + sectionItem.modelData.key
-                                onActiveFocusChanged: if (activeFocus)
-                                                          root.lastFocus = focusKey
-                                visible: sectionItem.modelData.profiles
-                                kind: "flat"
-                                iconName: "person_add"
-                                text: "Add profile"
-                                onClicked: {
-                                    root.focusStop(addProfileButton)
-                                    root.shell.openProviderScreen(Providers.beginSetup(sectionItem.modelData.moduleId,
-                                                                                       sectionItem.modelData.people[0].accounts[0].id))
-                                }
-                            }
-                            ActionButton {
-                                id: addServerButtonInSection
-                                readonly property string focusKey: "addServer:" + sectionItem.modelData.key
-                                readonly property var installedModule: root.moduleFor(sectionItem.modelData.moduleId)
-                                onActiveFocusChanged: if (activeFocus)
-                                                          root.lastFocus = focusKey
-                                visible: Boolean(installedModule && installedModule.needsAccount)
-                                kind: "flat"
-                                iconName: "dns"
-                                text: "Add a server"
-                                onClicked: {
-                                    root.focusStop(addServerButtonInSection)
-                                    const context = Providers.beginSetup(sectionItem.modelData.moduleId,
-                                                                         sectionItem.modelData.people[0].accounts[0].id,
-                                                                         "addServer")
-                                    if (context)
-                                        root.shell.openProviderScreen(context)
-                                }
-                            }
-                        }
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: Metrics.scaled(24)
-
-                        Repeater {
-                            id: people
-                            model: sectionItem.modelData.people
-
-                            delegate: ProfileTile {
-                                id: tile
-                                required property var modelData
-                                readonly property string personKey: modelData.key
-                                // Rebuilt tiles must not take focus; restoreFocus decides.
-                                focus: false
-                                readonly property string focusKey: modelData.key
-                                onActiveFocusChanged: if (activeFocus)
-                                                          root.lastFocus = focusKey
-                                readonly property string profileState: root.stateOf(modelData)
-                                tileSize: Metrics.scaled(Metrics.laneAtLeast(root.width, "regular") ? 120 : 96)
-                                focused: activeFocus && Metrics.keyboardFocusActive
-                                username: modelData.label
-                                readonly property var installedModule: root.moduleFor(modelData.moduleId)
-                                providerId: modelData.moduleId
-                                providerName: installedModule ? installedModule.name : ""
-                                providerIcon: installedModule ? installedModule.iconUrl : ""
-                                errorText: root.errorOf(modelData)
-                                detail: {
-                                    const label = root.stateLabel(tile.profileState)
-                                    // One person can span several servers of an activation family.
-                                    const servers = modelData.accounts.length > 1 ? modelData.accounts.length
-                                                                                    + " servers" : ""
-                                    return [label, servers].filter(part => part.length > 0).join(" · ")
-                                }
-                                detailColor: tile.profileState === "failed" || tile.profileState === "signIn"
-                                             ? Theme.errorText : tile.profileState === "active" ? Theme.accent :
-                                                                                                  Theme.textMuted
-                                badgeIcon: tile.profileState === "locked" ? "lock" : tile.profileState === "signIn"
-                                                                            ? "key" : tile.profileState === "failed"
-                                                                              ? "error_outline" : ""
-                                badgeAlert: tile.profileState === "failed" || tile.profileState === "signIn"
-                                busy: tile.profileState === "pending" || tile.profileState === "starting"
-                                      || tile.profileState === "removing"
-                                opacity: tile.profileState === "active" || tile.profileState === "pending" ? 1 : 0.85
-                                onAccepted: {
-                                    root.focusStop(tile)
-                                    root.openPerson(tile.modelData)
-                                }
-                                onContextRequested: {
-                                    root.focusStop(tile)
-                                    root.openPersonMenu(tile.modelData, tile)
-                                }
-                            }
-                        }
-                    }
+                    compact: root.compact
+                    startup: root.startupMode
+                    update: root.updateFor(modelData)
+                    onStopFocused: item => root.lastFocus = item.focusKey
+                    onPrimaryRequested: root.runPrimary(card.source)
+                    onMoreRequested: anchor => root.openMore(card.source, anchor)
+                    onPersonRequested: entry => root.openPerson(entry)
+                    onPersonMenuRequested: (entry, tile) => root.openPersonMenu(entry, tile)
+                    onAddRequested: root.addTo(card.source)
                 }
             }
 
             ActionButton {
-                id: addServerButton
-                readonly property string focusKey: "addServer"
+                id: addAccountButton
+                objectName: "addAccountButton"
+                readonly property string focusKey: "addAccount"
                 onActiveFocusChanged: if (activeFocus)
                                           root.lastFocus = focusKey
                 Layout.alignment: Qt.AlignHCenter
-                Layout.topMargin: Metrics.scaled(8)
+                Layout.topMargin: Metrics.scaled(6)
                 kind: "secondary"
                 iconName: "add"
                 text: "Add an account"
@@ -846,30 +666,39 @@ FocusScope {
         }
     }
 
+    ListScrollBar {
+        id: scrollBar
+        objectName: "accountsScrollBar"
+        width: visible ? implicitWidth : 0
+        anchors.top: flick.top
+        anchors.bottom: flick.bottom
+        anchors.right: flick.right
+        flickable: flick
+    }
+
     Loader {
         id: menuLoader
         anchors.fill: parent
         active: false
         z: 200
         sourceComponent: OptionPickerDialog {
-            readonly property var actions: root.menuPerson ? root.personActions(root.menuPerson) : root.startupOptions(
-                                                                 root.startupMenuSection)
+            objectName: "accountsMenu"
+            readonly property var actions: root.menuActions
             visible: true
             anchorItem: root.menuAnchor
-            title: root.menuPerson ? root.menuPerson.label : "At startup"
+            title: root.menuPerson ? root.menuPerson.label : root.menuSource ? root.menuSource.title : ""
             options: actions.map(action => action.label)
-            currentIndex: root.menuPerson ? 0 : Math.max(0, actions.findIndex(action => action.label.endsWith(" ✓")))
+            currentIndex: 0
             onSelected: index => {
                 const action = actions[index]
                 const anchor = root.menuAnchor
-                if (root.menuPerson) {
-                    const entry = root.menuPerson
-                    root.closeMenu(anchor)
-                    root.runAction(entry, action.value)
-                    return
-                }
+                const entry = root.menuPerson
+                const source = root.menuSource
                 root.closeMenu(anchor)
-                Providers.setStartupChoice(action.account, action.mode)
+                if (entry)
+                    root.runPersonAction(entry, action.value)
+                else if (source)
+                    root.runMore(source, action.value)
             }
             onDismissed: root.closeMenu(root.menuAnchor)
         }
@@ -882,10 +711,10 @@ FocusScope {
 
         z: 210
         sourceComponent: ConfirmationDialog {
-            readonly property var section: root.sections.find(entry => entry.key === root.onboardingPerson.set)
+            readonly property var source: root.sourceByKey(root.onboardingPerson.set)
             title: "When Spool starts"
-            message: "Use " + root.onboardingPerson.label + (section && section.title !== root.onboardingPerson.label
-                                                             ? " on " + section.title : "")
+            message: "Use " + root.onboardingPerson.label + (source && source.title !== root.onboardingPerson.label
+                                                             ? " on " + source.title : "")
                      + " every time, or choose a profile at startup? You can change this here later."
             cancelText: "Not now"
             alternativeText: "Choose a profile at startup"
@@ -900,28 +729,38 @@ FocusScope {
     Loader {
         id: removeConfirmation
         anchors.fill: parent
-        active: Boolean(root.removingPerson)
+        active: Boolean(root.removingSource || root.removingPerson)
         z: 210
         sourceComponent: ConfirmationDialog {
-            readonly property bool syncAccount: typeof SettingsSync !== "undefined" && root.removingPerson.accounts.some(
-                                                    account => account.id === SettingsSync.accountId)
-            title: "Remove profile?"
-            message: "Remove " + root.removingPerson.label
-                     + " from Spool on this device? Their server account and media will not be deleted." + (syncAccount
-                                                                                                            ? " This is your settings sync account. Sync will pause until you choose another account." :
-                                                                                                              "")
+            objectName: "removeConfirmation"
+            readonly property var rows: root.removingSource ? root.removingSource.accounts : root.removingPerson
+                                                              ? root.removingPerson.accounts : []
+            readonly property bool syncAccount: typeof SettingsSync !== "undefined" && rows.some(account => account.id
+                                                                                                            === SettingsSync.accountId)
+            title: "Remove from this device?"
+            message: (root.removingSource ? SourceActions.removeSourceMessage(root.removingSource) :
+                                            root.removingPerson ? SourceActions.removePersonMessage(root.sourceByKey(
+                                                                                                        root.removingPerson.set),
+                                                                                                    root.removingPerson) :
+                                                                  "") + (syncAccount
+                                                                         ? " This is your settings sync account. Sync will pause until you choose another account." :
+                                                                           "")
             confirmText: "Remove"
             destructive: true
             onAccepted: {
-                for (const account of root.removingPerson.accounts)
+                for (const account of rows)
                     Providers.removeAccount(account.id)
+                root.removingSource = null
                 root.removingPerson = null
                 Qt.callLater(root.focusInitial)
             }
             onDismissed: {
-                const tile = root.tileFor(root.removingPerson.key)
+                const key = root.removingSource ? "card:" + root.removingSource.key : "person:"
+                                                  + root.removingPerson.key
+
+                root.removingSource = null
                 root.removingPerson = null
-                root.focusStop(tile)
+                root.focusStop(root.stopFor(key))
             }
         }
     }

@@ -204,6 +204,7 @@ AppController::AppController(
             [provider](const QString& id) { return provider->accountOf(id); },
             [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
         this);
+    connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
@@ -1423,7 +1424,7 @@ void AppController::loadMoreCurrentItems()
     };
     const auto onError = [this](const std::exception_ptr& error) {
         m_browse->setLoadingMore(false);
-        showFailure(exceptionMessage(error));
+        showPageFailure(exceptionMessage(error));
     };
 
     Async::runLatest(this,
@@ -2095,9 +2096,20 @@ void AppController::showErrorToast(const QString& message)
     showToast(message, true);
 }
 
+void AppController::showPageErrorToast(const QString& message)
+{
+    if (!message.trimmed().isEmpty())
+        emit pageErrorToast(message);
+}
+
 void AppController::showFailure(const QString& detail, UserErrorFormatter::Context context)
 {
     showErrorToast(Diagnostics::userError(detail, context));
+}
+
+void AppController::showPageFailure(const QString& detail, UserErrorFormatter::Context context)
+{
+    showPageErrorToast(Diagnostics::userError(detail, context));
 }
 
 // A play that failed before it reached the player ends every loading state,
@@ -2243,7 +2255,9 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
         m_browse->setPage(page, cacheKey, append);
     } catch (const std::exception& error) {
         setBusy(false);
-        showFailure(QString::fromUtf8(error.what()));
+        const QString message = Diagnostics::userError(QString::fromUtf8(error.what()));
+        if (append || !m_browse->failLoad(message))
+            showPageErrorToast(message);
         return;
     }
     // Keep the warm cache in sync with what the user just saw so the next
@@ -2305,8 +2319,9 @@ void AppController::beginBrowse(BrowseLoad mode)
             showCurrentItemsPage(result.page, cacheKey, false);
         },
         [this](const std::exception_ptr& error) {
-            m_browse->setLoadingMore(false);
-            showFailure(exceptionMessage(error));
+            const QString message = Diagnostics::userError(exceptionMessage(error));
+            if (!m_browse->failLoad(message))
+                showPageErrorToast(message);
         });
 }
 

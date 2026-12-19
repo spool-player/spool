@@ -333,5 +333,44 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(!session.descriptor().isValid(), "reset clears descriptor");
     require(session.items()->count() == 0, "reset clears items");
 
+    // First-page load failure vs retry vs failed refresh over cached items.
+    session.enterLibrary(library, account);
+    session.clear();
+    int errorSignals = 0;
+    QObject::connect(&session, &BrowseSessionController::loadErrorChanged, [&errorSignals]() { ++errorSignals; });
+    session.setLoadingMore(true);
+    require(session.failLoad(QStringLiteral("Spool could not complete this action. Try again.")),
+        "first-page failure with empty model enters failed state");
+    require(session.loadFailed() && !session.loadingMore()
+            && session.loadError() == QStringLiteral("Spool could not complete this action. Try again.")
+            && errorSignals == 1,
+        "loadFailed and loadError reflect the user-facing failure message");
+    const int reloadsBeforeRetry = reloads;
+    session.retry();
+    require(!session.loadFailed() && session.loadError().isEmpty() && reloads == reloadsBeforeRetry + 1
+            && errorSignals == 2,
+        "retry clears the failed state and requests a reload");
+    require(session.failLoad(QStringLiteral("The server took too long to respond.")),
+        "a subsequent empty failure sets the failed state again");
+    require(session.loadFailed(), "failed state set before recovery");
+    session.setPage(page, QStringLiteral("recovered"), false);
+    require(!session.loadFailed() && session.loadError().isEmpty() && session.items()->count() == 1,
+        "a successful page clears the failed state");
+
+    // Failed refresh over cached items keeps items and does not enter failed state.
+    session.beginRefresh();
+    require(!session.failLoad(QStringLiteral("Spool could not complete this action. Try again.")),
+        "failed refresh over cached items does not enter inline failed state");
+    require(!session.loadFailed() && session.loadError().isEmpty() && !session.loadingMore()
+            && session.items()->count() == 1,
+        "cached items remain visible and loadFailed stays false after failed refresh");
+
+    // Unnormalized default filter values do not count as active filters.
+    require(Spool::activeLibraryFilterCount(QVariantMap { { QStringLiteral("watched"), QStringLiteral("") },
+                { QStringLiteral("yearFrom"), 0 }, { QStringLiteral("yearTo"), 0 },
+                { QStringLiteral("minRating"), 0.0 }, { QStringLiteral("alphabet"), QStringLiteral("") } })
+            == 0,
+        "default/empty filter entries count as zero active filters");
+
     return EXIT_SUCCESS;
 }

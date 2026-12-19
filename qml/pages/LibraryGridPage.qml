@@ -15,7 +15,42 @@ FocusScope {
     property bool listMode: false
     property string touchPreviewItemId: ""
     readonly property string lane: Metrics.lane(width)
-    property int columns: listMode ? 1 : Metrics.columns(width)
+    readonly property int baseColumns: listMode ? 1 : Metrics.columns(width)
+    property bool inputMethodVisible: Qt.inputMethod.visible
+    // Compute the vertical budget for column sizing without depending on
+    // focus-driven chrome (mediaInfoBar), filter chips, or transient keyboard
+    // height so moving focus or toggling chips never re-flows the grid.
+    readonly property real computedGridHeight: {
+        const topChrome = contentTopMargin + Metrics.scaled(44) + 12 + Metrics.scaled(6)
+        const bottomChrome = Theme.technicalMetadataMode === "Always" ? (mediaInfoBar.implicitHeight + Metrics.scaled(
+                                                                             10)) : 0
+        return Math.max(0, height - topChrome - bottomChrome)
+    }
+    property real stableGridHeight: 0
+
+    function syncStableGridHeight() {
+        if (!inputMethodVisible && computedGridHeight > 0)
+            stableGridHeight = computedGridHeight
+    }
+    onComputedGridHeightChanged: syncStableGridHeight()
+    onInputMethodVisibleChanged: syncStableGridHeight()
+
+    readonly property int columns: {
+        if (listMode)
+            return 1
+        const base = baseColumns
+        const availableHeight = stableGridHeight
+        if (availableHeight <= 0 || width <= 0)
+            return base
+        const labelBudget = Metrics.scaled(64)
+        const maxArtHeight = availableHeight - labelBudget - grid.focusPadding * 2
+        if (maxArtHeight <= Metrics.scaled(60))
+            return base
+        const maxCellWidth = maxArtHeight / artworkAspect + Metrics.gapPx
+        const trackWidth = Math.max(1, width - Metrics.pageMarginPx - grid.leftMargin - grid.rightMargin)
+        const minForHeight = Math.ceil(trackWidth / Math.max(1, maxCellWidth))
+        return Math.min(12, Math.max(base, minForHeight))
+    }
     readonly property bool largeZoom: Metrics.uiScalePercent >= 150
     readonly property bool smallZoom: Metrics.uiScalePercent <= 100
     readonly property int contentTopMargin: Math.max(Metrics.scaled(8), Math.round(Metrics.pageMarginPx * 0.4))
@@ -85,12 +120,27 @@ FocusScope {
     readonly property var filterOptions: Browse.filterOptions
     readonly property int activeFilterCount: Browse.filterActiveCount
     readonly property bool browseLoading: Browse.loadingMore
+    readonly property bool browseLoadFailed: Boolean(Browse.loadFailed)
+    readonly property bool showingLoadError: grid.count === 0 && !browseLoading && browseLoadFailed
+    readonly property string browseIdentity: String(Browse.viewKind || "") + "|" + String(Browse.libraryId || "") + "|"
+                                             + String(Browse.containerId || "") + "|" + String(Browse.title || "")
     // Fixed descriptor-backed pages reuse this grid but have no library
     // switcher, sort, or filter controls.
     readonly property bool isFixedBrowseView: ["genre", "studio", "playlist", "boxset", "folder", "artist"].indexOf(
         Browse.viewKind) >= 0
     onIsFixedBrowseViewChanged: if (isFixedBrowseView)
                                     closeMenus()
+    onVisibleChanged: if (!visible)
+                          resetOpenMenus(false)
+    onBrowseIdentityChanged: resetOpenMenus(true)
+    onShowingLoadErrorChanged: {
+        if (showingLoadError) {
+            if (visible && (activeFocus || grid.activeFocus) && !libraryOpen && !sortOpen && !filtersOpen)
+                InputKeys.focus(loadErrorPlaceholder.actionButton)
+        } else if (loadErrorPlaceholder.actionButton.activeFocus) {
+            InputKeys.focus(grid)
+        }
+    }
     focus: true
     // An empty library is an answer, not a wait. The page is showing its empty
     // state and the transition that brought it up is over; requiring a
@@ -106,14 +156,17 @@ FocusScope {
     property var recoveryGesture: ({
                                        "key": 0
                                    })
-    Component.onCompleted: if (activeFocus)
-                               InputKeys.focus(grid)
+    Component.onCompleted: {
+        syncStableGridHeight()
+        if (activeFocus)
+            InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
+    }
     onActiveFocusChanged: {
         clearPendingPointerNavigation()
         if (!activeFocus)
             recoveryGesture.key = 0
         if (activeFocus)
-            InputKeys.focus(grid)
+            InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
     }
 
     component ToolbarButton: FocusScope {
@@ -143,12 +196,14 @@ FocusScope {
         }
 
         Rectangle {
+            objectName: "toolbarButtonBg"
             anchors.fill: parent
             radius: Theme.radiusSmall
-            color: buttonRoot.checked ? Theme.accentPanel : (buttonRoot.activeFocus || hover.hovered) ? Theme.bgHover :
-                                                                                                        Theme.bgRaised
-            border.width: buttonRoot.activeFocus ? 2 : 1
-            border.color: buttonRoot.activeFocus ? Theme.textPrimary : buttonRoot.checked ? Theme.accent : Theme.border
+            color: buttonRoot.checked ? Theme.accentPanel : buttonRoot.activeFocus ? Theme.focusedFill : hover.hovered
+                                                                                     ? Theme.bgHover : Theme.bgRaised
+            border.width: buttonRoot.activeFocus ? Theme.focusBorderWidth : Theme.hoverBorderWidth
+            border.color: (buttonRoot.activeFocus || buttonRoot.checked) ? Theme.accent : hover.hovered ? Theme.borderStrong :
+                                                                                                          Theme.border
             antialiasing: true
         }
 
@@ -436,6 +491,7 @@ FocusScope {
                          key: key,
                          value: String(value),
                          kind: "list",
+                         selectionStyle: "check",
                          checked: listHas(key, value)
                      })
     }
@@ -449,6 +505,7 @@ FocusScope {
                          label: label,
                          key: key,
                          kind: "bool",
+                         selectionStyle: "check",
                          checked: boolHas(key, true)
                      })
     }
@@ -463,6 +520,7 @@ FocusScope {
                          key: key,
                          value: value,
                          kind: "nullableBool",
+                         selectionStyle: "check",
                          checked: boolHas(key, value)
                      })
     }
@@ -553,17 +611,20 @@ FocusScope {
             ++index
             while (index < entries.length && !entries[index].section) {
                 options.push(entries[index])
-                if (entries[index].checked)
+                if (entries[index].checked && LibraryFilters.isNarrowingChoice(entries[index]))
                     ++selected;
                 ++index
             }
             if (options.length === 0)
                 continue
+            const groupStyle = options.every(option => LibraryFilters.selectionStyleFor(option) === "radio") ? "radio" :
+                                                                                                               "check"
             grouped.push({
                              label: sectionName,
                              detail: selected > 0 ? selected + " selected" : "",
                              sectionName: sectionName,
                              kind: "category",
+                             selectionStyle: groupStyle,
                              iconName: expandedFilterSection === sectionName ? "expand_less" : "expand_more"
                          })
             if (expandedFilterSection === sectionName)
@@ -624,12 +685,26 @@ FocusScope {
         })
     }
 
-    function closeMenus() {
-        const target = filtersOpen ? filterMenuReturnFocus : sortOpen ? sortButton : libraryOpen ? libraryButton : grid
+    function resetOpenMenus(restoreFocus) {
+        const hadMenuFocus = (libraryList && libraryList.activeFocus) || (sortList && sortList.activeFocus) || (
+                  filterList && filterList.activeFocus)
         libraryOpen = false
         sortOpen = false
         filtersOpen = false
-        InputKeys.focus(target.visible ? target : grid)
+        expandedFilterSection = ""
+        if (restoreFocus && hadMenuFocus && visible)
+            InputKeys.focus(showingLoadError ? loadErrorPlaceholder.actionButton : grid)
+    }
+
+    function closeMenus() {
+        const fallbackTarget = showingLoadError ? loadErrorPlaceholder.actionButton : grid
+        const target = filtersOpen ? filterMenuReturnFocus : sortOpen ? sortButton : libraryOpen ? libraryButton :
+                                                                                                   fallbackTarget
+
+        libraryOpen = false
+        sortOpen = false
+        filtersOpen = false
+        InputKeys.focus(target.visible ? target : fallbackTarget)
     }
 
     function hasShell() {
@@ -1019,6 +1094,14 @@ FocusScope {
         if (filterChips.activeFocus)
             return filterChips.routeKey(key, phase)
 
+        if (loadErrorPlaceholder.visible && loadErrorPlaceholder.actionButton.activeFocus) {
+            if (!InputKeys.isDirection(key))
+                return false
+            if (phase === "press" && key === Qt.Key_Up)
+                focusToolbar()
+            return true
+        }
+
         const toolbar = toolbarButtons()
         const toolbarIndex = toolbar.findIndex(function (button) {
             return button.activeFocus
@@ -1030,7 +1113,8 @@ FocusScope {
                 return true
             }
             if (key === Qt.Key_Down) {
-                InputKeys.focus(filterChips.visible ? filterChips : grid)
+                InputKeys.focus(filterChips.visible ? filterChips : root.showingLoadError
+                                                      ? loadErrorPlaceholder.actionButton : grid)
                 return true
             }
             if (key === Qt.Key_Left || key === Qt.Key_Right) {
@@ -1108,6 +1192,8 @@ FocusScope {
             filterChips.activate()
         else if (clearFiltersButton.activeFocus)
             clearFilters()
+        else if (loadErrorPlaceholder.visible && loadErrorPlaceholder.actionButton.activeFocus)
+            Browse.retry()
         else
             grid.activate()
     }
@@ -1176,8 +1262,8 @@ FocusScope {
                     height: Metrics.scaled(36)
                     radius: Theme.radiusSmall
                     color: libraryButton.activeFocus || root.libraryOpen ? Theme.accentPanel : "transparent"
-                    border.width: libraryButton.activeFocus ? 2 : 0
-                    border.color: Theme.textPrimary
+                    border.width: libraryButton.activeFocus ? Theme.focusBorderWidth : 0
+                    border.color: Theme.accent
                 }
 
                 Row {
@@ -1252,6 +1338,7 @@ FocusScope {
 
             ToolbarButton {
                 id: viewButton
+                objectName: "libraryViewButton"
                 iconName: root.listMode ? "view_list" : "grid_view"
                 label: root.listMode ? "List" : "Posters"
                 onActivated: root.toggleViewMode()
@@ -1305,7 +1392,7 @@ FocusScope {
                                                                                                       )) : []
             onRemoveRequested: entry => root.removeFilterChip(entry)
             onEdgeUp: InputKeys.focus(filterButton)
-            onEdgeDown: InputKeys.focus(grid)
+            onEdgeDown: InputKeys.focus(root.showingLoadError ? loadErrorPlaceholder.actionButton : grid)
             onEmptied: InputKeys.focus(filterButton)
         }
 
@@ -1329,6 +1416,7 @@ FocusScope {
 
                 ImageCard {
                     id: panePoster
+                    objectName: "libraryListPreviewPoster"
                     anchors.top: parent.top
                     anchors.horizontalCenter: parent.horizontalCenter
                     height: Math.round(Math.min(parent.width * root.artworkAspect, parent.height * (root.largeZoom
@@ -1435,6 +1523,8 @@ FocusScope {
                 model: Browse.items
                 leftMargin: focusPadding
                 rightMargin: focusPadding + letterBar.width
+                topMargin: focusPadding
+                bottomMargin: focusPadding
                 // Each cell carries its own trailing gap (delegates are
                 // cellWidth - gapPx), so the track must not be charged for the
                 // gaps a second time: divide the whole run evenly and let the
@@ -1699,6 +1789,7 @@ FocusScope {
                         id: listRow
 
                         required property int index
+                        required property var item
                         required property bool loaded
                         required property string displayTitle
                         required property string displaySubtitle
@@ -1822,12 +1913,34 @@ FocusScope {
         }
     }
 
+    BusySpinner {
+        objectName: "libraryLoadingSpinner"
+        anchors.centerIn: parent
+        running: grid.count === 0 && root.browseLoading
+        visible: running
+    }
+
+    EmptyPlaceholder {
+        id: loadErrorPlaceholder
+        objectName: "libraryErrorPlaceholder"
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 2 * Metrics.pageMarginPx, Metrics.scaled(480))
+        visible: root.showingLoadError
+        error: true
+        title: qsTr("Couldn't load this library")
+        detail: String(Browse.loadError || "")
+        actionText: qsTr("Try again")
+        actionObjectName: "libraryRetryButton"
+        onActionTriggered: Browse.retry()
+    }
+
     SecondaryText {
+        objectName: "libraryEmptyText"
         anchors.centerIn: parent
         width: Math.max(0, parent.width - 2 * Metrics.pageMarginPx)
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        visible: grid.count === 0 && !root.browseLoading
+        visible: grid.count === 0 && !root.browseLoading && !root.browseLoadFailed
         text: root.activeFilterCount > 0 ? qsTr("No items match these filters.") : qsTr("This library is empty.")
     }
 
@@ -1844,6 +1957,7 @@ FocusScope {
     // Kodi-style single-line media info for the focused item.
     TechnicalDetailsBar {
         id: mediaInfoBar
+        objectName: "libraryMediaInfoBar"
         visible: root.mediaInfo !== null && Theme.technicalMetadataMode === "Always" && hasContent
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 0
@@ -1863,6 +1977,10 @@ FocusScope {
         onClicked: root.closeMenus()
     }
 
+    readonly property real menuAvailableHeight: Math.max(Metrics.scaled(180), root.height - (root.contentTopMargin + 52)
+                                                         - (mediaInfoBar.visible ? mediaInfoBar.height + Metrics.scaled(
+                                                                                       12) : Metrics.pageMarginPx))
+
     LazyMenuPanel {
         id: libraryPanel
         open: root.libraryOpen && !root.isFixedBrowseView
@@ -1870,7 +1988,7 @@ FocusScope {
         anchors.topMargin: root.contentTopMargin + 52
         anchors.leftMargin: Metrics.pageMarginPx
         width: Metrics.menuPanelWidth(root.width, 360)
-        maximumHeight: Metrics.scaled(420)
+        maximumHeight: Math.min(Metrics.scaled(420), root.menuAvailableHeight)
         z: 22
         model: root.libraryEntries
         currentIndex: root.libraryIndex
@@ -1891,7 +2009,7 @@ FocusScope {
         anchors.rightMargin: Metrics.pageMarginPx
         width: Metrics.menuPanelWidth(root.width, 320)
         open: root.sortOpen
-        maximumHeight: Metrics.scaled(430)
+        maximumHeight: root.menuAvailableHeight
         z: 20
         model: root.sortEntries
         currentIndex: root.sortIndex
@@ -1915,7 +2033,7 @@ FocusScope {
         anchors.rightMargin: Metrics.pageMarginPx
         width: Metrics.menuPanelWidth(root.width, 440)
         open: root.filtersOpen
-        maximumHeight: Math.min(root.height - Metrics.pageMarginPx * 2 - 70, 760)
+        maximumHeight: Math.min(Metrics.scaled(760), root.menuAvailableHeight)
         z: 21
         model: root.filterEntries
         currentIndex: root.filterIndex

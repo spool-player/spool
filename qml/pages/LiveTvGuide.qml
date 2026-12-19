@@ -36,8 +36,23 @@ FocusScope {
                                                                                                                             windowStartMs)) :
                                                                                             ({})
     property int guideRevision: 0
-    readonly property int channelColumnWidth: Metrics.scaled(200)
+    readonly property int channelColumnWidth: Metrics.laneAtLeast(root.width, "regular") ? Math.min(Math.round(
+                                                                                                        root.width
+                                                                                                        * 0.34), Math.max(
+                                                                                                        Metrics.scaled(
+                                                                                                            280), Math.ceil(
+                                                                                                            channelNameSample.advanceWidth)
+                                                                                                        + Metrics.scaled(
+                                                                                                            124))) : Metrics.scaled(
+                                                                                               200)
     readonly property int rowHeight: Metrics.scaled(64)
+
+    TextMetrics {
+        id: channelNameSample
+        font.family: Typography.sans
+        font.pixelSize: Metrics.metaSizePx
+        text: "Widescreen Cinema HD"
+    }
 
     function clockTime(ms) {
         return new Date(ms).toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
@@ -222,7 +237,7 @@ FocusScope {
                     delegate: SecondaryText {
                         required property int index
                         x: index * root.halfHourMs * root.pxPerMs + Metrics.scaled(6)
-                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                         font.pixelSize: Metrics.metaSizePx
                         text: root.clockTime(root.windowStartMs + index * root.halfHourMs)
                     }
@@ -296,6 +311,7 @@ FocusScope {
                                 bordered: false
                             }
                             AppText {
+                                objectName: "liveTvGuideChannelName"
                                 Layout.fillWidth: true
                                 text: String(guideRow.channel.title || "")
                                 font.pixelSize: Metrics.metaSizePx
@@ -373,16 +389,22 @@ FocusScope {
                         }
                     }
                 }
-            }
 
-            // Now.
-            Rectangle {
-                visible: root.nowMs >= root.windowStartMs && root.nowMs < root.windowEndMs
-                x: root.channelColumnWidth + (root.nowMs - root.windowStartMs) * root.pxPerMs
-                width: Metrics.scaled(2)
-                height: parent.height
-                color: Theme.accent
-                opacity: 0.8
+                // Now.
+                Rectangle {
+                    objectName: "liveTvNowLine"
+                    z: 2
+                    visible: rows.count > 0 && root.nowMs >= root.windowStartMs && root.nowMs < root.windowEndMs
+                    x: root.channelColumnWidth + (root.nowMs - root.windowStartMs) * root.pxPerMs
+                    y: Math.max(0, rows.originY - rows.contentY)
+                    width: Metrics.scaled(2)
+                    height: rows.count > 0 ? Math.max(0, Math.min(rows.height - y, rows.contentHeight - Math.max(0,
+                                                                                                                 rows.contentY
+                                                                                                                 - rows.originY))) :
+                                             0
+                    color: Theme.accent
+                    opacity: 0.8
+                }
             }
         }
     }
