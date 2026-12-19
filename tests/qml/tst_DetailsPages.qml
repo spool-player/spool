@@ -1083,6 +1083,54 @@ TestCase {
         }, 2000, "row below 300 tracks must stay reachable and scroll into view")
     }
 
+    function test_albumFocusSurvivesRemovedTracksAndLaneChange() {
+        for (let i = 0; i < 60; ++i) {
+            seasonsModel.append({
+                                    "movieId": "01234567:detail-track-" + i,
+                                    "itemType": "Audio",
+                                    "title": "Track " + (i + 1),
+                                    "episodeNumber": i + 1,
+                                    "runtimeTicks": 1800000000,
+                                    "playable": true
+                                })
+        }
+        const album = {
+            "movieId": "01234567:detail-shrinking-album",
+            "itemType": "MusicAlbum",
+            "title": "Shrinking Album",
+            "year": 2025,
+            "playable": false
+        }
+        openDetails(album, 412, 915, 100)
+        // The first load starts the selection at the first track.
+        tryVerify(() => page.loadedDetailKey.length > 0)
+        const flick = detailsFlickable(page)
+        const focusedRowVisible = index => {
+            const row = focusedTrackRow(page, index)
+            if (!row || !row.highlighted)
+                return false
+            const y = row.mapToItem(flick, 0, 0).y
+            return y >= -1 && y + row.height <= flick.height + 1
+        }
+        press(page, Qt.Key_Down)
+        tryVerify(() => page.focusZone === "context" && focusedRowVisible(0))
+        page.contextRow.currentIndex = 45
+        page.focusNamedZone("context")
+        tryVerify(() => focusedRowVisible(45))
+
+        // Let the scroll from focusing the row run before the layout changes.
+        wait(0)
+        setViewport(1024, 768, 100)
+        waitForRendering(page)
+        tryVerify(() => focusedRowVisible(45), 2000, "focused track must stay in view after a lane change")
+
+        seasonsModel.remove(12, 48)
+        compare(page.contextRow.currentIndex, 11)
+        tryVerify(() => focusedRowVisible(11), 2000, "focus must move to the last remaining track")
+        press(page, Qt.Key_Up)
+        tryVerify(() => focusedRowVisible(10))
+    }
+
     function test_multiDiscAlbumShowsDiscNumbersAndSingleDiscOmitsThem() {
         // Single-disc album with seasonNumber === 1 must not prefix "1-".
         for (let i = 1; i <= 2; ++i) {

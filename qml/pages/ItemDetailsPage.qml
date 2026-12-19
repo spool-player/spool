@@ -890,12 +890,13 @@ FocusScope {
     }
 
     function updateAlbumDiscState() {
-        if (!albumDetail || contextCount <= 1) {
+        const trackCount = Content.detailSeasons ? Content.detailSeasons.count : 0
+        if (!albumDetail || trackCount <= 1) {
             albumHasMultipleDiscs = false
             return
         }
         let firstDisc = 0
-        for (let i = 0; i < contextCount; ++i) {
+        for (let i = 0; i < trackCount; ++i) {
             const track = ModelAccess.at(Content.detailSeasons, i)
             const disc = Number(track && track.seasonNumber || 0)
             if (disc > 0) {
@@ -912,10 +913,14 @@ FocusScope {
 
     function updateDetailCounts() {
         updateAlbumDiscState()
-        contextRowIndex = contextCount > 0 ? Math.max(0, Math.min(contextRowIndex, contextCount - 1)) : 0
-        similarRowIndex = similarCount > 0 ? Math.max(0, Math.min(similarRowIndex, similarCount - 1)) : 0
-        trailersRowIndex = trailerCount > 0 ? Math.max(0, Math.min(trailersRowIndex, trailerCount - 1)) : -1
-        extrasRowIndex = extraCount > 0 ? Math.max(0, Math.min(extrasRowIndex, extraCount - 1)) : -1
+        // Runs inside the models' own signals, where the count properties
+        // bound to them can still hold the old value. Ask the models.
+        const clamped = (model, index, empty) => model && model.count > 0 ? Math.max(0, Math.min(index, model.count
+                                                                                                 - 1)) : empty
+        contextRowIndex = clamped(Content.detailSeasons, contextRowIndex, 0)
+        similarRowIndex = clamped(Content.detailSimilarItems, similarRowIndex, 0)
+        trailersRowIndex = clamped(Content.detailTrailers, trailersRowIndex, -1)
+        extrasRowIndex = clamped(Content.detailExtras, extrasRowIndex, -1)
         if (contextRow)
             contextRow.currentIndex = contextRowIndex
         if (similarRow)
@@ -2433,6 +2438,14 @@ FocusScope {
                                                            + windowBuffer * 2 + 2
                         readonly property int poolSize: hasVisibleWindow ? Math.min(count, maxPoolSize) : 0
 
+                        // A new lane or text size moves every row under a fixed scroll position.
+                        onRowStrideChanged: keepFocusedRowInView()
+                        onListTopInFlickChanged: keepFocusedRowInView()
+
+                        function keepFocusedRowInView() {
+                            if (activeFocus && Metrics.keyboardFocusActive)
+                                Qt.callLater(albumTracksItem.positionCurrentTrackRow)
+                        }
                         onCurrentIndexChanged: {
                             if (root.albumDetail)
                                 root.contextRowIndex = currentIndex
