@@ -543,6 +543,235 @@ void deviceNameForLaterRuntimes()
         "a runtime started after the rename registers under the new name and the same identifier");
 }
 
+QStringList issueCodes(const ProviderRegistry& registry, const QString& id)
+{
+    QStringList codes;
+    for (const QVariant& issue : row(registry, id).value(QStringLiteral("issues")).toList())
+        codes.append(issue.toMap().value(QStringLiteral("code")).toString());
+    return codes;
+}
+
+QVariantMap issueOf(const ProviderRegistry& registry, const QString& id, const QString& code)
+{
+    for (const QVariant& issue : row(registry, id).value(QStringLiteral("issues")).toList()) {
+        if (issue.toMap().value(QStringLiteral("code")) == code)
+            return issue.toMap();
+    }
+    return {};
+}
+
+QVariantMap issue(const QString& code, const QString& severity, const QString& summary, QVariantMap extra = {})
+{
+    extra.insert(QStringLiteral("code"), code);
+    extra.insert(QStringLiteral("severity"), severity);
+    extra.insert(QStringLiteral("summary"), summary);
+    return extra;
+}
+
+// Accounts report their health with the `status` event, and the registry adds
+// what it saw itself: catalogue reads that keep failing. Both reach the
+// Accounts page through Providers.accounts[].issues.
+void accountHealth()
+{
+    stage("account health");
+    QTemporaryDir directory;
+    require(directory.isValid(), "account health temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "account health database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    auto package = ProviderFixture::package(QStringLiteral("fixture.test"), QStringLiteral("3.0.0"));
+    package.files["logic/provider.mjs"] = R"JS(
+export function createSource(config, sourceHost) {
+    let failure = config.failure || '';
+    return {
+        describe() {
+            if (config.earlyStatus)
+                sourceHost.emit('status', config.earlyStatus);
+            return sourceHost.delay(config.describeDelay || 0).then(function() { return {}; });
+        },
+        emitStatus(args) { sourceHost.emit('status', args.payload); return {}; },
+        fail(args) { failure = args.code; return {}; },
+        libraries() {
+            if (failure) throw new Error(failure);
+            return {items: [{id: 'lib', title: 'Shelf', collectionType: 'movies'}]};
+        },
+        latest() {
+            if (failure) throw new Error(failure);
+            return {items: [], exhausted: true};
+        },
+        signOut() { return {}; }
+    };
+}
+)JS";
+    QCoro::waitFor(registry.install(std::move(package)));
+    int changes = 0;
+    QObject::connect(&registry, &ProviderRegistry::accountsChanged, [&changes] { ++changes; });
+    int started = 0;
+    QObject::connect(&registry, &ProviderRegistry::sourceStarted, [&started] { ++started; });
+
+    stage("account health: status sent while starting");
+    const QVariantMap early { { QStringLiteral("issues"),
+        QVariantList { issue(QStringLiteral("early_note"), QStringLiteral("info"), QStringLiteral("Started.")) } } };
+    const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"), {},
+        QVariantMap { { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("earlyStatus"), early },
+            { QStringLiteral("describeDelay"), 50 } });
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("early_note") }; },
+        "a status sent before the account is published is kept");
+    require(row(registry, alice).value(QStringLiteral("kind")) == QStringLiteral("account"),
+        "an account without a server address is account-type");
+
+    stage("account health: reports are decoded");
+    // ProviderIssueTest owns the bounds; this checks the event goes through them.
+    const QVariantList reported {
+        issue(QStringLiteral("Bad-Code"), QStringLiteral("warning"), QStringLiteral("Bad code.")),
+        issue(QStringLiteral("addons_blocked"), QStringLiteral("warning"), QStringLiteral("2 add-ons can't be used."),
+            { { QStringLiteral("details"), QVariantList { QStringLiteral("Example Add-on") } },
+                { QStringLiteral("action"), QStringLiteral("settings") },
+                { QStringLiteral("actionLabel"), QStringLiteral("Review add-ons") } }),
+    };
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"),
+        { { QStringLiteral("payload"), QVariantMap { { "issues", reported } } } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("addons_blocked") }; },
+        "an invalid issue is dropped and a valid one is kept");
+    const QVariantMap blocked = issueOf(registry, alice, QStringLiteral("addons_blocked"));
+    require(blocked.value(QStringLiteral("details")).toStringList() == QStringList { QStringLiteral("Example Add-on") }
+            && blocked.value(QStringLiteral("actionLabel")) == QStringLiteral("Review add-ons"),
+        "a reported issue reaches the account row whole");
+
+    stage("account health: unchanged reports are quiet");
+    const QVariantMap one { { QStringLiteral("issues"),
+        QVariantList { issue(QStringLiteral("only_one"), QStringLiteral("warning"), QStringLiteral("Degraded.")) } } };
+    const QVariantMap two { { QStringLiteral("issues"),
+        QVariantList { issue(QStringLiteral("only_two"), QStringLiteral("warning"), QStringLiteral("Degraded.")) } } };
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), one } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("only_one") }; },
+        "a new report replaces the last");
+    const int before = changes;
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), one } }));
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"),
+        { { QStringLiteral("payload"), QVariantMap { { QStringLiteral("issues"), QStringLiteral("none") } } } }));
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), two } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("only_two") }; },
+        "the report after an unchanged one arrives");
+    require(changes == before + 1, "an unchanged or malformed report changes nothing and emits nothing");
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"),
+        { { QStringLiteral("payload"), QVariantMap { { QStringLiteral("issues"), QVariantList {} } } } }));
+    waitUntil([&] { return issueCodes(registry, alice).isEmpty(); }, "an empty list clears the report");
+
+    stage("account health: cleared on stop");
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), one } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("only_one") }; },
+        "a report before the restart");
+    int restarted = started;
+    registry.restartAccount(alice);
+    waitUntil([&] { return started > restarted && registry.sourceRunning(alice); }, "the account restarts");
+    require(issueCodes(registry, alice) == QStringList { QStringLiteral("early_note") },
+        "the stopped generation's report goes, while the new one's own report stays");
+
+    stage("account health: catalogue failures");
+    const QString bob = signIn(registry, QStringLiteral("bob"), QStringLiteral("server-2"));
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("item_not_found") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries fail");
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") },
+        "a failing catalogue read raises an issue");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("request_timeout") } }));
+    require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10)).isEmpty(), "latest fails");
+    QVariantMap failing = issueOf(registry, bob, QStringLiteral("libraries_failing"));
+    require(failing.value(QStringLiteral("severity")) == QStringLiteral("warning")
+            && failing.value(QStringLiteral("summary")) == QStringLiteral("Some of this library isn't loading.")
+            && failing.value(QStringLiteral("details")).toStringList()
+                == QStringList { QStringLiteral("Libraries: the server couldn't find it."),
+                    QStringLiteral("Recently added: the server took too long.") }
+            && failing.value(QStringLiteral("action")) == QStringLiteral("retry"),
+        "each failing operation is named in plain words");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Recently added: the server took too long.") },
+        "an operation's next success forgets its failure");
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10));
+    require(issueCodes(registry, bob).isEmpty(), "the issue goes once every operation succeeds");
+
+    // latest and browse run once per library: one library's success must not
+    // hide another's failure, nor flip the issue on and off.
+    const QVariantMap libraryA { { QStringLiteral("parentId"), QStringLiteral("library-a") } };
+    const QVariantMap libraryB { { QStringLiteral("parentId"), QStringLiteral("library-b") } };
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("request_timeout") } }));
+    require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryA, 10)).isEmpty(),
+        "library A's latest fails");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    int quiet = changes;
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryB, 10));
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") } && changes == quiet,
+        "library B's success keeps library A's failure and emits nothing");
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryA, 10));
+    require(issueCodes(registry, bob).isEmpty(), "library A's own success clears it");
+
+    // The memory is bounded: the least recently failing library is forgotten.
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("item_not_found") } }));
+    for (int i = 0; i < 17; ++i) {
+        const QVariantMap library { { QStringLiteral("parentId"), QStringLiteral("library-%1").arg(i) } };
+        require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), library, 10)).isEmpty(),
+            "a library's latest fails");
+    }
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    quiet = changes;
+    QCoro::waitFor(registry.callSourceMediaPage(
+        bob, QStringLiteral("latest"), { { QStringLiteral("parentId"), QStringLiteral("library-0") } }, 10));
+    require(changes == quiet, "the oldest of 17 failures was already forgotten");
+    for (int i = 1; i < 16; ++i)
+        QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"),
+            { { QStringLiteral("parentId"), QStringLiteral("library-%1").arg(i) } }, 10));
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") },
+        "the newest failure is still remembered");
+    QCoro::waitFor(registry.callSourceMediaPage(
+        bob, QStringLiteral("latest"), { { QStringLiteral("parentId"), QStringLiteral("library-16") } }, 10));
+    require(issueCodes(registry, bob).isEmpty(), "and goes on its own success");
+
+    // Spool's own queue limit says nothing about the account.
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("operation_limit") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries are turned away");
+    require(issueCodes(registry, bob).isEmpty(), "Spool's own queue limit is not the account's health");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("rate_window_limit") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries hit a limit");
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Libraries: the provider reported an error.") },
+        "a limit Spool does not know is not called unreadable");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("network_error") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries cannot connect");
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("connection_failed") }
+            && issueOf(registry, bob, QStringLiteral("connection_failed")).value(QStringLiteral("action"))
+                == QStringLiteral("retry"),
+        "a connection failure is its own issue and not also a library one");
+
+    stage("account health: retry");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("invalid_result") } }));
+    require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10)).isEmpty(), "latest fails");
+    require(issueCodes(registry, bob).contains(QStringLiteral("libraries_failing")), "a library issue to retry");
+    restarted = started;
+    registry.retryAccount(bob);
+    require(!issueCodes(registry, bob).contains(QStringLiteral("libraries_failing")),
+        "trying again forgets the remembered failures at once");
+    waitUntil([&] { return started > restarted && registry.sourceRunning(bob); }, "trying again restarts the account");
+    require(issueCodes(registry, bob).isEmpty(), "the restarted account starts healthy");
+}
+
 } // namespace
 
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
@@ -697,6 +926,136 @@ void failedAccountSaveKeepsTheCredential()
 }
 #endif
 
+// describe().detail lets a provider correct the line under a saved account's
+// name that sign-in stored, without the viewer signing in again. A sign-in or
+// reconnect keeps the line its own result gave.
+void savedAccountDetailFollowsDescribe()
+{
+    stage("account detail: sign-in, reconnect and describe()");
+    QTemporaryDir directory;
+    require(directory.isValid(), "account detail temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    const QString cachePath = directory.filePath(QStringLiteral("cache.sqlite"));
+    require(
+        ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "account detail fixture installs");
+    const auto open = [&](DatabaseManager& database, ProviderRegistry& registry) {
+        require(database.initialize(cachePath), "account detail database opens");
+        QCoro::waitFor(database.schemaVersionAsync());
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+    };
+    const auto detailOf = [](const ProviderRegistry& registry, const QString& id) {
+        for (const ProviderAccount& account : registry.accountList()) {
+            if (account.id == id)
+                return account.detail;
+        }
+        return QStringLiteral("<missing>");
+    };
+    const auto complete
+        = [](ProviderUiContext *login, const QString& key, const QString& detail, const QVariantMap& configuration) {
+              require(login, "the login context opens");
+              login->complete({ { QStringLiteral("account"), key }, { QStringLiteral("label"), key },
+                  { QStringLiteral("group"), key }, { QStringLiteral("detail"), detail },
+                  { QStringLiteral("configuration"), configuration } });
+          };
+    const QString email = QStringLiteral("alex@example.com");
+    const QString longLine = QString(300, QLatin1Char('x'));
+    // Joiners stay: Persian and Indic words and joined emoji need them.
+    const QString multiLine = QStringLiteral("  alex@e\u200Dxample.com\n2 add\u200C-ons\t(2\u202E skipped)\a\r\n");
+    const QString oneLine = QStringLiteral("alex@e\u200Dxample.com 2 add\u200C-ons (2 skipped)");
+    QString alex;
+    QString lengthy;
+    QString wrapped;
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        const auto signIn = [&](const QString& key, const QString& detail, const QVariantMap& configuration) {
+            QString added;
+            const auto connection = QObject::connect(
+                &registry, &ProviderRegistry::accountAdded, [&added](const QString& id) { added = id; });
+            complete(qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test"))), key,
+                detail, configuration);
+            waitUntil(
+                [&] { return !added.isEmpty() && registry.sourceRunning(added); }, "the signed-in account starts");
+            QObject::disconnect(connection);
+            return added;
+        };
+        alex = signIn(QStringLiteral("alex"), QStringLiteral("alex@example.com · 2 add-ons (2 skipped)"),
+            { { QStringLiteral("token"), QStringLiteral("alex-secret") },
+                { QStringLiteral("describeDetail"), email } });
+        require(detailOf(registry, alex) == QStringLiteral("alex@example.com · 2 add-ons (2 skipped)"),
+            "a sign-in keeps the line its own result gave, whatever its account describes");
+        lengthy = signIn(QStringLiteral("lengthy"), longLine, { { QStringLiteral("token"), QStringLiteral("l") } });
+        wrapped = signIn(QStringLiteral("wrapped"), multiLine, { { QStringLiteral("token"), QStringLiteral("w") } });
+        require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')), "a sign-in's line is bounded");
+        require(detailOf(registry, wrapped) == oneLine,
+            "a sign-in's line is one line, without control or bidi characters, keeping joiners");
+
+        bool reconnected = false;
+        const auto connection = QObject::connect(&registry, &ProviderRegistry::accountSelectionFinished,
+            [&](const QString& id, bool selected) { reconnected = id == alex && selected; });
+        complete(qobject_cast<ProviderUiContext *>(
+                     registry.beginSetup(QStringLiteral("fixture.test"), alex, QStringLiteral("reconnect"))),
+            QStringLiteral("alex"), QStringLiteral("Reconnected line"),
+            { { QStringLiteral("token"), QStringLiteral("alex-renewed") },
+                { QStringLiteral("describeDetail"), email } });
+        waitUntil([&] { return reconnected; }, "the reconnected account starts again");
+        QObject::disconnect(connection);
+        require(detailOf(registry, alex) == QStringLiteral("Reconnected line"),
+            "a reconnect keeps the line its own result gave, whatever its account describes");
+    }
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        int changes = 0;
+        QObject::connect(&registry, &ProviderRegistry::accountsChanged, &registry, [&] { ++changes; });
+        int started = 0;
+        QObject::connect(&registry, &ProviderRegistry::sourceStarted, &registry, [&] { ++started; });
+        open(database, registry);
+        waitUntil(
+            [&] {
+                return registry.sourceRunning(alex) && registry.sourceRunning(lengthy)
+                    && registry.sourceRunning(wrapped);
+            },
+            "the saved accounts start");
+        require(detailOf(registry, alex) == email, "a saved account shows the line its provider describes now");
+        require(detailOf(registry, lengthy) == QString(256, QLatin1Char('x')) && detailOf(registry, wrapped) == oneLine,
+            "an account whose provider describes no line keeps the stored one");
+
+        // Each restart reports how many account-list notices it sent.
+        const auto restart = [&](const QVariant& detail) {
+            const int before = started;
+            changes = 0;
+            registry.restartAccount(alex, { { QStringLiteral("describeDetail"), detail } });
+            waitUntil([&] { return started > before && registry.sourceRunning(alex); }, "the account restarts");
+            return changes;
+        };
+        restart(longLine);
+        require(detailOf(registry, alex) == detailOf(registry, lengthy),
+            "an over-long described line is bounded exactly as at sign-in");
+        restart(multiLine);
+        require(detailOf(registry, alex) == detailOf(registry, wrapped),
+            "a multi-line described line is cleaned exactly as at sign-in");
+        restart(email);
+        require(detailOf(registry, alex) == email, "a restarted account takes its provider's new line");
+        const int unchanged = restart(email);
+        const int unnamed = restart(42);
+        require(detailOf(registry, alex) == email, "a line that is not a string leaves the stored one");
+        require(unchanged == unnamed, "an unchanged line sends no notice beyond the start's own");
+    }
+    {
+        DatabaseManager database;
+        ProviderRegistry registry(&database);
+        open(database, registry);
+        waitUntil([&] { return registry.sourceRunning(alex); }, "the saved account starts once more");
+        require(detailOf(registry, alex) == email,
+            "the described line was saved: it stays when the provider no longer names one");
+    }
+}
+
 SPOOL_TEST_MAIN("provider-registry")
 {
     QCoreApplication app(argc, argv);
@@ -735,6 +1094,8 @@ SPOOL_TEST_MAIN("provider-registry")
     networkProfileCleanupDuringRestore();
     profileStartupChoices();
     deviceNameForLaterRuntimes();
+    savedAccountDetailFollowsDescribe();
+    accountHealth();
     stage("legacy migration, sign-in and source calls");
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");

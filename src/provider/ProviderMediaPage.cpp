@@ -324,6 +324,8 @@ namespace {
             }
             media.channelNumber = field(row, "channelNumber", 32);
             media.radio = boolean(row.property(QStringLiteral("radio")));
+            const QJSValue playable = row.property(QStringLiteral("playable"));
+            media.playable = absent(playable) || boolean(playable);
             media.channelId = field(row, "channelId", 1024);
             media.channelName = field(row, "channelName");
             media.startMs = integer(row.property(QStringLiteral("startMs")));

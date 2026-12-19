@@ -17,6 +17,7 @@
 #include "LiveSessionOpener.h"
 #include "LiveTvController.h"
 #include "PlaybackStopPolicy.h"
+#include "RebufferMonitor.h"
 #include "RemoteTargetsController.h"
 #include "SearchController.h"
 #include "SettingsController.h"
@@ -26,6 +27,7 @@
 #include <QJsonObject>
 #include <QLockFile>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -54,6 +56,7 @@ class TlsTrustController;
 class AppController final : public QObject {
     Q_OBJECT
     friend struct LiveTvAppTestAccess;
+    friend struct PlaybackSourceSwitchTestAccess;
     Q_PROPERTY(Spool::WatchHistoryModel *watchHistory READ watchHistory CONSTANT)
     Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
     // True only while the queue is stepping from one item to the next, so the
@@ -62,6 +65,7 @@ class AppController final : public QObject {
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
+    Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
     Q_PROPERTY(bool initialized READ initialized NOTIFY initializedChanged)
     Q_PROPERTY(QString connectionSpeedDescription READ connectionSpeedDescription NOTIFY streamingQualityChanged)
 
@@ -72,6 +76,13 @@ class AppController final : public QObject {
     Q_PROPERTY(QString upNextEpisodeCode READ upNextEpisodeCode NOTIFY upNextItemChanged)
     Q_PROPERTY(int upNextRemainingSeconds READ upNextRemainingSeconds NOTIFY upNextCountdownChanged)
     Q_PROPERTY(double upNextProgress READ upNextProgress NOTIFY upNextCountdownChanged)
+    // The playing item and its other copies (empty when it has none, or when
+    // a group or live stream pins the source).
+    Q_PROPERTY(QString playingItemId READ playingItemId NOTIFY playbackSourcesChanged)
+    Q_PROPERTY(QStringList playbackAlternates READ playbackAlternates NOTIFY playbackSourcesChanged)
+    // {itemId, name, quality, message} while a better copy is offered after
+    // heavy buffering; empty otherwise.
+    Q_PROPERTY(QVariantMap bufferingPrompt READ bufferingPrompt NOTIFY bufferingPromptChanged)
 
 public:
     AppController(DatabaseManager *database, SourceHub *provider, ArtworkService *artwork, PlayerController *player,
@@ -162,6 +173,9 @@ public:
     Q_INVOKABLE void playItemId(const QString& itemId, bool fromStart = false);
     // Explicit local launch path: inbound/CLI playback must never be relayed.
     void playLocalItemId(const QString& itemId, bool fromStart = false, bool muted = false);
+    // Another copy of a title, from the progress made on the copy shown:
+    // `positionTicks` into a cut `runtimeTicks` long.
+    Q_INVOKABLE void playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks);
     Q_INVOKABLE void playLocalFiles(const QList<QUrl>& urls, bool append = false);
     bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted);
     // Validated same-user automation; shares group/local semantics with inbound controls.
@@ -219,6 +233,12 @@ public:
     Q_INVOKABLE void openNamedCollection(const QString& kind, const QString& name, const QString& collectionType = {});
     Q_INVOKABLE void onMemoryPressure(const QString& level);
     Q_INVOKABLE void clearError();
+    QString startupError() const
+    {
+        return m_startupError;
+    }
+    void setStartupError(const QString& message);
+    Q_INVOKABLE void quitWithFailure();
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE QString diagnosticsPreview() const;
     Q_INVOKABLE QString saveDiagnosticsReport();
@@ -243,6 +263,22 @@ public:
     QString connectionSpeedDescription() const;
     Q_INVOKABLE void refreshConnectionSpeed();
 
+    // AppControllerSources.cpp: playing another copy of the same title.
+    QString playingItemId() const
+    {
+        return m_activePlaybackItem.id;
+    }
+    QStringList playbackAlternates() const;
+    QVariantMap bufferingPrompt() const
+    {
+        return m_bufferingPrompt;
+    }
+    // Restarts on another copy at the same position, carrying the audio and
+    // subtitle choice over by language.
+    Q_INVOKABLE void switchPlaybackSource(const QString& itemId);
+    Q_INVOKABLE void acceptBufferingPrompt();
+    Q_INVOKABLE void dismissBufferingPrompt();
+
 signals:
     void busyChanged();
     void playbackTransitionChanged();
@@ -250,7 +286,10 @@ signals:
     void upNextItemChanged();
     void upNextCountdownChanged();
     void streamingQualityChanged();
+    void playbackSourcesChanged();
+    void bufferingPromptChanged();
     void errorTextChanged();
+    void startupErrorChanged();
     void initializedChanged();
     void aggressiveMemoryPressure();
     void toastMessage(const QString& message, bool isError);
@@ -294,7 +333,7 @@ private:
     QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
-        std::optional<bool> initialMute = {});
+        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {});
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -303,8 +342,12 @@ private:
     bool dispatchRemotePlay(const PlayDestination& destination, std::span<const MovieItem> items, int startIndex,
         bool fromStart, const QString& mode = QStringLiteral("now"),
         std::optional<qint64> positionTicks = std::nullopt);
+    struct CarriedPosition {
+        qint64 positionTicks = 0;
+        qint64 runtimeTicks = 0;
+    };
     void fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination,
-        const QString& historyAccount = {}, bool muted = false);
+        const QString& historyAccount = {}, bool muted = false, std::optional<CarriedPosition> carried = {});
     // One play request spans item details, album/episode expansion and
     // negotiation. A newer request or an explicit Stop retires every earlier
     // stage and its callbacks.
@@ -354,6 +397,10 @@ private:
         int qualityHeight = 0;
     };
     SourceAnalysis typedSourceAnalysis() const;
+    void connectSourceSwitching();
+    void observeBuffering();
+    void offerBetterSource(const QString& itemId);
+    void setBufferingPrompt(const QVariantMap& prompt);
 
     DatabaseManager *m_database = nullptr;
     SourceHub *m_provider = nullptr;
@@ -403,6 +450,13 @@ private:
     QString m_playingAccountId;
     int m_activeAudioStreamIndex = -1;
     int m_activeSubtitleStreamIndex = -1;
+    RebufferMonitor m_rebuffer;
+    QElapsedTimer m_rebufferClock;
+    QTimer m_rebufferTick;
+    QString m_rebufferItemId;
+    QVariantMap m_bufferingPrompt;
+    QTimer m_bufferingPromptExpiry;
+    QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
     bool m_busy = false;
     bool m_playbackTransition = false;
     quint64 m_playbackTransitionGeneration = 0;
@@ -419,6 +473,7 @@ private:
     bool m_initialized = false;
     QString m_busyText;
     QString m_errorText;
+    QString m_startupError;
     ToastCooldown m_problemCooldown;
     RequestGeneration m_libraryLoadGeneration;
     RequestGeneration m_libraryFilterOptionsGeneration;

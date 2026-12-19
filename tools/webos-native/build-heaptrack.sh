@@ -18,7 +18,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=tools/lib/build-common.sh
 source "$ROOT/tools/lib/build-common.sh"
 
-SDK_ROOT="${WEBOS_SDK_ROOT:-$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
+# The SDK the last build used: the published webOS dependency entry for this
+# worktree's inputs, else the tree's own (store off, or WEBOS_SDK_ROOT set).
+if deps="$("$ROOT/tools/prereq-cache.sh" path webos-deps 2>/dev/null)"; then
+  SDK_ROOT="$deps/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot"
+else
+  SDK_ROOT="${WEBOS_SDK_ROOT:-$ROOT/build/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
+fi
 TOOLCHAIN_FILE="$ROOT/tools/webos-native/qt6-webos-toolchain.cmake"
 
 BUILD_ROOT="${HEAPTRACK_BUILD_ROOT:-$ROOT/build/webos-heaptrack}"

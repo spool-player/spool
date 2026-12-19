@@ -21,6 +21,28 @@
 namespace Spool {
 
 namespace {
+    // A provider may chain choices (a stream, then a torrent file, then
+    // consent for the CDN origin it redirects to). Bounded so a provider that
+    // keeps asking cannot hold the viewer in pickers forever.
+    constexpr int maxPickRounds = 4;
+
+    QString moduleOf(const ProviderRegistry *registry, const QString& accountId)
+    {
+        for (const auto& account : registry->accountList())
+            if (account.id == accountId)
+                return account.module;
+        return QStringLiteral("unknown");
+    }
+
+    // A resolve the host cannot play: the module, a reason code and the field
+    // names the provider returned, never their values.
+    void logUnplayable(const ProviderRegistry *registry, const QString& accountId, const char *operation,
+        const char *reason, const QVariantMap& result)
+    {
+        qWarning("providers: %s %s gave no stream (%s; fields: %s)", qPrintable(moduleOf(registry, accountId)),
+            operation, reason, qPrintable(result.keys().join(QLatin1Char(','))));
+    }
+
     QString fill(QString pattern, std::initializer_list<std::pair<const char *, QString>> values)
     {
         for (const auto& [name, value] : values)
@@ -177,25 +199,27 @@ public:
         args.insert(QStringLiteral("positionTicks"), QString::number(item.resumeTicks));
         args.insert(QStringLiteral("forceTranscode"), forceTranscode);
         QVariantMap result = co_await m_owner->call(QStringLiteral("resolve"), args);
-        if (!guard || generation != m_resolveGeneration) {
-            if (guard)
-                co_await closeSuperseded(item, result);
-            throw std::runtime_error("source_changed");
-        }
-        // A provider that offers a choice (releases, files, mirrors) hands
-        // the viewer its own picker and resolves again with the answer.
-        if (result.contains(QStringLiteral("pick"))) {
+        // A provider that offers a choice (releases, files, mirrors, origin
+        // consent) hands the viewer its own picker and resolves again with
+        // every answer so far, until it returns a stream.
+        for (int round = 0;; ++round) {
+            if (!guard || generation != m_resolveGeneration) {
+                if (guard)
+                    co_await closeSuperseded(item, result);
+                throw std::runtime_error("source_changed");
+            }
+            if (!result.contains(QStringLiteral("pick")))
+                break;
+            if (round == maxPickRounds) {
+                logUnplayable(m_owner->m_registry, m_owner->m_accountId, "resolve", "pick_limit", result);
+                throw std::runtime_error("pick_limit");
+            }
             const QVariantMap choice = co_await m_owner->m_registry->pick(
                 m_owner->m_accountId, result.value(QStringLiteral("pick")).toMap());
             if (!guard || generation != m_resolveGeneration || choice.isEmpty())
                 throw std::runtime_error("playback_cancelled");
             args.insert(choice);
             result = co_await m_owner->call(QStringLiteral("resolve"), args);
-            if (!guard || generation != m_resolveGeneration) {
-                if (guard)
-                    co_await closeSuperseded(item, result);
-                throw std::runtime_error("source_changed");
-            }
         }
 
         PlaybackSession session;
@@ -203,8 +227,11 @@ public:
         session.title = item.title;
         session.itemType = item.itemType;
         session.url = result.value(QStringLiteral("url")).toString();
-        if (session.url.isEmpty())
+        if (session.url.isEmpty()) {
+            logUnplayable(m_owner->m_registry, m_owner->m_accountId, "resolve",
+                result.isEmpty() ? "empty_result" : "missing_url", result);
             throw std::runtime_error("playback_unavailable");
+        }
         session.mediaSourceId = result.value(QStringLiteral("variantId")).toString();
         session.playSessionId = result.value(QStringLiteral("playSessionId")).toString();
         session.playMethod = result.value(QStringLiteral("playMethod"), QStringLiteral("DirectPlay")).toString();
@@ -456,9 +483,15 @@ QCoro::Task<DownloadPlan> PortableProvider::negotiateDownload(DownloadRequest re
     if (request.maxHeight > 0)
         args.insert(QStringLiteral("maxHeight"), request.maxHeight);
     QVariantMap result = co_await registry->callSource(accountId, QStringLiteral("download"), args, scope);
-    if (!guard || !registry)
-        throw std::runtime_error("source_unavailable");
-    if (result.contains(QStringLiteral("pick"))) {
+    for (int round = 0;; ++round) {
+        if (!guard || !registry)
+            throw std::runtime_error("source_unavailable");
+        if (!result.contains(QStringLiteral("pick")))
+            break;
+        if (round == maxPickRounds) {
+            logUnplayable(registry, accountId, "download", "pick_limit", result);
+            throw std::runtime_error("pick_limit");
+        }
         if (cancelled)
             throw std::runtime_error("download_cancelled");
         const QVariantMap choice
@@ -941,16 +974,24 @@ QString PortableProvider::imageUrl(const ImageRequest& request) const
 {
     if (request.tag.isEmpty())
         return {};
+    QString resolved;
     // A provider with no template sends absolute image URLs as the tag.
-    if (m_artworkTemplate.isEmpty())
-        return request.tag.startsWith(QStringLiteral("https://")) || request.tag.startsWith(QStringLiteral("http://"))
-            ? request.tag
-            : QString();
-    const int width = request.fillWidth > 0 ? request.fillWidth : request.maxWidth;
-    return fill(m_artworkTemplate,
-        { { "itemId", request.itemId }, { "type", request.imageType }, { "tag", request.tag },
-            { "width", QString::number(width) }, { "height", QString::number(request.fillHeight) },
-            { "quality", QString::number(request.quality) }, { "format", request.format } });
+    if (m_artworkTemplate.isEmpty()) {
+        resolved = request.tag;
+    } else {
+        const int width = request.fillWidth > 0 ? request.fillWidth : request.maxWidth;
+        resolved = fill(m_artworkTemplate,
+            { { "itemId", request.itemId }, { "type", request.imageType }, { "tag", request.tag },
+                { "width", QString::number(width) }, { "height", QString::number(request.fillHeight) },
+                { "quality", QString::number(request.quality) }, { "format", request.format } });
+    }
+    // Tolerant, as the fetch is: add-ons send poster URLs with bare spaces.
+    const QUrl candidate(resolved);
+    if (!candidate.isValid() || candidate.host().isEmpty()
+        || (candidate.scheme() != QLatin1String("https") && candidate.scheme() != QLatin1String("http")))
+        return {};
+    // ImageCard recognises the scheme in lower case only.
+    return candidate.scheme() + resolved.mid(resolved.indexOf(QLatin1Char(':')));
 }
 
 } // namespace Spool

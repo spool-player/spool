@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QInputMethodEvent>
 #include <QPromise>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -293,6 +294,22 @@ public:
         pending->finish();
         return true;
     }
+    // What an on-screen keyboard sends the focused field: an unfinished word
+    // (preedit) and committed text, which may replace text before the cursor.
+    Q_INVOKABLE bool compose(
+        const QString& preedit, const QString& commit = {}, int replaceFrom = 0, int replaceLength = 0)
+    {
+        QObject *focus = QGuiApplication::focusObject();
+        if (!focus)
+            return false;
+        QList<QInputMethodEvent::Attribute> attributes;
+        if (!preedit.isEmpty())
+            attributes.append({ QInputMethodEvent::Cursor, int(preedit.size()), 1 });
+        QInputMethodEvent event(preedit, attributes);
+        event.setCommitString(commit, replaceFrom, replaceLength);
+        QCoreApplication::sendEvent(focus, &event);
+        return true;
+    }
 signals:
     void searchRequested(const QString& query);
 
@@ -383,6 +400,10 @@ public slots:
         m_platform->insert(QStringLiteral("hasDesktopPointer"), capabilities.hasDesktopPointer);
         m_platform->insert(QStringLiteral("hasPointer"), capabilities.hasPointer);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Platform", m_platform);
+        // Where TestScreenshot.qml saves review screenshots; empty, so inert, unless set.
+        auto *screenshots = QQmlPropertyMap::create(this);
+        screenshots->insert(QStringLiteral("directory"), qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
+        qmlRegisterSingletonInstance("Spool", 1, 0, "TestScreenshots", screenshots);
         qmlRegisterSingletonType<Spool::ShortcutRegistry>(
             "Spool", 1, 0, "Shortcuts", [](QQmlEngine *, QJSEngine *) { return new Spool::ShortcutRegistry; });
         qmlRegisterType<Spool::TrickplayPreviewItem>("Spool", 1, 0, "TrickplayPreviewItem");

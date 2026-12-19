@@ -15,8 +15,13 @@ TestCase {
     property var field
     QtObject {
         id: sources
-        function originOf(item) {
-            return null
+        property var origins: ({})
+        property var alternates: ({})
+        function originOf(itemId) {
+            return origins[itemId] || null
+        }
+        function alternatesOf(itemId) {
+            return alternates[itemId] || []
         }
     }
     QtObject {
@@ -161,6 +166,37 @@ TestCase {
         compare(navSpy.count, 1)
     }
 
+    // An on-screen keyboard holds the word it is building outside the field's
+    // text until the word is finished; what the viewer sees is what is
+    // searched, and the page never writes its own edit back over the field.
+    function test_keyboardWordIsSearchedWhileComposed() {
+        verify(SurfaceFixture.compose("mat"))
+        compare(field.text, "")
+        compare(Search.query, "mat")
+        verify(SurfaceFixture.compose("matrix"))
+        tryCompare(requestSpy, "count", 1)
+        compare(requestSpy.signalArguments[0][0], "matrix")
+        verify(SurfaceFixture.compose("", "matrix "))
+        compare(field.text, "matrix ")
+        verify(SurfaceFixture.compose("re"))
+        compare(field.displayText, "matrix re")
+        compare(Search.query, "matrix re")
+    }
+
+    function test_reopenedWordIsNotWrittenOver() {
+        keyClick("x")
+        keyClick(Qt.Key_Space)
+        compare(field.text, "x ")
+        // The keyboard takes the finished word back to edit it, as Android's
+        // input context does: "x" is replaced by the unfinished "xy", which Qt
+        // places at the cursor. The field's text is now only the space, and
+        // the page must not write its trimmed query over the word.
+        verify(SurfaceFixture.compose("xy", "", -2, 1))
+        compare(field.text, " ")
+        compare(field.displayText, " xy")
+        compare(Search.query, "xy")
+    }
+
     function test_staleResponseDoesNotReplaceNewQuery() {
         start("old")
         Search.setQuery("new")
@@ -176,5 +212,29 @@ TestCase {
         tryCompare(Search, "resultCount", 4)
         compare(Search.movieResults.get(0).movieId, "newMovie")
         verify(!page.showSearchFailure)
+    }
+
+    function test_mergedTitleHasNoSourceBadge() {
+        sources.origins = {
+            "a:1": {
+                "serverName": "Den",
+                "iconUrl": ""
+            },
+            "a:2": {
+                "serverName": "Den",
+                "iconUrl": ""
+            }
+        }
+        sources.alternates = {
+            "a:2": ["a:2", "b:2"]
+        }
+        compare(page.sourceBadge({
+                                     "movieId": "a:1"
+                                 }).text, "Den")
+        compare(page.sourceBadge({
+                                     "movieId": "a:2"
+                                 }), null)
+        sources.origins = {}
+        sources.alternates = {}
     }
 }

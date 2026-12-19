@@ -43,7 +43,7 @@ fetch_sources() {
 
   while IFS=$'\t' read -r path url sha; do
     [[ -n "$path" ]] || continue
-    archive="$ROOT/build/downloads/libplacebo-${path//\//-}-$sha.archive"
+    archive="$(download_root "$ROOT")/libplacebo-${path//\//-}-$sha.archive"
     download_verified "$url" "$sha" "$archive"
     extract_verified_source "$archive" "$sha" "$SRC_ROOT/libplacebo/$path"
   done < <(manifest_vendored_sources "$MANIFEST" libplacebo)

@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -130,9 +131,13 @@ signals:
 private:
     struct HttpCall;
     void sendHttp(const std::shared_ptr<HttpCall>& call);
+    void startQueuedHttp();
     ScriptAccess *m_access;
     QSet<QNetworkReply *> m_replies;
     QSet<QTimer *> m_httpRetries;
+    // Requests past the concurrency cap wait here, in order, and are dropped
+    // with everything else on release.
+    std::deque<std::shared_ptr<HttpCall>> m_queuedHttp;
     QSet<QObject *> m_pending;
     SpeedTest *m_speedTest = nullptr;
 };

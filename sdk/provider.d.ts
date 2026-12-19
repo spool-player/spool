@@ -209,6 +209,11 @@ export interface Item {
     links?: { name: string; url: string }[];
     people?: { id: string; name: string; type?: string; role?: string; imageTag?: string }[];
     variants?: Variant[];
+    /** False when this source only describes the title and has nothing to play for it, such as a
+     *  catalogue entry with no stream source behind it. Absent or true: playable. Search shows a
+     *  title found on several sources from a playable copy, ranks lookups after playable answers
+     *  as close to the query, and lists them last in the source menu. */
+    playable?: boolean;
     /** TvChannel: the number viewers tune by, such as "7" or "7.1". */
     channelNumber?: string;
     /** TvChannel: an audio-only station. */
@@ -446,6 +451,8 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
      * Missing capabilities means no offers; undeclared flags cannot enable features.
      */
     describe(): { artwork?: string; capabilities?: Capabilities;
+        /** Replaces the line sign-in gave; omit to keep it. */
+        detail?: string;
         activation?: { familyId: string; identityId: string } };
 
     libraries?: Operation<{}, { items: { id: string; title: string; collectionType?: string; posterTag?: string;
@@ -567,6 +574,8 @@ export interface Events {
      * Providers must enforce who may change them. Values are booleans, not credentials or grants.
      */
     activationConfiguration: { configuration: Record<string, boolean> };
+    /** Replaces this account's health notes; an empty list clears them. Spool keeps at most 4. */
+    status: { issues: AccountIssue[] };
     group:
         | { type: 'connected' }
         | { type: 'joined' | 'update'; groupId: string; name: string; state: string; reason?: string; participants: string[]; at?: number }
@@ -579,6 +588,22 @@ export interface Events {
         | { type: 'left' }
         | { type: 'error'; code: 'group_missing' | 'access_denied' | 'create_denied' | 'join_denied' | 'disabled' | string };
     remote: RemoteCommand;
+}
+
+/** One health note about an account, shown on its card and its page. */
+export interface AccountIssue {
+    /** Stable snake_case code for diagnostics and de-duplication; never shown. */
+    code: string;
+    /** info: a note, changes nothing. warning: works, something is degraded. error: cannot be used. */
+    severity: 'info' | 'warning' | 'error';
+    /** One plain sentence, at most 120 characters, shown verbatim. No URLs or server text. */
+    summary: string;
+    /** Up to 8 lines of at most 80 characters naming what is affected and why. */
+    details?: string[];
+    /** settings opens this account's settings screen, signIn the reconnect flow, retry restarts it. */
+    action?: 'settings' | 'signIn' | 'retry';
+    /** Button label, at most 24 characters; Spool has a default per action. */
+    actionLabel?: string;
 }
 
 /** Another client asking this one to do something. */

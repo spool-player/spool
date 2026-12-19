@@ -7,6 +7,7 @@
 #include "PortableProvider.h"
 #include "ProviderCapabilityContract.h"
 #include "ProviderExtensionData.h"
+#include "ProviderIssue.h"
 #include "ProviderUiContext.h"
 
 #include <QCoroFuture>
@@ -47,6 +48,22 @@ namespace {
         = QStringLiteral("Spool couldn't save this sign-in to the system credential store.");
 
     constexpr qint64 kNetworkMaxAge = 30LL * 24 * 60 * 60 * 1000;
+
+    // The line under an account's name, from sign-in or from describe(): one
+    // line, bounded, without control or bidi control characters that could
+    // make it read as something else, so both sources always store the same
+    // text. Joiners (U+200C, U+200D) stay: Persian and Indic words and joined
+    // emoji need them.
+    QString accountDetail(QString value)
+    {
+        value.removeIf([](QChar c) {
+            if (c.isSpace())
+                return false;
+            return c.category() == QChar::Other_Control
+                || (c.category() == QChar::Other_Format && c != QChar(0x200C) && c != QChar(0x200D));
+        });
+        return value.simplified().left(256);
+    }
 
     QString endpointKey(const QUrl& address)
     {
@@ -218,6 +235,48 @@ namespace {
         if (code == "permission_denied")
             return QStringLiteral("This profile doesn't have access to this server.");
         return UserErrorFormatter::format(QString::fromUtf8(error.what()));
+    }
+
+    // The catalogue reads behind Home and the library pages, whose failures
+    // become "Some of this library isn't loading."
+    QString catalogueOperationName(const QString& operation)
+    {
+        static const QHash<QString, QString> names { { QStringLiteral("libraries"), QStringLiteral("Libraries") },
+            { QStringLiteral("latest"), QStringLiteral("Recently added") },
+            { QStringLiteral("resume"), QStringLiteral("Continue watching") },
+            { QStringLiteral("nextUp"), QStringLiteral("Next up") },
+            { QStringLiteral("browse"), QStringLiteral("Browsing") } };
+        return names.value(operation);
+    }
+
+    // Outcomes that say nothing about the account's health: the request was
+    // superseded, cancelled, not something this provider offers, or turned
+    // away by Spool's own runtime queue.
+    bool healthNeutral(std::string_view code)
+    {
+        return code == "action_cancelled" || code == "cancelled" || code == "source_changed"
+            || code == "source_unavailable" || code == "unsupported_capability" || code == "unsupported_operation"
+            || code == "action_unavailable" || code == "account_locked" || code == "operation_limit"
+            || code == "queue_limit";
+    }
+
+    QString failureWords(const QString& code)
+    {
+        if (code.contains(QLatin1String("timeout")))
+            return QStringLiteral("the server took too long.");
+        if (code == QLatin1String("http_404") || code == QLatin1String("item_not_found")
+            || code == QLatin1String("not_found"))
+            return QStringLiteral("the server couldn't find it.");
+        if (code == QLatin1String("http_403") || code == QLatin1String("permission_denied"))
+            return QStringLiteral("this profile isn't allowed to see it.");
+        if (code == QLatin1String("http_429") || code == QLatin1String("rate_limited"))
+            return QStringLiteral("the server asked Spool to slow down.");
+        // Oversized and unreadable results, as the runtime and bridge reject them.
+        if (code == QLatin1String("response_limit") || code == QLatin1String("result_limit")
+            || code == QLatin1String("invalid_result") || code == QLatin1String("invalid_media_page")
+            || code == QLatin1String("invalid_pagination"))
+            return QStringLiteral("the provider sent something Spool couldn't read.");
+        return QStringLiteral("the provider reported an error.");
     }
 
     const QHash<QString, Provider::Capability>& capabilityNames()
@@ -985,6 +1044,7 @@ QCoro::Task<void> ProviderRegistry::start(
         if (!current())
             co_return;
         Diagnostics::userError(QString::fromUtf8(error.what()));
+        Diagnostics::Report::recordProviderError(candidate.module, QString::fromUtf8(error.what()));
         const bool signIn = requiresSignIn(error);
         if (signIn)
             m_expired.insert(accountId);
@@ -1015,6 +1075,11 @@ QCoro::Task<void> ProviderRegistry::start(
         for (const auto& other : m_accounts)
             candidate.lastUsed = std::max(candidate.lastUsed, other.lastUsed + 1);
     }
+    // A saved account's provider may correct the line sign-in stored. A
+    // sign-in or reconnect keeps the line its own result gave.
+    if (const QVariant detail = description.value(QStringLiteral("detail"));
+        (!replacement || reason == QStringLiteral("restart")) && detail.metaType().id() == QMetaType::QString)
+        candidate.detail = accountDetail(detail.toString());
     if (select || authorizedFamily)
         commitSelection(candidate);
     stopPublished(accountId);
@@ -1083,6 +1148,13 @@ void ProviderRegistry::stopPublished(const QString& sourceId)
     m_running.erase(running);
     if (state.activationApproval)
         state.activationApproval->store(false);
+    // What a generation reported ends with it; a replacement already
+    // starting keeps its own report.
+    if (const auto reported = m_reportedIssues.constFind(state.accountId);
+        reported != m_reportedIssues.cend() && reported->generation == state.generation)
+        m_reportedIssues.erase(reported);
+    if (state.provider)
+        m_operationFailures.remove(state.accountId);
     m_runtimeSources.remove(state.runtimeId);
     if (m_preparing.value(state.accountId) == sourceId)
         m_preparing.remove(state.accountId);
@@ -1559,6 +1631,8 @@ QCoro::Task<T> ProviderRegistry::guarded(QString sourceId, Call call, QString ca
         // A live runtime is not proof that its server is reachable or still
         // accepts these credentials. Surface each failure until recovery.
         Diagnostics::userError(QString::fromUtf8(error.what()));
+        if (guard)
+            Diagnostics::Report::recordProviderError(m_running.value(sourceId).module, QString::fromUtf8(error.what()));
         if (guard && m_running.value(sourceId).generation == generation) {
             if (requiresSignIn(error) && !m_expired.contains(sourceId)) {
                 m_expired.insert(sourceId);
@@ -1645,13 +1719,21 @@ QCoro::Task<QVariantMap> ProviderRegistry::callSource(
                 { QStringLiteral("conditionalWrites"), info.conditionalWrites } };
         }
     }
-    auto result = co_await guarded<QVariantMap>(
-        sourceId,
-        [=](ScriptRuntime *runtime, const QString& runtimeId) {
-            return runtime->call(runtimeId, operation, arguments, scope);
-        },
-        capability, scope);
+    QVariantMap result;
+    try {
+        result = co_await guarded<QVariantMap>(
+            sourceId,
+            [=](ScriptRuntime *runtime, const QString& runtimeId) {
+                return runtime->call(runtimeId, operation, arguments, scope);
+            },
+            capability, scope);
+    } catch (const std::exception& error) {
+        if (owner)
+            recordOperation(sourceId, generation, operation, arguments, &error);
+        throw;
+    }
     requireCurrent();
+    recordOperation(sourceId, generation, operation, arguments, nullptr);
     if (operation == QStringLiteral("libraries") && !m_expired.contains(sourceId)
         && m_failedAccounts.remove(sourceId)) {
         m_accountErrors.remove(sourceId);
@@ -1678,12 +1760,23 @@ QCoro::Task<ProviderMediaPage> ProviderRegistry::callSourceMediaPage(
         throw std::runtime_error("unsupported_capability");
     if (!capability.isEmpty() && scope.isEmpty())
         scope = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    co_return co_await guarded<ProviderMediaPage>(
-        sourceId,
-        [=](ScriptRuntime *runtime, const QString& runtimeId) {
-            return runtime->callMediaPage(runtimeId, operation, arguments, scope, maximumItems);
-        },
-        capability, scope);
+    const QPointer<ProviderRegistry> owner(this);
+    const quint64 generation = m_running.value(sourceId).generation;
+    std::optional<ProviderMediaPage> page;
+    try {
+        page = co_await guarded<ProviderMediaPage>(
+            sourceId,
+            [=](ScriptRuntime *runtime, const QString& runtimeId) {
+                return runtime->callMediaPage(runtimeId, operation, arguments, scope, maximumItems);
+            },
+            capability, scope);
+    } catch (const std::exception& error) {
+        if (owner)
+            recordOperation(sourceId, generation, operation, arguments, &error);
+        throw;
+    }
+    recordOperation(sourceId, generation, operation, arguments, nullptr);
+    co_return std::move(*page);
 }
 
 QCoro::Task<MovieItem> ProviderRegistry::callSourceItem(
@@ -1870,6 +1963,11 @@ void ProviderRegistry::handleEvent(const QString& runtimeId, const QString& type
         }
         return;
     }
+    // Health is kept even while the account is still starting.
+    if (type == QStringLiteral("status")) {
+        handleStatus(*state, payload);
+        return;
+    }
     if (!state->provider && !state->draft) {
         if (type == QStringLiteral("configuration")) {
             state->pendingConfiguration.insert(payload);
@@ -2025,9 +2123,135 @@ QVariantList ProviderRegistry::accounts() const
             { QStringLiteral("needsSignIn"),
                 m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id) },
             { QStringLiteral("errorText"), m_accountErrors.value(account.id) },
-            { QStringLiteral("hasSettings"), owner && owner->manifest.ui.contains(QStringLiteral("settings")) } });
+            { QStringLiteral("hasSettings"), owner && owner->manifest.ui.contains(QStringLiteral("settings")) },
+            { QStringLiteral("kind"), address.isEmpty() ? QStringLiteral("account") : QStringLiteral("server") },
+            { QStringLiteral("issues"), accountIssues(account) } });
     }
     return list;
+}
+
+QVariantList ProviderRegistry::accountIssues(const ProviderAccount& account) const
+{
+    QVariantList issues;
+    const ProviderModule *owner = module(account.module);
+    if (m_expired.contains(account.id) || m_unavailableConfigurations.contains(account.id)) {
+        issues.append(ProviderIssue::make(QStringLiteral("sign_in_required"), QStringLiteral("error"),
+            QStringLiteral("Sign in again to keep watching."), {}, QStringLiteral("signIn")));
+    } else if (owner && owner->failed) {
+        issues.append(ProviderIssue::make(QStringLiteral("provider_stopped"), QStringLiteral("error"),
+            QStringLiteral("%1 stopped responding and was turned off.").arg(owner->manifest.name), {},
+            QStringLiteral("retry")));
+    } else if (m_failedAccounts.contains(account.id)) {
+        const QString reason = m_accountErrors.value(account.id);
+        issues.append(ProviderIssue::make(QStringLiteral("connection_failed"), QStringLiteral("error"),
+            reason.isEmpty() ? QStringLiteral("Spool could not reach the server.") : reason, {},
+            QStringLiteral("retry")));
+    }
+    if (const QStringList details = failingOperations(account.id); !details.isEmpty())
+        issues.append(ProviderIssue::make(QStringLiteral("libraries_failing"), QStringLiteral("warning"),
+            QStringLiteral("Some of this library isn't loading."), details, QStringLiteral("retry")));
+    for (const QVariant& reported : m_reportedIssues.value(account.id).issues) {
+        const QString code = reported.toMap().value(QStringLiteral("code")).toString();
+        if (std::none_of(issues.cbegin(), issues.cend(),
+                [&](const QVariant& issue) { return issue.toMap().value(QStringLiteral("code")) == code; }))
+            issues.append(reported);
+    }
+    return issues;
+}
+
+void ProviderRegistry::handleStatus(const Running& state, const QVariantMap& payload)
+{
+    if (state.draft || state.accountId.isEmpty() || !account(state.accountId))
+        return;
+    const auto issues = ProviderIssue::decodeIssues(payload.value(QStringLiteral("issues")));
+    if (!issues)
+        return;
+    auto reported = m_reportedIssues.find(state.accountId);
+    if (issues->isEmpty()) {
+        if (reported == m_reportedIssues.end())
+            return;
+        const bool changed = !reported->issues.isEmpty();
+        m_reportedIssues.erase(reported);
+        if (changed)
+            emit accountsChanged();
+        return;
+    }
+    if (reported != m_reportedIssues.end() && reported->issues == *issues) {
+        reported->generation = state.generation;
+        return;
+    }
+    m_reportedIssues.insert(state.accountId, { state.generation, *issues });
+    emit accountsChanged();
+}
+
+// One detail line per failing catalogue operation, named in plain words by
+// its most recent failure.
+QStringList ProviderRegistry::failingOperations(const QString& accountId) const
+{
+    const QList<OperationFailure> failures = m_operationFailures.value(accountId);
+    QStringList details;
+    for (const QString& operation : { QStringLiteral("libraries"), QStringLiteral("latest"), QStringLiteral("resume"),
+             QStringLiteral("nextUp"), QStringLiteral("browse") }) {
+        const auto latest = std::find_if(failures.crbegin(), failures.crend(),
+            [&](const OperationFailure& failure) { return failure.operation == operation; });
+        if (latest != failures.crend())
+            details.append(catalogueOperationName(operation) + QStringLiteral(": ") + failureWords(latest->code));
+    }
+    return details;
+}
+
+// Failures are remembered per operation and library (latest and browse run
+// once per library), so one library's success never hides another's failure.
+void ProviderRegistry::recordOperation(const QString& sourceId, quint64 generation, const QString& operation,
+    const QVariantMap& arguments, const std::exception *error)
+{
+    if (catalogueOperationName(operation).isEmpty())
+        return;
+    const auto running = m_running.constFind(sourceId);
+    if (running == m_running.cend() || !running->provider || running->generation != generation)
+        return;
+    // Sign-in and connection failures have issues of their own.
+    if (error
+        && (requiresSignIn(*error) || connectionFailure(*error) || healthNeutral(std::string_view(error->what()))))
+        return;
+    const QString parentId = arguments.value(QStringLiteral("parentId")).toString();
+    if (!error && !m_operationFailures.contains(sourceId))
+        return;
+    QList<OperationFailure>& failures = m_operationFailures[sourceId];
+    const QStringList before = failingOperations(sourceId);
+    const auto same = std::find_if(failures.begin(), failures.end(), [&](const OperationFailure& failure) {
+        return failure.operation == operation && failure.parentId == parentId;
+    });
+    if (same != failures.end())
+        failures.erase(same);
+    if (error) {
+        failures.append({ operation, parentId, QString::fromUtf8(error->what()).left(64) });
+        while (failures.size() > kMaxOperationFailures)
+            failures.removeFirst();
+    }
+    if (failures.isEmpty())
+        m_operationFailures.remove(sourceId);
+    if (failingOperations(sourceId) != before)
+        emit accountsChanged();
+}
+
+void ProviderRegistry::retryAccount(const QString& accountId)
+{
+    const ProviderAccount *entry = account(accountId);
+    if (!entry)
+        return;
+    if (m_operationFailures.remove(accountId))
+        emit accountsChanged();
+    const ProviderModule *owner = module(entry->module);
+    if (owner && owner->failed) {
+        restartModule(entry->module);
+        return;
+    }
+    if (!entry->enabled) {
+        useAccount(accountId);
+        return;
+    }
+    restartAccount(accountId);
 }
 
 QUrl ProviderRegistry::componentUrl(const QString& moduleId, const QString& role) const
@@ -2321,7 +2545,7 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     candidate.key = key;
     candidate.group = result.value(QStringLiteral("group")).toString().left(256);
     candidate.label = result.value(QStringLiteral("label")).toString().left(128);
-    candidate.detail = result.value(QStringLiteral("detail")).toString().left(256);
+    candidate.detail = accountDetail(result.value(QStringLiteral("detail")).toString());
     candidate.configuration = result.value(QStringLiteral("configuration")).toMap();
     candidate.configuration.insert(draft.pendingConfiguration);
     candidate.origins = draft.origins;

@@ -202,6 +202,7 @@ public:
     int selectedSubtitleIndex() const;
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
+    SeriesTrackPreferences selectedTrackPreferences() const;
     bool backAllowed() const;
     double positionSeconds() const;
     double estimatedPositionSeconds() const;
@@ -507,6 +508,9 @@ private:
     void configureTransportForLoad(QByteArrayList loadCommand);
     void submitTransportLoad(quint64 serial);
     void failTransportLoad(bool configuration);
+    // Ends a load that never reached mpv as END_FILE ends a failed one: the
+    // adopted core is retired, so a later play can prepare and warm one again.
+    void failLoad(const QString& message);
     void updateBackgroundNetwork();
     void updateNetworkTransport();
     double networkMediaBitrate() const;
@@ -560,6 +564,7 @@ private:
         const SubtitlePreferences *previousPreferences = nullptr);
     bool applyMpvRuntimeOptions(MpvOptionApplyMode mode, mpv_handle *handle);
     void discardPreparedMpvForOptionChange(const char *reason);
+    void discardPreparedMpvForRuntimeOptionChange(const char *reason);
     void handleVideoRenderError(const QString& message);
     void changePlaybackSpeed(double speed, bool syncOverride, bool clearSyncOverride = false);
     void updateHdrOutput(bool applySubtitleOptions);
@@ -684,6 +689,7 @@ private:
     QByteArray m_softwareRenderer;
     QByteArray m_audioSpdifCodecs;
     QByteArray m_mpvLogLevel;
+    std::atomic<int> m_mpvLogLevelRank { 30 };
     bool m_logPlayerStats = false;
     bool m_logStreamingPerformance = false;
     MpvOptionProfile::StreamingOptions m_streamingOptions;

@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QSet>
 #include <QSslConfiguration>
 #include <QTcpServer>
@@ -308,6 +309,10 @@ SPOOL_TEST_MAIN("script-runtime")
     QList<QTcpSocket *> failingRound;
     int speedActive = 0;
     int speedMaximum = 0;
+    int burstActive = 0;
+    int burstPeak = 0;
+    int burstServed = 0;
+    int heldRequests = 0;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         while (QTcpSocket *socket = server.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -329,6 +334,20 @@ SPOOL_TEST_MAIN("script-runtime")
                     || target.path() == QStringLiteral("/closed-after-body")) {
                     ++droppedPosts;
                     socket->disconnectFromHost();
+                    return;
+                }
+                if (target.path() == QStringLiteral("/burst")) {
+                    burstPeak = std::max(burstPeak, ++burstActive);
+                    ++burstServed;
+                    QTimer::singleShot(30, socket, [socket, &burstActive] {
+                        --burstActive;
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                    });
+                    return;
+                }
+                if (target.path() == QStringLiteral("/held")) {
+                    ++heldRequests;
                     return;
                 }
                 if (target.path().startsWith(QStringLiteral("/range"))) {
@@ -558,6 +577,15 @@ SPOOL_TEST_MAIN("script-runtime")
     rejects(
         runtime->call("a", "delay", { { "milliseconds", 4294967296.0 } }), "timer values cannot wrap native integers");
     rejects(runtime->call("a", "denied", { { "url", "http://127.0.0.1:1/private" } }), "unauthorised origin rejected");
+    // Requests past the four in flight wait their turn instead of failing.
+    const auto burst = QCoro::waitFor(runtime->call("a", "burst", { { "count", 8 }, { "path", "burst" } }));
+    require(burst.value("statuses").toList() == QVariantList(8, 200) && burstServed == 8 && burstPeak <= 4,
+        "an operation's fifth to eighth requests queue behind the four in flight and all complete");
+    QCoro::waitFor(runtime->call("a", "burst", { { "count", 8 }, { "path", "held" }, { "abandon", true } }));
+    require(QCoro::waitFor(runtime->call("a", "burst", { { "count", 69 }, { "path", "held" } })).value("error")
+            == "request_limit",
+        "a bounded queue refuses with its own code once full");
+    require(heldRequests <= 8, "queued requests never start after their operation settles");
     rejects(runtime->call("a", "throws"), "synchronous exceptions settle operations");
     rejects(runtime->call("a", "cycle"), "cyclic results fail bounded conversion");
     rejects(runtime->call("a", "largeInteger"), "unsafe integer results rejected");
@@ -749,6 +777,83 @@ SPOOL_TEST_MAIN("script-runtime")
     runtime.reset();
     rejects(std::move(shutdownPending), "shutdown settles retained operations");
 
+    {
+        // Home asks for every row at once: past eight running operations an
+        // account's calls wait rather than fail, each freed slot goes to the
+        // next waiting scope in turn, and a waiting call is cancelled with its
+        // scope or its source.
+        ScriptRuntime burst(entry, QVariantMap {});
+        for (const char *id : { "a", "b", "c" })
+            QCoro::waitFor(burst.addSource(id, {}, {}));
+        const auto started
+            = [&] { return QCoro::waitFor(burst.call("b", "startedHeld")).value("started").toStringList(); };
+        // Lets the oldest held operation finish and returns what then started.
+        const auto releaseOne = [&] {
+            const qsizetype before = started().size();
+            QCoro::waitFor(burst.call("b", "releaseHeld"));
+            QElapsedTimer wait;
+            wait.start();
+            QStringList now = started();
+            while (now.size() == before && wait.elapsed() < 5000)
+                now = started();
+            return now;
+        };
+        std::vector<QCoro::Task<QVariantMap>> calls;
+        for (int index = 1; index <= 10; ++index)
+            calls.push_back(burst.call("a", "hold", { { "label", QStringLiteral("home%1").arg(index) } }, "home"));
+        calls.push_back(burst.call("a", "hold", { { "label", "search" } }, "search"));
+        auto cancelled = burst.call("a", "hold", { { "label", "cancelled" } }, "cancelled");
+        require(started().size() == 8, "an account runs eight operations and the rest wait");
+        burst.cancelScope("a", "cancelled");
+        rejects(std::move(cancelled), "cancelling a scope drops its waiting operations");
+        require(releaseOne().last() == "home9", "a freed slot starts the oldest waiting scope's next call");
+        require(releaseOne().last() == "search", "the next slot goes to the next scope, not the same scope again");
+        while (started().size() < 11)
+            releaseOne();
+        for (int index = 0; index < 11; ++index)
+            QCoro::waitFor(burst.call("b", "releaseHeld"));
+        QStringList finished;
+        for (auto& call : calls)
+            finished.append(QCoro::waitFor(std::move(call)).value("label").toString());
+        require(finished.size() == 11 && finished.contains("search") && !started().contains("cancelled"),
+            "every waiting call runs once a slot frees, and a cancelled one never runs");
+
+        // The wait is bounded: past 64 waiting calls an account's next call fails.
+        std::vector<QCoro::Task<QVariantMap>> flood;
+        for (int index = 0; index < 8 + 64; ++index)
+            flood.push_back(burst.call("c", "hold", { { "label", "flood" } }));
+        started();
+        rejects(burst.call("c", "hold", { { "label", "overflow" } }), "an account's waiting calls are bounded");
+        burst.removeSource("c");
+        for (auto& call : flood)
+            rejects(std::move(call), "removing a source settles its running and waiting calls");
+    }
+
+    {
+        // The worker can be busy for a while, so a burst posted meanwhile sits
+        // in the cross-thread mailbox unread. Home posts one call per library
+        // at once: past 64 unread, the mailbox used to fail calls the worker
+        // would have queued, so a large library left its rows empty.
+        ScriptRuntime stalled(entry, QVariantMap {});
+        for (const char *id : { "a", "b" })
+            QCoro::waitFor(stalled.addSource(id, {}, {}));
+        auto busy = stalled.call("b", "busy", { { "milliseconds", 200 } });
+        std::vector<QCoro::Task<QVariantMap>> burst;
+        for (int index = 0; index < 8 + 64; ++index)
+            burst.push_back(stalled.call("a", "hold", { { "label", "row" } }));
+        QCoro::waitFor(std::move(busy));
+        QElapsedTimer wait;
+        wait.start();
+        int released = 0;
+        while (released < 8 + 64 && wait.elapsed() < 10000) {
+            if (QCoro::waitFor(stalled.call("b", "releaseHeld")).value("released").toBool())
+                ++released;
+        }
+        for (auto& call : burst)
+            QCoro::waitFor(std::move(call));
+        require(released == 8 + 64, "a burst posted while the worker is busy waits rather than fails");
+    }
+
     for (const QString method : { QStringLiteral("spin"), QStringLiteral("asyncSpin"), QStringLiteral("timerSpin") }) {
         ScriptRuntime runaway(entry, QVariantMap {});
         QCoro::waitFor(runaway.addSource("a", {}, {}));
@@ -769,20 +874,31 @@ SPOOL_TEST_MAIN("script-runtime")
         // worker's dispatcher runs after it has stopped the watchdog to sleep.
         QWebSocketServer server(QStringLiteral("spin"), QWebSocketServer::NonSecureMode);
         require(server.listen(QHostAddress::LocalHost), "listen for the socket fixture");
-        QObject::connect(&server, &QWebSocketServer::newConnection, &server, [&server] {
-            while (QWebSocket *peer = server.nextPendingConnection())
-                peer->sendTextMessage(QStringLiteral("spin"));
-        });
         ScriptRuntime runaway(entry, QVariantMap {});
-        bool interrupted = false;
-        QObject::connect(&runaway, &ScriptRuntime::interrupted, &app, [&interrupted] { interrupted = true; });
         QCoro::waitFor(runaway.addSource("a", {}, { QUrl(QStringLiteral("*")) }));
-        QCoro::waitFor(runaway.call(
-            "a", "socketSpin", { { "url", QStringLiteral("ws://127.0.0.1:%1").arg(server.serverPort()) } }));
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (!interrupted && elapsed.elapsed() < 10000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        const auto opened = awaitCall("socketSpin setup",
+            runaway.call(
+                "a", "socketSpin", { { "url", QStringLiteral("ws://127.0.0.1:%1").arg(server.serverPort()) } }));
+        require(opened.value("opened").toBool(), "socket setup completes");
+
+        // The handshake can finish before the setup Promise settles. Hold the
+        // message until setup returns so the watchdog only interrupts the callback.
+        QEventLoop loop;
+        bool interrupted = false;
+        QObject::connect(&runaway, &ScriptRuntime::interrupted, &loop, [&] {
+            interrupted = true;
+            loop.quit();
+        });
+        const auto sendSpin = [&server] {
+            if (QWebSocket *peer = server.nextPendingConnection()) {
+                peer->setParent(&server);
+                require(peer->sendTextMessage(QStringLiteral("spin")) > 0, "send the runaway socket message");
+            }
+        };
+        QObject::connect(&server, &QWebSocketServer::newConnection, &loop, sendSpin);
+        sendSpin();
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        loop.exec();
         require(interrupted, "runaway JS in a socket callback is interrupted");
         rejects(runaway.call("a", "state"), "a module interrupted in a socket callback is disabled");
     }

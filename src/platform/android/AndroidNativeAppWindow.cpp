@@ -84,10 +84,26 @@ void NativeAppWindow::setVideoUnderlayActive(bool active)
     setColor(active ? QColor(0, 0, 0, 0) : Qt::black);
 }
 
+namespace {
+
+    void showImmersive(QQuickView& window, bool immersive)
+    {
+        if (immersive)
+            window.showFullScreen();
+        else
+            window.showMaximized();
+    }
+
+} // namespace
+
+// The first show, after QML has finished loading. The shell states whether it
+// wants the whole panel while it is still being created; showing from there
+// would expose the window and deliver every queued window-system event from
+// inside QML's finalize pass, to a scene that is not complete yet.
 bool NativeAppWindow::prepareForUiSurface()
 {
     if (!isVisible())
-        setImmersive(false);
+        showImmersive(*this, m_immersive);
     requestActivate();
     return true;
 }
@@ -100,7 +116,7 @@ bool NativeAppWindow::prepareForPlaybackSurface()
 void NativeAppWindow::bringToFront()
 {
     if (!isVisible())
-        setImmersive(m_immersive);
+        showImmersive(*this, m_immersive);
     requestActivate();
 }
 
@@ -115,10 +131,8 @@ void NativeAppWindow::toggleFullScreen()
 void NativeAppWindow::setImmersive(bool immersive)
 {
     m_immersive = immersive;
-    if (immersive)
-        showFullScreen();
-    else
-        showMaximized();
+    if (isVisible())
+        showImmersive(*this, immersive);
 }
 
 // Back at the top of the stack is how an Android app is left, and until now

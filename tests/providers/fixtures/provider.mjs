@@ -1,3 +1,8 @@
+// Operations held open until another source lets one go, in order: they stand
+// in for a burst of slow requests, and record the order the host starts them.
+const held = [];
+const started = [];
+
 export function createSource(config, sourceHost) {
     let calls = 0;
     const batches = [];
@@ -88,9 +93,13 @@ export function createSource(config, sourceHost) {
                 throw new Error(config.describeFailure);
             if (config.describeDelay)
                 return sourceHost.delay(config.describeDelay).then(function() { return {}; });
-            return {artwork: 'https://img.invalid/{itemId}/{type}?w={width}',
+            const description = {artwork: 'https://img.invalid/{itemId}/{type}?w={width}',
                 capabilities: {search: true, reporting: true, groupPlayback: true,
                     suggestions: !!config.catalogueCapabilities, playbackQueueReporting: !!config.catalogueCapabilities}};
+            // The line under the account's name, any type, as a provider might answer it.
+            if ('describeDetail' in config)
+                description.detail = config.describeDetail;
+            return description;
         },
         suggestions: function(args) {
             return {items: [item('suggestion')].slice(0, args.limit), cursor: null, exhausted: true};
@@ -148,7 +157,10 @@ export function createSource(config, sourceHost) {
         },
         details: function(args, host) {
             const result = {item: item(args.itemId)};
-            return config.delayedReads ? host.delay(20).then(function() { return result; }) : result;
+            if (config.variants && config.variants[args.itemId])
+                result.item.variants = config.variants[args.itemId];
+            const delay = config.delayedReads ? 20 : (config.detailsDelays || {})[args.itemId];
+            return delay ? host.delay(delay).then(function() { return result; }) : result;
         },
         items: function(args, host) {
             failing();
@@ -210,6 +222,22 @@ export function createSource(config, sourceHost) {
         delay: function(args, host) {
             return host.delay(args.milliseconds).then(function() { return {completed: true}; });
         },
+        hold: function(args) {
+            started.push(args.label);
+            return new Promise(function(resolve) { held.push(function() { resolve({label: args.label}); }); });
+        },
+        releaseHeld: function() {
+            const next = held.shift();
+            if (next)
+                next();
+            return {released: Boolean(next)};
+        },
+        startedHeld: function() { return {started: started.slice()}; },
+        busy: function(args) {
+            const end = Date.now() + args.milliseconds;
+            while (Date.now() < end) {}
+            return {};
+        },
         timerSpin: function(args, host) {
             return host.delay(10).then(function() { while (true) {} });
         },
@@ -228,6 +256,19 @@ export function createSource(config, sourceHost) {
                     calls: ++calls
                 };
             });
+        },
+        // More requests than run at once: all settle, or the first refusal.
+        burst: function(args, host) {
+            const requests = [];
+            for (let i = 0; i < args.count; ++i)
+                requests.push(host.http(config.origin + '/' + args.path + '?n=' + i));
+            if (args.abandon) return {};
+            const refusal = new Promise(function(resolve) {
+                requests.forEach(function(request) { request.catch(function(code) { resolve({error: code}); }); });
+            });
+            return Promise.all(requests).then(function(responses) {
+                return {statuses: responses.map(function(response) { return response.status; })};
+            }, function() { return refusal; });
         },
         denied: function(args, host) {
             return host.http(args.url).then(function() { return {}; });

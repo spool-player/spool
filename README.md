@@ -929,7 +929,9 @@ nix develop .#android -c bash tools/android/build.sh
 ```
 
 That runs the three cached stages -- `build-dependencies.sh`, `build-qt6.sh`,
-`build-apks.sh` -- which can also be invoked on their own.
+`build-apks.sh` -- which can also be invoked on their own. Outside CI the
+dependency, Qt and QCoro prefixes come from the prerequisite store that every
+worktree shares (see the shared build cache notes in `AGENTS.md`).
 Signing uses the JDK selected by `JAVA_HOME` for both Gradle and the SDK's
 `apksigner`. Incremental packaging must source `tools/android/signing.sh` and
 call `prepare_keystore`; native/Gradle compilation without the final signed APK
@@ -1173,7 +1175,12 @@ The journey resolves the same version-matched split Qt runtime paths as the
 native launcher and stages the product's shipped fonts. Failed journeys retain
 owner-private screenshots, logs and isolated data under `test-artifacts`
 (`SPOOL_E2E_ARTIFACT_DIR` can select its parent); raw logs and credentials are
-never printed. Successful journeys remove their temporary data.
+never printed. Successful journeys remove their temporary data. After macOS CI
+tests, `tools/apple/crash_reports.py` prints the crashed thread of every Spool,
+`spool-e2e-tests` and `spool-tests` crash report with the selector it crashed in,
+and uploads those reports with a failed journey's redacted app logs; the test
+supervisor's deliberate crash fixtures are only counted. Simulator jobs print the
+reports their failed selectors' diagnostics already hold.
 Option-picker component checks load the shipped Spool module, resources and
 native singletons. Journey OCR reads only captured framebuffer pixels; scaled,
 neutral-text and binary-contrast fallback passes restore recognized bounds to physical input

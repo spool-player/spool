@@ -25,6 +25,7 @@
 #include "SettingsSyncController.h"
 #include "UserItemStateController.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QPixmapCache>
@@ -91,6 +92,11 @@ AppController::AppController(
 {
     m_playQueue = new PlayQueueController(m_playback, this);
     m_playQueue->setPersistenceDatabase(database);
+    if (m_database) {
+        if (!m_database->initializationError().isEmpty())
+            m_startupError = m_database->initializationError();
+        connect(m_database, &DatabaseManager::initializationFailed, this, &AppController::setStartupError);
+    }
     connect(provider, &SourceHub::startupSourcesReady, this, [this] {
         Async::runScoped(
             this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
@@ -486,6 +492,7 @@ AppController::AppController(
         if (m_player->fileLoaded())
             m_qualityFallbackBitrate = -1;
     });
+    connectSourceSwitching();
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
         if (m_player->visible())
             setPlaybackTransition(false);
@@ -593,9 +600,16 @@ QCoro::Task<void> AppController::initializeAsync()
 {
     const QPointer<AppController> guard(this);
     Diagnostics::Task task(QStringLiteral("app_initialize"));
+    if (!m_startupError.isEmpty())
+        co_return;
     StartupState startupState = co_await m_database->loadStartupStateAsync(SettingsController::localSettingKeys());
     if (!guard)
         co_return;
+    if (!m_startupError.isEmpty() || (m_database && m_database->hasInitializationFailed())) {
+        if (m_startupError.isEmpty() && m_database)
+            setStartupError(m_database->initializationError());
+        co_return;
+    }
 
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
@@ -754,6 +768,11 @@ void AppController::playLocalItemId(const QString& itemId, bool fromStart, bool 
     fetchPlayItem(itemId, fromStart, std::nullopt, {}, muted);
 }
 
+void AppController::playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks)
+{
+    fetchPlayItem(itemId, false, userPlayDestination(), {}, false, CarriedPosition { positionTicks, runtimeTicks });
+}
+
 void AppController::playFromHistory(const QString& accountId, const QString& itemId)
 {
     if (!m_watchHistory.resumePosition(accountId, itemId) || m_provider->accountOf(itemId) != accountId
@@ -769,8 +788,8 @@ void AppController::playFromHistory(const QString& accountId, const QString& ite
     fetchPlayItem(itemId, false, std::nullopt, accountId);
 }
 
-void AppController::fetchPlayItem(
-    const QString& itemId, bool fromStart, PlayDestination destination, const QString& historyAccount, bool muted)
+void AppController::fetchPlayItem(const QString& itemId, bool fromStart, PlayDestination destination,
+    const QString& historyAccount, bool muted, std::optional<CarriedPosition> carried)
 {
     if (itemId.isEmpty() || !m_catalog || m_shuttingDown)
         return;
@@ -786,12 +805,12 @@ void AppController::fetchPlayItem(
     // Do not enter the player's render-surface handoff on the input stack.
     QMetaObject::invokeMethod(
         this,
-        [this, itemId, fromStart, destination, historyAccount, generation, muted] {
+        [this, itemId, fromStart, destination, historyAccount, generation, muted, carried] {
             if (m_shuttingDown || !m_playbackLoadGeneration.isCurrent(generation))
                 return;
             Async::runLatest(
                 this, m_catalog->fetchItemDetails(itemId), m_playbackLoadGeneration, generation,
-                [this, itemId, fromStart, destination, historyAccount, muted](const MovieItem& item) {
+                [this, itemId, fromStart, destination, historyAccount, muted, carried](const MovieItem& item) {
                     m_playbackLookupPending = false;
                     setBusy(false);
                     if (!destinationIsCurrent(destination))
@@ -807,6 +826,11 @@ void AppController::fetchPlayItem(
                             || inGroup())
                             return;
                         position = normalizedResumeTicks(*position, item.runtimeTicks);
+                    }
+                    if (carried) {
+                        position = normalizedResumeTicks(SourceRanking::mapPosition(carried->positionTicks,
+                                                             carried->runtimeTicks, item.runtimeTicks),
+                            item.runtimeTicks);
                     }
                     playQueuedItem(item, fromStart, destination, position, muted);
                 },
@@ -1767,7 +1791,8 @@ QCoro::Task<void> AppController::releaseLiveStream()
 }
 
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
-    int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute)
+    int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute,
+    std::optional<SeriesTrackPreferences> carriedTracks)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -1821,6 +1846,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         if (!m_settings->value(QString::fromLatin1(kRememberSeriesAudioTrackKey)).toBool())
             session.seriesTrackPreferences.audio.reset();
     }
+    // Another copy of the same title: stream indexes differ between files,
+    // languages do not.
+    if (carriedTracks)
+        session.seriesTrackPreferences = *carriedTracks;
     if (restartActive) {
         // Stop/navigation during negotiation must not resurrect this stream.
         if (!m_player->sessionActive() || m_activePlaybackItem.id != playItem.id) {
@@ -1883,6 +1912,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
     m_playingAccountId = m_provider->accountOf(session.itemId);
+    emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
     m_historyPlaybackItem = playItem;
     if (restartActive) {
@@ -1950,14 +1980,10 @@ void AppController::clearLogs()
     emit clearLogsRequested();
     showToast(QStringLiteral("Logs cleared."));
 }
+// The export dialog says how the file leaves the device; this is the file.
 QString AppController::diagnosticsPreview() const
 {
-#ifdef SPOOL_ANDROID
-    return QStringLiteral("Creates a ZIP containing this system report and opens Android’s share menu.\n\n%1")
-        .arg(Diagnostics::supportReportPreview());
-#else
     return Diagnostics::supportReportPreview();
-#endif
 }
 
 QString AppController::saveDiagnosticsReport()
@@ -1991,6 +2017,22 @@ void AppController::setErrorText(const QString& errorText)
         return;
     m_errorText = message;
     emit errorTextChanged();
+}
+
+void AppController::setStartupError(const QString& message)
+{
+    const QString resolved
+        = message.trimmed().isEmpty() ? QStringLiteral("Could not open the application database") : message.trimmed();
+    if (m_startupError == resolved)
+        return;
+    m_startupError = resolved;
+    setBusy(false);
+    emit startupErrorChanged();
+}
+
+void AppController::quitWithFailure()
+{
+    QCoreApplication::exit(1);
 }
 
 void AppController::showToast(const QString& message, bool isError)

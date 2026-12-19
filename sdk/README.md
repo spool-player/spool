@@ -71,8 +71,8 @@ no Node or browser globals, and Qt's engine lacks some newer built-ins such as `
 | Limit | |
 | --- | --- |
 | Uninterrupted script | 500 ms of worker CPU time, socket callbacks included; I/O, descheduling and Spool's one-time TLS setup do not count. Exceeding it turns the module off until restarted |
-| Operation | settles within 15 s; eight in flight per account |
-| HTTP | four at once per operation, 1 MiB bodies, 8 MiB responses, redirects returned not followed, no cookies |
+| Operation | settles within 15 s of starting; eight run at once per account, and up to 64 more wait their turn (scopes take turns) before `operation_limit` |
+| HTTP | four at once per operation and four on the source host; up to 64 more wait in order (their 10 s deadline starts when sent), past that `request_limit`; 1 MiB bodies, 8 MiB responses, redirects returned not followed, no cookies |
 | Sockets | `host.socket` on the source host, four per account |
 | Timers | `host.delay`: 0–60 s on the source host, 0–10 s in an operation, 16 pending |
 | Results | 50,000 values, depth 20, arrays of 10,000, 4 MiB of text; ticks as decimal strings |
@@ -252,7 +252,7 @@ headers. Do not put credentials in filenames or metadata.
 
 A provider-owned release/file picker can return `PickRequest`; the host repeats
 `download` with the submitted choice merged in, preserving the selected item,
-mode and quality ceilings. A `cleanup` object is opaque and lives only in memory.
+mode and quality ceilings. Picks may chain, as for playback. A `cleanup` object is opaque and lives only in memory.
 Implement `downloadRelease({cleanup}, host)` when server-session cleanup is needed;
 it is called on completion, cancellation and failure. Interrupted downloads are
 shown as retryable failures after restart, not silently resumed with stale URLs.
@@ -306,6 +306,31 @@ closed contexts see an empty map. Gate optional controls with
 the native host and provider must still enforce account permissions and consent.
 Private `activate` is never callable through `request()` or `requestList()`.
 
+## Account health
+
+Tell Spool how an account is doing with `host.emit('status', {issues})` (see
+`AccountIssue` in `provider.d.ts`). Each report replaces the last; an empty list
+clears it. It needs no capability, may be sent while the account starts, and
+ends when the account stops. Spool keeps at most 4 issues, drops any issue with
+an unknown severity or action or a code outside `^[a-z][a-z0-9_]{0,47}$`, and
+drops summaries over 120 characters, detail lines over 80 (8 at most) and labels
+over 24 that span lines or contain `://`.
+
+```js
+host.emit('status', {issues: [
+    {code: 'addons_blocked', severity: 'warning', summary: '1 add-on needs a streaming server',
+     details: ['Example Add-on'], action: 'settings', actionLabel: 'Review add-ons'},
+    {code: 'addons_unused', severity: 'info', summary: "1 add-on isn't used by Spool",
+     details: ['Local Files: plays files on the other device only']},
+]});
+```
+
+Use `info` for something the viewer cannot change, so it never nags; `warning`
+for something degraded that they can fix; `error` when the account cannot be
+used. A `warning` or `error` with an action becomes the card's button and marks
+Accounts in the nav bar. Spool adds its own issues for sign-in, connection and
+failing catalogue reads, so do not repeat those.
+
 ## Testing
 
 ```
@@ -357,6 +382,14 @@ of thousands of titles never has to be walked from the top. Optional
 `browseIndex` answers how a `SortName` listing divides by first character; with
 it the letter rail is exact, without it Spool estimates and corrects itself as
 rows arrive.
+
+`Item.playable: false` marks a result this source can describe but not play,
+such as a catalogue entry with no stream source behind it. Leave it out, or send
+`true`, for anything that resolves to media. Search merges one title found on
+several sources into one result: it is shown and played by default from a
+playable copy, a lookup with no playable copy ranks after playable answers as
+close to the query, and the source menu lists lookups last with "Nothing to
+play from here". The field applies to `search` rows and `details` items alike.
 
 `Item.entryId` identifies an occurrence within its container. It is not a media
 ID and is never account-prefixed. Duplicate media IDs retain separate entry IDs
@@ -547,8 +580,10 @@ be short or empty when their wall deadline expires: follow each new cursor until
 
 Provider QML is contextual. A playback `pick` result opens `ui.picker` over the
 current details page with a dimmed background and returns its completed arguments
-to resolution. Closing cancels the pending choice; it does not replace the details
-route. Providers can compose sections within their screens (for example, an inline
+to resolution. Picks may chain (a stream, then a file, then origin consent): each
+answer accumulates into the next resolve, and a fifth `pick` in one resolution
+fails with `pick_limit`. Closing cancels the pending choice; it does not replace
+the details route. Providers can compose sections within their screens (for example, an inline
 Quick Connect code underneath password sign-in).
 
 When Add profile or Sign in again targets a saved account, login QML receives
@@ -564,6 +599,14 @@ a draft before completing with public account/label/group/detail metadata; the
 host commits that private configuration only after successful activation.
 `ServerLogin.setupContextOperation` can name a provider operation returning
 `{server}` to skip address entry while preserving provider-owned base paths.
+
+`describe()` may return `detail`, the line Spool shows under the account's
+name. When a saved account starts, a string `detail` replaces the one sign-in
+gave, cleaned the same way (one line, at most 256 characters, control and
+bidi control characters removed; joiners U+200C and U+200D are kept), so a
+release can correct it without the viewer signing in again. Omit it to keep
+the stored line.
+A sign-in or reconnect keeps the `detail` its own result gave.
 
 `remoteTargets` supplies the shared device dropdown's target, state, command
 and queue data. Set a target's `customControls` when it also needs provider-owned

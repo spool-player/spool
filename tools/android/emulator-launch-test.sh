@@ -241,6 +241,9 @@ launch_category() {
   "$ADB" shell dumpsys activity activities | grep -F "$component" >/dev/null ||
     fail "$package" "$package activity is not present"
   if ! "$ADB" logcat -d -s Spool:V | grep -qF 'startup: QML source loaded'; then
+    # Taken first, while the app still hangs. adb's own user may not dump the
+    # threads of a release build; su on the emulator image may.
+    "$ADB" shell "su 0 debuggerd -b \$(pidof $package)" >"$ARTIFACT_DIR/$package-thread-stacks.txt" 2>&1 || true
     # The app's own startup trail shows the phase it stopped in.
     "$ADB" logcat -d -s Spool:V | grep -F 'startup: ' | sed -E 's#https?://[^ ]+#<url>#g' | tail -n 20 >&2 || true
     fail "$package" "$package did not load its QML scene"
@@ -259,6 +262,105 @@ launch_category() {
   printf '%s launched through %s; screenshot at %s\n' "$package" "$category" "$shot"
 }
 
+startup_trail() {
+  "$ADB" logcat -d -s Spool:V | grep -F 'startup: ' | sed -E 's#https?://[^ ]+#<url>#g' | tail -n 8 >&2 || true
+}
+
+resumed_activity() {
+  "$ADB" shell dumpsys activity activities | tr -d '\r' |
+    sed -n 's/.*topResumedActivity=ActivityRecord{[^ ]* [^ ]* \([^ }]*\).*/\1/p' | sed -n '1p'
+}
+
+# Cold-starts the app and presses a key from the device the moment its shell
+# starts loading: a round trip through adb per poll lands after the window has
+# shown, and `input` waits until the app has handled the key.
+key_during_startup() {
+  local package="$1" key="$2" component watcher
+  component="$(launcher_component "$package" android.intent.category.LAUNCHER)"
+  "$ADB" shell am force-stop "$package"
+  "$ADB" logcat -b all -c
+  timeout 30 "$ADB" shell \
+    "logcat -s Spool:V -e 'startup: loading QML shell' -m 1 >/dev/null && input keyevent $key" \
+    >/dev/null 2>&1 &
+  watcher=$!
+  sleep 1
+  "$ADB" shell am start -n "$component" >/dev/null
+  if ! wait "$watcher"; then
+    startup_trail
+    fail "$package" "$package did not take $key while its shell was loading"
+  fi
+}
+
+# Fails unless the app finishes its first show, in the foreground, without
+# Android declaring it not responding.
+expect_shown() {
+  local package="$1" when="$2"
+  for _ in $(seq 1 20); do
+    "$ADB" logcat -d -s Spool:V | grep -qF 'startup: QML source loaded' && break
+    sleep 1
+  done
+  if ! "$ADB" logcat -d -s Spool:V | grep -qF 'startup: QML source loaded'; then
+    startup_trail
+    fail "$package" "$package never finished showing its window $when"
+  fi
+  sleep 1
+  [[ "$(resumed_activity)" == "$package/"* ]] ||
+    fail "$package" "$package is not in the foreground $when"
+  ! "$ADB" logcat -d -b events | grep -qE "am_anr.*$package" ||
+    fail "$package" "Android declared $package not responding $when"
+}
+
+# Back during startup. Qt delivered Back by parking Android's UI thread until
+# the Qt GUI thread had answered, and the GUI thread's first show waits on the
+# render thread, which waits on Android's UI thread to create the window's
+# Surface: the app hung until Android declared it not responding. A Back that
+# reaches the shell before its window is exposed must not leave the app either:
+# the activity would stop before its Surface exists and the first show would
+# wait for the user to come back.
+back_during_startup() {
+  local package="$1"
+  key_during_startup "$package" KEYCODE_BACK
+  expect_shown "$package" "after Back during startup"
+  "$ADB" shell am force-stop "$package"
+  printf '%s stayed and showed its window after Back during startup\n' "$package"
+}
+
+# Home during startup. An activity stopped before Android has created its
+# Surface gets none until it is visible again, so the first show waits; it has
+# to finish as soon as the app is back.
+home_during_startup() {
+  local package="$1" component
+  component="$(launcher_component "$package" android.intent.category.LAUNCHER)"
+  key_during_startup "$package" KEYCODE_HOME
+  sleep 3
+  "$ADB" shell am start -n "$component" >/dev/null
+  expect_shown "$package" "after returning from Home during startup"
+  "$ADB" shell am force-stop "$package"
+  printf '%s showed its window after returning from Home during startup\n' "$package"
+}
+
+# With window animations off, an activity sent away stops at once, before its
+# Surface exists, as it does on a slow device; with them on, a fast emulator
+# draws the first frame during the closing animation and proves nothing.
+keys_during_startup() {
+  local package="$1" status=0 i
+  local settings=(window_animation_scale transition_animation_scale animator_duration_scale) saved=()
+  for i in "${!settings[@]}"; do
+    saved[i]="$("$ADB" shell settings get global "${settings[i]}" | tr -d '\r')"
+    "$ADB" shell settings put global "${settings[i]}" 0
+  done
+  (back_during_startup "$package") || status=1
+  (home_during_startup "$package") || status=1
+  for i in "${!settings[@]}"; do
+    if [[ "${saved[i]}" == null ]]; then
+      "$ADB" shell settings delete global "${settings[i]}" >/dev/null
+    else
+      "$ADB" shell settings put global "${settings[i]}" "${saved[i]}"
+    fi
+  done
+  return "$status"
+}
+
 adb_retry install -r "$APK"
 adb_retry install -r "$TEST_APK"
 adb_retry install -r "$E2E_APK"
@@ -275,6 +377,7 @@ nix develop "$ROOT#android-journey" -c python "$ROOT/tools/run-tests.py" \
 if "$ADB" uninstall "$SPOOL_PACKAGE" && "$ADB" install "$RELEASE_APK"; then
   (launch_category "$SPOOL_PACKAGE" android.intent.category.LAUNCHER) || status=1
   (launch_category "$SPOOL_PACKAGE" android.intent.category.LEANBACK_LAUNCHER) || status=1
+  keys_during_startup "$SPOOL_PACKAGE" || status=1
 else
   echo 'error: installing the actual signed release APK for launcher proof failed' >&2
   status=1

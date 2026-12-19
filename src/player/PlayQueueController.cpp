@@ -857,6 +857,15 @@ int PlayQueueController::mergeTargetRow(const MovieItem& item) const
     return -1;
 }
 
+bool PlayQueueController::replaceCurrent(const MovieItem& item)
+{
+    const int row = currentIndex();
+    if (row < 0 || row >= rowCount() || item.id.isEmpty())
+        return false;
+    replaceEntry(row, item);
+    return true;
+}
+
 void PlayQueueController::replaceEntry(int row, const MovieItem& item)
 {
     m_entries[static_cast<size_t>(row)] = item;

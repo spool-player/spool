@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT/tools/lib/build-common.sh"
 source "$ROOT/tools/lib/manifest-sources.sh"
+# shellcheck source=tools/lib/prereq-cache.sh
+source "$ROOT/tools/lib/prereq-cache.sh"
 # shellcheck source=tools/android/gradle-mirror.sh
 source "$ROOT/tools/android/gradle-mirror.sh"
 
@@ -46,11 +48,25 @@ case "$ABI" in
 esac
 
 SOURCE_ROOT="$ROOT/build/android/sources/qt-$QT_VERSION"
-DOWNLOAD_ROOT="$ROOT/build/android/downloads"
+DOWNLOAD_ROOT="$(download_root "$ROOT")"
 BUILD_ROOT="$ROOT/build/android/qt-build/$QT_ABI_DIR"
+if [[ -z "${ANDROID_DEPS_PREFIX:-}" && "${MPV_SRC:-$ROOT/mpv}" -ef "$ROOT/mpv" ]] \
+    && prereq_cache_published "android-deps-$ABI"; then
+  ANDROID_DEPS_PREFIX="$PREREQ_DIR"
+fi
+ANDROID_DEPS_PREFIX="${ANDROID_DEPS_PREFIX:-$ROOT/build/android/deps/$ABI}"
+# Locally Qt is an entry of the shared prerequisite store, built once per key
+# by running this script into it (tools/lib/prereq_cache.py).
+android_qt_into() {
+  QT_ANDROID_INSTALL_ROOT="$1" ANDROID_DEPS_PREFIX="$ANDROID_DEPS_PREFIX" bash "${BASH_SOURCE[0]}" "$PHASE"
+}
+if [[ -z "${QT_ANDROID_INSTALL_ROOT:-}" && "$PHASE" =~ ^(build|all)$ ]] \
+    && prereq_cache_locate "android-qt-$ABI"; then
+  prereq_cache_ensure --in-place android_qt_into
+  exit 0
+fi
 INSTALL_ROOT="${QT_ANDROID_INSTALL_ROOT:-$ROOT/build/android/qt/$QT_VERSION}"
 PREFIX="$INSTALL_ROOT/$QT_ABI_DIR"
-ANDROID_DEPS_PREFIX="${ANDROID_DEPS_PREFIX:-$ROOT/build/android/deps/$ABI}"
 NDK_SYSROOT="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 NDK_LIBDIR="$NDK_SYSROOT/usr/lib/$NDK_TRIPLE/$ANDROID_API"
 # The other half of the same guard: pkg-config is the search path CMake's find
@@ -86,7 +102,8 @@ apply_qt_patches() {
   for patch_file in "$ROOT/tools/android/patches/qt-android-tv-keyboard.patch" \
                     "$ROOT/tools/android/patches/qt-android-live-density.patch" \
                     "$ROOT/tools/android/patches/qt-android-early-recreation.patch" \
-                    "$ROOT/tools/android/patches/qt-android-surface-callback.patch"; do
+                    "$ROOT/tools/android/patches/qt-android-surface-callback.patch" \
+                    "$ROOT/tools/android/patches/qt-android-async-back-key.patch"; do
     if patch --dry-run --forward --silent -d "$SOURCE_ROOT/qtbase" -p1 <"$patch_file" >/dev/null 2>&1; then
       patch --forward --silent -d "$SOURCE_ROOT/qtbase" -p1 <"$patch_file"
     elif ! patch --dry-run --reverse --silent -d "$SOURCE_ROOT/qtbase" -p1 <"$patch_file" >/dev/null 2>&1; then
@@ -102,7 +119,7 @@ fetch_sources() {
   while IFS= read -r module; do
     [[ -n "$module" ]] || continue
     sha="$(toolchain_field "$ROOT" "qt.sources.$module")"
-    archive="$DOWNLOAD_ROOT/$module-everywhere-src-$QT_VERSION.tar.xz"
+    archive="$DOWNLOAD_ROOT/$module-everywhere-src-$QT_VERSION-$sha.tar.xz"
     source="$SOURCE_ROOT/$module"
     download_verified "$QT_BASE_URL/$module-everywhere-src-$QT_VERSION.tar.xz" "$sha" "$archive"
     extract_verified_source "$archive" "$sha" "$source"
@@ -113,7 +130,7 @@ fetch_sources() {
 qt_prefix_current() {
   [[ -f "$PREFIX/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake" ]] || return 1
   grep -Fqx "set(PACKAGE_VERSION \"$QT_VERSION\")" "$PREFIX/lib/cmake/Qt6/Qt6ConfigVersionImpl.cmake"
-  [[ -f "$PREFIX/.spool-android-qt-$ABI-api-$ANDROID_API-tv-keyboard-v1-density-v1-recreation-v1-surface-callback-v1" ]]
+  [[ -f "$PREFIX/.spool-android-qt-$ABI-api-$ANDROID_API-tv-keyboard-v1-density-v1-recreation-v1-surface-callback-v1-async-back-key-v2" ]]
 }
 
 build_qtbase() {
@@ -157,7 +174,7 @@ build_qtbase() {
   )
   cmake --build "$BUILD_ROOT/qtbase" --parallel "$JOBS"
   cmake --install "$BUILD_ROOT/qtbase"
-  printf '1\n' >"$PREFIX/.spool-android-qt-$ABI-api-$ANDROID_API-tv-keyboard-v1-density-v1-recreation-v1-surface-callback-v1"
+  printf '1\n' >"$PREFIX/.spool-android-qt-$ABI-api-$ANDROID_API-tv-keyboard-v1-density-v1-recreation-v1-surface-callback-v1-async-back-key-v2"
 }
 
 module_marker() {
