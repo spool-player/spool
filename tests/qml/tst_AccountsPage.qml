@@ -47,6 +47,14 @@ TestCase {
         }
     }
 
+    Component {
+        id: addComponent
+        Pages.AddProviderPage {
+            anchors.fill: parent
+            shell: fixture.shell
+        }
+    }
+
     // Not `when: windowShown`: Qt sets that only if the window is exposed
     // within a few seconds of showing it, and the first window of a cold CI
     // compositor can take longer, which hangs the whole selector. A grab
@@ -218,6 +226,40 @@ TestCase {
         keyClick(Qt.Key_Down)
         compare(focusedKey(), "addAccount")
         tryVerify(() => inView(control("addAccountButton")))
+    }
+
+    // The only account waits for its source: Spool must not look new.
+    function test_keptAccountIsNamed_data() {
+        return [
+                    {
+                        tag: "phone"
+                    },
+                    {
+                        tag: "tv"
+                    }
+                ]
+    }
+    function test_keptAccountIsNamed(data) {
+        useProfile(data.tag)
+        fixture.providers.accounts = []
+        open()
+        verify(!control("keptAccountsNotice").visible, "nothing is said when no account waits")
+        const notice
+              = "A saved account is waiting because its service did not load. Add the service again to get it back."
+        fixture.providers.keptAccountsNotice = notice
+        tryVerify(() => control("keptAccountsNotice").visible)
+        verify(inView(control("addAccountButton")))
+        screenshot.save(testCase, host, "kept-accounts-" + data.tag)
+        page.destroy()
+
+        page = createTemporaryObject(addComponent, host)
+        verify(page)
+        compare(control("addProviderTitle").text, "Add an account")
+        compare(control("addProviderSubtitle").text, notice)
+        verify(control("addProviderSubtitle").width <= host.width)
+        screenshot.save(testCase, host, "kept-add-" + data.tag)
+        fixture.providers.keptAccountsNotice = ""
+        compare(control("addProviderTitle").text, "Welcome to Spool")
     }
 
     function test_profileStripOnlyForTwoOrMore() {

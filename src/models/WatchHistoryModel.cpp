@@ -103,8 +103,12 @@ bool WatchHistoryModel::hasHistory() const
     return std::ranges::any_of(m_entries, [this](const Entry& entry) { return accountVisible(entry.accountId); });
 }
 
-void WatchHistoryModel::setAccounts(const QSet<QString>& retained, const QSet<QString>& visible)
+void WatchHistoryModel::setAccounts(QSet<QString> retained, const QSet<QString>& visible, bool prune)
 {
+    if (!prune) {
+        for (const Entry& entry : m_entries)
+            retained.insert(entry.accountId);
+    }
     const auto exposed = visible & retained;
     if (m_retained == retained && m_visible == exposed
         && std::ranges::all_of(m_entries, [&](const Entry& entry) { return retained.contains(entry.accountId); }))

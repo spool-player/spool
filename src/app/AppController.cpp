@@ -709,8 +709,6 @@ void AppController::revokeAccountIdentity(const QString& accountId)
 {
     if (m_shuttingDown)
         return;
-    m_playQueue->discardPersistedQueue();
-    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
@@ -722,10 +720,10 @@ void AppController::revokeAccountIdentity(const QString& accountId)
         m_player->stopWithReason(QStringLiteral("account-identity-changed"));
     if (ownsPending)
         m_activePlaybackItem = {};
-    for (int row = m_playQueue->count() - 1; row >= 0; --row) {
-        if (m_provider->accountOf(m_playQueue->itemAt(row).id) == accountId)
-            m_playQueue->removeItem(row);
-    }
+    // Compared by the id itself: an account that did not start owns waiting rows.
+    m_playQueue->forgetItems(
+        [&](const QString& id) { return id == SourceHub::scoped(accountId, SourceHub::rawId(id)); });
+    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     resetVisibleModels();
 }
 

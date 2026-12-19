@@ -2,6 +2,7 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/StateFile.h"
 #include "../../common/VariantUtils.h"
 #include <QCoroFuture>
 #include <QCryptographicHash>
@@ -30,6 +31,8 @@ namespace Spool {
 namespace {
 
     constexpr auto kLibraryId = "local";
+    // Of each item's saved file. One without a version is the same format.
+    constexpr int stateVersion = 1;
 
     // What mpv opens without help. Playlists and subtitle sidecars are left
     // out: they are not items, and mpv finds the sidecars itself.
@@ -527,8 +530,19 @@ bool LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& stat
     if (!QDir().mkpath(stateRoot))
         return false;
     for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
-        const QByteArray data = QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact);
-        QSaveFile file(QDir(stateRoot).filePath(it.key() + QStringLiteral(".json")));
+        const QString path = QDir(stateRoot).filePath(it.key() + QStringLiteral(".json"));
+        StateFile saved = StateFile::open(path, stateVersion, 1);
+        if (saved.status == StateFile::Status::Newer)
+            continue; // Left for the Spool that wrote it.
+        if (saved.status == StateFile::Status::Unavailable)
+            return false;
+        // What this build does not know stays in the file.
+        const QJsonObject state = it.value().toObject();
+        for (auto value = state.constBegin(); value != state.constEnd(); ++value)
+            saved.root.insert(value.key(), value.value());
+        saved.root.insert(QStringLiteral("version"), stateVersion);
+        const QByteArray data = QJsonDocument(saved.root).toJson(QJsonDocument::Compact);
+        QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
             return false;
     }
@@ -650,11 +664,12 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     }
     std::sort(result.records.begin(), result.records.end(),
         [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
-    // Keep the durable format; both reads and batched writes stay on workers.
+    // Both reads and batched writes stay on workers.
     for (const Record& record : result.records) {
-        QFile file(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")));
-        if (file.open(QIODevice::ReadOnly) && file.size() <= 4096)
-            result.states.insert(record.item.id, QJsonDocument::fromJson(file.readAll()).object());
+        const StateFile file
+            = StateFile::open(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
+        if (file.status == StateFile::Status::Ready)
+            result.states.insert(record.item.id, file.root);
     }
     return result;
 }
