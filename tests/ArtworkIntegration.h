@@ -93,9 +93,11 @@ public:
             || (request.imageType == "Primary" && request.itemId == "01234567:person" && request.tag == "portrait")
             || (request.imageType == "Primary" && request.itemId.startsWith("01234567:library-"))
             || (request.itemId.startsWith("01234567:detail-") && !request.tag.isEmpty()))
-            return QStringLiteral("http://127.0.0.1:%1/green.png?kind=%2&owner=%3")
+            return QStringLiteral("http://127.0.0.1:%1/green.png?kind=%2&owner=%3&w=%4&q=%5")
                 .arg(server.serverPort())
-                .arg(request.imageType, request.itemId);
+                .arg(request.imageType, request.itemId)
+                .arg(request.maxWidth)
+                .arg(request.quality);
         return {};
     }
     static std::vector<Spool::MovieItem> libraryItems(int count)

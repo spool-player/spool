@@ -783,8 +783,6 @@ QString ArtworkService::url(const QVariant& value, const QString& kind, int widt
             const QString tag = map.contains(QStringLiteral("imageTag"))
                 ? map.value(QStringLiteral("imageTag")).toString()
                 : map.value(QStringLiteral("posterTag")).toString();
-            if (map.contains(QStringLiteral("collectionType")))
-                return buildUrl(id, tag, QStringLiteral("Primary"), width > 0 ? width : 280, 0);
             return buildUrl(id, tag, QStringLiteral("Primary"), width > 0 ? width : 360, 5);
         }
         return {};

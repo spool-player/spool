@@ -91,6 +91,10 @@ TestCase {
         const personUrl = Art.url(person, "poster")
         verify(personUrl.indexOf("green.png") >= 0, "person item must resolve portrait URL")
         compare(Art.url(personMap, "poster"), personUrl)
+        const mapWithExtraKey = Object.assign({}, personMap, {
+                                                  "collectionType": "movies"
+                                              })
+        compare(Art.url(mapWithExtraKey, "poster"), personUrl)
     }
     QtObject {
         id: nativeWindow
