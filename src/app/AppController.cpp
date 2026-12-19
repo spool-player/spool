@@ -318,11 +318,7 @@ AppController::AppController(
                 return;
             Async::runScoped(
                 this, startPlayback(item, true), []() {},
-                [this](const std::exception_ptr& error) {
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
-                "group playback startup");
+                [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "group playback startup");
         });
     }
     connect(
@@ -401,11 +397,7 @@ AppController::AppController(
             Async::runScoped(
                 this,
                 startPlayback(seekItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, true),
-                []() {},
-                [this](const std::exception_ptr& error) {
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
+                []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                 "seek outside stream");
         });
     // A dropped connection used to look like the end of the episode: it was
@@ -441,12 +433,7 @@ AppController::AppController(
                     this,
                     startPlayback(resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
                         false, retryMute),
-                    []() {},
-                    [this](const std::exception_ptr& error) {
-                        setPlaybackTransition(false);
-                        setBusy(false);
-                        showFailure(exceptionMessage(error));
-                    },
+                    []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "interrupted playback resume");
             };
             if (delayMs == 0) {
@@ -481,11 +468,7 @@ AppController::AppController(
             this,
             startPlayback(
                 resumeItem, m_player->paused(), false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, true),
-            []() {},
-            [this](const std::exception_ptr& error) {
-                setBusy(false);
-                showFailure(exceptionMessage(error));
-            },
+            []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
             "render quality fallback");
     });
     connect(m_player, &PlayerController::playbackStateChanged, this, [this]() {
@@ -536,11 +519,7 @@ AppController::AppController(
                 Async::runScoped(
                     this,
                     startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, false, retryMute),
-                    []() {},
-                    [this](const std::exception_ptr& error) {
-                        setBusy(false);
-                        showFailure(exceptionMessage(error));
-                    },
+                    []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "playback quality restore");
                 return;
             }
@@ -562,11 +541,7 @@ AppController::AppController(
             showToast(QStringLiteral("Direct playback was not supported; retrying once with server transcoding."));
             Async::runScoped(
                 this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex, false, retryMute),
-                []() {},
-                [this](const std::exception_ptr& error) {
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
+                []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                 "playback codec fallback");
         });
 }
@@ -1775,11 +1750,7 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
         this, startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt), []() {},
-        [this](const std::exception_ptr& error) {
-            setBusy(false);
-            showFailure(exceptionMessage(error));
-        },
-        "playback startup");
+        [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback startup");
 }
 
 QCoro::Task<void> AppController::releaseLiveStream()
@@ -2051,6 +2022,17 @@ void AppController::showFailure(const QString& detail, UserErrorFormatter::Conte
     showErrorToast(Diagnostics::userError(detail, context));
 }
 
+// A play that failed before it reached the player ends every loading state,
+// a queue step's included, and leaves the player showing the error.
+void AppController::playbackStartFailed(const std::exception_ptr& error)
+{
+    setPlaybackTransition(false);
+    setBusy(false);
+    const QString message = Diagnostics::userError(exceptionMessage(error));
+    m_player->reportStartFailure(message);
+    showErrorToast(message);
+}
+
 void AppController::showProblem(const QString& message, bool background)
 {
     QElapsedTimer now;
@@ -2310,16 +2292,19 @@ AppController::SourceAnalysis AppController::typedSourceAnalysis() const
 
 QVariantMap AppController::streamingQualitySource() const
 {
-    const SourceAnalysis source = typedSourceAnalysis();
+    // The last negotiation's source outlives its session (and a failed play
+    // never replaces it): only a running session has a source.
+    const bool active = m_player->sessionActive();
+    const SourceAnalysis source = active ? typedSourceAnalysis() : SourceAnalysis {};
     return {
-        { QStringLiteral("active"), m_player->sessionActive() },
-        { QStringLiteral("sourceId"), m_activeMediaSourceId },
+        { QStringLiteral("active"), active },
+        { QStringLiteral("sourceId"), active ? m_activeMediaSourceId : QString() },
         { QStringLiteral("bitrate"), source.bitrate },
         { QStringLiteral("width"), source.width },
         { QStringLiteral("height"), source.height },
         { QStringLiteral("qualityHeight"), source.qualityHeight },
         { QStringLiteral("resolution"), StreamQualityControl::describeResolution(source.qualityHeight) },
-        { QStringLiteral("playMethod"), m_activePlayMethod },
+        { QStringLiteral("playMethod"), active ? m_activePlayMethod : QString() },
     };
 }
 
@@ -2400,11 +2385,7 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
     setBusy(true, QStringLiteral("Changing quality…"));
     Async::runScoped(
         this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
-        [this](const std::exception_ptr& error) {
-            setBusy(false);
-            showFailure(exceptionMessage(error));
-        },
-        "playback quality change");
+        [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback quality change");
 }
 
 void AppController::handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,

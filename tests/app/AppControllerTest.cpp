@@ -339,6 +339,29 @@ void remoteAppendKeepsPendingPlays()
     require(f.current() == QStringLiteral("m0"), "the play the viewer started is still the current item");
 }
 
+// A resolve that fails leaves no loading state behind and the error on the
+// player, both for a play the viewer started and for the next queued item,
+// whose "Loading next item…" screen used to stay until its timeout.
+void failedResolveEndsLoading()
+{
+    Fixture f;
+    MovieGridModel model;
+    model.setMovies(f.movies(2));
+    f.hold(QStringLiteral("resolve:m1"));
+    f.app->playModel(&model, false);
+    waitUntil([&] { return f.errorToasts == 1; }, "the first item fails to resolve");
+    require(!f.busy() && !f.player->sessionActive() && !f.player->errorText().isEmpty(),
+        "a play that fails to resolve stops loading and leaves the player showing the error");
+
+    emit f.player->playbackStopped(f.scoped(QStringLiteral("m0")), 600'000'000, true, true, 0, true);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "the queue moves to the next item");
+    require(f.app->property("playbackTransition").toBool(), "the next item's loading screen shows while it resolves");
+    f.release(QStringLiteral("resolve:m1"));
+    waitUntil([&] { return f.errorToasts == 2; }, "the next item fails to resolve");
+    require(!f.busy() && !f.app->property("playbackTransition").toBool() && !f.player->errorText().isEmpty(),
+        "a queue step that fails to resolve closes its loading screen");
+}
+
 // A remote "play now" then "add to queue" start the first item with the
 // second queued after it, whichever of the provider's replies comes back
 // last: the play's lookup, its negotiation, or the append's lookup. The
@@ -442,8 +465,9 @@ SPOOL_TEST_MAIN("app-controller")
     shuffleStartsAnywhere();
     shuffleToRemoteKeepsLocalQueue();
     remoteAppendKeepsPendingPlays();
+    failedResolveEndsLoading();
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
-    std::cout << "app-controller: shuffle, remote queueing and browse refresh passed\n";
+    std::cout << "app-controller: shuffle, remote queueing, failed plays and browse refresh passed\n";
     return 0;
 }

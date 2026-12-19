@@ -48,8 +48,10 @@ T.Control {
                                                                                            root.kind === "primary"
                                                                                            ? Theme.accentDim :
                                                                                              root.kind === "danger"
-                                                                                             ? Theme.errorText :
-                                                                                               Theme.border
+                                                                                             ? Qt.rgba(Theme.errorText.r,
+                                                                                                       Theme.errorText.g,
+                                                                                                       Theme.errorText.b,
+                                                                                                       0.35) : Theme.border
         antialiasing: true
     }
 
