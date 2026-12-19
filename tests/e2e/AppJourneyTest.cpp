@@ -1319,13 +1319,17 @@ public:
                     std::cerr << "app-journey: " << keyboardTimings() << " before this " << args.value(0).toStdString()
                               << '\n';
             }
-            QString geometry;
+            QString detail;
+            // A refused activation names what covers the control: component
+            // types and object names, nothing from the provider.
+            if (code == "blocked")
+                detail = " " + response["error"].toObject()["message"].toString();
             if (args.value(0) == "screenshot" && code == "not_exposed") {
                 const auto window = command({ "status" }, {}, false)["window"].toObject();
-                geometry = QString(" exposed=%1 width=%2 height=%3")
-                               .arg(window["exposed"].toBool())
-                               .arg(window["width"].toInt())
-                               .arg(window["height"].toInt());
+                detail = QString(" exposed=%1 width=%2 height=%3")
+                             .arg(window["exposed"].toBool())
+                             .arg(window["width"].toInt())
+                             .arg(window["height"].toInt());
             }
             throw std::runtime_error(QString("production spoolet rejected %1 (exit=%2, code=%3, elapsed_ms=%4, "
                                              "timeout_origin=%5, product=%6)%7")
@@ -1335,7 +1339,7 @@ public:
                     .arg(requestElapsedMs)
                     .arg(timeoutOrigin)
                     .arg(productExited ? QStringLiteral("exited") : QStringLiteral("alive"))
-                    .arg(geometry)
+                    .arg(detail)
                     .toStdString());
         }
         const QJsonObject result = response["ok"].toBool() ? response["result"].toObject() : QJsonObject {};

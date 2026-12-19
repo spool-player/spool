@@ -1788,6 +1788,12 @@ void PlayerController::handleVideoRenderError(const QString& message)
     emit playbackStateChanged();
 }
 
+void PlayerController::reportStartFailure(const QString& message)
+{
+    if (!m_sessionActive)
+        handleVideoRenderError(message);
+}
+
 void PlayerController::play(const PlaybackSession& session, bool startPaused, bool restartActive)
 {
     playSession(session, startPaused, {}, restartActive);
