@@ -450,7 +450,9 @@ TestCase {
         const picker = page.section.pickerDialog
         tryVerify(() => picker.placementReady)
         const list = findChild(picker, "optionPickerList")
-        const point = list.mapToItem(testCase, list.width / 2, picker.rowHeight * 2.5)
+        tryVerify(() => list.itemAtIndex(2) !== null && list.itemAtIndex(2).height > 0)
+        waitForRendering(list)
+        const point = list.itemAtIndex(2).mapToItem(testCase, list.width / 2, picker.rowHeight / 2)
         // A second click this soon would be read as a double click.
         wait(Qt.styleHints.mouseDoubleClickInterval + 50)
         mouseClick(testCase, point.x, point.y)

@@ -137,7 +137,8 @@ namespace {
     }
 
     // Release notes are one plain sentence or two, shown verbatim: anything
-    // longer, on several lines, or with a link is dropped, not trimmed to fit.
+    // longer, on several lines, with a link, or that reorders the text around
+    // it is dropped, not trimmed to fit.
     constexpr qsizetype kMaximumNotes = 300;
 
     QVariantMap withSafeNotes(QVariantMap entry)
@@ -146,9 +147,12 @@ namespace {
         if (value.metaType().id() != QMetaType::QString)
             return entry;
         const QString notes = value.toString().trimmed();
-        const bool control
-            = std::any_of(notes.cbegin(), notes.cend(), [](QChar c) { return c.category() == QChar::Other_Control; });
-        if (!notes.isEmpty() && notes.size() <= kMaximumNotes && !control && !notes.contains(QStringLiteral("://")))
+        const bool unsafe = std::any_of(notes.cbegin(), notes.cend(), [](QChar c) {
+            return c.category() == QChar::Other_Control || c.category() == QChar::Separator_Line
+                || c.category() == QChar::Separator_Paragraph || (c >= QChar(0x202a) && c <= QChar(0x202e))
+                || (c >= QChar(0x2066) && c <= QChar(0x2069));
+        });
+        if (!notes.isEmpty() && notes.size() <= kMaximumNotes && !unsafe && !notes.contains(QStringLiteral("://")))
             entry.insert(QStringLiteral("notes"), notes);
         return entry;
     }
@@ -997,7 +1001,7 @@ void ProviderStore::addFromUrl(const QString& input)
             const QByteArray data = co_await self->fetch(feed, kCatalogLimit);
             if (!guard)
                 co_return;
-            const QVariantMap entry = QJsonDocument::fromJson(data).object().toVariantMap();
+            const QVariantMap entry = withSafeNotes(QJsonDocument::fromJson(data).object().toVariantMap());
             if (!validEntry(entry))
                 throw std::runtime_error("invalid_feed");
             self->setBusy(QStringLiteral("url"), {});

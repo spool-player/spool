@@ -386,6 +386,8 @@ FocusScope {
         focus: true
 
         onEdgeUp: root.edgeUp()
+        onEdgeDown: if (root.shell)
+                        root.shell.focusUpdatePrompt()
         onActivated: (section, index, item) => root.activateAt(section, index, item)
         onFirstRowReadyChanged: if (firstRowReady)
                                     InputLatency.mark(root.uiTransitionToken, "first_delegate")

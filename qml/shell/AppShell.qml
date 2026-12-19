@@ -1102,6 +1102,14 @@ KeyRouter {
         navBar.focusCurrent()
     }
 
+    // Down from the end of Home: the way back to a prompt left with Up.
+    function focusUpdatePrompt() {
+        if (!updatePrompt.visibleNow)
+            return
+        navigationTarget = updatePrompt
+        InputKeys.focus(updatePrompt)
+    }
+
     function focusContent() {
         if (root.playerExpanded)
             return
@@ -1589,7 +1597,9 @@ KeyRouter {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.bottomMargin: root.safeBottomPx + Metrics.scaled(24)
+            // Out of the way while its own question is asked in full.
             shown: root.chromeRoute === "home" && !root.playerHoldsScreen && App.initialized
+                   && root.providerReviewId.length === 0
             z: 65
             // A remote can only answer what has focus. Touch leaves it alone.
             onFocusRequested: {
@@ -1618,6 +1628,9 @@ KeyRouter {
                 version: String(entry.version || "")
                 changes: entry.changes || []
                 notes: String(entry.notes || "")
+                // The offer can be withdrawn while the question is open.
+                onVersionChanged: if (version.length === 0)
+                                      Qt.callLater(root.closeProviderReview)
                 onAccepted: {
                     Store.approveUpdate(root.providerReviewId)
                     root.closeProviderReview()

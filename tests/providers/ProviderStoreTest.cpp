@@ -1636,6 +1636,8 @@ SPOOL_TEST_MAIN("provider-store")
                     entry(QStringLiteral("notes.long"), QString(301, QLatin1Char('a'))),
                     entry(QStringLiteral("notes.link"), QStringLiteral("Read more at https://example.com")),
                     entry(QStringLiteral("notes.lines"), QStringLiteral("One\nTwo")),
+                    entry(QStringLiteral("notes.reordered"), QStringLiteral("Safe \u202eetadpu")),
+                    entry(QStringLiteral("notes.hebrew"), QStringLiteral("\u05e9\u05dc\u05d5\u05dd\u200f!")),
                     entry(QStringLiteral("notes.number"), 3), withRelease, releaseWithout });
             ProviderStore store(&registry, &database, &network, base);
             store.refresh(false);
@@ -1648,6 +1650,8 @@ SPOOL_TEST_MAIN("provider-store")
             require(!notes.value("notes.long").isValid() && !notes.value("notes.link").isValid()
                     && !notes.value("notes.lines").isValid() && !notes.value("notes.number").isValid(),
                 "notes that are too long, link out, span lines or are not text are dropped");
+            require(!notes.value("notes.reordered").isValid() && notes.value("notes.hebrew").isValid(),
+                "notes that reorder other text are dropped, right-to-left ones are not");
             require(notes.value("notes.release") == QStringLiteral("The new release")
                     && !notes.value("notes.silent").isValid(),
                 "a chosen release brings its own notes, never the entry's");
