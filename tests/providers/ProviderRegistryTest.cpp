@@ -1310,7 +1310,7 @@ export function createSource(config, sourceHost) {
     const auto askOrigin = [&](const QUrl& url, const QString& scope = QString()) {
         consentSettled = consentApproved = false;
         registry.requestAccountOrigin(extendedAlice, url, scope)
-            .then([&] { consentSettled = consentApproved = true; },
+            .then([&](const QUrl&) { consentSettled = consentApproved = true; },
                 [&](const std::exception&) { consentSettled = true; });
         waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "host origin prompt opens");
     };
@@ -1352,6 +1352,44 @@ export function createSource(config, sourceHost) {
         "existing operations can immediately use the approved worker origin");
     QCoro::waitFor(registry.requestAccountOrigin(extendedAlice, peer));
     require(registry.networkConsent().isEmpty(), "an already approved exact origin needs no new prompt");
+
+    // allowOrigin(url, {domain: true}): what was granted comes back.
+    QUrl grantedEntry;
+    const auto askDomain = [&](const char *url) {
+        grantedEntry = QUrl();
+        registry.requestAccountOrigin(extendedAlice, QUrl(QString::fromLatin1(url)), {}, true)
+            .then([&](const QUrl& entry) { grantedEntry = entry; }, [](const std::exception&) {});
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "a domain request opens the host prompt");
+        const QVariantMap consent = registry.networkConsent();
+        registry.resolveNetworkConsent(consent.value("id").toString(), true);
+        waitUntil([&] { return !grantedEntry.isEmpty(); }, "an allowed domain request settles");
+        return consent;
+    };
+    const QVariantMap domainConsent = askDomain("https://api.example-debrid.com/v1/unrestrict");
+    require(domainConsent.value("kind") == "domain" && domainConsent.value("domain") == "example-debrid.com"
+            && grantedEntry == QUrl("https://example-debrid.com/*")
+            && registry.accountOriginAllowed(extendedAlice, QUrl("https://cdn4.example-debrid.com/f.mkv")),
+        "a domain request names the registrable domain and resolves with it");
+    const QVariantMap exactConsent = askDomain("https://media.example-addon.vercel.app/x");
+    require(exactConsent.value("kind") == "domain" && exactConsent.value("domain") == "example-addon.vercel.app"
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://other.vercel.app/x")),
+        "a domain request under a public suffix stops at the suffix's registrable label");
+    const QVariantMap suffixConsent = askDomain("https://vercel.app/x");
+    require(suffixConsent.value("kind") == "origin" && grantedEntry == QUrl("https://vercel.app"),
+        "a domain request for a bare public suffix asks for and grants only the exact origin");
+    const QVariantMap plexConsent = askDomain("https://192-168-1-20.0123abcd.plex.direct:32400/library");
+    require(plexConsent.value("kind") == "origin"
+            && grantedEntry == QUrl("https://192-168-1-20.0123abcd.plex.direct:32400")
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://10-0-0-7.0123abcd.plex.direct:32400/x")),
+        "a per-user or wildcard-DNS namespace is granted one server at a time");
+    // An exact grant for the host does not settle a later domain request.
+    askOrigin(QUrl("https://media.example-exact.net/x"));
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return consentSettled; }, "the exact grant settles");
+    const QVariantMap upgradeConsent = askDomain("https://media.example-exact.net/x");
+    require(upgradeConsent.value("kind") == "domain" && grantedEntry == QUrl("https://example-exact.net/*")
+            && registry.accountOriginAllowed(extendedAlice, QUrl("https://other.example-exact.net/x")),
+        "a domain request on an exactly granted host still asks for and stores the domain");
 
     stage("playback on a media origin the account was not granted");
     // Offers follow the configured label: Dora can be granted origins, and
@@ -1458,8 +1496,56 @@ export function createSource(config, sourceHost) {
     const auto ungrantable = play(extendedCarol, mediaHost + "/film.mp4");
     require(ungrantable->settled && ungrantable->error == "origin_denied" && registry.networkConsent().isEmpty(),
         "an account that cannot be granted origins never plays an ungranted one");
+    // A media host with a registrable domain is asked for once, for the
+    // domain and its servers.
+    auto edge = play(dora, QStringLiteral("https://edge7.cdn.example-media.net/film.mp4"));
+    require(!edge->settled && registry.networkConsent().value("kind") == "domain"
+            && registry.networkConsent().value("domain") == "example-media.net",
+        "a media host with a registrable domain asks for the domain and its servers");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return edge->settled; }, "allowing the domain lets the play go on");
+    require(edge->error.isEmpty() && find(registry, "Dora")->origins.contains(QUrl("https://example-media.net/*"))
+            && registry.accountOriginAllowed(dora, QUrl("https://example-media.net/x"))
+            && !registry.accountOriginAllowed(dora, QUrl("http://edge7.example-media.net/x"))
+            && !registry.accountOriginAllowed(dora, QUrl("https://example-media.net.evil.test/x"))
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://edge7.example-media.net/x")),
+        "the domain grant covers its servers over HTTPS, for this account only");
+    const auto sibling = play(dora, QStringLiteral("https://edge9.example-media.net/next.mp4"));
+    require(sibling->settled && sibling->error.isEmpty() && registry.networkConsent().isEmpty(),
+        "another server of a granted domain plays without asking");
+    auto suffix = play(dora, QStringLiteral("https://github.io/film.mp4"));
+    require(!suffix->settled && registry.networkConsent().value("kind") == "origin"
+            && registry.networkConsent().value("origin") == "https://github.io",
+        "a host that is itself a public suffix is only ever granted exactly");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitUntil([&] { return suffix->settled; }, "denying the suffix host settles the play");
     registry.removeAccount(dora);
     waitUntil([&] { return !find(registry, QStringLiteral("Dora")); }, "the media-origin account is removed");
+    // Signing in again names the account's server, never a granted domain.
+    const QString erin = signIn(registry, "erin", "capability-e", {},
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "erin-secret" } });
+    const auto serverOrigin = [&] {
+        auto *again = qobject_cast<ProviderUiContext *>(
+            registry.beginSetup(QStringLiteral("fixture.test"), erin, QStringLiteral("reconnect")));
+        require(again, "signing in again opens setup");
+        const QString origin = again->arguments().value("setupContext").toMap().value("serverOrigin").toString();
+        again->close();
+        return origin;
+    };
+    for (const auto& [url, domain] : { std::pair { "https://cdn.example-first.net/x", true },
+             std::pair { "https://server.example-second.net", false } }) {
+        registry.requestAccountOrigin(erin, QUrl(QString::fromLatin1(url)), {}, domain)
+            .then([](const QUrl&) { }, [](const std::exception&) { });
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "the server origin request asks");
+        registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+        waitUntil([&] { return registry.accountOriginAllowed(erin, QUrl(QString::fromLatin1(url))); },
+            "the server origin request is granted");
+        require(serverOrigin() == (domain ? QString() : QStringLiteral("https://server.example-second.net")),
+            "a granted domain is never handed to sign-in as the server");
+    }
+    registry.removeAccount(erin);
+    waitUntil([&] { return !find(registry, QStringLiteral("Erin")); }, "the server-origin account is removed");
 
     stage("a provider allowed any origin plays from public HTTPS hosts");
     // `*` was approved at install for every HTTP(S) origin, with no grants
