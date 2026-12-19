@@ -73,11 +73,13 @@ TestCase {
         const decision = ItemActivation.plan({
                                                  "itemType": "Person",
                                                  "movieId": "p1",
-                                                 "title": "Ada"
+                                                 "title": "Ada",
+                                                 "posterTag": "portrait-1"
                                              }, browseContext())
         compare(decision.action, "person")
         compare(decision.person.id, "p1")
         compare(decision.person.name, "Ada")
+        compare(decision.person.imageTag, "portrait-1")
     }
 
     function test_containersPlayRatherThanOpen() {

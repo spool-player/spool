@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Spool
 import "../theme"
 import "../primitives"
+import "../primitives/ItemTypes.js" as ItemTypes
 
 OverlayDialog {
     id: root
@@ -93,7 +94,8 @@ OverlayDialog {
     function titleMetadata() {
         if (item && item.itemType === "Episode")
             return episodeCode()
-        return [item && item.itemType ? item.itemType : "", item && item.year > 0 ? String(item.year) : ""].filter(
+        return [item && item.itemType ? ItemTypes.label(item.itemType) : "", item && item.year > 0 ? String(item.year) :
+                                                                                                     ""].filter(
                     function (value) {
                         return value.length > 0
                     }).join(" · ")
