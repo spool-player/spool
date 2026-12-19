@@ -566,6 +566,16 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
+QSet<QString> ProviderRegistry::keptAccountIds() const
+{
+    QSet<QString> ids;
+    for (const ProviderAccount& account : m_accounts)
+        ids.insert(account.id);
+    for (const QJsonObject& row : m_unloadedAccounts)
+        ids.insert(row.value(QStringLiteral("id")).toString());
+    return ids;
+}
+
 ProviderAccount *ProviderRegistry::account(const QString& id)
 {
     const auto found = std::find_if(m_accounts.begin(), m_accounts.end(), [&](const auto& a) { return a.id == id; });
@@ -612,12 +622,19 @@ QCoro::Task<void> ProviderRegistry::restore()
     const bool prunedNetworkProfiles = m_networkProfiles.size() != savedProfiles;
     m_lanApprovedModules = root.value(QStringLiteral("lanApproved")).toVariant().toStringList();
     std::vector<ProviderAccount> accounts;
+    m_unloadedAccounts.clear();
     m_savedAccountIds.clear();
     for (const QJsonValue& row : root.value(QStringLiteral("accounts")).toArray()) {
         ProviderAccount account = fromJson(row.toObject());
         m_savedAccountIds.insert(account.id);
-        if (!QUuid(account.id).isNull() && m_modules.contains(account.module))
+        if (QUuid(account.id).isNull())
+            continue;
+        if (m_modules.contains(account.module)) {
             accounts.push_back(std::move(account));
+        } else {
+            qWarning("providers: keeping an account whose source did not load");
+            m_unloadedAccounts.push_back(row.toObject());
+        }
     }
     // Configuration holds credentials, so it lives in the platform's
     // credential store; the keychain can block, so it is read off-thread.
@@ -778,6 +795,12 @@ void ProviderRegistry::applyStartupChoices()
         const ProviderAccount *pinned = account(choice.value(QStringLiteral("account")).toString());
         const bool members = std::any_of(m_accounts.cbegin(), m_accounts.cend(),
             [&](const ProviderAccount& entry) { return profileSet(entry) == it.key(); });
+        if (!members && std::ranges::any_of(m_unloadedAccounts, [&](const QJsonObject& row) {
+                return profileSet(fromJson(row)) == it.key();
+            })) {
+            ++it;
+            continue;
+        }
         if (!members || (mode != QStringLiteral("ask") && mode != QStringLiteral("always"))
             || (mode == QStringLiteral("always") && (!pinned || profileSet(*pinned) != it.key()))) {
             it = m_startupChoices.erase(it);
@@ -1247,6 +1270,16 @@ void ProviderRegistry::restartModule(const QString& moduleId)
 
 void ProviderRegistry::persist(bool credentials)
 {
+    // Signing in to the same account again replaces the one that was kept.
+    std::erase_if(m_unloadedAccounts, [&](const QJsonObject& row) {
+        const ProviderAccount kept = fromJson(row);
+        const bool replaced = std::ranges::any_of(m_accounts, [&](const ProviderAccount& account) {
+            return account.module == kept.module && account.key == kept.key && !m_onboarding.contains(account.id);
+        });
+        if (replaced)
+            m_removedAccounts.append(kept.id);
+        return replaced;
+    });
     QJsonArray rows;
     QSet<QString> ids;
     QHash<QString, QString> secrets;
@@ -1260,6 +1293,10 @@ void ProviderRegistry::persist(bool credentials)
         secrets.insert(account.id,
             QString::fromUtf8(
                 QJsonDocument(QJsonObject::fromVariantMap(account.configuration)).toJson(QJsonDocument::Compact)));
+    }
+    for (const QJsonObject& row : m_unloadedAccounts) {
+        rows.append(row);
+        ids.insert(row.value(QStringLiteral("id")).toString());
     }
     const QStringList removed = credentials ? std::exchange(m_removedAccounts, {}) : QStringList {};
     QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
@@ -1635,6 +1672,12 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
                 m_removedAccounts.append(account.id);
         }
         std::erase_if(m_accounts, [&](const ProviderAccount& account) { return account.module == moduleId; });
+        std::erase_if(m_unloadedAccounts, [&](const QJsonObject& row) {
+            const ProviderAccount kept = fromJson(row);
+            if (kept.module == moduleId)
+                m_removedAccounts.append(kept.id);
+            return kept.module == moduleId;
+        });
         persist(true);
     }
     emit modulesChanged();

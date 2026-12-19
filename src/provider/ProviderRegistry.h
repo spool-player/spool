@@ -7,6 +7,7 @@
 
 #include <QCoroTask>
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QPromise>
@@ -119,6 +120,9 @@ public:
     {
         return m_accounts;
     }
+    // accountList() and the saved accounts whose source did not load: what is
+    // kept per account is kept for these.
+    QSet<QString> keptAccountIds() const;
 
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
@@ -325,6 +329,9 @@ private:
     // removal can never land on top of a newer explicit install.
     QHash<QString, QFuture<void>> m_installTails;
     std::vector<ProviderAccount> m_accounts;
+    // Saved accounts whose source is missing or unreadable in this session, as
+    // stored. They are saved back unchanged and return with their source.
+    std::vector<QJsonObject> m_unloadedAccounts;
     QHash<QString, Running> m_running;
     QHash<QString, QString> m_runtimeSources;
     QHash<QString, QString> m_preparing;

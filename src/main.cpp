@@ -1239,10 +1239,10 @@ int main(int argc, char **argv)
             if (!providers.restored())
                 return;
             // Downloads are a built-in account outside the registry.
-            QSet<QString> retained { offlineAccountId };
+            QSet<QString> retained = providers.keptAccountIds();
+            retained.insert(offlineAccountId);
             QSet<QString> visible { offlineAccountId };
             for (const auto& account : providers.accountList()) {
-                retained.insert(account.id);
                 if (account.enabled && providers.sourceRunning(account.id))
                     visible.insert(account.id);
             }
@@ -1296,10 +1296,7 @@ int main(int argc, char **argv)
         &Spool::SourceHub::refreshPlaybackPreferences);
     QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller->settings(),
         [&providers, settings = controller->settings()] {
-            QStringList ids;
-            for (const auto& account : providers.accountList())
-                ids.append(account.id);
-            settings->retainServerOverrides(ids);
+            settings->retainServerOverrides(providers.keptAccountIds().values());
         });
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);

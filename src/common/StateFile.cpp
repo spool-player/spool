@@ -32,7 +32,7 @@ namespace {
     }
 }
 
-StateFile StateFile::open(const QString& path, int newestVersion)
+StateFile StateFile::open(const QString& path, int newestVersion, int unversioned)
 {
     const QString name = QFileInfo(path).fileName();
     QFile file(path);
@@ -53,7 +53,8 @@ StateFile StateFile::open(const QString& path, int newestVersion)
     }
     file.close();
 
-    const double version = root.value(QStringLiteral("version")).toDouble();
+    const QJsonValue saved = root.value(QStringLiteral("version"));
+    const double version = saved.isUndefined() && !root.isEmpty() ? unversioned : saved.toDouble();
     if (version > newestVersion) {
         qWarning() << "state: left unchanged, from a newer version:" << name;
         return { Status::Newer, {} };

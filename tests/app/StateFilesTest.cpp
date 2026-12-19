@@ -12,6 +12,7 @@
 #include "common/StateFile.h"
 #include "media/MediaTypes.h"
 #include "models/WatchHistoryModel.h"
+#include "platform/CredentialStore.h"
 #include "player/PlayQueueController.h"
 #include "provider/ProviderRegistry.h"
 #include "provider/ProviderStore.h"
@@ -319,6 +320,60 @@ void databaseSample(const QString& directory)
     QCoro::waitFor(sync.loadLocalAsync());
     require(!sync.enabled() && sync.accountId() == account, "settings sync choices load");
 }
+
+// A source that is missing for one start must not cost its accounts.
+void missingSource(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    const QString other = u"0123abcd-0000-4000-8000-000000000002"_s;
+    const QString group = u"[\"fixture.gone\",\"group\",\"server-2\"]"_s;
+    const QJsonObject here { { "id", account }, { "module", "fixture.native" }, { "key", "user-1" },
+        { "group", "server-1" }, { "label", "Viewer" }, { "enabled", true } };
+    const QJsonObject gone { { "id", other }, { "module", "fixture.gone" }, { "key", "user-2" },
+        { "group", "server-2" }, { "label", "Second viewer" }, { "enabled", true }, { "fromLater", "kept" } };
+    const QString key = QString(ProviderAccountsKey);
+
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
+    database.commitSetting(key,
+        QString::fromUtf8(
+            QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { here, gone } },
+                              { "startup", QJsonObject { { group, QJsonObject { { "mode", "ask" } } } } } })
+                .toJson(QJsonDocument::Compact)));
+    require(CredentialStore::save(other, u"{\"user\":\"second\"}"_s), "sample sign-in is stored");
+    const auto add = [&directory](ProviderRegistry& registry, const QString& id) {
+        ProviderManifest manifest;
+        manifest.id = id;
+        manifest.name = u"Example"_s;
+        manifest.version = u"1.0.0"_s;
+        registry.addNativeModule(manifest, [directory](const QString& source, const QVariantMap&, QObject *parent) {
+            return new LocalProvider(source, { directory }, parent);
+        });
+    };
+    {
+        ProviderRegistry registry(&database);
+        add(registry, u"fixture.native"_s);
+        SourceHub hub(&registry);
+        QCoro::waitFor(registry.restore());
+        require(registry.accounts().size() == 1 && registry.keptAccountIds() == QSet<QString> { account, other },
+            "an account without its source is not shown, but kept");
+        registry.removeAccount(account);
+        SpoolTests::waitUntil([&] { return registry.accounts().isEmpty(); }, "another account is removed");
+    }
+    database.flush();
+    const QJsonObject saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8()).object();
+    require(saved.value("accounts").toArray() == QJsonArray { gone }, "the kept account is saved back unchanged");
+    require(saved.value("startup").toObject().contains(group), "its startup choice is kept");
+    require(CredentialStore::load(other).contains(u"second"_s), "its sign-in is kept");
+
+    ProviderRegistry registry(&database);
+    add(registry, u"fixture.gone"_s);
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    const QVariantList accounts = registry.accounts();
+    require(accounts.size() == 1 && accounts.front().toMap().value(u"label"_s) == u"Second viewer"_s,
+        "the account returns with its source");
+}
 }
 
 SPOOL_TEST_MAIN("state-files")
@@ -333,6 +388,7 @@ SPOOL_TEST_MAIN("state-files")
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
     historyRules(directory(u"history"_s));
     databaseSample(directory(u"database"_s));
+    missingSource(directory(u"missing-source"_s));
 
     DatabaseManager database;
     require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");
