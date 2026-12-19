@@ -26,6 +26,8 @@ public:
         m_running = true;
         // A binder call can outlive the app. Neither parent the thread to us
         // nor use the global pool, which waits for its jobs at shutdown.
+        // If it never returns, later requests wait behind it and the last
+        // route stays in use.
         auto result = std::make_shared<QStringList>();
         auto *thread = QThread::create([lookup = m_lookup, result] { *result = lookup(); });
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);

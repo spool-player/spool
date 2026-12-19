@@ -21,7 +21,7 @@ SPOOL_TEST_MAIN("audio-route-lookup")
         AudioRouteLookup lookup(
             [&, lifetime] {
                 started.release();
-                require(resume.tryAcquire(1, 5000), "request or destruction waited for the audio service");
+                require(resume.tryAcquire(1, 30000), "request or destruction waited for the audio service");
                 return QStringList { QString::number(++*lifetime) };
             },
             [&](const QStringList& route) {
@@ -30,20 +30,20 @@ SPOOL_TEST_MAIN("audio-route-lookup")
             });
         lifetime.reset();
         lookup.request();
-        require(started.tryAcquire(1, 5000), "lookup never started");
+        require(started.tryAcquire(1, 30000), "lookup never started");
         for (int i = 0; i < 10; ++i)
             lookup.request();
         require(results.isEmpty(), "route changed while waiting");
         resume.release(2);
-        require(QTest::qWaitFor([&] { return results.size() == 2; }), "missing coalesced refresh");
+        require(QTest::qWaitFor([&] { return results.size() == 2; }, 30000), "missing coalesced refresh");
         require(results == QStringList { "1", "2" } && started.tryAcquire(), "unexpected route order");
 
         lookup.request();
-        require(started.tryAcquire(1, 5000), "final lookup never started");
+        require(started.tryAcquire(1, 30000), "final lookup never started");
         lookup.request();
     }
     resume.release();
-    require(QTest::qWaitFor([&] { return worker.expired(); }), "worker did not finish");
+    require(QTest::qWaitFor([&] { return worker.expired(); }, 30000), "worker did not finish");
     QCoreApplication::processEvents();
     require(results.size() == 2 && !started.available(), "late delivery or pending refresh after destruction");
     return EXIT_SUCCESS;

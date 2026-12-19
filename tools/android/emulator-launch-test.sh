@@ -207,8 +207,9 @@ launcher_component() {
 fail() {
   local package="$1"
   shift
-  timeout -k 1 5 "$ADB" logcat -d >"$ARTIFACT_DIR/$package-logcat.txt" 2>/dev/null || true
-  timeout -k 1 5 "$ADB" exec-out screencap -p >"$ARTIFACT_DIR/$package-screen.png" 2>/dev/null || true
+  # The full log is the main evidence, and a loaded runner is slow to send it.
+  timeout -k 1 60 "$ADB" logcat -d >"$ARTIFACT_DIR/$package-logcat.txt" 2>/dev/null || true
+  timeout -k 1 20 "$ADB" exec-out screencap -p >"$ARTIFACT_DIR/$package-screen.png" 2>/dev/null || true
   # Raw logcat can contain provider credentials; archive it, never print it.
   echo "error: $*" >&2
   echo "note: full logcat and screenshot under $ARTIFACT_DIR" >&2
@@ -217,7 +218,7 @@ fail() {
 
 capture_stacks() {
   # adb's own user may not dump a release build. Use su on the emulator image.
-  timeout -k 1 5 "$ADB" shell "su 0 debuggerd -b \$(pidof $1)" >"$ARTIFACT_DIR/$1-thread-stacks.txt" 2>&1 || true
+  timeout -k 1 20 "$ADB" shell "su 0 debuggerd -b \$(pidof $1)" >"$ARTIFACT_DIR/$1-thread-stacks.txt" 2>&1 || true
 }
 
 launch_category() {
