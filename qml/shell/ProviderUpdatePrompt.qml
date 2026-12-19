@@ -151,6 +151,7 @@ FocusScope {
 
             RowLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: Metrics.scaled(12)
 
                 MaterialIcon {
@@ -184,12 +185,16 @@ FocusScope {
             }
 
             RowLayout {
+                Layout.fillWidth: card.narrow
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                 spacing: Metrics.scaled(10)
 
                 ActionButton {
                     id: notNowButton
                     objectName: "providerUpdateNotNow"
+                    minimumWidth: card.narrow ? 0 : Metrics.scaled(132)
+                    Layout.fillWidth: card.narrow
+                    Layout.minimumWidth: 0
                     text: "Not now"
                     kind: "flat"
                     onClicked: root.dismiss()
@@ -197,6 +202,9 @@ FocusScope {
                 ActionButton {
                     id: updateButton
                     objectName: "providerUpdateAccept"
+                    minimumWidth: card.narrow ? 0 : Metrics.scaled(132)
+                    Layout.fillWidth: card.narrow
+                    Layout.minimumWidth: 0
                     text: root.review ? "Review" : "Update"
                     kind: "primary"
                     onClicked: root.accept()

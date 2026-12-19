@@ -161,6 +161,12 @@ QtObject {
         const count = contentColumns(contentWidth)
         return Math.max(1, Math.floor((contentWidth - gapPx * (count - 1)) / count))
     }
+    // A landscape card widens each poster slot by landscapeCardRatio when
+    // multiple columns fit, and caps at the row's content width at one column.
+    function rowLandscapeCardWidth(contentWidth) {
+        return Math.max(1, Math.min(Math.floor(contentWidth), Math.round(rowCardWidth(contentWidth)
+                                                                         * landscapeCardRatio)))
+    }
     function columns(width) {
         return contentColumns(width - pageMargin(width) * 2)
     }

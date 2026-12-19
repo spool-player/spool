@@ -159,7 +159,14 @@ FocusScope {
             values.push("nextQueue")
         return values
     }
-    readonly property int pauseActionIndex: Math.max(0, actions.indexOf("pause"))
+    readonly property var overflowUtilityActions: chrome ? chrome.overflowUtilityActions : []
+    readonly property real hudReservedHeight: chrome ? chrome.hudReservedHeight : 0
+    readonly property var barUtilityActions: utilityActions.filter(action => overflowUtilityActions.indexOf(action) < 0)
+    readonly property var overflowTransportActions: chrome ? chrome.overflowTransportActions : []
+    readonly property var barTransportActions: transportActions.filter(action => overflowTransportActions.indexOf(
+                                                                                     action) < 0)
+    readonly property var barActions: barTransportActions.concat(barUtilityActions)
+    readonly property int pauseActionIndex: Math.max(0, barActions.indexOf("pause"))
     readonly property var utilityActions: {
         const values = []
         if (!audioOnly)
@@ -178,6 +185,16 @@ FocusScope {
         return values
     }
     readonly property var actions: transportActions.concat(utilityActions)
+    // The bar folds and grows with the window, so focus follows the action, not
+    // its position. A folded action hands focus to the button that still leads there.
+    property string focusedAction: "pause"
+    onActionIndexChanged: focusedAction = barActions[actionIndex] || focusedAction
+    onBarActionsChanged: {
+        const fallback = transportActions.indexOf(focusedAction) >= 0 ? "pause" : "debug"
+        const kept = barActions.indexOf(focusedAction)
+        actionIndex = Math.max(0, kept >= 0 ? kept : barActions.indexOf(fallback))
+        focusedAction = barActions[actionIndex] || focusedAction
+    }
     // Each row carries what it does, so inserting one cannot silently rewire
     // the others the way a list of bare labels dispatched by position did.
     readonly property var pictureOptions: [
@@ -207,12 +224,26 @@ FocusScope {
         }
     ]
     readonly property var debugOptions: {
-        const values = [
-                  {
-                      "action": "speed",
-                      "label": "Playback speed"
-                  }
-              ]
+        const values = []
+        if (overflowUtilityActions.indexOf("queue") >= 0 && playQueue && playQueue.count > 0)
+            values.push({
+                            "action": "queue",
+                            "label": qsTr("Play queue")
+                        })
+        if (overflowUtilityActions.indexOf("chapters") >= 0 && hasPlayer && player.hasChapters)
+            values.push({
+                            "action": "chapters",
+                            "label": qsTr("Chapters")
+                        })
+        if (overflowUtilityActions.indexOf("syncplay") >= 0 && syncPlay)
+            values.push({
+                            "action": "syncplay",
+                            "label": qsTr("Watch together")
+                        })
+        values.push({
+                        "action": "speed",
+                        "label": "Playback speed"
+                    })
         if (ProviderCapabilities.streamQuality)
             values.push({
                             "action": "quality",
@@ -764,6 +795,18 @@ FocusScope {
             if (action === "" || action === "speed" || (action === "nightMode" && !nightModeAvailable))
                 return
             menuKind = ""
+            if (action === "queue") {
+                openQueuePanel()
+                return
+            }
+            if (action === "chapters") {
+                openChaptersPanel()
+                return
+            }
+            if (action === "syncplay") {
+                openSyncPlayMenu()
+                return
+            }
             if (action === "quality" || action === "source" || action === "picture" || action === "secondary") {
                 openMenu(action)
                 return
@@ -945,7 +988,8 @@ FocusScope {
             return
         chaptersPanelVisible = false
         chaptersPanel.focus = false
-        actionIndex = Math.max(0, actions.indexOf("chapters"))
+        const chapterIdx = barActions.indexOf("chapters")
+        actionIndex = chapterIdx >= 0 ? chapterIdx : Math.max(0, barActions.indexOf("debug"))
         showControls("actions")
         InputKeys.focus(overlay)
     }
@@ -1145,9 +1189,9 @@ FocusScope {
     }
 
     function activateAction() {
-        if (!hasPlayer || actions.length === 0)
+        if (!hasPlayer || barActions.length === 0)
             return
-        const action = actions[Math.max(0, Math.min(actions.length - 1, actionIndex))]
+        const action = barActions[Math.max(0, Math.min(barActions.length - 1, actionIndex))]
         if (action === "back")
             seekRelative(-10)
         else if (action === "pause")

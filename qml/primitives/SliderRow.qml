@@ -25,6 +25,7 @@ SettingRow {
     focusPolicy: Qt.NoFocus
     pointerActivationEnabled: false
     valueTextVisible: false
+    compactFooterTrailingCount: 1
     rowFocus: selected
 
     function clamp(v) {
@@ -77,7 +78,10 @@ SettingRow {
 
     trailing: [
         InlineSlider {
-            Layout.preferredWidth: Math.max(Metrics.scaled(160), Math.min(Metrics.scaled(320), root.width * 0.3))
+            Layout.fillWidth: root.compactLayout
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: root.compactLayout ? -1 : Math.max(Metrics.scaled(160), Math.min(Metrics.scaled(320),
+                                                                                                    root.width * 0.3))
             Layout.alignment: Qt.AlignVCenter
             highlighted: root.rowFocus
             from: root.sliderPosition(root.from)

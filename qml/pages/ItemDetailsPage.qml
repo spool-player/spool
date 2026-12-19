@@ -121,7 +121,8 @@ FocusScope {
                                                                                                + Metrics.scaled(24))
     readonly property int contentMargin: Metrics.pageMarginPx
     readonly property int rowPosterWidth: Metrics.detailRowPosterWidth()
-    readonly property int rowLandscapeWidth: Math.round(rowPosterWidth * 1.75)
+    readonly property int rowLandscapeWidth: Math.min(Math.max(1, Math.floor(width - contentMargin * 2)), Math.round(
+                                                          rowPosterWidth * 1.75))
     readonly property int rowGap: Math.max(14, Metrics.gapPx)
     readonly property bool compactEpisodicDetail: typeText === "Season" || typeText === "Episode"
     readonly property bool smallZoom: Metrics.uiScalePercent <= 100

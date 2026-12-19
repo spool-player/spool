@@ -253,4 +253,32 @@ TestCase {
         viewport(1920, 1080, 10)
         compare(metrics.uiScalePercent, 50, "zoom must stay clamped")
     }
+
+    function test_landscapeRowCardNeverExceedsContentWidth() {
+        const scales = [100, 125, 150]
+        const widths = []
+        for (let w = 280; w <= 2000; w += 7)
+            widths.push(w)
+        for (const exact of [320, 360, 412, 600, 915, 1440, 1920]) {
+            if (widths.indexOf(exact) < 0)
+                widths.push(exact)
+        }
+        for (const scale of scales) {
+            for (const width of widths) {
+                const height = width < 700 ? 900 : Math.round(width * 9 / 16)
+                viewport(width, height, scale)
+                const contentWidth = Math.max(1, width - metrics.pageMargin(width) * 2)
+                const landscape = metrics.rowLandscapeCardWidth(contentWidth)
+                verify(landscape >= 1 && landscape <= contentWidth, "landscape card " + landscape
+                       + " exceeded contentWidth " + contentWidth + " at " + width + "x" + height + " @" + scale + "%")
+                if (metrics.contentColumns(contentWidth) === 1) {
+                    compare(landscape, Math.floor(contentWidth),
+                            "single-column landscape card should fill contentWidth at " + width + " @" + scale + "%")
+                } else {
+                    compare(landscape, Math.round(metrics.rowCardWidth(contentWidth) * metrics.landscapeCardRatio),
+                            "multi-column landscape card should preserve ratio at " + width + " @" + scale + "%")
+                }
+            }
+        }
+    }
 }

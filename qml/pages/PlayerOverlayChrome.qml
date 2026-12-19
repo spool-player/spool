@@ -12,6 +12,9 @@ Item {
 
     required property var overlay
     readonly property bool syncPlayMenuOpen: syncPlayMenu.item ? syncPlayMenu.item.menuOpen : false
+    readonly property var overflowUtilityActions: actionRow.overflowActions
+    readonly property var overflowTransportActions: actionRow.overflowTransportActions
+    readonly property real hudReservedHeight: hud.visible ? hud.height + hud.anchors.bottomMargin + root.dp(16) : 0
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
@@ -202,8 +205,8 @@ Item {
         readonly property bool highlighted: focused || backHover.hovered
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.margins: root.dp(40)
-        width: root.dp(64)
+        anchors.margins: hud.compactHud ? Metrics.pageMarginPx : root.dp(40)
+        width: Math.max(Metrics.touchTargetPx, root.dp(64))
         height: width
         radius: width / 2
         visible: root.overlay.controlsVisible
@@ -238,14 +241,15 @@ Item {
         id: skipSegment
         overlay: root.overlay
         anchors.right: parent.right
-        anchors.rightMargin: root.dp(36)
+        anchors.rightMargin: hud.compactHud ? Metrics.pageMarginPx : root.dp(36)
         anchors.bottom: parent.bottom
         anchors.bottomMargin: upNextCard.visible ? upNextCard.anchors.bottomMargin + upNextCard.height + root.dp(12) :
-                                                   hud.width > root.dp(420) ? Math.max(root.dp(12), Math.min(
-                                                                                           root.height - height
-                                                                                           - root.dp(12), hud.height
-                                                                                           + hud.anchors.bottomMargin
-                                                                                           + root.dp(12))) : root.dp(40)
+                                                   hud.visible ? Math.max(root.dp(12), Math.min(root.height - height
+                                                                                                - root.dp(12),
+                                                                                                hud.height
+                                                                                                + hud.anchors.bottomMargin
+                                                                                                + root.dp(12))) :
+                                                                 root.dp(40)
     }
 
     PlayerUpNextOverlay {
@@ -360,11 +364,15 @@ Item {
 
     Item {
         id: hud
+        objectName: "playerHud"
+        readonly property bool compactHud: Metrics.lane(parent.width) === "compact"
+        readonly property real baseSideMargin: compactHud ? Metrics.pageMarginPx : root.dp(52)
         // Video runs the chrome the full width of the picture it belongs to.
         // Audio sets it under the record instead, narrow and centred, which
         // symmetric margins do without fighting the left and right anchors.
-        readonly property real sideMargin: root.overlay.audioOnly ? Math.max(root.dp(52), (parent.width - root.dp(860))
-                                                                             / 2) : root.dp(52)
+        readonly property real sideMargin: root.overlay.audioOnly ? Math.max(baseSideMargin, (parent.width - root.dp(
+                                                                                                  860)) / 2) :
+                                                                    baseSideMargin
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -375,14 +383,18 @@ Item {
                                                                             root.overlay.chaptersPanelVisible
                                                                             ? root.overlay.chaptersPanelWidth + root.dp(
                                                                                   24) : 0)
-        anchors.bottomMargin: root.dp(52)
-        height: root.overlay.audioOnly ? root.dp(176) : root.dp(276)
-        // Below this there is no transport bar left worth drawing, only a
-        // mangled one.
-        visible: root.overlay.controlsVisible && width > root.dp(420)
+        anchors.bottomMargin: compactHud ? Metrics.pageMarginPx : root.dp(52)
+        height: Math.max(root.overlay.audioOnly ? root.dp(176) : root.dp(276), hudColumn.implicitHeight)
+        visible: root.overlay.controlsVisible
 
         ColumnLayout {
-            anchors.fill: parent
+            id: hudColumn
+            // Two rows of controls need more than the fixed height, so they
+            // grow upward from the foot instead.
+            height: actionRow.singleRow && !hud.compactHud ? parent.height : undefined
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
             // A title on its own sits closer to the clock beneath it; a
             // metadata line in between earns the wider gap.
             spacing: metadataLine.visible ? root.dp(16) : root.dp(8)
