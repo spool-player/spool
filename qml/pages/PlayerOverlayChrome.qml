@@ -389,7 +389,9 @@ Item {
 
         ColumnLayout {
             id: hudColumn
-            anchors.top: hud.compactHud ? undefined : parent.top
+            // Two rows of controls need more than the fixed height, so they
+            // grow upward from the foot instead.
+            height: actionRow.singleRow && !hud.compactHud ? parent.height : undefined
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom

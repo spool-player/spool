@@ -17,7 +17,12 @@ const MATRIX = [
     { w: 915, h: 412, s: 100 },
     { w: 915, h: 412, s: 150 },
     { w: 1440, h: 900, s: 100 },
-    { w: 1920, h: 1080, s: 100 }
+    { w: 1920, h: 1080, s: 100 },
+    { w: 540, h: 900, s: 100 },
+    { w: 768, h: 1024, s: 150 },
+    { w: 1440, h: 900, s: 100 },
+    { w: 1280, h: 720, s: 150 },
+    { w: 320, h: 700, s: 150 }
 ]
 
 function applyViewport(metrics, w, h, scalePercent, coarsePointer) {

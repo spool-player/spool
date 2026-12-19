@@ -396,6 +396,12 @@ TestCase {
         Audit.applyViewport(ThemeModule.Metrics, 1920, 1080, 100, false)
     }
 
+    // Measure what is drawn: until a frame is, the layout still holds its old size.
+    function settle(item) {
+        waitForRendering(item, 1000)
+        waitForRendering(item, 50)
+    }
+
     function test_sevenCellsNoOverlapAt412Scale150() {
         Audit.applyViewport(ThemeModule.Metrics, 412, 915, 150, false)
         bar.width = 412
@@ -528,6 +534,7 @@ TestCase {
             bar.width = entry.w
             bar.height = ThemeModule.Metrics.topBarHeightPx
             bar.edge = entry.w < 700 ? "bottom" : "top"
+            settle(bar)
             tryVerify(() => bar.width === entry.w && bar.height === ThemeModule.Metrics.topBarHeightPx
                             && Audit.auditTree(bar, bar) === "", 5000, "TopBar failed at " + entry.w + "x" + entry.h
             + " @" + entry.s + "%: " + Audit.auditTree(bar, bar))

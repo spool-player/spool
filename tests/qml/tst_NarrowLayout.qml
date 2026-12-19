@@ -481,7 +481,7 @@ TestCase {
         id: techBarComponent
         Item {
             width: 412
-            height: 48
+            height: techBar.implicitHeight
             property alias bar: techBar
             Primitives.TechnicalDetailsBar {
                 id: techBar
@@ -605,6 +605,7 @@ TestCase {
     }
 
     function test_playerTransportAndChromeMatrix() {
+        failOnWarning(/Binding loop/)
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         overlay.controlsVisible = true
@@ -621,6 +622,7 @@ TestCase {
                 overlay.width = entry.w
                 overlay.height = entry.h
                 overlay.controlsVisible = true
+                settle(overlay)
                 tryVerify(() => overlay.width === entry.w && overlay.height === entry.h && chrome.visible
                                 && seekBar.width <= chrome.width + 1.0)
                 verify(chrome.visible, "HUD hidden in " + kind + " mode at " + entry.w + "x" + entry.h + " @" + entry.s
@@ -762,6 +764,7 @@ TestCase {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)
             host.width = entry.w
             host.height = entry.h
+            settle(host)
             tryVerify(() => host.width === entry.w && host.height === entry.h)
             const err = Audit.auditTree(stage, host)
             compare(err, "", "MusicStage failed at " + entry.w + "x" + entry.h + " @" + entry.s + "%: " + err)
@@ -786,6 +789,7 @@ TestCase {
     }
 
     function test_liveTvHeaderAndChannelRowsMatrix() {
+        failOnWarning(/Binding loop/)
         const page = createTemporaryObject(liveTvComponent, testCase)
         verify(page)
         const guideBtn = findChild(page, "liveTvGuideTab")
@@ -798,6 +802,7 @@ TestCase {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)
             page.width = entry.w
             page.height = entry.h
+            settle(page)
             tryVerify(() => page.width === entry.w && list.count > 0 && Audit.auditTree(page, page, {
                                                                                             interactiveItems: [guideBtn,
                                                                                                 channelsBtn, favBtn]
@@ -872,6 +877,7 @@ TestCase {
         for (const entry of Audit.MATRIX) {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)
             host.width = entry.w - ThemeModule.Metrics.pageMargin(entry.w)
+            settle(host)
             tryVerify(() => Audit.auditTree(bar, host) === "", 5000, "TechnicalDetailsBar failed at " + entry.w + " @"
             + entry.s + "%: " + Audit.auditTree(bar, host))
         }
@@ -904,6 +910,7 @@ TestCase {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)
             const contentW = Math.max(1, entry.w - ThemeModule.Metrics.pageMargin(entry.w) * 2)
             col.width = contentW
+            settle(col)
             tryVerify(() => col.sliderRow.width === contentW && Audit.auditTree(col, col, {
                                                                                     checkVertical: false
                                                                                 }) === "")
@@ -937,11 +944,18 @@ TestCase {
         }
     }
 
+    // Measure what is drawn: until a frame is, the layout still holds its old size.
+    function settle(item) {
+        waitForRendering(item, 1000)
+        waitForRendering(item, 50)
+    }
+
     function resizePlayer(overlay, width, height, scale) {
         Audit.applyViewport(ThemeModule.Metrics, width, height, scale, false)
         overlay.width = width
         overlay.height = height
         overlay.controlsVisible = true
+        settle(overlay)
     }
 
     function test_focusFollowsTheActionWhenTheBarReflows() {
@@ -984,6 +998,7 @@ TestCase {
                         const target = bar.actionTarget(action)
                         return target && target.width >= 44 && target.height >= 44
                     }), 5000, kind + " target below 44 px at " + width + " @" + scale + "%")
+                    Screenshots.save(testCase, overlay, "player_" + kind + "_" + width + "_scale" + scale)
                 }
             }
         }
@@ -1002,6 +1017,7 @@ TestCase {
                 tryVerify(() => bar.singleRow, 5000, kind + " bar split at " + size[0])
                 tryCompare(hud, "height", overlay.dp(kind === "audio" ? 176 : 276))
                 verify(overlay.barActions.every(action => bar.actionTarget(action).width <= bar.fullTarget))
+                Screenshots.save(testCase, overlay, "player_" + kind + "_" + size[0])
             }
         }
         playerMock.mediaKind = "video"
@@ -1023,6 +1039,7 @@ TestCase {
         tryVerify(() => menu.visible && menu.height >= menu.openHeight - 1 && menu.openHeight > 40)
         tryVerify(() => !Audit.rectsIntersect(Audit.itemRect(toastSurface, frame), Audit.itemRect(menu, frame), 0), 5000,
         "the toast covers the open menu")
+        Screenshots.save(testCase, frame, "toast_above_more_menu")
         tryVerify(() => Audit.auditTree(toastSurface, frame) === "", 5000, "the toast does not fit")
     }
 
@@ -1038,6 +1055,7 @@ TestCase {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)
             frame.width = entry.w
             frame.height = entry.h
+            settle(frame)
             tryVerify(() => frame.width === entry.w && card.visible && toastSurface.visible && Audit.auditTree(
                                 frame.updatePrompt, frame) === "" && Audit.auditTree(toastSurface, frame) === "")
             const promptErr = Audit.auditTree(frame.updatePrompt, frame)
