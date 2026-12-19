@@ -181,11 +181,16 @@ int activeLibraryFilterCount(const QVariantMap& query)
     for (const QString& key : listKeys)
         count += libraryQueryStringList(query, key).size();
     for (const QString& key : boolKeys)
-        count += query.contains(key);
-    count += query.contains(QStringLiteral("alphabet"));
-    count += query.contains(QStringLiteral("watched"));
-    count += query.contains(QStringLiteral("yearFrom")) || query.contains(QStringLiteral("yearTo"));
-    count += query.contains(QStringLiteral("minRating"));
+        count += query.value(key).typeId() == QMetaType::Bool;
+    count += !query.value(QStringLiteral("alphabet")).toString().trimmed().isEmpty();
+    const QString watched = query.value(QStringLiteral("watched")).toString();
+    count += watched == QLatin1String("unwatched") || watched == QLatin1String("inProgress")
+        || watched == QLatin1String("watched");
+    count += yearValue(query.value(QStringLiteral("yearFrom"))) > 0
+        || yearValue(query.value(QStringLiteral("yearTo"))) > 0;
+    bool ratingOk = false;
+    const double rating = query.value(QStringLiteral("minRating")).toString().toDouble(&ratingOk);
+    count += ratingOk && std::isfinite(rating) && rating > 0;
     return count;
 }
 

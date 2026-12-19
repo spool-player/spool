@@ -26,6 +26,8 @@ class LiveTvController final : public QObject {
     Q_PROPERTY(Spool::MovieGridModel *onNow READ onNow CONSTANT)
     Q_PROPERTY(Spool::LiveTvGuideModel *guide READ guide CONSTANT)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY loadErrorChanged)
+    Q_PROPERTY(QString loadError READ loadError NOTIFY loadErrorChanged)
     Q_PROPERTY(bool favoritesOnly READ favoritesOnly WRITE setFavoritesOnly NOTIFY queryChanged)
     Q_PROPERTY(Spool::MovieItem currentChannel READ currentChannel NOTIFY currentChannelChanged)
     // The channel last asked for: the one being tuned, else the playing one.
@@ -78,6 +80,14 @@ public:
     {
         return m_loading;
     }
+    bool loadFailed() const
+    {
+        return !m_loadError.isEmpty();
+    }
+    QString loadError() const
+    {
+        return m_loadError;
+    }
     bool favoritesOnly() const
     {
         return m_favoritesOnly;
@@ -125,6 +135,8 @@ signals:
     void accountsChanged();
     void accountChanged();
     void loadingChanged();
+    void loadErrorChanged();
+    void loadErrorToast(const QString& message);
     void queryChanged();
     void currentChannelChanged();
     void targetChannelChanged();
@@ -140,6 +152,8 @@ private:
     void tune(const MovieItem& channel);
     void setTarget(const MovieItem& channel);
     void setLoading(bool loading);
+    void setLoadError(const QString& message);
+    void clearLoadError();
 
     LiveTvSource *m_source;
     Hooks m_hooks;
@@ -152,6 +166,7 @@ private:
     RequestGeneration m_onNowGeneration;
     RequestGeneration m_rangeGeneration;
     qint64 m_guideEndMs = 0;
+    QString m_loadError;
     bool m_loading = false;
     bool m_favoritesOnly = false;
     MovieItem m_current;

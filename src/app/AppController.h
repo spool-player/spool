@@ -252,8 +252,11 @@ public:
     // actions bypass it for immediate retry.
     void showToast(const QString& message, bool isError = false);
     Q_INVOKABLE void showErrorToast(const QString& message);
+    void showPageErrorToast(const QString& message);
     void showProblem(const QString& message, bool background = false);
     void showFailure(const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
+    void showPageFailure(
+        const QString& detail, UserErrorFormatter::Context context = UserErrorFormatter::Context::General);
 
     // Quality picker for the player overlay. Row zero is Auto and carries a
     // description of where the automatic ceiling came from; the rest are fixed
@@ -296,6 +299,7 @@ signals:
     void initializedChanged();
     void aggressiveMemoryPressure();
     void toastMessage(const QString& message, bool isError);
+    void pageErrorToast(const QString& message);
     void remoteUiActionRequested(const QString& action);
     void remoteMessageRequested(const QString& message);
     void remoteContentRequested(const QString& itemId, const QString& itemType, const QString& title);

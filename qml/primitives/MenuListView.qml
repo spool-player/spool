@@ -113,7 +113,7 @@ ListView {
     }
 
     onCountChanged: clampEnabled()
-    onCurrentIndexChanged: if (autoPositionCurrentItem && currentIndex >= 0)
+    onCurrentIndexChanged: if (autoPositionCurrentItem && currentIndex >= 0 && height > 0)
                                positionViewAtIndex(currentIndex, ListView.Contain)
 
     FastWheelHandler {
