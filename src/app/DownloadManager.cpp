@@ -893,14 +893,9 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
     if (!keepPartial && !job->temporary.isEmpty())
         discardPartial(job);
     job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
-    if (!persist() && job->state == QStringLiteral("complete")) {
-        if (job->path.startsWith(QStringLiteral("content://")))
-            AndroidDownloadStorage::removeFile(QUrl(job->path));
-        else
-            QFile::remove(job->path);
-        job->state = QStringLiteral("failed");
-        job->error = m_problem;
-    }
+    // A finished file stays even when the list cannot be saved: the next save
+    // may work, and the viewer has the file either way.
+    const bool listed = persist();
     release(m_sources, std::move(job->plan)).then([] { });
     if (!guard)
         return;
@@ -912,7 +907,9 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         resolveCanonicalPathsAsync({ job });
         emit libraryChanged();
         if (guard)
-            emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title), false);
+            emit toastRequested(listed ? tr("%1 downloaded. Available in Downloads offline.").arg(job->title)
+                                       : tr("%1 downloaded, but the download list could not be saved.").arg(job->title),
+                !listed);
     } else if (state == QStringLiteral("failed")) {
         emit toastRequested(tr("Download failed: %1").arg(job->title), true);
     }

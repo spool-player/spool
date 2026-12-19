@@ -543,6 +543,48 @@ export function createSource(config, sourceHost) {
         for (const auto& queueItem : queueItems)
             downloads->remove(idFor(queueItem));
         require(QDir(destination).entryList(QDir::Files).isEmpty(), "cancel and remove clean every test partial");
+
+        // The list cannot be saved when a download finishes: a newer Spool
+        // wrote it meanwhile, or it cannot be read (a folder in its place).
+        for (const bool newer : { true, false }) {
+            const QString unsavedLedger = root.filePath(newer ? "newer-ledger" : "unreadable-ledger");
+            const QString listPath = QDir(unsavedLedger).filePath("downloads.json");
+            DownloadManager unsaved(&hub, unsavedLedger);
+            unsaved.setDestination(QUrl::fromLocalFile(destination));
+            QList<bool> toastErrors;
+            QObject::connect(&unsaved, &DownloadManager::toastRequested, &unsaved,
+                [&](const QString&, bool isError) { toastErrors.append(isError); });
+            const QString& item = queueItems[0];
+            unsaved.start(item, hub.downloadOptions(item).front().toMap());
+            waitUntil([&] { return unsaved.statusFor(item).value("received").toLongLong() == 64; },
+                "a transfer writes its prefix before the list is blocked");
+            const QByteArray newerList = R"({"version":99,"jobs":{}})";
+            require(QFile::remove(listPath), "the download list exists");
+            if (newer) {
+                QFile list(listPath);
+                require(list.open(QIODevice::WriteOnly) && list.write(newerList) == newerList.size(),
+                    "a newer download list is written");
+            } else {
+                require(QDir().mkpath(listPath), "the download list is blocked");
+            }
+            completeQueued("/queue-0.mp4");
+            waitUntil([&] { return !toastErrors.isEmpty(); }, "the blocked transfer ends");
+            const QStringList files = QDir(destination).entryList({ "*.mp4" }, QDir::Files);
+            require(unsaved.statusFor(item).value("state") == "complete" && toastErrors == QList<bool> { true }
+                    && files.size() == 1 && readFile(QDir(destination).filePath(files.front())) == media,
+                "a finished download is kept when the list cannot be saved");
+            if (newer) {
+                require(readFile(listPath) == newerList, "a finished download leaves a newer list alone");
+            } else {
+                require(QDir().rmdir(listPath), "the download list is free again");
+                unsaved.setDestination(QUrl::fromLocalFile(destination));
+                DownloadManager restarted(&hub, unsavedLedger);
+                require(restarted.statusFor(item).value("state") == "complete",
+                    "the next save lists the finished download");
+            }
+            unsaved.remove(unsaved.statusFor(item).value("id").toString());
+            require(QDir(destination).entryList({ "*.mp4" }, QDir::Files).isEmpty(), "the kept file can be removed");
+        }
     }
     const int resumableReleases = releases;
     const int resumableRequests = authenticated;
