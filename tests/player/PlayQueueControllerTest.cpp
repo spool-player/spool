@@ -225,6 +225,34 @@ void testPersistence()
             && !offlinePartial.hasDeferredRestore() && stored() == saved,
         "in-session retry upgrades a partial restore once the offline account comes back");
 
+    // Playing on keeps the rows that wait, and the saved queue follows along.
+    database.saveSetting(key, saved);
+    PlayQueueController playedOn;
+    playedOn.setPersistenceDatabase(&database);
+    bool playedOnRecovered = false;
+    QCoro::waitFor(
+        playedOn.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            if (!playedOnRecovered)
+                co_return PlayQueueController::ResolvedItems { { entries[0] }, true,
+                    { QStringLiteral("offline-account") } };
+            co_return co_await resolve(std::move(ids));
+        }));
+    const bool wasShuffled = playedOn.shuffled();
+    playedOn.setRepeatMode(QStringLiteral("RepeatAll"));
+    playedOn.setShuffled(!wasShuffled);
+    playedOn.setShuffled(wasShuffled);
+    playedOn.playAt(playedOn.currentIndex() == 0 ? 1 : 0);
+    const QString playing = playedOn.itemAt(playedOn.currentIndex()).playlistItemId;
+    playedOn.flushPersistence();
+    require(playedOn.hasDeferredRestore()
+            && QJsonDocument::fromJson(stored().toUtf8()).object().value("items").toArray().size() == 4,
+        "Repeat, Shuffle and the next item do not drop the rows of an offline account");
+    playedOnRecovered = true;
+    QCoro::waitFor(playedOn.retryDeferredRestore(QStringLiteral("offline-account")));
+    require(playedOn.count() == 4 && playedOn.repeatMode() == QStringLiteral("RepeatAll")
+            && playedOn.shuffled() == wasShuffled && playedOn.itemAt(playedOn.currentIndex()).playlistItemId == playing,
+        "the rows come back around the item, Repeat and Shuffle the viewer chose meanwhile");
+
     database.saveSetting(key, saved);
     PlayQueueController bounded;
     bounded.setPersistenceDatabase(&database);
@@ -238,6 +266,9 @@ void testPersistence()
     require(boundedCalls == 1 + PlayQueueController::kMaxDeferredRestoreRetries && !bounded.hasDeferredRestore()
             && stored() == saved,
         "deferred in-session retries are strictly bounded and keep the snapshot for the next launch");
+    bounded.setRepeatMode(QStringLiteral("RepeatAll"));
+    require(QJsonDocument::fromJson(stored().toUtf8()).object().value("items").toArray().size() == 4,
+        "also when the viewer changes Repeat after the last retry");
 
     database.saveSetting(key, saved);
     PlayQueueController userEdited;

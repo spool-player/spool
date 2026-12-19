@@ -119,6 +119,12 @@ public:
     {
         return m_accountListSaved;
     }
+    // The saved accounts could not be read. This session has none of them, saves
+    // none, and cannot tell which were removed.
+    bool accountListUnreadable() const
+    {
+        return m_restoreFailed;
+    }
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
     QStringList expectedAccountIds() const;
@@ -226,9 +232,6 @@ signals:
     void modulesChanged();
     void accountsChanged();
     void restoredChanged();
-    // The saved accounts could not be read. They stay as they are, and
-    // nothing is restored or saved.
-    void restoreFailed(const QString& message);
     // All startup source attempts have settled, including unavailable accounts.
     void startupSourcesReady();
     void capabilitiesChanged(const QString& accountId);

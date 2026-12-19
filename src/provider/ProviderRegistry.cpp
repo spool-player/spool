@@ -592,6 +592,8 @@ QStringList ProviderRegistry::expectedAccountIds() const
 
 QString ProviderRegistry::keptAccountsNotice() const
 {
+    if (m_restoreFailed)
+        return tr("Your saved accounts could not be read. They were left unchanged. Restart Spool to try again.");
     if (m_unloadedAccounts.empty())
         return {};
     return m_unloadedAccounts.size() == 1
@@ -667,14 +669,11 @@ QCoro::Task<void> ProviderRegistry::restore()
     if (!guard)
         co_return;
     m_restoreFailed = read.isEmpty();
-    if (m_restoreFailed) {
-        emit restoreFailed(QStringLiteral(
-            "Spool could not read your saved accounts. They were left unchanged; restart to try again."));
-        co_return;
-    }
+    if (m_restoreFailed)
+        reportProblem(keptAccountsNotice());
     const QString stored = read.value(kAccountsKey).toString();
-    m_accountListSaved = !stored.isEmpty();
     const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
     m_activationOptions = root.value(QStringLiteral("activationOptions")).toObject().toVariantMap();
     m_startupChoices = root.value(QStringLiteral("startup")).toObject().toVariantMap();
     m_networkProfiles = root.value(QStringLiteral("networkProfiles")).toObject().toVariantMap();
@@ -714,7 +713,7 @@ QCoro::Task<void> ProviderRegistry::restore()
     std::ranges::move(accounts, std::back_inserter(m_accounts));
     // One-time: carry over the Jellyfin sign-ins the native client kept, so
     // an upgrade signs nobody out.
-    if (stored.isEmpty() && m_modules.contains(QStringLiteral("spool.jellyfin"))) {
+    if (!m_restoreFailed && stored.isEmpty() && m_modules.contains(QStringLiteral("spool.jellyfin"))) {
         const QVariantList legacy = co_await m_database->loadLegacyAccountsAsync();
         if (!guard)
             co_return;

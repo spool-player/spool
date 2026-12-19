@@ -15,6 +15,7 @@
 #include <QVariantMap>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace Spool {
@@ -234,6 +235,18 @@ private:
     bool m_persistenceDirty = false;
     bool m_restoreInFlight = false;
     bool m_suppressPersistenceSave = false;
+    // The saved queue while some of its rows are unavailable: rows[i] is the
+    // saved row shown as row i. It outlives the retries of this session, and
+    // ends when the viewer changes which rows there are.
+    struct WaitingQueue {
+        QJsonObject saved;
+        std::vector<int> rows;
+        int shownCurrent = -1;
+    };
+    void keepWaitingQueue(const QString& payload, const std::vector<int>& remap);
+    bool showsWaitingQueue() const;
+    void saveWaitingQueue();
+    std::optional<WaitingQueue> m_waiting;
     bool m_deferredRestorePending = false;
     quint64 m_deferredRestoreGeneration = 0;
     int m_deferredRetryAttempts = 0;

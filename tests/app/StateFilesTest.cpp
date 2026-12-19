@@ -492,10 +492,15 @@ void unreadableDatabase(const QString& directory)
     alter(state, u"ALTER TABLE kv RENAME TO kv_away"_s);
     ProviderRegistry registry(&database);
     addNativeSource(registry, directory);
+    SourceHub hub(&registry);
     QString failure;
-    QObject::connect(&registry, &ProviderRegistry::restoreFailed, [&](const QString& message) { failure = message; });
+    QObject::connect(&registry, &ProviderRegistry::problem, [&](const QString& message) { failure = message; });
     QCoro::waitFor(registry.restore());
-    require(!registry.restored() && !failure.isEmpty(), "unreadable accounts are reported, not taken for none");
+    require(registry.restored() && registry.accounts().isEmpty(), "the session starts without the unreadable accounts");
+    require(!failure.isEmpty() && registry.keptAccountsNotice() == failure && !registry.accountListSaved(),
+        "and says that they are unreadable, not that there are none");
+    require(QCoro::waitFor(hub.fetchItemLookup({ SourceHub::scoped(account, u"film"_s) })).hadTransientFailures,
+        "their play queue waits as well");
     SettingsController settings(&database, nullptr, nullptr);
     SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
     QCoro::waitFor(sync.loadLocalAsync());
@@ -506,6 +511,7 @@ void unreadableDatabase(const QString& directory)
         { { u"module"_s, u"fixture.native"_s }, { u"account"_s, u"user-9"_s }, { u"label"_s, u"Added later"_s },
             { u"configuration"_s, QVariantMap {} } });
     sync.setEnabled(false);
+    require(sync.enabled() && sync.status() == u"saveFailed"_s, "the notice and its Retry stay on screen");
     database.flush();
     require(QCoro::waitFor(database.loadSettingAsync(key)) == saved, "the unread account list is not overwritten");
     require(QCoro::waitFor(database.loadValuesAsync(controls.keys())) == controls,

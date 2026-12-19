@@ -2059,7 +2059,8 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
                 lookup.transientFailedAccounts.append(account);
         }
     }
-    lookup.hadTransientFailures = !lookup.transientFailedAccounts.isEmpty();
+    lookup.hadTransientFailures
+        = !lookup.transientFailedAccounts.isEmpty() || (m_registry && m_registry->accountListUnreadable());
     std::vector<std::pair<QString, QCoro::Task<std::vector<MovieItem>>>> pending;
     for (auto it = byAccount.cbegin(); it != byAccount.cend(); ++it)
         pending.emplace_back(it.key(), source(it.key())->catalog()->fetchItemsByIds(it.value()));
