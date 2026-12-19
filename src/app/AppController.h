@@ -165,6 +165,9 @@ public:
 
     Q_INVOKABLE void initialize();
     void shutdown();
+    // Waits for the last stop report and item writes on their way to a source,
+    // which go with the providers. Runs its own event loop.
+    void finishReports(int timeoutMs);
     Q_INVOKABLE void goHome();
     Q_INVOKABLE void openLibrary(int index);
     Q_INVOKABLE bool openLibraryById(const QString& libraryId);
@@ -333,7 +336,8 @@ private:
     QCoro::Task<void> releaseLiveStream();
     QCoro::Task<void> startPlayback(MovieItem playItem, bool startPaused = false, bool forceTranscode = false,
         int audioStreamIndex = -2, int subtitleStreamIndex = -2, bool restartActive = false,
-        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {});
+        std::optional<bool> initialMute = {}, std::optional<SeriesTrackPreferences> carriedTracks = {},
+        bool resumeQueueItem = false);
     // nullopt is an explicitly local internal operation. A user operation captures
     // even the local selection, so a later target change invalidates its lookup.
     using PlayDestination = std::optional<RemoteTargetsController::Selection>;
@@ -414,6 +418,7 @@ private:
     ArtworkService *m_artwork = nullptr;
     PlayerController *m_player = nullptr;
     PlayQueueController *m_playQueue = nullptr;
+    QSet<QString> m_staleQueueItems;
     ContentModelController *m_content = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
@@ -470,6 +475,9 @@ private:
     MovieItem m_upNextItem;
     bool m_upNextUpdatePending = false;
     QElapsedTimer m_sleepTimerClock;
+    // Wall-clock time the app left the foreground; a monotonic clock stops
+    // while the device sleeps.
+    qint64 m_awaySinceMs = 0;
     QTimer m_sleepTimer;
     bool m_initialized = false;
     QString m_busyText;

@@ -10,6 +10,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <functional>
+
 #include <memory>
 #include <vector>
 
@@ -97,6 +99,8 @@ public:
     void updateResumeTicks(const QString& itemId, qint64 positionTicks);
     void updateFavorite(const QString& itemId, bool favorite);
     void updatePlayed(const QString& itemId, bool played);
+    // Fetches these items again where the open details page shows them.
+    void refreshItems(const std::function<bool(const QString&)>& changed);
     void reset();
 
 signals:
@@ -106,6 +110,8 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
+    // A quiet refresh keeps what is on screen and says nothing when it fails.
+    void fetchDetailItem(const QString& itemId, bool quiet);
     struct PersonItemSection {
         QString title;
         QString kind;
@@ -131,6 +137,7 @@ private:
     QHash<QString, MovieItem> m_detailCache;
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
+    bool m_refreshAfterLoad = false;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
     RequestGeneration m_detailItemGeneration;
