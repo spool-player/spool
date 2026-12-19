@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Spool
+import "ScreenshotUtils.js" as Screenshots
 
 TestCase {
     id: testCase
@@ -91,6 +92,22 @@ TestCase {
         toast.triggerAction()
         verify(triggered)
         compare(announcements.count, 2)
+        compare(toast.message, "")
+    }
+
+    // An update that installed itself is news, not an alarm: it stays long
+    // enough to reach "What's new" and is announced politely.
+    function test_newsWithAnActionStaysLongerAndIsPolite() {
+        let opened = false
+        toast.showAction("Example Add-on updated to 0.2.1", "What's new", function () {
+            opened = true
+        }, toast.actionDurationMs, true)
+        checkAnnouncement(0, "Example Add-on updated to 0.2.1", Accessible.Polite)
+        verify(toast.displayedDurationMs > toast.defaultDurationMs)
+        compare(toast.displayedDurationMs, toast.actionDurationMs)
+        Screenshots.save(testCase, toast, "toast-update")
+        toast.triggerAction()
+        verify(opened)
         compare(toast.message, "")
     }
 

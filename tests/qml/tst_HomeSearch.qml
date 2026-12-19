@@ -101,6 +101,48 @@ TestCase {
         tryCompare(row, "hasHeaderAction", false)
     }
 
+    QtObject {
+        id: shellFixture
+        property int promptRequests: 0
+        function focusUpdatePrompt() {
+            promptRequests += 1
+            return true
+        }
+        function focusNavBar() {
+        }
+    }
+
+    // A prompt along the bottom of Home that was left with Up is reached
+    // again by going Down past the last row.
+    function test_downPastTheLastRowAsksForThePrompt() {
+        HomeSearchFixture.prepare(true)
+        const page = openPage("Home")
+        page.shell = shellFixture
+        tryCompare(page, "contentReady", true)
+        shellFixture.promptRequests = 0
+        const stack = findItem(page, item => typeof item.focusPreferred === "function")
+        verify(stack.focusPreferred("libraries"))
+        tryVerify(() => stack.activeFocus)
+        for (let i = 0; i < 12 && shellFixture.promptRequests === 0; ++i) {
+            verify(page.routeKey(Qt.Key_Down, "press", false))
+            page.routeKey(Qt.Key_Down, "release", false)
+            wait(0)
+        }
+        verify(shellFixture.promptRequests > 0)
+    }
+
+    function test_downOnAnEmptyHomeAsksForThePrompt() {
+        HomeSearchFixture.prepare(false)
+        const page = openPage("Home")
+        page.shell = shellFixture
+        tryCompare(page, "contentReady", true)
+        shellFixture.promptRequests = 0
+        verify(page.routeKey(Qt.Key_Up, "press", false))
+        compare(shellFixture.promptRequests, 0)
+        verify(page.routeKey(Qt.Key_Down, "press", false))
+        compare(shellFixture.promptRequests, 1)
+    }
+
     function test_searchNavigationAndRetry() {
         HomeSearchFixture.prepare(true)
         const page = openPage("Search")

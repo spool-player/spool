@@ -53,6 +53,10 @@ class ProviderStore final : public QObject {
     Q_PROPERTY(QVariantList community READ community NOTIFY catalogChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY catalogChanged)
     Q_PROPERTY(QString error READ error NOTIFY catalogChanged)
+    // Releases on offer, one per provider: { id, name, version, notes,
+    // changes, review, dismissed, ... }. An update the viewer said "Not now"
+    // to (dismissed) stays in this list, so the provider's own card still
+    // offers it; only the Home prompt and the navigation dot leave it alone.
     Q_PROPERTY(QVariantList updates READ updates NOTIFY updatesChanged)
     Q_PROPERTY(QVariantMap busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QVariantList transfers READ transfers NOTIFY busyChanged)
@@ -60,6 +64,17 @@ class ProviderStore final : public QObject {
     Q_PROPERTY(bool linksAllowed READ linksAllowed CONSTANT)
     Q_PROPERTY(QVariantMap inspectedPackage READ inspectedPackage NOTIFY inspectedPackageChanged)
     Q_PROPERTY(QVariantList installedProviders READ installedProviders NOTIFY catalogChanged)
+    // Installed provider id to { state, installedVersion, version, notes,
+    // changes, installedAt, previousVersion, checkedAt, checkError }. state is
+    // one of current, available, review, waiting, installing, failed; version
+    // is the offered release, empty when current; changes are plain
+    // sentences; installedAt is when this device last installed it and
+    // checkedAt when where it comes from last answered (ms since the epoch,
+    // 0 unknown); checkError says, for the viewer, why the latest check of
+    // this provider failed, or is empty. A check fails only the providers
+    // that update from what did not answer.
+    Q_PROPERTY(QVariantMap updateInfo READ updateInfo NOTIFY updatesChanged)
+    Q_PROPERTY(bool checking READ checking NOTIFY checkStateChanged)
 
 public:
     ProviderStore(ProviderRegistry *registry, DatabaseManager *database, QNetworkAccessManager *network,
@@ -93,6 +108,11 @@ public:
     QVariantList transfers() const;
     QVariantMap inspectedPackage() const;
     QVariantList installedProviders() const;
+    QVariantMap updateInfo() const;
+    bool checking() const
+    {
+        return m_checking;
+    }
     Q_INVOKABLE bool isPackageCandidate(const QUrl& url) const;
     Q_INVOKABLE QString classifyFiles(const QVariantList& urls);
     Q_INVOKABLE QString inspectFile(const QUrl& url);
@@ -106,8 +126,17 @@ public:
     // A GitHub or GitLab project URL, or a direct link to a provider's
     // spool-provider.json anywhere else.
     Q_INVOKABLE void addFromUrl(const QString& url);
+    // An update that waits for review asks for it (reviewRequested) instead.
     Q_INVOKABLE void update(const QString& id);
+    // Every waiting update except those that wait for review.
     Q_INVOKABLE void updateAll();
+    // The viewer pressed "Check for updates": check now, or join the check
+    // already running.
+    Q_INVOKABLE void checkNow();
+    // The viewer accepted an update that waits for review.
+    Q_INVOKABLE void approveUpdate(const QString& id);
+    // "Not now" for the offered version; a newer one is offered again.
+    Q_INVOKABLE void dismissUpdate(const QString& id);
     // The viewer chose a provider to add an account with: install it, or
     // bring it up to the catalogue's release first, then emit setupReady.
     // A catalogue refresh in flight is waited for, briefly; offline or on a
@@ -121,9 +150,9 @@ public:
     // The composition root's inputs to the update schedule
     // (ProviderUpdateSchedule): the launch, the updates preference as it
     // changes, the app's foreground state, and whether anything is playing.
-    // Automatic installs wait while something plays. Every check, and every
-    // catalogue a page refreshes, logs one "providers:" line for itself and
-    // one per installed provider considered.
+    // Installs wait while something plays. Every check, and every catalogue
+    // a page refreshes, logs one "providers:" line for itself and one per
+    // installed provider considered.
     void startUpdateSchedule();
     void setUpdatePolicy(const QString& policy);
     void setForeground(bool foreground);
@@ -141,6 +170,15 @@ signals:
     void busyChanged();
     void inspectedPackageChanged();
     void installed(const QString& id, const QString& name);
+    // An installed provider was replaced by a newer release, by the viewer
+    // or (background) on its own.
+    void updated(const QString& id, const QString& name, const QString& version, bool background);
+    // update() met a release that waits for the viewer's review.
+    void reviewRequested(const QString& id);
+    // An update the viewer asked for waits until nothing is playing, since
+    // installing restarts the provider's accounts. Said once per request.
+    void updateWaiting(const QString& id, const QString& name);
+    void checkStateChanged();
     void setupReady(const QString& id);
     void problem(const QString& message, bool background = false);
     void filesClassified(
@@ -194,8 +232,10 @@ private:
         bool unchanged = false;
     };
     QCoro::Task<CatalogAnswer> fetchCatalog(QString name);
-    QCoro::Task<void> installEntry(
-        QVariantMap entry, Origin origin, quint64 updateRevision = 0, bool background = false);
+    // waitsForPlayback: an update that, when something is playing, waits
+    // for it to end instead of installing (see holdForPlayback).
+    QCoro::Task<void> installEntry(QVariantMap entry, Origin origin, quint64 updateRevision = 0,
+        bool background = false, bool waitsForPlayback = false);
     QHash<QString, quint64> installedRevisions() const;
     Origin updateOrigin(const QString& id) const;
     // Where a bundled (or bundled-overriding) provider updates from: the
@@ -228,12 +268,45 @@ private:
     // A catalogue a page fetched rebuilds the offers that come from it.
     void offerFromCatalogue(const QString& name, const QString& result);
     void offerFromChannel(const QString& channel);
-    // Starts automatic installs, or leaves them waiting while playing.
+    // Starts automatic installs, or marks them waiting while playing.
     void installAutomatically();
     QString startAutomatically(const Update& candidate);
+    // Marks an update waiting for playback to end; requested is the viewer's
+    // own, which installs then whatever the policy and is announced once.
+    void holdForPlayback(const QString& id, const QString& name, bool requested);
+    bool awaitsReview(const Update& candidate) const;
+    bool dismissed(const Update& candidate) const;
+    QVariantMap describeUpdate(const Update& candidate) const;
     QVariantList annotate(const QVariantList& entries, const QString& channel, const Catalog& catalog) const;
     void setBusy(const QString& id, const QString& state);
     void saveOrigins();
+
+    // Per provider, kept beside its origin: when this device last installed
+    // it, what it replaced, and the version the viewer said "Not now" to.
+    struct Record {
+        qint64 installedAt = 0;
+        QString previousVersion;
+        QString dismissedVersion;
+    };
+    // What downloading an offered release showed (by its SHA-256): the
+    // access it adds, and whether that waits for review.
+    struct ReviewHold {
+        QString sha256;
+        QStringList changes;
+    };
+    struct Installed {
+        QString version;
+        QString notes;
+        QStringList changes;
+    };
+    struct CheckOutcome {
+        qint64 checkedAt = 0;
+        QString error;
+    };
+    struct CachedAnswer {
+        QByteArray etag;
+        QByteArray body;
+    };
 
     QPointer<ProviderRegistry> m_registry;
     QPointer<DatabaseManager> m_database;
@@ -251,10 +324,16 @@ private:
     QSet<QString> m_refreshing;
     QSet<QString> m_preparing;
     QHash<QString, Origin> m_origins;
-    struct CachedAnswer {
-        QByteArray etag;
-        QByteArray body;
-    };
+    QHash<QString, Record> m_records;
+    QHash<QString, ReviewHold> m_reviews;
+    QHash<QString, QString> m_approved;
+    // This process's installs, so the page can say what changed.
+    QHash<QString, Installed> m_lastInstalls;
+    QSet<QString> m_waiting;
+    // The part of m_waiting the viewer asked for; installed whatever the
+    // policy once playback ends.
+    QSet<QString> m_requested;
+    QSet<QString> m_failed;
     QHash<QUrl, CachedAnswer> m_answers;
     // The composition root sets the preference before anything is checked;
     // until then nothing installs on its own.
@@ -271,6 +350,7 @@ private:
     qint64 m_lastFinishedAt = 0;
     // Checks in a row in which a catalogue or feed did not answer.
     int m_failedChecks = 0;
+    QHash<QString, CheckOutcome> m_checks;
     QString m_error;
     int m_loading = 0;
     bool m_originsLoaded = false;

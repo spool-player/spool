@@ -326,6 +326,9 @@ class QmlTestSetup final : public QObject {
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        // tests/qml/ScreenshotUtils.js saves pictures here when it is set.
+        engine->rootContext()->setContextProperty(
+            "testScreenshotDirectory", qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         if (qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST")) {
             auto *support = new RouteStackTestSupport(engine);
             engine->rootContext()->setContextProperty("RouteStackTest", support);

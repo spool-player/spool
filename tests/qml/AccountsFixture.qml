@@ -53,6 +53,8 @@ Item {
     readonly property QtObject store: QtObject {
         property var installedProviders: []
         property var updates: []
+        property var updateInfo: ({})
+        property bool checking: false
         property var official: []
         property var community: []
         property var busy: ({})
@@ -62,6 +64,9 @@ Item {
         }
         function update(id) {
             fixture.record("update", id)
+        }
+        function checkNow() {
+            fixture.record("checkNow", true)
         }
         function uninstall(id) {
             fixture.record("uninstall", id)
@@ -75,6 +80,11 @@ Item {
         property var serverOverrides: ({})
         function value(key) {
             return values[key]
+        }
+        function setValue(key, value) {
+            values = Object.assign({}, values, {
+                                       [key]: value
+                                   })
         }
         function serverPlaybackSummary(id) {
             return "Using your defaults"
