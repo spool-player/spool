@@ -13,6 +13,8 @@ FocusScope {
 
     property var shell
     readonly property bool contentReady: !LiveTv.loading || LiveTv.channels.count > 0
+    readonly property bool showingLoadError: LiveTv.channels.count === 0 && !LiveTv.loading && Boolean(
+                                                 LiveTv.loadFailed)
     property string tab: shell && shell.routeArgs && shell.routeArgs.tab === "channels" ? "channels" : "guide"
     readonly property var accountChoices: LiveTv.accounts || []
     readonly property int accountIndex: accountChoices.findIndex(account => account.id === LiveTv.accountId)
@@ -20,12 +22,21 @@ FocusScope {
                                                                                          ? [sourceButton] : [])
 
     function focusEntry() {
-        if (LiveTv.channels.count === 0)
+        if (showingLoadError)
+            InputKeys.focus(liveTvErrorPlaceholder.actionButton)
+        else if (LiveTv.channels.count === 0)
             InputKeys.focus(tab === "guide" ? guideTab : channelsTab)
         else if (tab === "guide")
             guide.focusGrid()
         else
             InputKeys.focus(channelList)
+    }
+
+    onShowingLoadErrorChanged: {
+        if (showingLoadError && activeFocus)
+            InputKeys.focus(liveTvErrorPlaceholder.actionButton)
+        else if (!showingLoadError && liveTvErrorPlaceholder.actionButton.activeFocus)
+            focusEntry()
     }
 
     function headerIndex() {
@@ -43,6 +54,10 @@ FocusScope {
         const header = headerIndex()
         if (header >= 0) {
             headerButtons[header].clicked()
+            return
+        }
+        if (liveTvErrorPlaceholder.visible && liveTvErrorPlaceholder.actionButton.activeFocus) {
+            LiveTv.refresh()
             return
         }
         if (tab === "guide")
@@ -70,6 +85,13 @@ FocusScope {
                 shell.focusNavBar()
             else if (key === Qt.Key_Down)
                 focusEntry()
+            return true
+        }
+        if (liveTvErrorPlaceholder.visible && liveTvErrorPlaceholder.actionButton.activeFocus) {
+            if (!InputKeys.isDirection(key))
+                return false
+            if (phase === "press" && key === Qt.Key_Up)
+                InputKeys.focus(tab === "guide" ? guideTab : channelsTab)
             return true
         }
         if (tab === "guide")
@@ -167,9 +189,23 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
+            EmptyPlaceholder {
+                id: liveTvErrorPlaceholder
+                objectName: "liveTvErrorPlaceholder"
+                visible: root.showingLoadError
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 2 * Metrics.pageMarginPx, Metrics.scaled(480))
+                error: true
+                title: qsTr("Couldn't load Live TV")
+                detail: String(LiveTv.loadError || "")
+                actionText: qsTr("Try again")
+                actionObjectName: "liveTvRetryButton"
+                onActionTriggered: LiveTv.refresh()
+            }
+
             SecondaryText {
                 objectName: "liveTvEmpty"
-                visible: LiveTv.channels.count === 0 && !LiveTv.loading
+                visible: LiveTv.channels.count === 0 && !LiveTv.loading && !LiveTv.loadFailed
                 anchors.centerIn: parent
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
@@ -274,6 +310,7 @@ FocusScope {
                                 elide: Text.ElideRight
                             }
                             Rectangle {
+                                objectName: "liveTvChannelProgress"
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Metrics.scaled(3)
                                 visible: channelRow.progress > 0
@@ -285,11 +322,16 @@ FocusScope {
                                 }
                             }
                         }
-                        MaterialIcon {
-                            visible: Boolean(channelRow.item.favorite)
-                            name: "favorite"
-                            iconColor: Theme.textMuted
-                            iconSize: Metrics.iconSizePx
+                        Item {
+                            Layout.preferredWidth: Metrics.iconSizePx
+                            Layout.preferredHeight: Metrics.iconSizePx
+                            MaterialIcon {
+                                anchors.centerIn: parent
+                                visible: Boolean(channelRow.item.favorite)
+                                name: "favorite"
+                                iconColor: Theme.textMuted
+                                iconSize: Metrics.iconSizePx
+                            }
                         }
                     }
                 }

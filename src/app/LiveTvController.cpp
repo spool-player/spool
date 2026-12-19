@@ -1,6 +1,7 @@
 #include "LiveTvController.h"
 
 #include "../common/AsyncTask.h"
+#include "../common/UserErrorFormatter.h"
 #include "../provider/LiveTvSource.h"
 
 #include <QPointer>
@@ -125,6 +126,7 @@ void LiveTvController::loadLineup()
 {
     const RequestGeneration::Token generation = m_lineupGeneration.next();
     m_source->cancelLiveTvRequests(QString::fromLatin1(kLineupScope));
+    clearLoadError();
     if (m_accountId.isEmpty()) {
         m_channels.setMovies({});
         m_guide.setChannels({});
@@ -141,6 +143,7 @@ void LiveTvController::loadLineup()
             ids.reserve(static_cast<qsizetype>(channels.size()));
             for (const MovieItem& channel : channels)
                 ids.append(channel.id);
+            clearLoadError();
             m_channels.setMovies(std::move(channels));
             m_guide.setChannels(std::move(ids));
             setLoading(false);
@@ -148,9 +151,25 @@ void LiveTvController::loadLineup()
             if (const int step = std::exchange(m_pendingZap, 0))
                 zap(step);
         },
-        [this](const std::exception_ptr&) {
+        [this](const std::exception_ptr& error) {
             m_pendingZap = 0;
             setLoading(false);
+            QString detail;
+            try {
+                if (error)
+                    std::rethrow_exception(error);
+            } catch (const std::exception& exception) {
+                detail = QString::fromUtf8(exception.what());
+            } catch (...) {
+                detail = QStringLiteral("unknown_error");
+            }
+            const QString formatted = UserErrorFormatter::format(detail);
+            const QString message
+                = formatted.isEmpty() ? QStringLiteral("Spool could not complete this action. Try again.") : formatted;
+            if (m_channels.count() == 0)
+                setLoadError(message);
+            else
+                emit loadErrorToast(message);
         },
         "live tv lineup");
 }
@@ -326,6 +345,20 @@ void LiveTvController::setLoading(bool loading)
         return;
     m_loading = loading;
     emit loadingChanged();
+}
+
+void LiveTvController::setLoadError(const QString& message)
+{
+    const QString normalized = message.trimmed();
+    if (m_loadError == normalized)
+        return;
+    m_loadError = normalized;
+    emit loadErrorChanged();
+}
+
+void LiveTvController::clearLoadError()
+{
+    setLoadError({});
 }
 
 } // namespace Spool

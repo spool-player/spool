@@ -25,6 +25,8 @@ class BrowseSessionController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(Spool::MovieGridModel *items READ items CONSTANT)
     Q_PROPERTY(bool loadingMore READ loadingMore NOTIFY pagingChanged)
+    Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY loadErrorChanged)
+    Q_PROPERTY(QString loadError READ loadError NOTIFY loadErrorChanged)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY pagingChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY pagingChanged)
     Q_PROPERTY(QString libraryId READ libraryId NOTIFY changed)
@@ -63,6 +65,14 @@ public:
     bool loadingMore() const
     {
         return m_loadingMore;
+    }
+    bool loadFailed() const
+    {
+        return !m_loadError.isEmpty();
+    }
+    QString loadError() const
+    {
+        return m_loadError;
     }
     bool hasMore() const
     {
@@ -178,6 +188,11 @@ public:
     void cancelPendingRetries();
     void setPage(const PagedMovieItems& page, const QString& cacheKey, bool append);
     void setLoadingMore(bool loading);
+    // Records a first-page load failure when no items are shown yet.
+    // Returns false if cached or loaded items are already on screen, leaving them intact.
+    Q_INVOKABLE bool failLoad(const QString& message);
+    void clearLoadError();
+    Q_INVOKABLE void retry();
     // A requested block of a sparse listing arrived, or could not be had.
     void applyBlock(int start, const PagedMovieItems& page, const QString& cacheKey);
     void blockFailed(int start);
@@ -208,6 +223,7 @@ public:
 
 signals:
     void pagingChanged();
+    void loadErrorChanged();
     void changed();
     void reloadRequested();
     void moreItemsRequested();
@@ -247,6 +263,7 @@ private:
     QTimer m_refreshTimer;
     MovieGridModel m_items;
     QString m_cacheKey;
+    QString m_loadError;
     bool m_loadingMore = false;
     bool m_hasMore = false;
     int m_totalCount = 0;

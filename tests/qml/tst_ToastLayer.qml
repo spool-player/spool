@@ -109,4 +109,113 @@ TestCase {
         toast.showNext()
         compare(accessibilityProbe.inspect(label).name, "")
     }
+
+    QtObject {
+        id: fakeRouter
+        signal routeChanged
+    }
+
+    QtObject {
+        id: fakeBrowse
+        property bool loadFailed: false
+        signal loadErrorChanged
+    }
+
+    QtObject {
+        id: fakeLiveTv
+        property bool loadFailed: false
+        signal loadErrorChanged
+    }
+
+    QtObject {
+        id: fakeApp
+        signal pageErrorToast(string message)
+    }
+
+    function test_pageScopedErrorsDismissWhileUnscopedErrorsSurvive() {
+        toast.router = fakeRouter
+        toast.browse = fakeBrowse
+        toast.liveTv = fakeLiveTv
+        toast.app = fakeApp
+
+        const surface = findChild(toast, "toastSurface")
+        const label = findChild(toast, "toastMessage")
+        verify(surface && label)
+
+        // Page-scoped error toast uses error theme and dismisses on route change.
+        fakeApp.pageErrorToast("Library refresh failed")
+        compare(toast.message, "Library refresh failed")
+        compare(toast.isError, true)
+        compare(toast.pageScoped, true)
+        compare(surface.baseColor, Theme.errorPanel)
+        compare(label.color, Theme.errorText)
+
+        fakeRouter.routeChanged()
+        compare(toast.message, "")
+        compare(toast.isError, false)
+        compare(toast.pageScoped, false)
+
+        // Page-scoped error dismisses when inline load error appears on Browse or LiveTv.
+        toast.show("Next page failed", 0, true, true)
+        compare(toast.message, "Next page failed")
+        fakeBrowse.loadFailed = true
+        fakeBrowse.loadErrorChanged()
+        compare(toast.message, "")
+        fakeBrowse.loadFailed = false
+
+        toast.show("Lineup refresh failed", 0, true, true)
+        compare(toast.message, "Lineup refresh failed")
+        fakeLiveTv.loadFailed = true
+        fakeLiveTv.loadErrorChanged()
+        compare(toast.message, "")
+        fakeLiveTv.loadFailed = false
+
+        // Unscoped error toast survives route changes and inline load errors.
+        toast.show("Could not save watch history on this device.", 0, true)
+        compare(toast.isError, true)
+        compare(toast.pageScoped, false)
+        fakeRouter.routeChanged()
+        compare(toast.message, "Could not save watch history on this device.")
+        fakeBrowse.loadFailed = true
+        fakeBrowse.loadErrorChanged()
+        compare(toast.message, "Could not save watch history on this device.")
+        fakeBrowse.loadFailed = false
+        toast.showNext()
+        compare(toast.message, "")
+
+        // A queued unscoped error survives route change and inline error while the active page-scoped error goes.
+        toast.show("Library refresh failed", 0, true, true)
+        toast.show("Quality change failed", 0, true, false)
+        fakeRouter.routeChanged()
+        compare(toast.message, "Quality change failed")
+        compare(toast.isError, true)
+        compare(toast.pageScoped, false)
+        toast.showNext()
+
+        // Same when dismissed by an inline load error.
+        toast.show("Library refresh failed", 0, true, true)
+        toast.show("Group playback failed", 0, true, false)
+        fakeBrowse.loadFailed = true
+        fakeBrowse.loadErrorChanged()
+        compare(toast.message, "Group playback failed")
+        compare(toast.pageScoped, false)
+        fakeBrowse.loadFailed = false
+        toast.showNext()
+
+        // A queued page-scoped error behind an unscoped error is dropped without touching the active toast.
+        toast.show("Watch history failed", 0, true, false)
+        toast.show("Page refresh failed", 0, true, true)
+        fakeRouter.routeChanged()
+        compare(toast.message, "Watch history failed")
+        toast.showNext()
+        compare(toast.message, "")
+
+        // Non-error info toast keeps neutral styling and survives route changes.
+        toast.show("Signed in")
+        compare(toast.isError, false)
+        compare(surface.baseColor, Theme.bgPanel)
+        compare(label.color, Theme.textPrimary)
+        fakeRouter.routeChanged()
+        compare(toast.message, "Signed in")
+    }
 }

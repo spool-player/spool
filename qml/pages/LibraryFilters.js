@@ -17,14 +17,31 @@ function yearText(from, to) {
     return from ? qsTr("From %1").arg(from) : qsTr("Through %1").arg(to)
 }
 
+function isNarrowingChoice(entry) {
+    if (!entry || entry.section)
+        return false
+    if (entry.kind === "scalar")
+        return entry.value !== null && entry.value !== undefined && entry.value !== ""
+    if (entry.kind === "yearRange")
+        return Boolean(entry.value || entry.to)
+    return true
+}
+
+function selectionStyleFor(entry) {
+    if (!entry)
+        return "check"
+    return entry.kind === "scalar" || entry.kind === "yearRange" ? "radio" : "check"
+}
+
 function richChoices(query, genres, years) {
     const entries = []
     function section(label) {
         entries.push({ section: true, label: label })
     }
     function scalar(sectionName, key, label, value, active) {
-        entries.push({ kind: "scalar", sectionName: sectionName, label: label, key: key, value: value,
-                          checked: (query[key] || null) === value, active: active && query[key] === value })
+        entries.push({ kind: "scalar", selectionStyle: "radio", sectionName: sectionName, label: label, key: key,
+                          value: value, checked: (query[key] || null) === value,
+                          active: active && query[key] === value })
     }
     const status = qsTr("Watched state")
     section(status)
@@ -41,8 +58,8 @@ function richChoices(query, genres, years) {
     section(genresTitle)
     for (const genre of options) {
         const checked = selected.includes(genre)
-        entries.push({ kind: "list", sectionName: genresTitle, label: genre, key: "genres", value: genre,
-                          checked: checked, active: checked })
+        entries.push({ kind: "list", selectionStyle: "check", sectionName: genresTitle, label: genre, key: "genres",
+                          value: genre, checked: checked, active: checked })
     }
 
     const decade = qsTr("Decade")
@@ -50,7 +67,8 @@ function richChoices(query, genres, years) {
     const from = Number(query.yearFrom || 0)
     const to = Number(query.yearTo || 0)
     function decadeChoice(start, end, label, checked) {
-        entries.push({ kind: "yearRange", sectionName: decade, label: label, value: start, to: end, checked: checked })
+        entries.push({ kind: "yearRange", selectionStyle: "radio", sectionName: decade, label: label, value: start,
+                          to: end, checked: checked })
     }
     decadeChoice(0, 0, qsTr("Any year"), !from && !to)
     const currentYear = Math.min(new Date().getFullYear(), 2200)
@@ -67,8 +85,8 @@ function richChoices(query, genres, years) {
     const candidates = [...new Set(availableYears.concat(selectedYears))].sort((a, b) => b - a)
     section(specificYears)
     for (const year of candidates) {
-        entries.push({ kind: "list", sectionName: specificYears, label: String(year), key: "years",
-                          value: String(year), checked: selectedYears.includes(year) })
+        entries.push({ kind: "list", selectionStyle: "check", sectionName: specificYears, label: String(year),
+                          key: "years", value: String(year), checked: selectedYears.includes(year) })
     }
 
     function yearBounds(title, key) {
