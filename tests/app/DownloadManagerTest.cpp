@@ -577,7 +577,8 @@ export function createSource(config, sourceHost) {
                 require(readFile(listPath) == newerList, "a finished download leaves a newer list alone");
             } else {
                 require(QDir().rmdir(listPath), "the download list is free again");
-                unsaved.setDestination(QUrl::fromLocalFile(destination));
+                // Saves on every platform; a phone has no folder to choose.
+                unsaved.resetDestination();
                 DownloadManager restarted(&hub, unsavedLedger);
                 require(restarted.statusFor(item).value("state") == "complete",
                     "the next save lists the finished download");
