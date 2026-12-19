@@ -248,6 +248,8 @@ private:
     void keepWaitingQueue(const QString& payload, const std::vector<int>& remap);
     bool showsWaitingQueue() const;
     void saveWaitingQueue();
+    // Playing on into the next episodes keeps what waits; the viewer's own choice does not.
+    bool replaceQueue(const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting);
     bool rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped = {});
     QJsonObject savedRow(size_t index) const;
     void writeState(const QJsonObject& state);

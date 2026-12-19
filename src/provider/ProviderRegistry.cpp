@@ -2915,7 +2915,8 @@ void ProviderRegistry::removeAccount(const QString& accountId)
         if (const auto *entry = account(accountId)) {
             clearGrants(entry->module, entry->activationFamily);
             // Removal revokes every account, including native and already
-            // stopped sources, so their saved local queue cannot survive logout.
+            // stopped sources, so none of its items stay in the queue or in
+            // what is saved of it.
             emit accountIdentityRevoked(accountId);
         }
         stop(accountId);

@@ -255,7 +255,10 @@ void testPersistence()
         "the rows come back around the item, Repeat and Shuffle the viewer chose meanwhile");
 
     // Editing keeps them too, each behind the row it followed.
+    PlayQueueController *waitingOwner = nullptr;
     const auto savedIds = [&] {
+        if (waitingOwner)
+            waitingOwner->flushPersistence();
         QStringList ids;
         const auto state = QJsonDocument::fromJson(stored().toUtf8()).object();
         for (const auto& row : state.value("items").toArray())
@@ -264,6 +267,7 @@ void testPersistence()
     };
     const auto waitingQueue = [&](PlayQueueController& queue, bool& recovered) {
         database.saveSetting(key, saved);
+        waitingOwner = &queue;
         queue.setPersistenceDatabase(&database);
         QCoro::waitFor(
             queue.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
@@ -332,6 +336,7 @@ void testPersistence()
             default:
                 any.playNext(item(QStringLiteral("0123abcd:next-%1").arg(step), QStringLiteral("Next")));
             }
+            any.flushPersistence();
             const auto state = QJsonDocument::fromJson(stored().toUtf8()).object();
             QSet<int> order;
             for (const auto& row : state.value("order").toArray())
@@ -365,6 +370,42 @@ void testPersistence()
             "signing out of one account leaves what waits for another");
         signedOut.forgetItems([](const QString&) { return true; });
         require(stored().isEmpty() && !signedOut.hasDeferredRestore(), "signing out of that one too clears it");
+    }
+    {
+        // Signing out while the rows of that account are on their way back.
+        database.saveSetting(key, saved);
+        PlayQueueController racing;
+        waitingOwner = &racing;
+        racing.setPersistenceDatabase(&database);
+        QPromise<void> answer;
+        answer.start();
+        bool held = false;
+        bool asked = false;
+        QCoro::waitFor(
+            racing.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+                if (held) {
+                    asked = true;
+                    co_await answer.future();
+                    co_return co_await resolve(std::move(ids));
+                }
+                co_return PlayQueueController::ResolvedItems { { entries[0] }, true,
+                    { QStringLiteral("offline-account") } };
+            }));
+        held = true;
+        auto retry = racing.retryDeferredRestore(QStringLiteral("offline-account"));
+        QElapsedTimer timeout;
+        timeout.start();
+        while (!asked && timeout.elapsed() < 5000)
+            QCoreApplication::processEvents();
+        require(asked, "the retry asks for the waiting rows");
+        racing.forgetItems([&](const QString& id) { return id == entries[1].id; });
+        answer.finish();
+        QCoro::waitFor(std::move(retry));
+        bool shown = false;
+        for (int row = 0; row < racing.count(); ++row)
+            shown = shown || racing.itemAt(row).id == entries[1].id;
+        require(!shown && savedIds().size() == 3 && !stored().contains(entries[1].id),
+            "an answer that arrives after the sign-out does not bring its items back");
     }
     {
         PlayQueueController replaced;
@@ -557,10 +598,54 @@ public:
 };
 } // namespace
 
+namespace {
+// The next episode starts by itself. Nobody chose to give up what waits.
+void testSuccessorsKeepWaitingRows()
+{
+    QTemporaryDir directory;
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "successor database opens");
+    const QString key = QStringLiteral("playback/localQueue");
+    MovieItem completed = item(QStringLiteral("0123abcd:episode-1"), QStringLiteral("First"));
+    completed.seriesId = QStringLiteral("0123abcd:series");
+    completed.seasonNumber = 1;
+    completed.episodeNumber = 1;
+    MovieItem successor = completed;
+    successor.id = QStringLiteral("0123abcd:episode-2");
+    successor.episodeNumber = 2;
+    const MovieItem waiting = item(QStringLiteral("89abcdef:b"), QStringLiteral("On a server that is off"));
+    {
+        PlayQueueController before;
+        before.setPersistenceDatabase(&database);
+        require(before.playNow({ waiting, completed }, 1), "two accounts share the queue");
+        before.flushPersistence();
+    }
+    EpisodeSource source;
+    PlayQueueController queue(&source);
+    queue.setPersistenceDatabase(&database);
+    QCoro::waitFor(queue.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        co_return PlayQueueController::ResolvedItems { { completed }, true, { QStringLiteral("offline-account") } };
+    }));
+    queue.enqueueEpisodeSuccessors(completed);
+    source.reply({ completed, successor });
+    queue.flushPersistence();
+    const auto rows = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8())
+                          .object()
+                          .value("items")
+                          .toArray();
+    require(queue.count() == 1 && queue.currentItem().id == successor.id && queue.hasDeferredRestore(),
+        "the next episode plays while the other server is still off");
+    require(rows.size() == 2 && rows.at(0).toObject().value("id") == successor.id
+            && rows.at(1).toObject().value("id") == waiting.id,
+        "what waits is saved behind it");
+}
+}
+
 SPOOL_TEST_MAIN("play-queue-controller")
 {
     QCoreApplication app(argc, argv);
     testPersistence();
+    testSuccessorsKeepWaitingRows();
 
     PlayQueueController queue;
     std::vector<MovieItem> entries = {
