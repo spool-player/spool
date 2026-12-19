@@ -1807,8 +1807,9 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
         restart.mediaStreams.prepend(stream);
         require(
             player.mpvCommand({ "sub-add", QFile::encodeName(file.fileName()), "auto", name.toUtf8() }), "add sidecar");
+        waitUntil([&] { return player.subtitleTracks().size() == restart.mediaStreams.size() + 1; },
+            "sidecars load in the requested order");
     }
-    waitUntil([&] { return player.subtitleTracks().size() == 3; }, "both tracks are available");
     player.selectSubtitle(1);
     player.setSubtitleDelayMs(-250);
     player.selectSecondarySubtitle(2);
@@ -1858,8 +1859,16 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     player.selectSecondarySubtitle(1);
     waitUntil([&] { return mpvProperty(player, "secondary-sid") == "1" && player.secondarySubtitleIndex() == 1; },
         "translation reselected");
+    // sub-add runs on mpv worker threads. Load one track before FILE_LOADED
+    // so that the other cannot race it and change the test's stream order.
+    auto& primary = restart.mediaStreams.first();
+    primary.isExternal = false;
+    require(config.open(QIODevice::Append)
+            && config.write("sub-files-append=\"" + primary.deliveryUrl.toUtf8() + "\"\n") > 0,
+        "load the primary before adding the translation");
+    config.close();
     restart.restoreStreamSelection = true;
-    restart.subtitleStreamIndex = restart.mediaStreams.first().index;
+    restart.subtitleStreamIndex = primary.index;
     player.play(restart, true, true);
     waitUntil(
         [&] {
@@ -1871,15 +1880,14 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
     restart.restoreStreamSelection = false;
     restart.switchingSource = true;
     restart.seriesTrackPreferences = player.selectedTrackPreferences();
-    restart.mediaStreams.swapItemsAt(0, 1);
     player.play(restart, true);
     waitUntil(
         [&] {
-            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "2"
-                && mpvProperty(player, "secondary-sid") == "1";
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
+                && mpvProperty(player, "secondary-sid") == "2";
         },
         "switching sources carries both tracks without a series context");
-    restart.mediaStreams.removeFirst();
+    restart.mediaStreams.removeLast();
     restart.switchingSource = false;
     restart.restoreStreamSelection = true;
     player.play(restart, true, true);
