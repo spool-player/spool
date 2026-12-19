@@ -1213,6 +1213,9 @@ KeyRouter {
         PointHandler {
             acceptedButtons: Qt.LeftButton
             onActiveChanged: if (active) {
+                                 if (navBar.moreMenuOpen && !navBar.containsMorePoint(root, point.position.x,
+                                                                                      point.position.y))
+                                     navBar.closeMoreMenu(false)
                                  if (navBar.remoteMenuOpen && !navBar.containsRemotePoint(root, point.position.x,
                                                                                           point.position.y))
                                      navBar.closeRemoteMenu(false)
@@ -1249,7 +1252,8 @@ KeyRouter {
 
             TopBar {
                 id: navBar
-                trailingCells: openFilesButton.visible ? 1 : 0
+                openFilesAvailable: root.desktopFilesAvailable && !root.playerHoldsScreen
+                openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -1277,37 +1281,8 @@ KeyRouter {
                     else
                         root.pushRoute(r)
                 }
+                onOpenFilesRequested: root.openFiles()
                 onContentRequested: root.focusContent()
-            }
-
-            IconButton {
-                id: openFilesButton
-                objectName: "shellOpenFiles"
-                x: navBar.x + navBar.trailingCellCenterX - width / 2
-                y: navBar.y + (navBar.height - height) / 2
-                railStyle: true
-                visible: root.desktopFilesAvailable && navBar.visible && !root.playerHoldsScreen
-                enabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
-                iconName: "folder_open"
-                accessibleName: "Open files (Ctrl+O)"
-                z: 2
-                onClicked: root.openFiles()
-                onActiveFocusChanged: if (activeFocus)
-                                          root.navigationTarget = openFilesButton
-                function activate() {
-                    root.openFiles()
-                }
-                function routeKey(key, phase, repeat) {
-                    if (!InputKeys.isDirection(key))
-                        return false
-                    if (phase === "press") {
-                        if (InputKeys.isHorizontal(key))
-                            InputKeys.focus(navBar)
-                        else
-                            root.focusContent()
-                    }
-                    return true
-                }
             }
 
             RouteStack {
@@ -1592,14 +1567,17 @@ KeyRouter {
             }
         }
 
+        readonly property real bottomChromeInset: root.playerHoldsScreen ? 0 : Math.max(0, contentLayer.height
+                                                                                        - routeStack.y
+                                                                                        - routeStack.height)
+
         ProviderUpdatePrompt {
             id: updatePrompt
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             // Above whatever bars share the bottom edge with the page.
-            anchors.bottomMargin: root.safeBottomPx + contentLayer.height - routeStack.y - routeStack.height + Metrics.scaled(
-                                      24)
+            anchors.bottomMargin: root.safeBottomPx + parent.bottomChromeInset + Metrics.scaled(24)
             // Out of the way while its own question is asked in full.
             shown: root.chromeRoute === "home" && !root.playerHoldsScreen && App.initialized
                    && root.providerReviewId.length === 0
@@ -1727,16 +1705,24 @@ KeyRouter {
         ToastLayer {
             id: toast
             anchors.fill: parent
-            // Toasts sit against the bottom edge, which is where the gesture bar
-            // is.
+            // Toasts sit above the gesture bar, bottom navigation bar / mini
+            // player, and Home's update prompt so they never overlap them.
             anchors.bottomMargin: root.safeBottomPx
+            bottomInset: root.playerHoldsScreen ? 0 : (updatePrompt.visible ? (parent.bottomChromeInset + Metrics.scaled(
+                                                                                   24) + updatePrompt.height
+                                                                               + Metrics.scaled(12)) : (
+                                                                                  parent.bottomChromeInset > 0
+                                                                                  ? parent.bottomChromeInset
+                                                                                    + Metrics.scaled(16) : 0))
             z: 70
         }
 
         Surface {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: Metrics.scaled(32)
+            anchors.bottomMargin: root.safeBottomPx + (parent.bottomChromeInset > 0 ? parent.bottomChromeInset
+                                                                                      + Metrics.scaled(16) :
+                                                                                      Metrics.scaled(32))
             width: Math.min(parent.width * 0.72, Metrics.scaled(960))
             height: root.errorTextValue.length > 0 ? errorText.implicitHeight + Metrics.scaled(28) : 0
             visible: root.errorTextValue.length > 0

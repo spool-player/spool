@@ -7,10 +7,9 @@ import "../primitives"
 import "../pages"
 import "../pages/SourceActions.js" as SourceActions
 
-// Horizontal navigation bar: primary routes on the left, watching together on
-// the right when an account supports it. D-pad:
-// Left/Right move between bar items, Down enters the content area, and pages
-// return focus here by pressing Up at their top edge.
+// Horizontal navigation bar: primary routes on the left, optional utilities
+// (Cast, Watch together, Open files) on the right. When even cells would fall
+// below the touch floor, the optional utilities fold into one "More" cell.
 FocusScope {
     id: root
     property string currentRoute: "home"
@@ -21,7 +20,11 @@ FocusScope {
     signal navigate(string route)
     property var shell
     property bool remoteMenuOpen: false
-    readonly property bool menuOpen: groupMenuOpen || remoteMenuOpen
+    property bool moreMenuOpen: false
+    property bool openFilesAvailable: false
+    property bool openFilesEnabled: true
+    signal openFilesRequested
+    readonly property bool menuOpen: groupMenuOpen || remoteMenuOpen || moreMenuOpen
     readonly property bool remoteVisible: RemoteTargets.available
     signal contentRequested
 
@@ -41,17 +44,70 @@ FocusScope {
                                                       Providers.accounts, Store.updates, Settings.value(
                                                           "providers/updates"))
 
-    // A rail cell is never narrower than the button inside it, so hit areas
-    // tile with nothing dead between them on any pointer.
+    // A rail cell is never narrower than the button inside it on wide bars,
+    // and shrinks evenly on narrow bars before folding trailing actions into
+    // a single "More" cell once cells would fall below the touch floor.
     readonly property int railCellWidth: Math.max(Metrics.scaled(50), Metrics.touchTargetPx)
-    // A cell held empty at the trailing end for a control the shell places
-    // itself (Open files), so it keeps the rail's spacing and background.
-    property int trailingCells: 0
-    readonly property real trailingCellCenterX: width - Metrics.scaled(14) - trailingCells * railCellWidth / 2
+    readonly property int sideMargin: Metrics.scaled(14)
+    readonly property real availableBarWidth: Math.max(0, width - sideMargin * 2)
+    readonly property int secondaryCount: (remoteVisible ? 1 : 0) + (groupVisible ? 1 : 0) + (openFilesAvailable ? 1 :
+                                                                                                                   0)
+    readonly property int allCellCount: railRepeater.count + secondaryCount
+    readonly property int minCellWidth: Math.max(44, Metrics.touchTargetPx)
+    readonly property bool overflowToMore: secondaryCount > 1 && availableBarWidth > 0 && availableBarWidth
+                                           < allCellCount * minCellWidth
+    readonly property int visibleCellCount: railRepeater.count + (overflowToMore ? 1 : secondaryCount)
+    readonly property int cellWidth: visibleCellCount > 0 && availableBarWidth > 0 ? Math.max(1, Math.min(railCellWidth,
+                                                                                                          Math.floor(
+                                                                                                              availableBarWidth
+                                                                                                              / visibleCellCount))) :
+                                                                                     railCellWidth
+    readonly property int buttonSize: Math.min(cellWidth, Math.max(Metrics.touchTargetPx, Metrics.scaled(44)))
 
-    // Index space: the rail's buttons, then the group button when shown.
+    readonly property var moreEntries: {
+        const list = []
+        if (remoteVisible)
+            list.push({
+                          "id": "remote",
+                          "label": qsTr("Playback devices"),
+                          "detail": RemoteTargets.selectedTargetId.length > 0 ? qsTr("Connected") : "",
+                          "enabled": true
+                      })
+        if (groupVisible)
+            list.push({
+                          "id": "group",
+                          "label": qsTr("Watch together"),
+                          "detail": Group.enabled ? qsTr("Active") : "",
+                          "enabled": true
+                      })
+        if (openFilesAvailable)
+            list.push({
+                          "id": "openFiles",
+                          "label": qsTr("Open files"),
+                          "detail": "",
+                          "enabled": openFilesEnabled
+                      })
+        return list
+    }
+
+    onOverflowToMoreChanged: if (!overflowToMore && moreMenuOpen)
+                                 closeMoreMenu(false)
+
+    function trailingControls() {
+        if (overflowToMore)
+            return [moreButton]
+        const controls = []
+        if (remoteVisible)
+            controls.push(remoteButton)
+        if (groupVisible)
+            controls.push(groupButton)
+        if (openFilesAvailable)
+            controls.push(openFilesButton)
+        return controls
+    }
+
     function lastIndex() {
-        return railRepeater.count + (remoteVisible ? 1 : 0) + (groupVisible ? 1 : 0) - 1
+        return railRepeater.count + trailingControls().length - 1
     }
 
     function focusedIndex() {
@@ -60,22 +116,26 @@ FocusScope {
             if (item && item.hasButtonFocus())
                 return i
         }
-        return remoteButton.activeFocus ? railRepeater.count : groupButton.activeFocus ? lastIndex() : 0
+        const trailing = trailingControls()
+        for (let j = 0; j < trailing.length; ++j) {
+            if (trailing[j].activeFocus)
+                return railRepeater.count + j
+        }
+        return 0
     }
 
     function focusIndex(index) {
         const clamped = Math.max(0, Math.min(lastIndex(), index))
-        if (remoteVisible && clamped === railRepeater.count) {
-            InputKeys.focus(remoteButton)
+        if (clamped < railRepeater.count) {
+            const item = railRepeater.itemAt(clamped)
+            if (item)
+                item.forceButtonFocus()
             return
         }
-        if (groupVisible && clamped === lastIndex()) {
-            InputKeys.focus(groupButton)
-            return
-        }
-        const item = railRepeater.itemAt(clamped)
-        if (item)
-            item.forceButtonFocus()
+        const trailing = trailingControls()
+        const target = trailing[clamped - railRepeater.count]
+        if (target)
+            InputKeys.focus(target)
     }
 
     function focusCurrent() {
@@ -89,9 +149,51 @@ FocusScope {
         focusIndex(0)
     }
 
+    function openMoreMenu() {
+        if (!overflowToMore || moreEntries.length === 0)
+            return
+        closeGroupMenu(false)
+        closeRemoteMenu(false)
+        moreMenuOpen = true
+        moreMenuList.currentIndex = 0
+        moreMenuList.clampEnabled()
+        Qt.callLater(() => {
+            if (moreMenuOpen)
+                InputKeys.focus(moreMenuList)
+        })
+    }
+
+    function closeMoreMenu(restoreFocus) {
+        if (!moreMenuOpen)
+            return
+        moreMenuOpen = false
+        if (restoreFocus !== false && overflowToMore)
+            InputKeys.focus(moreButton)
+    }
+
+    function activateMoreEntry(index) {
+        const entry = moreEntries[index]
+        if (!entry || entry.enabled === false)
+            return
+        moreMenuOpen = false
+        if (entry.id === "remote")
+            openRemoteMenu()
+        else if (entry.id === "group")
+            openGroupMenu()
+        else if (entry.id === "openFiles")
+            openFilesRequested()
+    }
+
+    function containsMorePoint(item, x, y) {
+        if (moreButton.visible && moreButton.contains(moreButton.mapFromItem(item, x, y)))
+            return true
+        return Boolean(moreMenuOpen && moreMenuPanel.contains(moreMenuPanel.mapFromItem(item, x, y)))
+    }
+
     function openGroupMenu() {
         if (!groupVisible)
             return
+        moreMenuOpen = false
         remoteMenuOpen = false
         if (!groupMenuLoader.item) {
             groupMenuOpenPending = true
@@ -105,42 +207,58 @@ FocusScope {
         groupMenuOpenPending = false
         if (groupMenuLoader.item)
             groupMenuLoader.item.closeMenu()
-        if (restoreFocus !== false && groupVisible)
-            InputKeys.focus(groupButton)
+        if (restoreFocus !== false) {
+            if (overflowToMore)
+                InputKeys.focus(moreButton)
+            else if (groupVisible)
+                InputKeys.focus(groupButton)
+        }
     }
 
     function containsGroupPoint(item, x, y) {
-        if (groupButton.contains(groupButton.mapFromItem(item, x, y)))
+        if (groupButton.visible && groupButton.contains(groupButton.mapFromItem(item, x, y)))
             return true
         const menu = groupMenuLoader.item
         return Boolean(menu && menu.menuOpen && menu.contains(menu.mapFromItem(item, x, y)))
     }
 
     function activate() {
+        if (moreMenuOpen) {
+            moreMenuList.activate()
+            return
+        }
         const menu = groupMenuLoader.item
         if (menu && menu.menuOpen) {
             menu.activate()
             return
         }
-        const index = focusedIndex()
         if (remoteMenuOpen && remoteMenuLoader.item) {
             remoteMenuLoader.item.activate()
             return
         }
-        if (remoteVisible && index === railRepeater.count) {
+        const index = focusedIndex()
+        if (index < railRepeater.count) {
+            const item = railRepeater.itemAt(index)
+            if (item)
+                navigate(item.route)
+            return
+        }
+        const target = trailingControls()[index - railRepeater.count]
+        if (target === moreButton)
+            openMoreMenu()
+        else if (target === remoteButton)
             openRemoteMenu()
-            return
-        }
-        if (groupVisible && index === lastIndex()) {
+        else if (target === groupButton)
             openGroupMenu()
-            return
-        }
-        const item = railRepeater.itemAt(index)
-        if (item)
-            navigate(item.route)
+        else if (target === openFilesButton && openFilesEnabled)
+            openFilesRequested()
     }
 
     function back() {
+        if (moreMenuOpen) {
+            closeMoreMenu(true)
+            return true
+        }
         if (remoteMenuOpen) {
             if (remoteMenuLoader.item && remoteMenuLoader.item.back())
                 return true
@@ -154,11 +272,14 @@ FocusScope {
     }
 
     onActiveFocusChanged: if (!activeFocus) {
+                              closeMoreMenu(false)
                               closeGroupMenu(false)
                               closeRemoteMenu(false)
                           }
 
     function routeKey(key, phase, repeat) {
+        if (moreMenuOpen)
+            return moreMenuList.routeKey(key, phase, repeat)
         if (remoteMenuOpen && remoteMenuLoader.item)
             return remoteMenuLoader.item.routeKey(key, phase, repeat)
         const menu = groupMenuLoader.item
@@ -185,6 +306,8 @@ FocusScope {
     TapHandler {
         acceptedButtons: Qt.LeftButton
         onTapped: eventPoint => {
+            if (root.moreMenuOpen && !root.containsMorePoint(root, eventPoint.position.x, eventPoint.position.y))
+                root.closeMoreMenu(false)
             if (!root.containsGroupPoint(root, eventPoint.position.x, eventPoint.position.y))
                 root.closeGroupMenu(false)
             if (root.remoteMenuOpen && !root.containsRemotePoint(root, eventPoint.position.x, eventPoint.position.y))
@@ -205,8 +328,8 @@ FocusScope {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: Metrics.scaled(14)
-        anchors.rightMargin: Metrics.scaled(14)
+        anchors.leftMargin: root.sideMargin
+        anchors.rightMargin: root.sideMargin
         // Butted together, so the hit areas tile with nothing between them.
         // The separation the eye sees is padding inside each button, which
         // does not shrink what can be pressed.
@@ -247,13 +370,17 @@ FocusScope {
                 function hasButtonFocus() {
                     return button.activeFocus
                 }
-                Layout.preferredWidth: root.railCellWidth
+                Layout.preferredWidth: root.cellWidth
                 Layout.fillHeight: true
+                Layout.minimumHeight: 0
+                Layout.maximumHeight: root.height
 
                 IconButton {
                     id: button
                     readonly property bool attention: railDelegate.route === "accounts" && root.accountsNeedAttention
                     anchors.centerIn: parent
+                    width: root.buttonSize
+                    height: Math.min(parent.height, root.buttonSize)
                     iconName: modelData.icon
                     accessibleName: attention ? modelData.label + ", needs attention" : modelData.label
                     railStyle: true
@@ -261,6 +388,7 @@ FocusScope {
                     focusOnClick: false
                     selected: root.selectedRoute === modelData.route
                     onClicked: {
+                        root.closeMoreMenu(false)
                         root.closeGroupMenu(false)
                         root.closeRemoteMenu(false)
                         root.navigate(modelData.route)
@@ -286,15 +414,20 @@ FocusScope {
 
         Item {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
         }
 
         Item {
-            visible: root.remoteVisible
-            Layout.preferredWidth: visible ? root.railCellWidth : 0
+            visible: !root.overflowToMore && root.remoteVisible
+            Layout.preferredWidth: visible ? root.cellWidth : 0
             Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.maximumHeight: root.height
             IconButton {
                 id: remoteButton
                 anchors.centerIn: parent
+                width: root.buttonSize
+                height: Math.min(parent.height, root.buttonSize)
                 iconName: "cast"
                 accessibleName: "Playback devices"
                 railStyle: true
@@ -304,14 +437,18 @@ FocusScope {
         }
 
         Item {
-            visible: root.groupVisible
+            visible: !root.overflowToMore && root.groupVisible
             Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: visible ? root.railCellWidth : 0
+            Layout.preferredWidth: visible ? root.cellWidth : 0
             Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.maximumHeight: root.height
 
             IconButton {
                 id: groupButton
                 anchors.centerIn: parent
+                width: root.buttonSize
+                height: Math.min(parent.height, root.buttonSize)
                 iconName: "groups"
                 accessibleName: "Watch together"
                 railStyle: true
@@ -338,15 +475,108 @@ FocusScope {
         }
 
         Item {
-            visible: root.trailingCells > 0
-            Layout.preferredWidth: root.trailingCells * root.railCellWidth
+            visible: !root.overflowToMore && root.openFilesAvailable
+            Layout.preferredWidth: visible ? root.cellWidth : 0
             Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.maximumHeight: root.height
+
+            IconButton {
+                id: openFilesButton
+                objectName: "shellOpenFiles"
+                anchors.centerIn: parent
+                width: root.buttonSize
+                height: Math.min(parent.height, root.buttonSize)
+                iconName: "folder_open"
+                accessibleName: "Open files (Ctrl+O)"
+                railStyle: true
+                enabled: root.openFilesEnabled
+                onClicked: root.openFilesRequested()
+            }
+        }
+
+        Item {
+            visible: root.overflowToMore
+            Layout.preferredWidth: visible ? root.cellWidth : 0
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            Layout.maximumHeight: root.height
+
+            IconButton {
+                id: moreButton
+                objectName: "navMoreButton"
+                anchors.centerIn: parent
+                width: root.buttonSize
+                height: Math.min(parent.height, root.buttonSize)
+                iconName: "more_horiz"
+                accessibleName: qsTr("More")
+                railStyle: true
+                selected: root.moreMenuOpen || root.groupMenuOpen || root.remoteMenuOpen
+                onClicked: root.moreMenuOpen ? root.closeMoreMenu(false) : root.openMoreMenu()
+
+                Rectangle {
+                    visible: Group.enabled || RemoteTargets.selectedTargetId.length > 0
+                    width: Metrics.scaled(9)
+                    height: width
+                    radius: width / 2
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.rightMargin: Metrics.scaled(7)
+                    anchors.topMargin: Metrics.scaled(7)
+                    color: Theme.accent
+                    border.width: Theme.focusBorderWidth
+                    border.color: Theme.bgRaised
+                }
+            }
+        }
+    }
+
+    PopupMenuPanel {
+        id: moreMenuPanel
+        objectName: "navMoreMenuPanel"
+        open: root.moreMenuOpen
+        width: Math.min(root.width - root.sideMargin * 2, Metrics.scaled(280))
+        openHeight: Math.min(moreMenuList.contentHeight + Metrics.scaled(16), root.parent ? Math.max(Metrics.scaled(120),
+                                                                                                     root.parent.height
+                                                                                                     - root.height
+                                                                                                     - Metrics.scaled(
+                                                                                                         20)) : Metrics.scaled(
+                                                                                                280))
+        x: Math.max(root.sideMargin, root.width - width - root.sideMargin)
+        y: root.edge === "bottom" ? -height - Metrics.scaled(6) : root.height + Metrics.scaled(6)
+        z: 50
+
+        MenuListView {
+            id: moreMenuList
+            objectName: "navMoreMenuList"
+            anchors.fill: parent
+            anchors.margins: Metrics.scaled(8)
+            model: root.moreEntries
+            onDismissed: root.closeMoreMenu(true)
+            onAccepted: index => root.activateMoreEntry(index)
+
+            delegate: MenuRow {
+                required property int index
+                required property var modelData
+                width: moreMenuList.width
+                label: String(modelData.label || "")
+                detail: String(modelData.detail || "")
+                enabled: modelData.enabled !== false
+                compact: true
+                highlighted: moreMenuList.currentIndex === index
+                onHovered: moreMenuList.currentIndex = index
+                onActivated: {
+                    moreMenuList.currentIndex = index
+                    root.activateMoreEntry(index)
+                }
+            }
         }
     }
 
     Loader {
         id: groupMenuLoader
         objectName: "groupMenuLoader"
+        visible: active
         width: Math.min(root.width - Metrics.scaled(28), Metrics.scaled(340))
         height: item ? item.preferredMenuHeight : 0
         // Avoid mutually exclusive anchors: cached QML can retain both during
@@ -368,6 +598,7 @@ FocusScope {
         }
     }
     function openRemoteMenu() {
+        moreMenuOpen = false
         closeGroupMenu(false)
         remoteMenuOpen = true
         Qt.callLater(() => {
@@ -379,11 +610,15 @@ FocusScope {
         if (!remoteMenuOpen)
             return
         remoteMenuOpen = false
-        if (restoreFocus)
-            InputKeys.focus(remoteButton)
+        if (restoreFocus) {
+            if (overflowToMore)
+                InputKeys.focus(moreButton)
+            else if (remoteVisible)
+                InputKeys.focus(remoteButton)
+        }
     }
     function containsRemotePoint(item, x, y) {
-        if (remoteButton.contains(remoteButton.mapFromItem(item, x, y)))
+        if (remoteButton.visible && remoteButton.contains(remoteButton.mapFromItem(item, x, y)))
             return true
         const menu = remoteMenuLoader.item
         return Boolean(menu && menu.contains(menu.mapFromItem(item, x, y)))
@@ -392,6 +627,7 @@ FocusScope {
         id: remoteMenuLoader
         objectName: "remoteMenuLoader"
         active: root.remoteMenuOpen
+        visible: active
         width: Math.min(root.width - Metrics.scaled(28), Metrics.scaled(560))
         height: Math.min(item ? item.preferredMenuHeight : Metrics.scaled(360), Math.max(Metrics.scaled(200), (root.parent
                                                                                                                ? root.parent.height :
