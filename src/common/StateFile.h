@@ -31,7 +31,9 @@ struct StateFile {
     // Reads path, whose "version" may be 1 to newestVersion. A file that is not
     // such a document is renamed "<name>.unreadable-<UTC time>". Call it again
     // before each write: another Spool may have saved in the meantime.
-    static StateFile open(const QString& path, int newestVersion);
+    // unversioned is the version of a document without one, for a store that
+    // was written before it had versions; 0 means there is no such document.
+    static StateFile open(const QString& path, int newestVersion, int unversioned = 0);
 };
 
 } // namespace Spool

@@ -15,6 +15,7 @@
 #include <QVariantMap>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace Spool {
@@ -84,6 +85,8 @@ public:
     void setPersistenceEnabled(bool enabled);
     void flushPersistence();
     void discardPersistedQueue();
+    // Removes the owned items from the queue and from what is saved of it.
+    void forgetItems(const std::function<bool(const QString&)>& owned);
     struct ResolvedItems {
         std::vector<MovieItem> items;
         bool hadTransientFailures = false;
@@ -234,6 +237,23 @@ private:
     bool m_persistenceDirty = false;
     bool m_restoreInFlight = false;
     bool m_suppressPersistenceSave = false;
+    // The saved queue while some of its rows are unavailable: rows[i] is the
+    // saved row shown as row i. It outlives the retries of this session and
+    // follows the viewer's edits, until another queue replaces this one.
+    struct WaitingQueue {
+        QJsonObject saved;
+        std::vector<int> rows;
+        int shownCurrent = -1;
+    };
+    void keepWaitingQueue(const QString& payload, const std::vector<int>& remap);
+    bool showsWaitingQueue() const;
+    void saveWaitingQueue();
+    // Playing on into the next episodes keeps what waits; the viewer's own choice does not.
+    bool replaceQueue(const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting);
+    bool rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped = {});
+    QJsonObject savedRow(size_t index) const;
+    void writeState(const QJsonObject& state);
+    std::optional<WaitingQueue> m_waiting;
     bool m_deferredRestorePending = false;
     quint64 m_deferredRestoreGeneration = 0;
     int m_deferredRetryAttempts = 0;
