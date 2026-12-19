@@ -183,7 +183,9 @@ public:
 
     // Called by ProviderUiContext.
     QCoro::Task<void> allowSetupOrigin(QString draftId, QUrl origin);
-    QCoro::Task<void> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {});
+    // Resolves with what was granted: the exact origin, or with `domain` the
+    // registrable domain's entry (`https://example.com/*`) when there is one.
+    QCoro::Task<QUrl> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {}, bool domain = false);
     // Playback resolved to an origin this account was not granted: the same
     // consent as a provider's own request, unless it could never be granted
     // or the provider's `*` origin covers it (public HTTPS).
