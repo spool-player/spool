@@ -37,15 +37,18 @@ TestCase {
     }
     QtObject {
         id: providers
-        property var accounts: [
-            {
-                id: "acct-1",
-                label: "Audit Viewer",
-                providerName: "Jellyfin",
-                running: true,
-                enabled: true
-            }
-        ]
+        property var accounts: []
+    }
+    QtObject {
+        id: store
+        property var updates: []
+    }
+    QtObject {
+        id: settings
+        property string policy: "auto"
+        function value(key) {
+            return key === "providers/updates" ? policy : undefined
+        }
     }
     Component {
         id: barComponent
@@ -69,6 +72,8 @@ TestCase {
         SurfaceFixture.install("RemoteTargets", remote)
         SurfaceFixture.install("Group", group)
         SurfaceFixture.install("Providers", providers)
+        SurfaceFixture.install("Store", store)
+        SurfaceFixture.install("Settings", settings)
     }
     function init() {
         ThemeModule.Metrics.keyboardFocusActive = true
@@ -76,6 +81,9 @@ TestCase {
         capabilities.groupPlayback = false
         remote.available = false
         remote.selectedTargetId = ""
+        providers.accounts = []
+        store.updates = []
+        settings.policy = "auto"
         group.enabled = false
         group.loadingGroups = false
         group.groups = []
@@ -116,7 +124,7 @@ TestCase {
                     {
                         tag: "accounts",
                         route: "accounts",
-                        name: "Profiles & servers",
+                        name: "Accounts",
                         index: 2
                     },
                     {
@@ -135,7 +143,7 @@ TestCase {
         verify(selected)
         verify(selected.selected)
         verify(selected.activeFocus)
-        const primary = ["My Media", "Search", "Profiles & servers", "Settings"]
+        const primary = ["My Media", "Search", "Accounts", "Settings"]
         compare(primary.filter(name => button(name).selected).length, 1)
         bar.activate()
         compare(navSpy.signalArguments[0][0], data.route === "libraryGrid" ? "home" : data.route)
@@ -229,8 +237,7 @@ TestCase {
         remote.available = true
         tryVerify(() => button("Watch together").mapToItem(bar, 0, 0).x > button("Settings").mapToItem(bar, 0, 0).x)
         let previousRight = 0
-        for (const name of ["My Media", "Search", "Profiles & servers", "Settings", "Playback devices",
-                            "Watch together"]) {
+        for (const name of ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together"]) {
             const control = button(name)
             const cell = control.parent
             const point = cell.mapToItem(bar, 0, 0)
@@ -242,6 +249,94 @@ TestCase {
         bar.currentRoute = "search"
         bar.focusCurrent()
         verify(button("Search").selected && button("Search").activeFocus)
+    }
+
+    function test_accountsAttentionDot_data() {
+        return [
+                    {
+                        tag: "healthy",
+                        accounts: [
+                            {
+                                needsSignIn: false,
+                                issues: [
+                                    {
+                                        severity: "info"
+                                    }
+                                ]
+                            }
+                        ],
+                        updates: [
+                            {
+                                id: "example"
+                            }
+                        ],
+                        policy: "auto",
+                        dot: false
+                    },
+                    {
+                        tag: "sign-in",
+                        accounts: [
+                            {
+                                needsSignIn: true,
+                                issues: []
+                            }
+                        ],
+                        updates: [],
+                        policy: "auto",
+                        dot: true
+                    },
+                    {
+                        tag: "warning",
+                        accounts: [
+                            {
+                                needsSignIn: false,
+                                issues: [
+                                    {
+                                        severity: "warning"
+                                    }
+                                ]
+                            }
+                        ],
+                        updates: [],
+                        policy: "auto",
+                        dot: true
+                    },
+                    {
+                        tag: "update under ask",
+                        accounts: [],
+                        updates: [
+                            {
+                                id: "example"
+                            }
+                        ],
+                        policy: "ask",
+                        dot: true
+                    },
+                    {
+                        tag: "update for review",
+                        accounts: [],
+                        updates: [
+                            {
+                                id: "example",
+                                review: true
+                            }
+                        ],
+                        policy: "auto",
+                        dot: true
+                    }
+                ]
+    }
+    function test_accountsAttentionDot(data) {
+        settings.policy = data.policy
+        store.updates = data.updates
+        providers.accounts = data.accounts
+        const accounts = Utils.find(bar, item => item.iconName === "switch_account")
+        verify(accounts)
+        const dot = Utils.find(accounts, item => item.objectName === "attentionDot")
+        verify(dot)
+        compare(dot.visible, data.dot)
+        compare(accounts.accessibleName, data.dot ? "Accounts, needs attention" : "Accounts")
+        compare(accounts.Accessible.name, accounts.accessibleName)
     }
 
     function test_watchTogetherOpensOnFirstActivation_data() {
@@ -259,6 +354,17 @@ TestCase {
                 ]
     }
     function test_watchTogetherOpensOnFirstActivation(data) {
+        providers.accounts = [
+                    {
+                        id: "acct-1",
+                        label: "Audit Viewer",
+                        providerName: "Jellyfin",
+                        running: true,
+                        enabled: true,
+                        needsSignIn: false,
+                        issues: []
+                    }
+                ]
         capabilities.groupPlayback = true
         bar.edge = data.initialEdge
         bar.edge = data.edge

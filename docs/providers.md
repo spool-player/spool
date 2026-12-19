@@ -153,19 +153,38 @@ The preference applies to the viewer actually selected, including a previously
 saved viewer chosen instead of the newly added account; finishing clears the
 new account's onboarding marker.
 
-Installed providers are reachable from **Profiles & servers** and each profile set's
-**Provider settings** button. The provider detail page shows the installed package
-version (not a server version), recorded installation provenance and update status,
-then saved accounts identified by account ID. Account settings mount the provider's
-existing settings surface; opening this page never activates a locked viewer.
-Reconnect, profile activation and PIN approval remain explicit provider-owned flows.
+**Accounts** lists every profile set as one card: server-type when the account
+has an address (titled by the server), account-type otherwise (titled by the
+provider, with the account's identity under it). A card has one labelled action,
+chosen by `qml/pages/SourceActions.js`, and a More menu; a set with two or more
+people shows a strip of them. Its source page (`providerDetails` with
+`{moduleId, set}`) holds status, people, settings, the provider group
+(`ProviderUpdateSection.qml`: installed package version, provenance, updates)
+and removal, last. Without `set` it is the provider's own page. Account settings
+mount the provider's existing settings surface; opening the page never activates
+a locked viewer. Reconnect, profile activation and PIN approval remain explicit
+provider-owned flows.
 Watching-profile tiles and linked login choices carry the installed provider logo
 at bottom-left and version at bottom-right, with complete provider/version text for
 assistive technology. Compact login tiles retain their lock badge above the stamps.
 
-**Profiles & servers** shows each set with its server(s), its startup choice and
-Add profile, then one tile per person. Tiles carry one short state (Watching,
-Opening…, PIN required, Connection issue, Sign in again, Removing…). Activation
+Account health reaches the page as `Providers.accounts[].issues`, each
+`{code, severity, summary, details, action, actionLabel}` with severity `info`,
+`warning` or `error` and action `settings`, `signIn`, `retry` or none. The host's
+own come first: `sign_in_required`, `provider_stopped`, `connection_failed`, and
+`libraries_failing` while any of `libraries`, `latest`, `resume`, `nextUp` or
+`browse` keeps failing for a reason other than sign-in or connection (each named
+in plain words; forgotten on that operation's next success, on restart and on
+**Try again**, `retryAccount`). Then the provider's, from its `status` event:
+no capability needed, accepted while the account starts, at most 4 issues with
+a `^[a-z][a-z0-9_]{0,47}$` code, a single-line summary of at most 120
+characters and up to 8 detail lines of at most 80 (text containing `://` is
+dropped), cleared when the account stops. An `info` issue never asks for
+anything; `error` and `warning` issues with an action become the card's action
+and light the Accounts dot in the nav bar.
+
+A card's status names one short state (Watching as …, Opening…, PIN needed,
+Can't connect, Sign in needed, Removing…), and so does each person's tile. Activation
 failures appear beside their profile as an accessible alert. A failed operation
 on a running account also warns on Home and emits a notification: a live provider
 runtime does not establish server reachability or valid credentials. A successful

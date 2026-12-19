@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "../theme"
 import "../primitives"
 import "../pages"
+import "../pages/SourceActions.js" as SourceActions
 
 // Horizontal navigation bar: primary routes on the left, watching together on
 // the right when an account supports it. D-pad:
@@ -33,6 +34,12 @@ FocusScope {
                                groupMenuLoaded = false
                            }
     readonly property string selectedRoute: currentRoute === "libraryGrid" ? "home" : currentRoute
+    // A source needs sign-in, reports a problem, or has an update waiting for
+    // the viewer: the Accounts item wears a dot until that is dealt with.
+    readonly property bool accountsNeedAttention: typeof Providers !== "undefined" && typeof Store !== "undefined"
+                                                  && typeof Settings !== "undefined" && SourceActions.needsAttention(
+                                                      Providers.accounts, Store.updates, Settings.value(
+                                                          "providers/updates"))
 
     // A rail cell is never narrower than the button inside it, so hit areas
     // tile with nothing dead between them on any pointer.
@@ -219,7 +226,7 @@ FocusScope {
                     icon: "search"
                 },
                 {
-                    label: "Profiles & servers",
+                    label: "Accounts",
                     route: "accounts",
                     icon: "switch_account"
                 },
@@ -245,9 +252,10 @@ FocusScope {
 
                 IconButton {
                     id: button
+                    readonly property bool attention: railDelegate.route === "accounts" && root.accountsNeedAttention
                     anchors.centerIn: parent
                     iconName: modelData.icon
-                    accessibleName: modelData.label
+                    accessibleName: attention ? modelData.label + ", needs attention" : modelData.label
                     railStyle: true
                     // The rail changes pages; the selection goes with them.
                     focusOnClick: false
@@ -256,6 +264,21 @@ FocusScope {
                         root.closeGroupMenu(false)
                         root.closeRemoteMenu(false)
                         root.navigate(modelData.route)
+                    }
+
+                    Rectangle {
+                        objectName: "attentionDot"
+                        visible: button.attention
+                        width: Metrics.scaled(9)
+                        height: width
+                        radius: width / 2
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.rightMargin: Metrics.scaled(7)
+                        anchors.topMargin: Metrics.scaled(7)
+                        color: Theme.pending
+                        border.width: Theme.focusBorderWidth
+                        border.color: Theme.bgRaised
                     }
                 }
             }

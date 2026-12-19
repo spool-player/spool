@@ -411,6 +411,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ProviderIssue.cpp
+    src/provider/ProviderIssue.h
     src/provider/ProviderMediaPage.cpp
     src/provider/ProviderMediaPage.h
     src/provider/ProviderPackage.cpp
@@ -728,6 +730,10 @@ qt_add_qml_module(spool
         qml/pages/AddProviderPage.qml
         qml/pages/ProviderScreenPage.qml
         qml/pages/ProviderDetailsPage.qml
+        qml/pages/ProviderUpdateSection.qml
+        qml/pages/SourceCard.qml
+        qml/pages/IssueLine.qml
+        qml/pages/SourceActions.js
         qml/primitives/ActionButton.qml
         qml/primitives/AppText.qml
         qml/primitives/AtomicViewReveal.qml
@@ -1141,6 +1147,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         script-bridge tests/providers/ScriptBridgeTest.cpp
         portable-provider tests/providers/PortableProviderTest.cpp
         provider-media-page tests/providers/ProviderMediaPageTest.cpp
+        provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
@@ -1603,6 +1610,13 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             diagnostics-export-dialog tests/qml/tst_DiagnosticsExportDialog.qml
         )
 
+        # Accounts list and source details, with in-QML fakes for the registry.
+        list(APPEND SPOOL_QML_TESTS
+            accounts-page tests/qml/tst_AccountsPage.qml
+            provider-details-page tests/qml/tst_ProviderDetailsPage.qml
+            source-actions tests/qml/tst_SourceActions.qml
+        )
+
         # Register component and integration selectors inside the GUI binary.
         list(APPEND SPOOL_QML_TESTS
             extension-integration tests/qml/tst_ExtensionIntegration.qml
@@ -1662,6 +1676,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 app/icons/png/spool/64.png
         )
 
+        qt_add_resources(spool-e2e-tests "accounts_qml_tests"
+            PREFIX "/qt/qml/Spool"
+            FILES
+                tests/qml/tst_AccountsPage.qml
+                tests/qml/tst_ProviderDetailsPage.qml
+                tests/qml/tst_SourceActions.qml
+                tests/qml/AccountsFixture.qml
+                tests/qml/TestScreenshot.qml
+        )
+
         set(qml_registry "${CMAKE_CURRENT_BINARY_DIR}/generated/QmlTestSelectors.cpp")
         file(WRITE "${qml_registry}" "#include \"TestMain.h\"\n#include <QByteArray>\nint spoolRunQml(int, char **, const char *);\nnamespace {\n")
         list(LENGTH SPOOL_QML_TESTS SPOOL_QML_TEST_COUNT)
@@ -1674,6 +1698,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
+            endif()
+            if(qml_test_name MATCHES "^(accounts-page|provider-details-page|source-actions)$")
+                set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             endif()
             set(qml_environment "")
             if(qml_test_name STREQUAL "route-stack")
@@ -1690,6 +1717,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")
+            elseif(qml_test_name MATCHES "^(accounts-page|provider-details-page)$")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             endif()
             file(APPEND "${qml_registry}" "int test${qml_index}(int argc, char **argv) { ${qml_environment} return spoolRunQml(argc, argv, \"${qml_input}\"); }\nconst bool registered${qml_index} = SpoolTests::registerTest(\"${qml_test_name}\", &test${qml_index});\n")
         endforeach()

@@ -307,6 +307,31 @@ closed contexts see an empty map. Gate optional controls with
 the native host and provider must still enforce account permissions and consent.
 Private `activate` is never callable through `request()` or `requestList()`.
 
+## Account health
+
+Tell Spool how an account is doing with `host.emit('status', {issues})` (see
+`AccountIssue` in `provider.d.ts`). Each report replaces the last; an empty list
+clears it. It needs no capability, may be sent while the account starts, and
+ends when the account stops. Spool keeps at most 4 issues, drops any issue with
+an unknown severity or action or a code outside `^[a-z][a-z0-9_]{0,47}$`, and
+drops summaries over 120 characters, detail lines over 80 (8 at most) and labels
+over 24 that span lines or contain `://`.
+
+```js
+host.emit('status', {issues: [
+    {code: 'addons_blocked', severity: 'warning', summary: '1 add-on needs a streaming server',
+     details: ['Example Add-on'], action: 'settings', actionLabel: 'Review add-ons'},
+    {code: 'addons_unused', severity: 'info', summary: "1 add-on isn't used by Spool",
+     details: ['Local Files: plays files on the other device only']},
+]});
+```
+
+Use `info` for something the viewer cannot change, so it never nags; `warning`
+for something degraded that they can fix; `error` when the account cannot be
+used. A `warning` or `error` with an action becomes the card's button and marks
+Accounts in the nav bar. Spool adds its own issues for sign-in, connection and
+failing catalogue reads, so do not repeat those.
+
 ## Testing
 
 ```
