@@ -15,7 +15,15 @@ Item {
     property var router: typeof Router !== "undefined" ? Router : null
     property var browse: typeof Browse !== "undefined" ? Browse : null
     property var liveTv: typeof LiveTv !== "undefined" ? LiveTv : null
-    property real bottomInset: 0
+    // What already stands at the foot of the window: the bars, then the update
+    // card or an open menu on top of them. Toasts clear the tallest.
+    property real chromeInset: 0
+    property real cardTop: 0
+    property real menuTop: 0
+    readonly property real bottomInset: {
+        const covered = Math.max(cardTop, menuTop)
+        return covered > 0 ? covered + Metrics.scaled(12) : chromeInset > 0 ? chromeInset + Metrics.scaled(16) : 0
+    }
 
     function clearAction() {
         actionText = ""

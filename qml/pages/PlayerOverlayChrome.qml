@@ -13,6 +13,7 @@ Item {
     required property var overlay
     readonly property bool syncPlayMenuOpen: syncPlayMenu.item ? syncPlayMenu.item.menuOpen : false
     readonly property var overflowUtilityActions: actionRow.overflowActions
+    readonly property var overflowTransportActions: actionRow.overflowTransportActions
     readonly property real hudReservedHeight: hud.visible ? hud.height + hud.anchors.bottomMargin + root.dp(16) : 0
     property alias upNext: upNextCard
     property int lastPointerX: -1
@@ -388,6 +389,7 @@ Item {
 
         ColumnLayout {
             id: hudColumn
+            anchors.top: hud.compactHud ? undefined : parent.top
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom

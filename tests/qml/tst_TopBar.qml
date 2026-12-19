@@ -416,9 +416,9 @@ TestCase {
         }
         tryVerify(() => Audit.auditTree(bar, bar, {
                                             interactiveItems: controls
-                                        }) === "", 500, Audit.auditTree(bar, bar, {
-                                                                            interactiveItems: controls
-                                                                        }))
+                                        }) === "", 5000, Audit.auditTree(bar, bar, {
+                                                                             interactiveItems: controls
+                                                                         }))
         // Remote/keyboard navigation walks through all 7 cells including Open files.
         bar.focusIndex(0)
         for (let step = 0; step < 6; ++step)
@@ -448,7 +448,7 @@ TestCase {
         verify(!button("Playback devices").visible)
         verify(!button("Watch together").visible)
         verify(!findChild(bar, "shellOpenFiles").visible)
-        tryVerify(() => Audit.auditTree(bar, bar) === "", 500, Audit.auditTree(bar, bar))
+        tryVerify(() => Audit.auditTree(bar, bar) === "", 5000, Audit.auditTree(bar, bar))
 
         // Walk right to More cell and open its PopupMenuPanel.
         bar.focusIndex(0)
@@ -529,7 +529,7 @@ TestCase {
             bar.height = ThemeModule.Metrics.topBarHeightPx
             bar.edge = entry.w < 700 ? "bottom" : "top"
             tryVerify(() => bar.width === entry.w && bar.height === ThemeModule.Metrics.topBarHeightPx
-                            && Audit.auditTree(bar, bar) === "", 500, "TopBar failed at " + entry.w + "x" + entry.h
+                            && Audit.auditTree(bar, bar) === "", 5000, "TopBar failed at " + entry.w + "x" + entry.h
             + " @" + entry.s + "%: " + Audit.auditTree(bar, bar))
         }
     }

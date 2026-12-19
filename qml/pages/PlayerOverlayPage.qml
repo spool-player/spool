@@ -162,7 +162,10 @@ FocusScope {
     readonly property var overflowUtilityActions: chrome ? chrome.overflowUtilityActions : []
     readonly property real hudReservedHeight: chrome ? chrome.hudReservedHeight : 0
     readonly property var barUtilityActions: utilityActions.filter(action => overflowUtilityActions.indexOf(action) < 0)
-    readonly property var barActions: transportActions.concat(barUtilityActions)
+    readonly property var overflowTransportActions: chrome ? chrome.overflowTransportActions : []
+    readonly property var barTransportActions: transportActions.filter(action => overflowTransportActions.indexOf(
+                                                                                     action) < 0)
+    readonly property var barActions: barTransportActions.concat(barUtilityActions)
     readonly property int pauseActionIndex: Math.max(0, barActions.indexOf("pause"))
     readonly property var utilityActions: {
         const values = []
@@ -182,8 +185,16 @@ FocusScope {
         return values
     }
     readonly property var actions: transportActions.concat(utilityActions)
-    onBarActionsChanged: if (actionIndex >= barActions.length)
-                             actionIndex = Math.max(0, barActions.length - 1)
+    // The bar folds and grows with the window, so focus follows the action, not
+    // its position. A folded action hands focus to the button that still leads there.
+    property string focusedAction: "pause"
+    onActionIndexChanged: focusedAction = barActions[actionIndex] || focusedAction
+    onBarActionsChanged: {
+        const fallback = transportActions.indexOf(focusedAction) >= 0 ? "pause" : "debug"
+        const kept = barActions.indexOf(focusedAction)
+        actionIndex = Math.max(0, kept >= 0 ? kept : barActions.indexOf(fallback))
+        focusedAction = barActions[actionIndex] || focusedAction
+    }
     // Each row carries what it does, so inserting one cannot silently rewire
     // the others the way a list of bare labels dispatched by position did.
     readonly property var pictureOptions: [

@@ -1708,12 +1708,11 @@ KeyRouter {
             // Toasts sit above the gesture bar, bottom navigation bar / mini
             // player, and Home's update prompt so they never overlap them.
             anchors.bottomMargin: root.safeBottomPx
-            bottomInset: root.playerHoldsScreen ? 0 : (updatePrompt.visible ? (parent.bottomChromeInset + Metrics.scaled(
-                                                                                   24) + updatePrompt.height
-                                                                               + Metrics.scaled(12)) : (
-                                                                                  parent.bottomChromeInset > 0
-                                                                                  ? parent.bottomChromeInset
-                                                                                    + Metrics.scaled(16) : 0))
+            chromeInset: root.playerHoldsScreen ? 0 : parent.bottomChromeInset
+            cardTop: !root.playerHoldsScreen && updatePrompt.visible ? parent.bottomChromeInset + Metrics.scaled(24)
+                                                                       + updatePrompt.height : 0
+            menuTop: !root.playerHoldsScreen && root.navBarAtBottom && navBar.moreMenuOpen ? parent.bottomChromeInset
+                                                                                             + navBar.moreMenuHeight : 0
             z: 70
         }
 

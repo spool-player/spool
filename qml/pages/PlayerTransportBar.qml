@@ -14,16 +14,21 @@ Item {
     readonly property int baseSpacing: overlay.dp(8)
     readonly property int fullTarget: overlay.actionTargetSize
     readonly property int minTargetSize: Math.max(Metrics.touchTargetPx, 44)
+    // Two rows have room for full-size targets, so both rows keep the floor.
+    readonly property int stackedTarget: Math.max(fullTarget, minTargetSize)
+    // The audio cluster may tighten a little to stay on one row, as it always has.
+    readonly property int singleRowMinimum: overlay.audioOnly ? Math.max(Metrics.touchTargetPx, Math.round(fullTarget
+                                                                                                           * 0.9)) : fullTarget
     readonly property int fullVolumeWidth: overlay.desktopControlsAvailable ? overlay.dp(showVolumeSlider ? 254 : 28) :
                                                                               0
-    readonly property int iconVolumeWidth: overlay.desktopControlsAvailable ? Math.max(overlay.dp(28), Math.min(fullTarget,
+    readonly property int iconVolumeWidth: overlay.desktopControlsAvailable ? Math.max(overlay.dp(28), Math.min(stackedTarget,
                                                                                                                 minTargetSize)) :
                                                                               0
     readonly property real singleRowRequiredWidth: {
         const tCount = (overlay.transportActions || []).length
         const uCount = (overlay.utilityActions || []).length
-        const tWidth = tCount * fullTarget + Math.max(0, tCount - 1) * baseSpacing
-        const uWidth = uCount * fullTarget + Math.max(0, uCount - 1) * baseSpacing
+        const tWidth = tCount * singleRowMinimum + Math.max(0, tCount - 1) * baseSpacing
+        const uWidth = uCount * singleRowMinimum + Math.max(0, uCount - 1) * baseSpacing
         const volPart = overlay.desktopControlsAvailable ? (fullVolumeWidth + baseSpacing) : 0
         const gapPart = overlay.audioOnly ? (overlay.dp(40) + 2 * baseSpacing) : (3 * baseSpacing)
         return tWidth + uWidth + volPart + gapPart
@@ -54,11 +59,11 @@ Item {
         }
         function targetFor(count, volW) {
             if (count <= 0)
-                return fullTarget
+                return stackedTarget
             const items = count + (hasVol ? 1 : 0)
             const gaps = Math.max(0, items - 1) * rowGap
             const per = Math.floor((avail - (hasVol ? volW : 0) - gaps) / count)
-            return Math.max(1, Math.min(fullTarget, per))
+            return Math.max(1, Math.min(stackedTarget, per))
         }
 
         if (fits(allUtilities.length, minTargetSize, fullVolumeWidth)) {
@@ -108,8 +113,17 @@ Item {
         }
     }
     readonly property var overflowActions: utilityPlan.overflowActions
+    // Chapter skips go first when the transport row is short of room: the
+    // chapter list still reaches every chapter.
+    readonly property var overflowTransportActions: {
+        const actions = overlay.transportActions || []
+        if (singleRow || width <= 0 || actions.length * minTargetSize <= width)
+            return []
+        return actions.filter(action => action === "prevChapter" || action === "nextChapter")
+    }
+    readonly property int transportCount: (overlay.transportActions || []).length - overflowTransportActions.length
     readonly property int transportSpacing: {
-        const count = (overlay.transportActions || []).length
+        const count = transportCount
         if (singleRow || count <= 1 || root.width <= 0)
             return baseSpacing
         if (count * minTargetSize + (count - 1) * baseSpacing <= root.width)
@@ -118,12 +132,12 @@ Item {
                                                                                 count - 1))) : 0
     }
     readonly property int transportTargetSize: {
-        const count = (overlay.transportActions || []).length
+        const count = transportCount
         if (singleRow || count <= 0 || root.width <= 0)
             return fullTarget
         const gaps = Math.max(0, count - 1) * transportSpacing
         const per = Math.floor((root.width - gaps) / count)
-        return Math.max(1, Math.min(fullTarget, per))
+        return Math.max(1, Math.min(stackedTarget, per))
     }
 
     Layout.fillWidth: true
@@ -138,7 +152,7 @@ Item {
             const repeater = singleRow ? singleUtilityRepeater : stackedUtilityRepeater
             return repeater.itemAt(uIndex)
         }
-        const transports = overlay.transportActions || []
+        const transports = overlay.barTransportActions || overlay.transportActions || []
         const tIndex = transports.indexOf(action)
         if (tIndex >= 0) {
             const repeater = singleRow ? singleTransportRepeater : stackedTransportRepeater
@@ -256,7 +270,7 @@ Item {
                                                                                               28))
 
         visible: root.overlay.desktopControlsAvailable
-        Layout.minimumWidth: 0
+        Layout.minimumWidth: visible && !compact ? blockWidth : 0
         Layout.preferredWidth: visible ? blockWidth : 0
         Layout.maximumWidth: visible ? blockWidth : 0
         spacing: showSlider ? root.overlay.dp(10) : 0
@@ -268,7 +282,8 @@ Item {
 
             MaterialIcon {
                 id: volumeIcon
-                anchors.centerIn: parent
+                anchors.verticalCenter: parent.verticalCenter
+                x: volumeBlock.compact ? Math.round((parent.width - width) / 2) : 0
                 name: root.overlay.hasPlayer && (root.overlay.player.muted || root.overlay.player.volume === 0)
                       ? "volume_off" : "volume_up"
                 iconColor: muteHover.hovered ? Theme.textPrimary : Theme.textSecondary
@@ -382,7 +397,7 @@ Item {
 
             Repeater {
                 id: stackedTransportRepeater
-                model: !root.singleRow ? root.overlay.transportActions : []
+                model: !root.singleRow ? root.overlay.barTransportActions : []
                 delegate: ActionTarget {
                     required property string modelData
                     action: modelData

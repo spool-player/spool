@@ -24,6 +24,7 @@ FocusScope {
     property bool openFilesAvailable: false
     property bool openFilesEnabled: true
     signal openFilesRequested
+    readonly property real moreMenuHeight: moreMenuOpen ? moreMenuPanel.openHeight + Metrics.scaled(8) : 0
     readonly property bool menuOpen: groupMenuOpen || remoteMenuOpen || moreMenuOpen
     readonly property bool remoteVisible: RemoteTargets.available
     signal contentRequested

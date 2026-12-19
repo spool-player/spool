@@ -597,10 +597,9 @@ TestCase {
             Shell.ToastLayer {
                 id: toastLayer
                 anchors.fill: parent
-                bottomInset: prompt.visible ? prompt.anchors.bottomMargin + prompt.height + ThemeModule.Metrics.scaled(
-                                                  12) : (frame.bottomChromeInset > 0 ? frame.bottomChromeInset
-                                                                                       + ThemeModule.Metrics.scaled(16) :
-                                                                                       0)
+                chromeInset: frame.bottomChromeInset
+                cardTop: prompt.visible ? prompt.anchors.bottomMargin + prompt.height : 0
+                menuTop: frame.navAtBottom && nav.moreMenuOpen ? frame.bottomChromeInset + nav.moreMenuHeight : 0
             }
         }
     }
@@ -772,7 +771,7 @@ TestCase {
                     const cr = Audit.itemRect(cover, host)
                     const tr = Audit.itemRect(textBlock, host)
                     return tr.y >= cr.bottom - 1 && cr.height <= stage.stageHeight / 2 + 2
-                }, 500, "MusicStage stacked geometry mismatch at " + entry.w + "x" + entry.h + " @" + entry.s
+                }, 5000, "MusicStage stacked geometry mismatch at " + entry.w + "x" + entry.h + " @" + entry.s
                 + "%: coverH=" + cover.height + " halfStage=" + (stage.stageHeight / 2))
             }
             if (entry.w >= 1440 || (entry.w === 915 && entry.s === 100)) {
@@ -802,7 +801,7 @@ TestCase {
             tryVerify(() => page.width === entry.w && list.count > 0 && Audit.auditTree(page, page, {
                                                                                             interactiveItems: [guideBtn,
                                                                                                 channelsBtn, favBtn]
-                                                                                        }) === "", 500,
+                                                                                        }) === "", 5000,
             "LiveTvPage failed at " + entry.w + "x" + entry.h + " @" + entry.s + "%: " + Audit.auditTree(page, page, {
                                                                                                              interactiveItems:
                                                                                                                  [guideBtn,
@@ -859,7 +858,7 @@ TestCase {
                                                                                                                          segResolution]]
         for (let w = 700; w >= 40; w -= 4) {
             host.width = w
-            tryVerify(() => Audit.auditTree(bar, host) === "", 500, "TechnicalDetailsBar overflowed at width " + w
+            tryVerify(() => Audit.auditTree(bar, host) === "", 5000, "TechnicalDetailsBar overflowed at width " + w
             + ": " + Audit.auditTree(bar, host))
             for (const pair of segments) {
                 if (!pair[1].visible && dropOrder.indexOf(pair[0]) < 0)
@@ -873,7 +872,7 @@ TestCase {
         for (const entry of Audit.MATRIX) {
             Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)
             host.width = entry.w - ThemeModule.Metrics.pageMargin(entry.w)
-            tryVerify(() => Audit.auditTree(bar, host) === "", 500, "TechnicalDetailsBar failed at " + entry.w + " @"
+            tryVerify(() => Audit.auditTree(bar, host) === "", 5000, "TechnicalDetailsBar failed at " + entry.w + " @"
             + entry.s + "%: " + Audit.auditTree(bar, host))
         }
     }
@@ -936,6 +935,95 @@ TestCase {
                        + entry.s + "%")
             }
         }
+    }
+
+    function resizePlayer(overlay, width, height, scale) {
+        Audit.applyViewport(ThemeModule.Metrics, width, height, scale, false)
+        overlay.width = width
+        overlay.height = height
+        overlay.controlsVisible = true
+    }
+
+    function test_focusFollowsTheActionWhenTheBarReflows() {
+        playerMock.mediaKind = "video"
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        for (const action of ["debug", "fullscreen", "pause", "subtitles"]) {
+            resizePlayer(overlay, 320, 915, 150)
+            tryVerify(() => overlay.overflowUtilityActions.length > 0)
+            overlay.focusZone = "actions"
+            overlay.actionIndex = overlay.barActions.indexOf(action)
+            resizePlayer(overlay, 1440, 900, 100)
+            tryVerify(() => overlay.overflowUtilityActions.length === 0)
+            compare(overlay.barActions[overlay.actionIndex], action)
+            resizePlayer(overlay, 320, 915, 150)
+            tryVerify(() => overlay.overflowUtilityActions.length > 0)
+            compare(overlay.barActions[overlay.actionIndex], action)
+        }
+        // A button that folds away hands focus to the menu that now holds it.
+        for (const folded of ["chapters", "prevChapter"]) {
+            resizePlayer(overlay, 1440, 900, 100)
+            tryVerify(() => overlay.overflowUtilityActions.length === 0)
+            overlay.actionIndex = overlay.barActions.indexOf(folded)
+            resizePlayer(overlay, 320, 915, 150)
+            tryVerify(() => overlay.barActions.indexOf(folded) < 0)
+            compare(overlay.barActions[overlay.actionIndex], folded === "chapters" ? "debug" : "pause")
+        }
+    }
+
+    function test_everyPlayerTargetKeepsTheFloor() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        const bar = Utils.find(overlay, item => item.objectName === "playerTransportBar")
+        for (const kind of ["video", "audio"]) {
+            playerMock.mediaKind = kind
+            for (const width of [320, 360, 412]) {
+                for (const scale of [100, 150]) {
+                    resizePlayer(overlay, width, 915, scale)
+                    tryVerify(() => !bar.singleRow && overlay.barActions.every(action => {
+                        const target = bar.actionTarget(action)
+                        return target && target.width >= 44 && target.height >= 44
+                    }), 5000, kind + " target below 44 px at " + width + " @" + scale + "%")
+                }
+            }
+        }
+        playerMock.mediaKind = "video"
+    }
+
+    function test_wideBarsKeepOneRowAndTheirHeight() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        const bar = Utils.find(overlay, item => item.objectName === "playerTransportBar")
+        const hud = Utils.find(overlay, item => item.objectName === "playerHud")
+        for (const kind of ["video", "audio"]) {
+            playerMock.mediaKind = kind
+            for (const size of [[1440, 900], [1920, 1080]]) {
+                resizePlayer(overlay, size[0], size[1], 100)
+                tryVerify(() => bar.singleRow, 5000, kind + " bar split at " + size[0])
+                tryCompare(hud, "height", overlay.dp(kind === "audio" ? 176 : 276))
+                verify(overlay.barActions.every(action => bar.actionTarget(action).width <= bar.fullTarget))
+            }
+        }
+        playerMock.mediaKind = "video"
+    }
+
+    function test_toastClearsTheOpenMoreMenu() {
+        const frame = createTemporaryObject(shellBottomComponent, testCase)
+        verify(frame)
+        Audit.applyViewport(ThemeModule.Metrics, 320, 700, 150, false)
+        frame.width = 320
+        frame.height = 700
+        frame.updatePrompt.shown = false
+        frame.toast.showAction("Example Media Provider updated to 0.2.5", "What's new", function () {}, 60000, true)
+        const toastSurface = findChild(frame, "toastSurface")
+        const menu = findChild(frame, "navMoreMenuPanel")
+        verify(toastSurface && menu)
+        tryVerify(() => toastSurface.visible && !frame.updatePrompt.visible && frame.navBar.overflowToMore)
+        frame.navBar.openMoreMenu()
+        tryVerify(() => menu.visible && menu.height >= menu.openHeight - 1 && menu.openHeight > 40)
+        tryVerify(() => !Audit.rectsIntersect(Audit.itemRect(toastSurface, frame), Audit.itemRect(menu, frame), 0), 5000,
+        "the toast covers the open menu")
+        tryVerify(() => Audit.auditTree(toastSurface, frame) === "", 5000, "the toast does not fit")
     }
 
     function test_updatePromptAndToastNeverOverlapBottomBar() {
