@@ -1296,7 +1296,8 @@ int main(int argc, char **argv)
         &Spool::SourceHub::refreshPlaybackPreferences);
     QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller->settings(),
         [&providers, settings = controller->settings()] {
-            settings->retainServerOverrides(providers.keptAccountIds().values());
+            if (providers.restored())
+                settings->retainServerOverrides(providers.keptAccountIds().values());
         });
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);

@@ -293,6 +293,8 @@ private:
     void applyStartupChoices();
     void clearGrants(const QString& moduleId, const QString& family = {});
     QCoro::Task<void> startRestored(QStringList ids);
+    // Adds the stored configuration to each account, or marks it unavailable.
+    QCoro::Task<std::vector<ProviderAccount>> withConfigurations(std::vector<ProviderAccount> accounts);
     void restartModule(const QString& moduleId);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
@@ -330,7 +332,7 @@ private:
     QHash<QString, QFuture<void>> m_installTails;
     std::vector<ProviderAccount> m_accounts;
     // Saved accounts whose source is missing or unreadable in this session, as
-    // stored. They are saved back unchanged and return with their source.
+    // stored. They are saved back unchanged until install() brings the source.
     std::vector<QJsonObject> m_unloadedAccounts;
     QHash<QString, Running> m_running;
     QHash<QString, QString> m_runtimeSources;

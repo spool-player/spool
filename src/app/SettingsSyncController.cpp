@@ -810,7 +810,17 @@ void SettingsSyncController::reconcileAccounts()
             }
             break;
         }
-        if (!found && m_registry->restored()) {
+        if (!found && m_registry->keptAccountIds().contains(m_accountId)) {
+            // Its source did not load. Keep everything until it is back.
+            m_storageAvailable = false;
+            const auto state = QStringLiteral("unloaded");
+            if (m_lastConnectionState != state) {
+                invalidate();
+                m_lastConnectionState = state;
+                m_confirmed.clear();
+                m_settings->cancelRemoteApplications({}, false);
+            }
+        } else if (!found && m_registry->restored()) {
             invalidate();
             m_keys.clear();
             m_replica.clear();
