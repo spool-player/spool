@@ -198,6 +198,55 @@ void persistentFoldersAndBrowsing()
     }
 }
 
+// Each item's saved file, as an earlier, a later and a damaged one.
+void savedItemFiles()
+{
+    using namespace Spool;
+    QTemporaryDir fixture;
+    const QString media = fixture.filePath("media");
+    const QString state = fixture.filePath("state");
+    require(QDir().mkpath(media), "media folder exists");
+    writeMedia(media + "/Alpha.mp4");
+    QString id;
+    // Loads the saved position, then plays on to the next one and saves it.
+    const auto play = [&](qint64 next) {
+        LocalProvider local("saved-items", { media }, nullptr, {}, state);
+        local.scan();
+        id = QCoro::waitFor(local.searchItems("Alpha"))[0].id;
+        const qint64 loaded = QCoro::waitFor(local.fetchItemDetails(id)).resumeTicks;
+        QCoro::waitFor(local.setItemPlaybackPosition(id, next));
+        local.shutdown();
+        return loaded;
+    };
+    play(100);
+    const QString path = QDir(state).filePath(id + ".json");
+    const auto saved = [&] { return storedStates(state).value(id).toObject(); };
+    const auto write = [&](const QByteArray& bytes) {
+        QFile file(path);
+        require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "saved item sample writes");
+    };
+    require(saved().value("version") == 1 && saved().value("resumeTicks") == "100", "saved items carry a version");
+
+    write(R"({"resumeTicks":"200","played":false,"favorite":true,"playCount":3,"fromLater":"kept"})");
+    require(play(300) == 200, "an item saved before versions loads");
+    require(saved().value("resumeTicks") == "300" && saved().value("version") == 1 && saved().value("favorite").toBool()
+            && saved().value("fromLater") == "kept",
+        "saving keeps what this build does not know");
+
+    const QByteArray newer = R"({"version":99,"resumeTicks":{"shape":"unknown"}})";
+    write(newer);
+    require(play(400) == 0, "an item from a newer version starts empty");
+    QFile file(path);
+    require(
+        file.open(QIODevice::ReadOnly) && file.readAll() == newer, "an item from a newer version is left untouched");
+    file.close();
+
+    write("{\"resumeTicks\":");
+    require(play(500) == 0 && saved().value("resumeTicks") == "500", "a damaged item starts again");
+    require(
+        QDir(state).entryList({ id + ".json.unreadable-*" }, QDir::Files).size() == 1, "a damaged item is set aside");
+}
+
 void backgroundBatchesAndWatcher()
 {
     using namespace Spool;
@@ -589,6 +638,7 @@ SPOOL_TEST_MAIN("local-provider")
         "active account replacement reads progress only after the old source shuts down");
 
     persistentFoldersAndBrowsing();
+    savedItemFiles();
     backgroundBatchesAndWatcher();
 
     {
