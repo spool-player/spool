@@ -65,6 +65,9 @@ signals:
     void filterChanged();
     void countChanged();
     void saveFailed();
+    // Once a session: the saved history must be left as it is, so what is
+    // watched now is only remembered until Spool closes.
+    void savedHistoryLocked(const QString& notice);
 
 private:
     struct Entry {
@@ -94,6 +97,8 @@ private:
     bool accountVisible(const QString& account) const;
 
     const QString m_filePath;
+    QString m_lockedNotice;
+    bool m_lockAnnounced = false;
     std::vector<Entry> m_entries;
     std::vector<int> m_rows;
     std::optional<QSet<QString>> m_retained;

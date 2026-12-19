@@ -62,6 +62,20 @@ compatibility shims for older provider/host builds.
 - Keep backend branding out of shared code. Settings copy, theme colour names
   and network user agents should read as the product, not as Jellyfin.
 
+## Saved State
+
+- Every store of something the user would miss carries a version. A version this
+  build does not know is left alone and not written for the session, and the
+  viewer is told once: another build of Spool may have written it. A store that
+  cannot be read is set aside, never overwritten. JSON files get all of this
+  from `src/common/StateFile.h`. The play queue is the one deliberate exception.
+- A format change adds a sample to `tests/fixtures/state/` and keeps loading the
+  old ones (`tests/app/StateFilesTest.cpp`). Never edit a sample. Samples hold
+  invented IDs and hosts only.
+- A setting whose sync policy lets it leave the device never holds a local
+  account ID or a scoped item ID: they mean nothing on another device. Module
+  IDs and a provider's own account keys are fine.
+
 ## Pinned Versions and Generated Assets
 
 - `tools/manifests/toolchain.json` sets the Qt and FFmpeg versions for every

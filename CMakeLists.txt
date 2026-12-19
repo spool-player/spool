@@ -380,6 +380,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/StateFile.cpp
+    src/common/StateFile.h
     src/common/StorageSpace.cpp
     src/common/StorageSpace.h
     src/common/UserErrorFormatter.cpp
@@ -1069,6 +1071,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         library-query tests/app/LibraryQueryTest.cpp
         library-list-model tests/app/LibraryListModelTest.cpp
         watch-history-model tests/app/WatchHistoryModelTest.cpp
+        state-files tests/app/StateFilesTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp

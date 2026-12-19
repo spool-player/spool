@@ -116,12 +116,16 @@ private:
     QString m_dataRoot;
     QString m_destination;
     QString m_problem;
+    // Set when the saved list must be left as it is: nothing is written and no
+    // download starts, because neither could be remembered.
+    QString m_lockedNotice;
     QNetworkAccessManager *m_network;
     AndroidDownloadStorage *m_androidStorage;
     QHash<QString, std::shared_ptr<Job>> m_jobs;
     QStringList m_order;
     QStringList m_queue;
     static constexpr int maximumActiveDownloads = 2;
+    static constexpr int listVersion = 2;
     bool m_startingQueued = false;
     mutable QVariantList m_jobsSnapshot;
     mutable QVariantList m_libraryFilesSnapshot;

@@ -1,5 +1,6 @@
 #include "WatchHistoryModel.h"
 
+#include "../common/StateFile.h"
 #include "../media/MediaTypes.h"
 
 #include <QDir>
@@ -13,12 +14,12 @@
 
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 namespace Spool {
 
 namespace {
     constexpr int historyVersion = 1;
-    constexpr qint64 maxFileSize = 16 * 1024 * 1024;
 }
 
 qint64 WatchHistoryModel::Entry::resumePosition() const
@@ -248,6 +249,8 @@ void WatchHistoryModel::rebuildRows()
 
 void WatchHistoryModel::replace(std::vector<Entry> entries)
 {
+    if (!m_lockedNotice.isEmpty() && !std::exchange(m_lockAnnounced, true))
+        emit savedHistoryLocked(m_lockedNotice);
     if (!save(entries)) {
         emit saveFailed();
         return;
@@ -261,14 +264,13 @@ void WatchHistoryModel::replace(std::vector<Entry> entries)
 
 void WatchHistoryModel::load()
 {
-    QFile file(m_filePath);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > maxFileSize)
-        return;
-    const auto root = QJsonDocument::fromJson(file.readAll()).object();
-    if (root.value(QStringLiteral("version")).toInt() != historyVersion)
-        return;
+    const StateFile file = StateFile::open(m_filePath, historyVersion);
+    if (file.locked())
+        m_lockedNotice = file.status == StateFile::Status::Newer
+            ? tr("Watch history is from a newer version of Spool and was left unchanged.")
+            : tr("Watch history could not be read and was left unchanged.");
 
-    for (const auto& value : root.value(QStringLiteral("entries")).toArray()) {
+    for (const auto& value : file.root.value(QStringLiteral("entries")).toArray()) {
         const auto row = value.toObject();
         Entry entry;
         entry.accountId = row.value(QStringLiteral("accountId")).toString();
@@ -304,6 +306,8 @@ void WatchHistoryModel::load()
 
 bool WatchHistoryModel::save(const std::vector<Entry>& entries) const
 {
+    if (!m_lockedNotice.isEmpty())
+        return true; // Kept in memory only; the notice says so.
     QJsonArray rows;
     for (const Entry& entry : entries) {
         rows.append(QJsonObject { { QStringLiteral("accountId"), entry.accountId },
@@ -318,7 +322,7 @@ bool WatchHistoryModel::save(const std::vector<Entry>& entries) const
         QJsonObject { { QStringLiteral("version"), historyVersion },
             { QStringLiteral("entries"),
                 rows } }).toJson(QJsonDocument::Compact);
-    if (bytes.size() > maxFileSize || !QDir().mkpath(QFileInfo(m_filePath).absolutePath()))
+    if (bytes.size() > StateFile::MaxSize || !QDir().mkpath(QFileInfo(m_filePath).absolutePath()))
         return false;
     QSaveFile file(m_filePath);
     return file.open(QIODevice::WriteOnly) && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)

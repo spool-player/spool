@@ -1,6 +1,7 @@
 #include "DownloadManager.h"
 #include "../common/AsyncTask.h"
 #include "../common/HttpRequest.h"
+#include "../common/StateFile.h"
 #include "../common/StorageSpace.h"
 #include "../common/TlsTrust.h"
 #include "../platform/AndroidDownloadStorage.h"
@@ -223,7 +224,7 @@ void DownloadManager::setEnabled(bool enabled)
     if (!enabled)
         cancelAll();
     else
-        m_problem.clear();
+        m_problem = m_lockedNotice;
     if (guard)
         emit enabledChanged();
     if (guard)
@@ -334,6 +335,13 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
         emit changed();
         if (guard)
             emit toastRequested(m_problem, true);
+        return;
+    }
+    if (!m_lockedNotice.isEmpty()) {
+        m_problem = m_lockedNotice;
+        emit changed();
+        if (guard)
+            emit toastRequested(m_lockedNotice, true);
         return;
     }
     const bool selected = itemId == m_selectionItemId;
@@ -1129,6 +1137,10 @@ void DownloadManager::chooseFolder()
 }
 bool DownloadManager::persist()
 {
+    if (!m_lockedNotice.isEmpty()) {
+        m_problem = m_lockedNotice;
+        return false;
+    }
     QDir().mkpath(m_dataRoot);
     QJsonArray rows;
     for (const auto& id : m_order) {
@@ -1144,7 +1156,7 @@ bool DownloadManager::persist()
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     const QByteArray data = QJsonDocument(
-        QJsonObject { { QStringLiteral("version"), 2 }, { QStringLiteral("destination"), m_destination },
+        QJsonObject { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
             { QStringLiteral("jobs"),
                 rows } }).toJson(QJsonDocument::Compact);
     QSaveFile file(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")));
@@ -1157,13 +1169,14 @@ bool DownloadManager::persist()
 }
 void DownloadManager::restore()
 {
-    QFile file(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")));
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024 * 1024)
-        return;
-    const auto root = QJsonDocument::fromJson(file.readAll()).object();
-    const int version = root.value(QStringLiteral("version")).toInt();
-    if (version != 1 && version != 2)
-        return;
+    const StateFile file = StateFile::open(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")), listVersion);
+    if (file.locked()) {
+        m_lockedNotice = file.status == StateFile::Status::Newer
+            ? tr("The download list is from a newer version of Spool and was left unchanged.")
+            : tr("The download list could not be read and was left unchanged.");
+        m_problem = m_lockedNotice;
+    }
+    const QJsonObject& root = file.root;
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
     if (!savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))
