@@ -80,6 +80,17 @@ TestCase {
             verify(url.indexOf("green.png") >= 0, kind + " must retain its image tag and owner")
             compare(url, Art.url(ArtworkModel.get(0), kind))
         }
+        const person = ArtworkModel.get(0).people[0]
+        const personMap = {
+            "id": String(person.id),
+            "name": String(person.name),
+            "type": String(person.type),
+            "role": String(person.role),
+            "imageTag": String(person.imageTag)
+        }
+        const personUrl = Art.url(person, "poster")
+        verify(personUrl.indexOf("green.png") >= 0, "person item must resolve portrait URL")
+        compare(Art.url(personMap, "poster"), personUrl)
     }
     QtObject {
         id: nativeWindow

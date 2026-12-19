@@ -914,8 +914,12 @@ QString itemSubtitle(const MovieItem& item)
         const int endYear = QDate::fromString(item.endDate.left(10), Qt::ISODate).year();
         return endYear > item.year ? QStringLiteral("%1 - %2").arg(item.year).arg(endYear) : QString::number(item.year);
     }
-    if (item.itemType == QStringLiteral("Season"))
-        return QStringLiteral("Season");
+    if (item.itemType == QStringLiteral("Season")) {
+        if (item.recursiveItemCount > 0)
+            return item.recursiveItemCount == 1 ? QStringLiteral("1 episode")
+                                                : QStringLiteral("%1 episodes").arg(item.recursiveItemCount);
+        return item.year > 0 ? QString::number(item.year) : QString();
+    }
     if (item.itemType == QStringLiteral("Episode")) {
         if (!item.episodeLabel.isEmpty())
             return item.episodeLabel;

@@ -72,6 +72,13 @@ public:
         item.backdropItemId = "01234567:backdrop-owner";
         item.seriesId = "01234567:series";
         item.seriesPrimaryImageTag = "series-poster";
+        Spool::PersonItem person;
+        person.id = "01234567:person";
+        person.name = "Elena Rostova";
+        person.type = "Actor";
+        person.role = "Commander";
+        person.imageTag = "portrait";
+        item.people = { person };
         model.setMovies({ item });
         artwork.setSource(this);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Art", &artwork);
@@ -83,7 +90,9 @@ public:
             || (request.imageType == "Backdrop" && request.itemId == "01234567:backdrop-owner"
                 && request.tag == "backdrop")
             || (request.imageType == "Primary" && request.itemId == "01234567:series" && request.tag == "series-poster")
-            || (request.imageType == "Primary" && request.itemId.startsWith("01234567:library-")))
+            || (request.imageType == "Primary" && request.itemId == "01234567:person" && request.tag == "portrait")
+            || (request.imageType == "Primary" && request.itemId.startsWith("01234567:library-"))
+            || (request.itemId.startsWith("01234567:detail-") && !request.tag.isEmpty()))
             return QStringLiteral("http://127.0.0.1:%1/green.png?kind=%2&owner=%3")
                 .arg(server.serverPort())
                 .arg(request.imageType, request.itemId);

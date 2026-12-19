@@ -762,20 +762,32 @@ QString ArtworkService::url(const QVariant& value, const QString& kind, int widt
         return movieUrl(value.value<MovieItem>(), kind, width);
     if (value.metaType().id() == QMetaType::QVariantMap) {
         const QVariantMap map = value.toMap();
-        MovieItem item;
-        item.id = map.value(QStringLiteral("movieId")).toString();
-        item.posterTag = map.value(QStringLiteral("posterTag")).toString();
-        item.albumId = map.value(QStringLiteral("albumId")).toString();
-        item.albumPrimaryImageTag = map.value(QStringLiteral("albumPrimaryImageTag")).toString();
-        item.seriesId = map.value(QStringLiteral("seriesId")).toString();
-        item.seriesPrimaryImageTag = map.value(QStringLiteral("seriesPrimaryImageTag")).toString();
-        item.thumbTag = map.value(QStringLiteral("thumbTag")).toString();
-        item.thumbItemId = map.value(QStringLiteral("thumbItemId")).toString();
-        item.backdropTag = map.value(QStringLiteral("backdropTag")).toString();
-        item.backdropItemId = map.value(QStringLiteral("backdropItemId")).toString();
-        item.logoTag = map.value(QStringLiteral("logoTag")).toString();
-        item.bannerTag = map.value(QStringLiteral("bannerTag")).toString();
-        return movieUrl(item, kind, width);
+        if (map.contains(QStringLiteral("movieId"))) {
+            MovieItem item;
+            item.id = map.value(QStringLiteral("movieId")).toString();
+            item.posterTag = map.value(QStringLiteral("posterTag")).toString();
+            item.albumId = map.value(QStringLiteral("albumId")).toString();
+            item.albumPrimaryImageTag = map.value(QStringLiteral("albumPrimaryImageTag")).toString();
+            item.seriesId = map.value(QStringLiteral("seriesId")).toString();
+            item.seriesPrimaryImageTag = map.value(QStringLiteral("seriesPrimaryImageTag")).toString();
+            item.thumbTag = map.value(QStringLiteral("thumbTag")).toString();
+            item.thumbItemId = map.value(QStringLiteral("thumbItemId")).toString();
+            item.backdropTag = map.value(QStringLiteral("backdropTag")).toString();
+            item.backdropItemId = map.value(QStringLiteral("backdropItemId")).toString();
+            item.logoTag = map.value(QStringLiteral("logoTag")).toString();
+            item.bannerTag = map.value(QStringLiteral("bannerTag")).toString();
+            return movieUrl(item, kind, width);
+        }
+        const QString id = map.value(QStringLiteral("id")).toString();
+        if (!id.isEmpty()) {
+            const QString tag = map.contains(QStringLiteral("imageTag"))
+                ? map.value(QStringLiteral("imageTag")).toString()
+                : map.value(QStringLiteral("posterTag")).toString();
+            if (map.contains(QStringLiteral("collectionType")))
+                return buildUrl(id, tag, QStringLiteral("Primary"), width > 0 ? width : 280, 0);
+            return buildUrl(id, tag, QStringLiteral("Primary"), width > 0 ? width : 360, 5);
+        }
+        return {};
     }
     if (value.canConvert<LibraryItem>()) {
         const LibraryItem item = value.value<LibraryItem>();
