@@ -1,5 +1,7 @@
 #include "ScriptBridge.h"
+
 #include "LanProbe.h"
+#include "MediaDomain.h"
 #include "ProviderLogging.h"
 #include "SpeedTest.h"
 #include "common/HttpRequest.h"
@@ -397,6 +399,8 @@ bool ScriptAccess::allows(const QUrl& url) const
         && scheme != QStringLiteral("ws"))
         return false;
     const auto matches = [&url](const QUrl& origin) {
+        if (const QString domain = grantedDomain(origin); !domain.isEmpty())
+            return domainCovers(domain, url);
         return origin.toString() == QStringLiteral("*")
             || (secure(origin.scheme()) == secure(url.scheme()) && origin.host() == url.host()
                 && defaultPort(origin) == defaultPort(url));
@@ -978,7 +982,14 @@ void ScriptSourceHost::log(const QString& level, const QJSValue& message, const 
             if (!keyPattern.match(key).hasMatch())
                 continue;
             QJsonValue value;
-            if (isDiagnosticCredentialKey(key))
+            // Of the credential names only `code` can carry an error code; other getters never run.
+            const auto errorCode = [&] {
+                if (key.compare(QLatin1String("code"), Qt::CaseInsensitive) != 0)
+                    return false;
+                const QJSValue child = iterator.value();
+                return child.isString() && isDiagnosticErrorCode(key, child.toString());
+            };
+            if (isDiagnosticCredentialKey(key) && !errorCode())
                 value = QStringLiteral("<redacted:credential>");
             else if (privateField(key))
                 value = QStringLiteral("<redacted:personal>");

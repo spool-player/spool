@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <thread>
 
@@ -1311,6 +1312,7 @@ export function createSource(config, sourceHost) {
     let infoCalls = 0, writes = 0, preferenceWrites = 0;
     let maximum = 64, conditional = false, document = {found:false};
     let preferences = {audioLanguage:'en', subtitleMode:'None'};
+    let mediaUrl = '', mediaStreams = [];
     const offers = config.label === 'Alice' ? {speedTest: true, suggestions: true, originGrants: true,
         playbackPreferences:true, settingsStorage:true, search:true, reporting:true}
         : {speedTest: false, suggestions: true, search:true, reporting:true};
@@ -1321,6 +1323,8 @@ export function createSource(config, sourceHost) {
         state() { return {calls, capabilities: sourceHost.capabilities}; },
         offers(args) { sourceHost.emit('capabilitiesChanged', {capabilities: args.capabilities}); return {}; },
         fetch(args, host) { return host.http(args.url); },
+        media(args) { mediaUrl = args.url; mediaStreams = args.streams || []; return {}; },
+        resolve() { return {url: mediaUrl, variantId: 'original', streams: mediaStreams}; },
         discoverMore(args, host) {
             if (args.inspect) return {ready: sourceHost.capabilities.lanProbe === true};
             return host.probeLocalHttp(args);
@@ -1536,7 +1540,7 @@ export function createSource(config, sourceHost) {
     const auto askOrigin = [&](const QUrl& url, const QString& scope = QString()) {
         consentSettled = consentApproved = false;
         registry.requestAccountOrigin(extendedAlice, url, scope)
-            .then([&] { consentSettled = consentApproved = true; },
+            .then([&](const QUrl&) { consentSettled = consentApproved = true; },
                 [&](const std::exception&) { consentSettled = true; });
         waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "host origin prompt opens");
     };
@@ -1578,6 +1582,243 @@ export function createSource(config, sourceHost) {
         "existing operations can immediately use the approved worker origin");
     QCoro::waitFor(registry.requestAccountOrigin(extendedAlice, peer));
     require(registry.networkConsent().isEmpty(), "an already approved exact origin needs no new prompt");
+
+    // allowOrigin(url, {domain: true}): what was granted comes back.
+    QUrl grantedEntry;
+    const auto askDomain = [&](const char *url) {
+        grantedEntry = QUrl();
+        registry.requestAccountOrigin(extendedAlice, QUrl(QString::fromLatin1(url)), {}, true)
+            .then([&](const QUrl& entry) { grantedEntry = entry; }, [](const std::exception&) {});
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "a domain request opens the host prompt");
+        const QVariantMap consent = registry.networkConsent();
+        registry.resolveNetworkConsent(consent.value("id").toString(), true);
+        waitUntil([&] { return !grantedEntry.isEmpty(); }, "an allowed domain request settles");
+        return consent;
+    };
+    const QVariantMap domainConsent = askDomain("https://api.example-debrid.com/v1/unrestrict");
+    require(domainConsent.value("kind") == "domain" && domainConsent.value("domain") == "example-debrid.com"
+            && grantedEntry == QUrl("https://example-debrid.com/*")
+            && registry.accountOriginAllowed(extendedAlice, QUrl("https://cdn4.example-debrid.com/f.mkv")),
+        "a domain request names the registrable domain and resolves with it");
+    const QVariantMap exactConsent = askDomain("https://media.example-addon.vercel.app/x");
+    require(exactConsent.value("kind") == "domain" && exactConsent.value("domain") == "example-addon.vercel.app"
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://other.vercel.app/x")),
+        "a domain request under a public suffix stops at the suffix's registrable label");
+    const QVariantMap suffixConsent = askDomain("https://vercel.app/x");
+    require(suffixConsent.value("kind") == "origin" && grantedEntry == QUrl("https://vercel.app"),
+        "a domain request for a bare public suffix asks for and grants only the exact origin");
+    const QVariantMap plexConsent = askDomain("https://192-168-1-20.0123abcd.plex.direct:32400/library");
+    require(plexConsent.value("kind") == "origin"
+            && grantedEntry == QUrl("https://192-168-1-20.0123abcd.plex.direct:32400")
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://10-0-0-7.0123abcd.plex.direct:32400/x")),
+        "a per-user or wildcard-DNS namespace is granted one server at a time");
+    // An exact grant for the host does not settle a later domain request.
+    askOrigin(QUrl("https://media.example-exact.net/x"));
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return consentSettled; }, "the exact grant settles");
+    const QVariantMap upgradeConsent = askDomain("https://media.example-exact.net/x");
+    require(upgradeConsent.value("kind") == "domain" && grantedEntry == QUrl("https://example-exact.net/*")
+            && registry.accountOriginAllowed(extendedAlice, QUrl("https://other.example-exact.net/x")),
+        "a domain request on an exactly granted host still asks for and stores the domain");
+
+    stage("playback on a media origin the account was not granted");
+    // Offers follow the configured label: Dora can be granted origins, and
+    // reaches only HTTPS and public hosts until she is.
+    const QString dora = signIn(registry, "dora", "capability-d", {},
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "dora-secret" } });
+    struct Play {
+        bool settled = false;
+        QString error;
+        QString url;
+        QStringList subtitles;
+    };
+    const auto play = [&](const QString& account, const QString& url, const QVariantList& streams = {}) {
+        QCoro::waitFor(registry.callSource(account, "media", { { "url", url }, { "streams", streams } }));
+        auto result = std::make_shared<Play>();
+        MovieItem item;
+        item.id = SourceHub::scoped(account, QStringLiteral("film"));
+        hub.playback()
+            ->resolvePlayback(item, false)
+            .then(
+                [result](const PlaybackSession& session) {
+                    result->settled = true;
+                    result->url = session.url;
+                    for (const MediaStreamInfo& stream : session.mediaStreams)
+                        result->subtitles.append(stream.deliveryUrl);
+                },
+                [result](const std::exception& error) {
+                    result->settled = true;
+                    result->error = QString::fromLatin1(error.what());
+                });
+        waitUntil([&] { return result->settled || !registry.networkConsent().isEmpty(); },
+            "playback either settles or asks for the media host");
+        return result;
+    };
+    const QString mediaHost = QStringLiteral("https://media.example.invalid");
+    auto asked = play(dora, mediaHost + "/film.mp4?signature=private");
+    require(!asked->settled && registry.networkConsent().value("kind") == "origin"
+            && registry.networkConsent().value("origin") == mediaHost
+            && registry.networkConsent().value("account") == "Dora",
+        "an ungranted media origin opens the host consent prompt naming that exact origin");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return asked->settled; }, "allowing the media host lets the play go on");
+    require(asked->error.isEmpty() && asked->url == mediaHost + "/film.mp4?signature=private"
+            && find(registry, "Dora")->origins.contains(QUrl(mediaHost))
+            && registry.accountOriginAllowed(dora, QUrl(mediaHost + "/other.mp4"))
+            && !registry.accountOriginAllowed(extendedAlice, QUrl(mediaHost + "/other.mp4")),
+        "the play resumes with the resolved URL and the grant persists for this account only");
+    const auto again = play(dora, mediaHost + "/next.mp4");
+    require(again->settled && again->error.isEmpty() && registry.networkConsent().isEmpty(),
+        "a granted media origin plays without asking again");
+    auto denied = play(dora, QStringLiteral("https://elsewhere.example.invalid/film.mp4"));
+    require(!denied->settled, "each new media host asks");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitUntil([&] { return denied->settled; }, "denial settles the play");
+    require(denied->error == "origin_denied"
+            && !find(registry, "Dora")->origins.contains(QUrl("https://elsewhere.example.invalid")),
+        "a denied media host fails the play and grants nothing");
+    for (const QString& refused :
+        { QStringLiteral("http://plain.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
+            QStringLiteral("https://[fd00::1]/film.mp4"), QStringLiteral("https://[::ffff:10.0.0.7]/film.mp4"),
+            QStringLiteral("https://localhost/film.mp4"), QStringLiteral("https://nas.local/film.mp4"),
+            QStringLiteral("https://user:secret@media.example.invalid/x") }) {
+        const auto result = play(dora, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "plain HTTP, local-network hosts and malformed URLs are refused for an HTTPS account without asking");
+    }
+    // The manifest has no origins, and Carol cannot be granted any: a file on
+    // the device has no origin to grant.
+    for (const QString& account : { dora, extendedCarol }) {
+        for (const QString& local : { QStringLiteral("film.wav"), QStringLiteral("media/My film.mkv"),
+                 QStringLiteral("/srv/film.mkv"), QStringLiteral("file:///srv/film.mkv") }) {
+            const auto result = play(account, local);
+            require(result->settled && result->error.isEmpty() && result->url == local
+                    && registry.networkConsent().isEmpty(),
+                "a file on the device plays without an origin grant");
+        }
+    }
+    for (const QString& refused : { QStringLiteral("//nas/share/film.mkv"), QStringLiteral(R"(\\nas\share\film.mkv)"),
+             QStringLiteral("file://nas/share/film.mkv"), QStringLiteral("file:////nas/share/film.mkv"),
+             QStringLiteral("file:///%2Fnas/share/film.mkv"), QStringLiteral("file:///%5Cnas/share/film.mkv"),
+             QStringLiteral("smb://nas/share/film.mkv"), QStringLiteral("ftp://media.example.invalid/film.mkv"),
+             QStringLiteral("edl://https://elsewhere.example.invalid/film.mkv"),
+             QStringLiteral("concat:https://elsewhere.example.invalid/film.mkv") }) {
+        const auto result = play(dora, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "a network share or another scheme is not a file on the device");
+    }
+    const auto subtitle = [](const QString& url) {
+        return QVariantMap { { "type", "Subtitle" }, { "codec", "srt" }, { "external", true }, { "url", url } };
+    };
+    const auto subtitled = play(dora, QStringLiteral("file:///srv/film.mkv"),
+        { subtitle(QStringLiteral("file:///srv/film.srt")), subtitle(QStringLiteral("file:////nas/share/film.srt")),
+            subtitle(QStringLiteral("https://elsewhere.example.invalid/film.srt")) });
+    require(subtitled->settled && subtitled->subtitles == QStringList { QStringLiteral("file:///srv/film.srt") },
+        "a file on the device loads subtitles from the device only");
+    // Alice reaches a plain-HTTP loopback server, so a LAN media host may be asked about.
+    auto lan = play(extendedAlice, QStringLiteral("http://192.168.1.20:8096/film.mp4"));
+    require(!lan->settled && registry.networkConsent().value("origin") == "http://192.168.1.20:8096"
+            && registry.networkConsent().value("unencrypted").toBool(),
+        "an account on a local HTTP server is asked about a local HTTP media host");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitUntil([&] { return lan->settled; }, "denying the LAN media host settles the play");
+    const auto ungrantable = play(extendedCarol, mediaHost + "/film.mp4");
+    require(ungrantable->settled && ungrantable->error == "origin_denied" && registry.networkConsent().isEmpty(),
+        "an account that cannot be granted origins never plays an ungranted one");
+    // A media host with a registrable domain is asked for once, for the
+    // domain and its servers.
+    auto edge = play(dora, QStringLiteral("https://edge7.cdn.example-media.net/film.mp4"));
+    require(!edge->settled && registry.networkConsent().value("kind") == "domain"
+            && registry.networkConsent().value("domain") == "example-media.net",
+        "a media host with a registrable domain asks for the domain and its servers");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return edge->settled; }, "allowing the domain lets the play go on");
+    require(edge->error.isEmpty() && find(registry, "Dora")->origins.contains(QUrl("https://example-media.net/*"))
+            && registry.accountOriginAllowed(dora, QUrl("https://example-media.net/x"))
+            && !registry.accountOriginAllowed(dora, QUrl("http://edge7.example-media.net/x"))
+            && !registry.accountOriginAllowed(dora, QUrl("https://example-media.net.evil.test/x"))
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://edge7.example-media.net/x")),
+        "the domain grant covers its servers over HTTPS, for this account only");
+    const auto sibling = play(dora, QStringLiteral("https://edge9.example-media.net/next.mp4"));
+    require(sibling->settled && sibling->error.isEmpty() && registry.networkConsent().isEmpty(),
+        "another server of a granted domain plays without asking");
+    auto suffix = play(dora, QStringLiteral("https://github.io/film.mp4"));
+    require(!suffix->settled && registry.networkConsent().value("kind") == "origin"
+            && registry.networkConsent().value("origin") == "https://github.io",
+        "a host that is itself a public suffix is only ever granted exactly");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitUntil([&] { return suffix->settled; }, "denying the suffix host settles the play");
+    registry.removeAccount(dora);
+    waitUntil([&] { return !find(registry, QStringLiteral("Dora")); }, "the media-origin account is removed");
+    // Signing in again names the account's server, never a granted domain.
+    const QString erin = signIn(registry, "erin", "capability-e", {},
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "erin-secret" } });
+    const auto serverOrigin = [&] {
+        auto *again = qobject_cast<ProviderUiContext *>(
+            registry.beginSetup(QStringLiteral("fixture.test"), erin, QStringLiteral("reconnect")));
+        require(again, "signing in again opens setup");
+        const QString origin = again->arguments().value("setupContext").toMap().value("serverOrigin").toString();
+        again->close();
+        return origin;
+    };
+    for (const auto& [url, domain] : { std::pair { "https://cdn.example-first.net/x", true },
+             std::pair { "https://server.example-second.net", false } }) {
+        registry.requestAccountOrigin(erin, QUrl(QString::fromLatin1(url)), {}, domain)
+            .then([](const QUrl&) { }, [](const std::exception&) { });
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "the server origin request asks");
+        registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+        waitUntil([&] { return registry.accountOriginAllowed(erin, QUrl(QString::fromLatin1(url))); },
+            "the server origin request is granted");
+        require(serverOrigin() == (domain ? QString() : QStringLiteral("https://server.example-second.net")),
+            "a granted domain is never handed to sign-in as the server");
+    }
+    registry.removeAccount(erin);
+    waitUntil([&] { return !find(registry, QStringLiteral("Erin")); }, "the server-origin account is removed");
+
+    stage("a provider allowed any origin plays from public HTTPS hosts");
+    // `*` was approved at install for every HTTP(S) origin, with no grants
+    // to ask for: public HTTPS plays, plain HTTP and the local network do not.
+    auto wildcardPackage = ProviderFixture::package(QStringLiteral("fixture.wildcard"));
+    auto wildcardManifest = QJsonDocument::fromJson(wildcardPackage.files.value("manifest.json")).object();
+    wildcardManifest.insert("origins", QJsonArray { "*" });
+    wildcardPackage.files["manifest.json"] = QJsonDocument(wildcardManifest).toJson();
+    wildcardPackage.manifest = *ProviderManifest::parse(wildcardPackage.files.value("manifest.json"));
+    wildcardPackage.files["logic/provider.mjs"] = R"JS(
+export function createSource() {
+    let mediaUrl = '';
+    return {
+        describe() { return {capabilities: {suggestions: true}}; },
+        media(args) { mediaUrl = args.url; return {}; },
+        resolve() { return {url: mediaUrl}; },
+        signOut() { return {}; }
+    };
+}
+)JS";
+    QCoro::waitFor(registry.install(std::move(wildcardPackage)));
+    const QString anywhere = registry.finishSetup({},
+        { { QStringLiteral("module"), QStringLiteral("fixture.wildcard") },
+            { QStringLiteral("account"), QStringLiteral("default") },
+            { QStringLiteral("label"), QStringLiteral("Any\n\nwhere\u202e") } });
+    waitUntil([&] { return registry.sourceRunning(anywhere); }, "the any-origin account starts");
+    require(find(registry, "Any where"), "a provider's account label loses line breaks and direction overrides");
+    const auto cdn = play(anywhere, QStringLiteral("https://cdn.example.invalid/film.mp4"));
+    require(cdn->settled && cdn->error.isEmpty() && cdn->url == "https://cdn.example.invalid/film.mp4"
+            && registry.networkConsent().isEmpty()
+            && !find(registry, "Any where")->origins.contains(QUrl("https://cdn.example.invalid")),
+        "a public HTTPS host plays under `*` without asking or granting");
+    for (const QString& refused :
+        { QStringLiteral("http://cdn.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
+            QStringLiteral("https://nas.local./film.mp4"), QStringLiteral("https://100.101.102.103/film.mp4"),
+            QStringLiteral("https://[64:ff9b::a00:7]/film.mp4") }) {
+        const auto result = play(anywhere, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "`*` does not cover plain HTTP or the local network, including CGNAT and NAT64 forms");
+    }
+    registry.removeAccount(anywhere);
+    waitUntil([&] { return !find(registry, QStringLiteral("Any where")); }, "the any-origin account is removed");
+    QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.wildcard")));
 
     auto *lanDraft = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test"));
     const QString lanSource = lanDraft->sourceId();

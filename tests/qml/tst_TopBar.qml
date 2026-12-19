@@ -27,6 +27,13 @@ TestCase {
     QtObject {
         id: group
         property bool enabled: false
+        property bool loadingGroups: false
+        property var groups: []
+        property int refreshCount: 0
+        signal groupChanged
+        function refreshGroups() {
+            ++refreshCount
+        }
     }
     QtObject {
         id: providers
@@ -77,6 +84,10 @@ TestCase {
         providers.accounts = []
         store.updates = []
         settings.policy = "auto"
+        group.enabled = false
+        group.loadingGroups = false
+        group.groups = []
+        group.refreshCount = 0
         navSpy.clear()
         contentSpy.clear()
         bar = createTemporaryObject(barComponent, testCase)
@@ -326,5 +337,50 @@ TestCase {
         compare(dot.visible, data.dot)
         compare(accounts.accessibleName, data.dot ? "Accounts, needs attention" : "Accounts")
         compare(accounts.Accessible.name, accounts.accessibleName)
+    }
+
+    function test_watchTogetherOpensOnFirstActivation_data() {
+        return [
+                    {
+                        tag: "top-after-edge-change",
+                        initialEdge: "bottom",
+                        edge: "top"
+                    },
+                    {
+                        tag: "bottom-after-edge-change",
+                        initialEdge: "top",
+                        edge: "bottom"
+                    }
+                ]
+    }
+    function test_watchTogetherOpensOnFirstActivation(data) {
+        providers.accounts = [
+                    {
+                        id: "acct-1",
+                        label: "Audit Viewer",
+                        providerName: "Jellyfin",
+                        running: true,
+                        enabled: true,
+                        needsSignIn: false,
+                        issues: []
+                    }
+                ]
+        capabilities.groupPlayback = true
+        bar.edge = data.initialEdge
+        bar.edge = data.edge
+        bar.focusIndex(bar.lastIndex())
+        verify(button("Watch together").activeFocus)
+        bar.activate()
+        tryVerify(() => bar.groupMenuOpen)
+        const loader = findChild(bar, "groupMenuLoader")
+        const groupMenu = findChild(bar, "groupMenu")
+        const list = findChild(bar, "groupMenuList")
+        verify(loader && groupMenu && list)
+        tryVerify(() => groupMenu.visible && loader.height > 40 && groupMenu.height > 40)
+        tryVerify(() => list.activeFocus && list.currentIndex >= 0)
+        verify(groupMenu.isActionable(groupMenu.entries[list.currentIndex]))
+        compare(group.refreshCount, 1)
+        verify(bar.back())
+        compare(bar.groupMenuOpen, false)
     }
 }

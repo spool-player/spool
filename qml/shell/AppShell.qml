@@ -157,17 +157,9 @@ KeyRouter {
         restoreMode: Binding.RestoreNone
     }
 
-    HoverHandler {
-        // Android can synthesize mouse hover around a touch sequence. It must
-        // not re-enable keyboard focus or resize controls between swipes.
-        enabled: !Platform.touchscreen
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onHoveredChanged: if (hovered) {
-                              Metrics.coarsePointer = false
-                              Metrics.keyboardFocusActive = true
-                              Metrics.pointerActive = true
-                          }
-    }
+    // Android can synthesize mouse hover around a touch sequence. It must
+    // not re-enable keyboard focus or resize controls between swipes.
+    trackDesktopPointer: !Platform.touchscreen
     focus: true
     backspaceNavigatesInTextInput: Platform.isTV
     webOsScanCodes: Platform.isWebOS
@@ -1794,7 +1786,14 @@ KeyRouter {
             z: 240
             active: root.networkConsentPending
             sourceComponent: ConfirmationDialog {
-                title: root.networkConsent.kind === "lan" ? "Search local network?" : "Allow provider connection?"
+                title: {
+                    const kind = root.networkConsent.kind
+                    if (kind === "lan")
+                        return "Search local network?"
+                    if (kind === "domain")
+                        return "Allow " + String(root.networkConsent.domain || "") + " and its servers?"
+                    return "Allow provider connection?"
+                }
                 message: {
                     const consent = root.networkConsent
                     const owner = String(consent.provider || "") + (consent.account ? " — " + consent.account : "")
@@ -1802,6 +1801,10 @@ KeyRouter {
                         return owner + " wants to search nearby private networks for servers.\n\n"
                                 + "This sends bounded, unauthenticated HTTP requests. It does not sign in "
                                 + "or allow authenticated connections to discovered servers."
+                    if (consent.kind === "domain")
+                        return owner + " wants permission to connect to " + String(consent.domain || "")
+                                + " and every server under it, over HTTPS, for this account.\n\n"
+                                + "Allow only if you trust this destination."
                     return owner + " wants permission to connect to this exact origin:\n\n" + String(consent.origin
                                                                                                      || "") + "\n\n" + (
                                 consent.unencrypted

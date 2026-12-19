@@ -82,6 +82,8 @@ namespace {
 
     QJsonValue sanitizedValue(const QString& key, const QJsonValue& value)
     {
+        if (value.isString() && isDiagnosticErrorCode(key, value.toString()))
+            return value;
         if (isDiagnosticCredentialKey(key))
             return QStringLiteral("<redacted:credential>");
         if (key.compare(QLatin1String("error"), Qt::CaseInsensitive) == 0 && value.isString())

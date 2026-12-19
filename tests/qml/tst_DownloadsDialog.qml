@@ -138,4 +138,48 @@ TestCase {
         const resume = findChild(dialog, "resumeDownloadButton")
         verify(!resume.visible)
     }
+
+    function test_sizingMatchesContentAndFooterButtonsAreConsistent() {
+        downloads.jobs = [Object.assign({}, downloads.jobs[0], {
+                                            state: "complete"
+                                        })]
+        const singleDialog = createTemporaryObject(dialogComponent, testCase)
+        verify(singleDialog)
+        const singleList = findChild(singleDialog, "downloadsList")
+        const singlePanel = findChild(singleDialog, "overlayDialogPanel")
+        const footer = findChild(singleDialog, "downloadsFooter")
+        verify(singleList && singlePanel && footer)
+        tryCompare(singleList, "count", 1)
+        tryVerify(() => singleList.contentHeight > 0 && singlePanel.height > 0)
+        verify(singlePanel.height < Metrics.scaled(520), "single-item dialog should shrink-wrap content, got "
+               + singlePanel.height)
+        for (let i = 0; i < footer.children.length; ++i) {
+            const child = footer.children[i]
+            verify(child.kind !== undefined, "every footer control must be an ActionButton")
+            verify(child.kind === "primary" || child.kind === "secondary", "footer button " + child.text
+                   + " must be primary or secondary, got " + child.kind)
+        }
+        const removeButton = findChild(singleDialog, "removeDownloadButton")
+        const closeButton = findChild(singleDialog, "closeDownloadsButton")
+        verify(removeButton && closeButton)
+        compare(removeButton.kind, "secondary")
+        compare(closeButton.kind, "secondary")
+        singleDialog.destroy()
+        wait(0)
+
+        downloads.jobs = Array.from({
+                                        length: 40
+                                    }, (_, index) => Object.assign({}, downloads.jobs[0], {
+                                                                       id: "job" + index,
+                                                                       itemId: "movie" + index,
+                                                                       title: "Movie " + index
+                                                                   }))
+        const manyDialog = createTemporaryObject(dialogComponent, testCase)
+        verify(manyDialog)
+        const manyList = findChild(manyDialog, "downloadsList")
+        const manyPanel = findChild(manyDialog, "overlayDialogPanel")
+        tryCompare(manyList, "count", 40)
+        tryVerify(() => manyList.contentHeight > manyList.height)
+        verify(manyPanel.height <= testCase.height - Metrics.scaled(manyDialog.viewportMargin * 2) + 1)
+    }
 }

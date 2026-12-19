@@ -10,6 +10,7 @@ import "../primitives"
 // way out; otherwise the groups every account can see, and a way to start one.
 FocusScope {
     id: menu
+    objectName: "groupMenu"
 
     property bool menuOpen: false
     property var entries: []
@@ -19,8 +20,10 @@ FocusScope {
     signal requestClose
 
     visible: menuOpen
+    readonly property real preferredMenuHeight: maximumHeight > 0 ? Math.min(panel.implicitHeight, maximumHeight) :
+                                                                    panel.implicitHeight
     implicitHeight: panel.implicitHeight
-    height: maximumHeight > 0 ? Math.min(implicitHeight, maximumHeight) : implicitHeight
+    height: preferredMenuHeight
 
     readonly property var groupSettings: ["repeat", "shuffle", "ignoreWait"]
     readonly property var nextRepeatMode: ({
@@ -133,6 +136,8 @@ FocusScope {
         entries = buildEntries()
         currentIndex = firstActionable(entries)
         menuOpen = true
+        list.currentIndex = currentIndex
+        InputKeys.focus(list)
         Qt.callLater(function () {
             if (!menuOpen)
                 return
@@ -230,11 +235,12 @@ FocusScope {
 
             MenuListView {
                 id: list
+                objectName: "groupMenuList"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: 0
-                Layout.preferredHeight: contentHeight
-                interactive: false
+                Layout.preferredHeight: contentHeight > 0 ? contentHeight : menu.entries.length * Metrics.scaled(48)
+                interactive: contentHeight > height
                 model: menu.entries
                 currentIndex: menu.currentIndex
                 rowEnabled: function (entry, index) {

@@ -2193,7 +2193,6 @@ FocusScope {
         y: root.overflowAnchorPoint.y + Metrics.scaled(8)
         open: root.overflowOpen
         openHeight: menuColumn.implicitHeight + Metrics.scaled(14)
-        baseColor: Theme.floatingPanel
         z: 40
 
         Column {
