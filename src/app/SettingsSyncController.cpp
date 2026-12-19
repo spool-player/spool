@@ -378,7 +378,7 @@ QString SettingsSyncController::status() const
                 return QStringLiteral("pending");
         return QStringLiteral("synced");
     }
-    return QStringLiteral("removed");
+    return m_registry->keptAccountIds().contains(m_accountId) ? QStringLiteral("unloaded") : QStringLiteral("removed");
 }
 
 QString SettingsSyncController::summary() const
@@ -390,6 +390,8 @@ QString SettingsSyncController::summary() const
         return tr("Choose an account that supports settings sync.");
     if (state == QStringLiteral("removed"))
         return tr("Your sync account was removed. Choose another account.");
+    if (state == QStringLiteral("unloaded"))
+        return tr("The source of your sync account did not load. Sync resumes when it is installed again.");
     if (state == QStringLiteral("signedOut"))
         return tr("Sign in to your sync account again to resume.");
     if (state == QStringLiteral("starting"))

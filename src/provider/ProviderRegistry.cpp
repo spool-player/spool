@@ -627,6 +627,9 @@ QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(s
             qWarning("providers: %s account has no readable configuration", qPrintable(account.module));
             m_unavailableConfigurations.insert(account.id);
             m_failedAccounts.insert(account.id);
+        } else if (m_unavailableConfigurations.remove(account.id)) {
+            // Readable again, for example after an install that failed before.
+            m_failedAccounts.remove(account.id);
         }
     }
     co_return std::move(loaded.accounts);

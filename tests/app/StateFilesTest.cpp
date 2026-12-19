@@ -343,8 +343,9 @@ void missingSource(const QString& directory)
     require(CredentialStore::save(other, u"{\"user\":\"second\"}"_s), "sample sign-in is stored");
     const QString syncKey = u"settingsSync/state/"_s + other;
     database.commitSetting(u"settingsSync/accountId"_s, other);
-    database.commitSetting(u"settingsSync/enabled"_s, u"false"_s);
-    database.commitSetting(syncKey, u"{\"sample\":true}"_s);
+    database.commitSetting(u"settingsSync/enabled"_s, u"true"_s);
+    const QString syncState = uR"({"counter":"7","format":1,"keys":{},"replica":{"entries":{},"format":1}})"_s;
+    database.commitSetting(syncKey, syncState);
     const auto add = [&directory](ProviderRegistry& registry, const QString& id) {
         ProviderManifest manifest;
         manifest.id = id;
@@ -367,21 +368,37 @@ void missingSource(const QString& directory)
         registry.removeAccount(account);
         SpoolTests::waitUntil([&] { return registry.accounts().isEmpty(); }, "another account is removed");
         QCoreApplication::processEvents();
-        require(sync.accountId() == other, "settings sync stays with the kept account");
+        require(sync.accountId() == other && sync.status() == u"unloaded"_s,
+            "settings sync waits for the kept account, and does not call it removed");
     }
     database.flush();
     const QJsonObject saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8()).object();
     require(saved.value("accounts").toArray() == QJsonArray { gone }, "the kept account is saved back unchanged");
     require(saved.value("startup").toObject().contains(group), "its startup choice is kept");
     require(CredentialStore::load(other).contains(u"second"_s), "its sign-in is kept");
-    require(QCoro::waitFor(database.loadSettingAsync(syncKey)) == u"{\"sample\":true}"_s,
-        "its settings sync state is kept");
+    require(QCoro::waitFor(database.loadSettingAsync(syncKey)) == syncState, "its settings sync state is kept");
 
     ProviderRegistry registry(&database);
     registry.setInstallDirectory(QDir(directory).filePath(u"providers"_s));
     SourceHub hub(&registry);
     QCoro::waitFor(registry.restore());
     require(registry.accounts().isEmpty(), "the source is still missing");
+
+    // An install given up after the sign-in could not be read changes nothing.
+    const QString secret = CredentialStore::load(other);
+    CredentialStore::remove(other);
+    int asked = 0;
+    bool refused = false;
+    try {
+        QCoro::waitFor(
+            registry.install(ProviderFixture::package(u"fixture.gone"_s), [&asked] { return ++asked == 1; }));
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    require(
+        refused && asked == 2 && registry.accountList().empty() && registry.keptAccountIds() == QSet<QString> { other },
+        "an install that is given up leaves the account kept");
+    require(CredentialStore::save(other, secret), "the sign-in can be read again");
     QCoro::waitFor(registry.install(ProviderFixture::package(u"fixture.gone"_s)));
     const std::vector<ProviderAccount>& accounts = registry.accountList();
     require(accounts.size() == 1 && accounts.front().id == other && accounts.front().label == u"Second viewer"_s
@@ -389,6 +406,9 @@ void missingSource(const QString& directory)
         "the same account returns, signed in, when its source is installed");
     require(!accounts.front().enabled, "a profile that is asked for at startup is not chosen by an install");
     require(registry.keptAccountIds() == QSet<QString> { other }, "the returned account is there once");
+    require(
+        accounts.front().id == other && registry.accounts().front().toMap().value(u"connectionState"_s) != u"failed"_s,
+        "an earlier unreadable sign-in does not block the account");
 }
 }
 
