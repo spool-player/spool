@@ -39,6 +39,7 @@ Item {
 
     property bool current: false
     property bool highlighted: false
+    property bool removeFocused: false
     property bool grabbed: false
     property bool reordering: false
     property bool pointerEnabled: false
@@ -52,10 +53,13 @@ Item {
     // play or remove and no duration that would mean anything.
     readonly property bool showsEntry: !folded
 
-    // Hover-revealed controls, so a resting queue is just the list.
-    readonly property bool pointerAffordances: pointerEnabled && rowHover.hovered
+    // Trailing actions appear on hover, on the highlighted/selected row, or
+    // while focused by a remote, matching MediaListRow.
+    readonly property bool actionsVisible: showsEntry && !reordering && (highlighted || removeFocused || (
+                                                                             pointerEnabled && rowHover.hovered))
 
     signal activated
+    signal selectRequested
     signal removeRequested
     signal toggleRequested
 
@@ -236,7 +240,7 @@ Item {
             anchors.rightMargin: -overlay.dp(8)
             radius: Theme.radiusSmall
             color: row.grabbed ? Theme.focusedFill : row.highlighted ? Theme.bgHover : "transparent"
-            border.width: row.grabbed || row.highlighted ? Theme.focusBorderWidth : 0
+            border.width: row.grabbed || (row.highlighted && !row.removeFocused) ? Theme.focusBorderWidth : 0
             border.color: row.grabbed ? Theme.accent : Qt.alpha(Theme.accent, 0.55)
         }
 
@@ -345,22 +349,39 @@ Item {
                 font.pixelSize: Metrics.metaSizePx
             }
 
-            // Pointer-only. A remote removes through the row's own menu, and an
-            // extra focusable button would sit between every row and the next.
+            // Reached via Right then OK on a remote, or directly on hover /
+            // selection / touch long-press. Focus stays on the list so Up/Down
+            // still moves row-by-row.
             IconButton {
                 id: removeButton
-                visible: row.pointerAffordances && !row.reordering
+                objectName: "queueRowRemoveButton"
+                visible: row.actionsVisible
                 focusPolicy: Qt.NoFocus
-                chromeless: true
+                chromeless: !row.removeFocused
+                selected: row.removeFocused
                 iconName: "delete"
-                accessibleName: "Remove from queue"
+                accessibleName: qsTr("Remove from queue")
+                Accessible.focused: row.highlighted && row.removeFocused && visible
                 onClicked: row.removeRequested()
             }
         }
 
         TapHandler {
+            property bool longPressHandled: false
             enabled: row.playable && !row.reordering
-            onTapped: row.activated()
+            onPressedChanged: if (pressed)
+                                  longPressHandled = false
+            onLongPressed: {
+                longPressHandled = true
+                row.selectRequested()
+            }
+            onTapped: {
+                if (longPressHandled) {
+                    longPressHandled = false
+                    return
+                }
+                row.activated()
+            }
         }
     }
 

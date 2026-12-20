@@ -33,6 +33,8 @@ FocusScope {
     property int grabbedCount: 0
     property int grabbedOrigin: -1
     property bool pointerDragging: false
+    property bool removeFocused: false
+    property int pendingRemovalOutlineRow: -1
     readonly property bool reordering: grabbedRow >= 0
 
     signal dismissed
@@ -52,8 +54,37 @@ FocusScope {
 
     function focusSourceRow(sourceRow) {
         const target = root.outline.rowForSourceRow(sourceRow)
+        removeFocused = false
         list.currentIndex = Math.max(0, Math.min(target < 0 ? 0 : target, list.count - 1))
         InputKeys.focus(list)
+    }
+
+    function settleFocusAfterRemoval(preferredOutlineRow) {
+        removeFocused = false
+        if (list.count <= 0) {
+            list.currentIndex = -1
+            addButton.forceActiveFocus()
+            return
+        }
+        list.currentIndex = Math.max(0, Math.min(preferredOutlineRow, list.count - 1))
+        InputKeys.focus(list)
+    }
+
+    function removeAtOutlineRow(outlineRow) {
+        if (outlineRow < 0 || outlineRow >= list.count)
+            return false
+        const sourceRow = root.outline.sourceRowAt(outlineRow)
+        if (sourceRow < 0)
+            return false
+        removeFocused = false
+        const countBefore = list.count
+        pendingRemovalOutlineRow = outlineRow
+        App.removeQueueItem(sourceRow)
+        if (list.count !== countBefore) {
+            pendingRemovalOutlineRow = -1
+            settleFocusAfterRemoval(outlineRow)
+        }
+        return true
     }
 
     // Kept for the overlay's existing call, which knows only about the queue.
@@ -191,6 +222,10 @@ FocusScope {
             dropReorder()
             return
         }
+        if (addButton.activeFocus) {
+            root.addRequested()
+            return
+        }
         if (list.currentIndex < 0 || list.currentIndex >= list.count)
             return
         // A folded row stands for a whole run, so there is nothing single to
@@ -199,12 +234,20 @@ FocusScope {
             toggleCurrentGroup()
             return
         }
+        if (removeFocused) {
+            removeAtOutlineRow(list.currentIndex)
+            return
+        }
         App.playQueueItem(root.outline.sourceRowAt(list.currentIndex))
     }
 
     function back() {
         if (cancelReorder())
             return true
+        if (removeFocused) {
+            removeFocused = false
+            return true
+        }
         root.dismissed()
         return true
     }
@@ -225,18 +268,45 @@ FocusScope {
             return true
         }
 
-        // Left returns to the video and its transport; Right opens or shuts
-        // the run at the cursor, which is the one thing to its right.
+        if (addButton.activeFocus) {
+            if (key === Qt.Key_Up && list.count > 0) {
+                removeFocused = false
+                list.currentIndex = list.count - 1
+                InputKeys.focus(list)
+                return true
+            }
+            if (key === Qt.Key_Left) {
+                root.dismissed()
+                return true
+            }
+            return true
+        }
+
+        // Left steps back from the row's Remove action first, then returns to
+        // the video and its transport. Right opens a folded run or reaches the
+        // entry's Remove action.
         if (key === Qt.Key_Left) {
+            if (removeFocused) {
+                removeFocused = false
+                return true
+            }
             root.dismissed()
             return true
         }
         if (key === Qt.Key_Right) {
-            toggleCurrentGroup()
+            if (list.currentItem && list.currentItem.folded) {
+                toggleCurrentGroup()
+                return true
+            }
+            if (list.currentItem && list.currentItem.showsEntry && !removeFocused)
+                removeFocused = true
             return true
         }
 
-        if (key === Qt.Key_Down && list.currentIndex >= list.count - 1) {
+        if (key === Qt.Key_Up || key === Qt.Key_Down)
+            removeFocused = false
+
+        if (key === Qt.Key_Down && (list.count === 0 || list.currentIndex >= list.count - 1)) {
             addButton.forceActiveFocus()
             return true
         }
@@ -328,6 +398,22 @@ FocusScope {
 
         model: root.outline
 
+        onCurrentIndexChanged: root.removeFocused = false
+        onCountChanged: {
+            if (root.pendingRemovalOutlineRow >= 0) {
+                const target = root.pendingRemovalOutlineRow
+                root.pendingRemovalOutlineRow = -1
+                root.settleFocusAfterRemoval(target)
+                return
+            }
+            if (count <= 0) {
+                root.removeFocused = false
+            } else if (currentIndex >= count) {
+                root.removeFocused = false
+                currentIndex = count - 1
+            }
+        }
+
         // The drag lives here rather than on a row, because a row can be
         // destroyed mid-drag: previewing a move re-folds the outline around
         // where the block now sits, which can take whole runs in and out of
@@ -384,6 +470,7 @@ FocusScope {
             userQueuedRunStart: model.userQueuedRunStart
             current: sourceRow === root.queue.currentIndex
             highlighted: index === list.currentIndex && list.activeFocus
+            removeFocused: root.removeFocused && index === list.currentIndex && list.activeFocus
             grabbed: root.grabbedRow >= 0 && sourceRow >= root.grabbedRow && sourceRow < root.grabbedRow
                      + root.grabbedCount
             reordering: root.reordering
@@ -391,9 +478,15 @@ FocusScope {
 
             onActivated: {
                 list.currentIndex = index
+                root.removeFocused = false
                 App.playQueueItem(sourceRow)
             }
-            onRemoveRequested: App.removeQueueItem(sourceRow)
+            onSelectRequested: {
+                list.currentIndex = index
+                root.removeFocused = false
+                InputKeys.focus(list)
+            }
+            onRemoveRequested: root.removeAtOutlineRow(index)
             onToggleRequested: {
                 list.currentIndex = index
                 root.toggleCurrentGroup()
@@ -416,7 +509,8 @@ FocusScope {
         onClicked: root.addRequested()
 
         Keys.onUpPressed: event => {
-            InputKeys.focus(list)
+            if (list.count > 0)
+                InputKeys.focus(list)
             event.accepted = true
         }
     }

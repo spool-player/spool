@@ -279,4 +279,117 @@ TestCase {
         compare(PlayQueue.shuffled, data.shuffled)
         verify(list.activeFocus)
     }
+
+    function test_remoteRightThenOkRemovesWithoutPointer() {
+        const previousTv = Platform.isTV
+        Platform.isTV = true
+        try {
+            panel.focusRow(1)
+            tryVerify(() => list.currentItem !== null && !list.currentItem.pointerEnabled)
+            const row = list.currentItem
+            const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
+            verify(remove)
+            verify(remove.visible)
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            verify(row.removeFocused)
+            verify(panel.routeKey(Qt.Key_Left, "press", false))
+            verify(!row.removeFocused)
+            compare(dismissSpy.count, 0)
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            verify(row.removeFocused)
+            panel.activate()
+            compare(removeSpy.count, 1)
+            compare(removeSpy.signalArguments[0][0], 1)
+            tryCompare(list, "count", 3)
+            compare(list.currentIndex, 1)
+            verify(list.activeFocus)
+            verify(!list.currentItem.removeFocused)
+        } finally {
+            Platform.isTV = previousTv
+        }
+    }
+
+    function test_touchSelectedRowExposesRemoveWithoutHover() {
+        const previousTouch = Platform.touchscreen
+        Platform.touchscreen = true
+        try {
+            panel.focusRow(2)
+            tryVerify(() => list.currentItem !== null && list.currentIndex === 2)
+            const row = list.currentItem
+            const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
+            verify(remove)
+            verify(remove.visible)
+            // Long-press on an unselected row selects it and reveals Remove without playing.
+            const otherRow = list.itemAtIndex(0)
+            verify(otherRow)
+            otherRow.selectRequested()
+            compare(list.currentIndex, 0)
+            compare(jumpSpy.count, 0)
+            const otherRemove = Utils.find(otherRow, item => item.accessibleName === "Remove from queue")
+            verify(otherRemove && otherRemove.visible)
+
+            panel.focusRow(2)
+            tryVerify(() => list.currentItem !== null && list.currentIndex === 2)
+            const selectedRemove = Utils.find(list.currentItem, item => item.accessibleName === "Remove from queue")
+            verify(selectedRemove && selectedRemove.visible)
+            mouseClick(selectedRemove, selectedRemove.width / 2, selectedRemove.height / 2)
+            compare(removeSpy.count, 1)
+            compare(removeSpy.signalArguments[0][0], 2)
+            tryCompare(list, "count", 3)
+            compare(list.currentIndex, 2)
+            verify(list.activeFocus)
+        } finally {
+            Platform.touchscreen = previousTouch
+        }
+    }
+
+    function test_removeLastAndOnlyItemSettlesFocus() {
+        panel.focusRow(3)
+        tryVerify(() => list.currentIndex === 3)
+        verify(panel.routeKey(Qt.Key_Right, "press", false))
+        panel.activate()
+        tryCompare(list, "count", 3)
+        compare(list.currentIndex, 2)
+        verify(list.activeFocus)
+
+        // Remove down to empty: focus lands on Add to queue rather than getting lost.
+        while (list.count > 0) {
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            panel.activate()
+        }
+        tryCompare(list, "count", 0)
+        const add = Utils.find(panel, item => item.text === "Add to queue" && item.clicked !== undefined)
+        verify(add)
+        verify(add.activeFocus)
+    }
+
+    function test_removePlayingAndGroupSessionUsesSamePath() {
+        // Playing item (row 0) uses App.removeQueueItem and keeps focus on row 0.
+        panel.focusRow(0)
+        tryVerify(() => list.currentItem && list.currentItem.current)
+        verify(panel.routeKey(Qt.Key_Right, "press", false))
+        panel.activate()
+        compare(removeSpy.count, 1)
+        compare(removeSpy.signalArguments[0][0], 0)
+        tryCompare(list, "count", 3)
+        compare(list.currentIndex, 0)
+        verify(list.activeFocus)
+
+        // Group session delegates removal to App.removeQueueItem; when the group
+        // broadcast removes the last row asynchronously, focus lands on the new last row.
+        overlayFixture.syncPlayActive = true
+        try {
+            panel.focusRow(2)
+            tryVerify(() => list.currentIndex === 2)
+            verify(panel.routeKey(Qt.Key_Right, "press", false))
+            panel.activate()
+            compare(removeSpy.count, 2)
+            compare(removeSpy.signalArguments[1][0], 2)
+            tryCompare(list, "count", 2)
+            compare(list.currentIndex, 1)
+            verify(list.activeFocus)
+        } finally {
+            overlayFixture.syncPlayActive = false
+        }
+    }
 }

@@ -159,6 +159,13 @@
     </message>
 </context>
 <context>
+    <name>PlayerQueueRow</name>
+    <message>
+        <source>Remove from queue</source>
+        <translation>Remove from queue</translation>
+    </message>
+</context>
+<context>
     <name>PlayerSeekBar</name>
     <message>
         <source>Elapsed %1</source>
