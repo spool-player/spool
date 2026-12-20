@@ -48,7 +48,6 @@ class GuardedDiskCache final : public QNetworkDiskCache {
 public:
     using QNetworkDiskCache::QNetworkDiskCache;
     QNetworkCacheMetaData metaData(const QUrl& url) override;
-    void updateMetaData(const QNetworkCacheMetaData& metaData) override;
     QIODevice *data(const QUrl& url) override;
     bool remove(const QUrl& url) override;
     QIODevice *prepare(const QNetworkCacheMetaData& metaData) override;

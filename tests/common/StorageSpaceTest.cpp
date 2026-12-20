@@ -68,14 +68,38 @@ void diskCacheKeepsNoCredential()
     require(cached(alice) == "alice's picture" && cached(bob) == "bob's picture" && cached(plain) == "plain picture",
         "each account should find its own picture again");
 
-    auto metaData = cache.metaData(alice);
-    require(metaData.isValid() && metaData.rawHeaders().size() == 1,
-        "only the header that repeats the address should be dropped");
-    metaData.setUrl(alice);
-    metaData.setRawHeaders({ { "Content-Type", "image/png" }, { "X-Refreshed", "yes" } });
-    cache.updateMetaData(metaData);
+    // What Qt does when a server answers "not modified": it takes the stored
+    // entry, whose address is a fingerprint by now, and adds the new headers.
+    auto refreshed = cache.metaData(alice);
+    require(refreshed.isValid() && refreshed.rawHeaders().size() == 1,
+        "a header that repeats the address should be dropped");
+    refreshed.setRawHeaders({ { "Content-Type", "image/png" }, { "ETag", "refreshed" },
+        { "Content-Location", alice.toEncoded() }, { "Link", alice.toEncoded() } });
+    cache.updateMetaData(refreshed);
     require(cached(alice) == "alice's picture" && cache.metaData(alice).rawHeaders().size() == 2,
-        "a server's \"not modified\" should refresh the stored entry");
+        "a refresh should keep the picture and the headers the cache needs");
+
+    // A short code must not take other headers with it.
+    const QUrl code(QStringLiteral("https://server.invalid/photo?code=a"));
+    store(code, "coded picture");
+    require(cached(code) == "coded picture" && cache.metaData(code).rawHeaders().size() == 1,
+        "a one-letter code should not cost the entry its headers");
+
+    // An address inside the address, and a redirect to one.
+    const QUrl nested(QStringLiteral("https://server.invalid/photo?url=")
+        + QString::fromLatin1(QUrl::toPercentEncoding(bob.toString(QUrl::FullyEncoded))));
+    store(nested, "nested picture");
+    require(cached(nested) == "nested picture", "an address inside the address should be found again");
+    QNetworkCacheMetaData redirect;
+    redirect.setUrl(QUrl(QStringLiteral("https://server.invalid/moved")));
+    redirect.setSaveToDisk(true);
+    redirect.setRawHeaders({ { "Location", bob.toEncoded() } });
+    require(!cache.prepare(redirect), "a redirect to an address with a token should not be stored");
+    redirect.setRawHeaders({ { "Location", plain.toEncoded() } });
+    QIODevice *moved = cache.prepare(redirect);
+    require(moved && moved->write("moved") == 5, "any other redirect should be stored");
+    cache.insert(moved);
+    require(cache.metaData(redirect.url()).rawHeaders().size() == 1, "a stored redirect should keep its target");
 
     const QByteArray files = everythingIn(directory.path());
     require(files.contains("X-Plex-Token") && files.contains("tag=abc"), "addresses should be readable in the files");
