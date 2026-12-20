@@ -1488,7 +1488,9 @@ int main(int argc, char **argv)
             }
             // Profiles & servers shows no media, and may be asking about the
             // person who just took over; every other page is dropped.
-            if (router->route() != QStringLiteral("accounts"))
+            if (router->route() == QStringLiteral("accounts"))
+                router->reset(router->route(), router->args());
+            else
                 router->reset(active ? QStringLiteral("home") : QStringLiteral("accounts"));
             identityRoutePending = !active;
         });

@@ -202,6 +202,14 @@ SPOOL_TEST_MAIN("router-controller")
         require(storedFocus() == 50, "a clean shutdown writes a waiting checkpoint");
     }
 
+    const QVariantMap signedOut = restoredAfterCrash([](Spool::RouterController& router) {
+        router.push("itemDetails", { { "title", "Private title" } });
+        require(!storedSnapshot().isEmpty(), "details were saved");
+        router.reset("accounts");
+        require(!QSettings().contains("uiSession/snapshot"), "resetting to accounts removes the last title");
+    });
+    require(!signedOut.value("pending").toBool(), "a crash after sign-out cannot restore the last viewer's page");
+
     // Focus may lag after a crash; the route may not.
     const QVariantMap pushed = restoredAfterCrash([](Spool::RouterController& router) {
         router.reset(QStringLiteral("home"));

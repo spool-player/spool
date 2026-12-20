@@ -259,8 +259,14 @@ void RouterController::finishRecovery()
 void RouterController::persistSnapshot()
 {
     m_checkpointTimer.stop();
-    if (!m_sessionStarted || !recoverableRoute(m_route))
+    if (!m_sessionStarted)
         return;
+    if (!recoverableRoute(m_route)) {
+        // The accounts screen may be the boundary between two viewers.
+        if (m_route == QStringLiteral("accounts"))
+            QSettings().remove(QLatin1String(kSnapshotKey));
+        return;
+    }
 
     QVariantList safeStack;
     safeStack.reserve(m_stack.size());
