@@ -1359,7 +1359,6 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     gapless.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
     PlayerControllerTestAccess::installBrokenFilter(gapless);
     const auto next = audioSession(directory, QStringLiteral("native-next"), 10);
-    const auto nextPath = QFile::encodeName(QUrl(next.url).toLocalFile());
     gapless.playLocalFiles({ QUrl(first.url), QUrl(next.url) });
     waitUntil([&] { return gapless.fileLoaded() && gapless.audioFilterBypassed(); },
         "the first local entry starts on its retry");
@@ -1369,7 +1368,8 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     QElapsedTimer blocked;
     blocked.start();
     const auto tailPlaying = [&] {
-        return PlayerControllerTestAccess::mpvProperty(gapless, "path") == nextPath
+        // Not the path: mpv rewrites it with backslashes on Windows.
+        return PlayerControllerTestAccess::mpvProperty(gapless, "playlist-playing-pos") == "1"
             && !PlayerControllerTestAccess::mpvProperty(gapless, "time-pos").isEmpty();
     };
     while (!tailPlaying() && blocked.elapsed() < 3000)
