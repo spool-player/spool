@@ -1889,6 +1889,8 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
                 && mpvProperty(player, "secondary-sub-delay").toDouble() == -0.25;
         },
         "second track inherits sync");
+    // A track list mpv sent before the selection can arrive after it.
+    player.m_tracks.applySecondarySubtitleSelection(0);
     player.setSubtitleDelayMs(500);
     waitUntil(
         [&] {
@@ -1896,6 +1898,7 @@ void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow
                 && mpvProperty(player, "sub-delay").toDouble() == 0.5;
         },
         "sync changes affect both tracks");
+    player.m_tracks.applySecondarySubtitleSelection(2);
     player.selectSubtitle(2);
     waitUntil(
         [&] {

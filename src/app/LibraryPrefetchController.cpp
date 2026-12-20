@@ -167,7 +167,7 @@ std::optional<PagedMovieItems> LibraryPrefetchController::cachedPage(const QStri
 
 void LibraryPrefetchController::storePage(const QString& cacheKey, const PagedMovieItems& page)
 {
-    if (cacheKey.isEmpty())
+    if (cacheKey.isEmpty() || missingFirstPage(page))
         return;
     m_pages.insert(cacheKey, page);
     m_pageStoredAtMs.insert(cacheKey, QDateTime::currentMSecsSinceEpoch());

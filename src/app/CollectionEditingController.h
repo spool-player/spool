@@ -82,7 +82,7 @@ private:
     QCoro::Task<void> load(quint64 generation, bool reset, int desiredCount);
     QCoro::Task<void> mutation(quint64 generation, QString entryId, int direction);
     void finish(quint64 generation);
-    void fail(quint64 generation);
+    void fail(quint64 generation, bool mutation);
     void clearEntries();
     SourceHub *m_sources;
     QString m_containerId;

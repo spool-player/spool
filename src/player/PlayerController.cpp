@@ -1583,8 +1583,9 @@ bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionA
         break;
     }
 
-    if (option == MpvRuntimeOption::SubtitleDelay && secondarySubtitleIndex() > 0
-        && mode == MpvOptionApplyMode::Runtime)
+    // Whether or not a second subtitle is known: a late track list can hide one
+    // that is on screen, and the value is harmless without one.
+    if (option == MpvRuntimeOption::SubtitleDelay && mode == MpvOptionApplyMode::Runtime)
         setAsyncMpvDoubleProperty(handle, "secondary-sub-delay", doubleValue);
     const bool numericOption = option == MpvRuntimeOption::AudioDelay || option == MpvRuntimeOption::SubtitleDelay
         || option == MpvRuntimeOption::PlaybackSpeed;
