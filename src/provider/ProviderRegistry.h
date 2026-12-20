@@ -78,6 +78,7 @@ class ProviderRegistry final : public QObject {
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(bool restored READ restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
+    Q_PROPERTY(QVariantList waitingAccounts READ waitingAccounts NOTIFY accountsChanged)
     Q_PROPERTY(QString keptAccountsNotice READ keptAccountsNotice NOTIFY accountsChanged)
     Q_PROPERTY(QVariantMap networkConsent READ networkConsent NOTIFY networkConsentChanged)
     // Some server's viewers wait for an explicit choice at startup.
@@ -145,6 +146,7 @@ public:
     QSet<QString> keptAccountIds() const;
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
+    QVariantList waitingAccounts() const;
 
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
@@ -291,6 +293,7 @@ private:
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
+    void forgetAccount(const QString& accountId);
     void stop(const QString& sourceId, bool revokeIdentity = false);
     void stopPublished(const QString& accountId);
     QString runtimeSourceId(const QString& sourceId) const;

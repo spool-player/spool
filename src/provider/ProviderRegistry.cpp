@@ -590,6 +590,19 @@ QStringList ProviderRegistry::expectedAccountIds() const
     return ids;
 }
 
+QVariantList ProviderRegistry::waitingAccounts() const
+{
+    QVariantList rows;
+    for (const auto& row : m_unloadedAccounts) {
+        const auto entry = fromJson(row);
+        const auto name = entry.label.isEmpty() ? entry.module : entry.label;
+        const auto source = entry.detail.isEmpty() ? entry.module : entry.detail;
+        rows.append(QVariantMap { { QStringLiteral("id"), entry.id },
+            { QStringLiteral("label"), plainLine(name == source ? name : tr("%1 on %2").arg(name, source)) } });
+    }
+    return rows;
+}
+
 QString ProviderRegistry::keptAccountsNotice() const
 {
     if (m_restoreFailed)
@@ -1685,6 +1698,10 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
         throw std::runtime_error(error.toStdString());
     const ScriptRuntime *before = m_modules.contains(id) ? m_modules[id].runtime : nullptr;
     registerPackage(package.manifest, QUrl::fromLocalFile(*directory + QLatin1Char('/')), false);
+    // Reading the credentials yielded to the viewer, who may have removed
+    // one of the waiting accounts in the meantime.
+    const auto kept = keptAccountIds();
+    std::erase_if(returning, [&](const auto& entry) { return !kept.contains(entry.id); });
     std::erase_if(m_unloadedAccounts, isKept);
     for (ProviderAccount& account : returning) {
         // Who is watching is asked at the next start, so nobody is chosen now.
@@ -2902,9 +2919,68 @@ void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
     }
 }
 
+void ProviderRegistry::forgetAccount(const QString& accountId)
+{
+    ProviderAccount gone;
+    if (const auto *entry = account(accountId)) {
+        gone = *entry;
+    } else {
+        const auto waiting = std::ranges::find_if(m_unloadedAccounts,
+            [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
+        if (waiting == m_unloadedAccounts.end())
+            return;
+        gone = fromJson(*waiting);
+    }
+    clearGrants(gone.module, gone.activationFamily);
+    // Even a stopped or waiting account can own saved queue entries.
+    emit accountIdentityRevoked(accountId);
+    stop(accountId);
+    std::erase_if(m_accounts, [&](const auto& entry) { return entry.id == accountId; });
+    std::erase_if(
+        m_unloadedAccounts, [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
+
+    // A pinned startup profile moves to the same person on another server.
+    const QString set = profileSet(gone);
+    QString replacement;
+    bool members = false;
+    const auto check = [&](const ProviderAccount& entry) {
+        members |= profileSet(entry) == set;
+        if (sameProfile(entry, gone) && replacement.isEmpty())
+            replacement = entry.id;
+    };
+    for (const auto& entry : m_accounts)
+        check(entry);
+    for (const auto& row : m_unloadedAccounts)
+        check(fromJson(row));
+    auto choice = m_startupChoices.value(set).toMap();
+    if (!members) {
+        m_startupChoices.remove(set);
+        m_awaitingChoice.remove(set);
+        m_activationOptions.remove(familyKey(gone));
+    } else if (choice.value(QStringLiteral("account")).toString() == accountId) {
+        if (replacement.isEmpty())
+            m_startupChoices.remove(set);
+        else {
+            choice.insert(QStringLiteral("account"), replacement);
+            m_startupChoices.insert(set, choice);
+        }
+    }
+    // Measurements belong to an endpoint. Another account on that server
+    // can reuse them without keeping the removed account's endpoint link.
+    m_networkEndpoints.remove(accountId);
+    m_failedAccounts.remove(accountId);
+    m_accountErrors.remove(accountId);
+    m_lockedAccounts.remove(accountId);
+    m_expired.remove(accountId);
+    m_onboarding.remove(accountId);
+    m_unavailableConfigurations.remove(accountId);
+    m_removingAccounts.remove(accountId);
+    m_removedAccounts.append(accountId);
+}
+
 void ProviderRegistry::removeAccount(const QString& accountId)
 {
-    if (!account(accountId) || m_removingAccounts.contains(accountId))
+    if (m_removingAccounts.contains(accountId) || !keptAccountIds().contains(accountId))
         return;
     // Removed here alone, the account would come back next launch without its credential.
     if (const QString unsaved = m_database->unsavedReason(); !unsaved.isEmpty()) {
@@ -2914,44 +2990,7 @@ void ProviderRegistry::removeAccount(const QString& accountId)
     m_removingAccounts.insert(accountId);
     emit accountsChanged();
     const auto forget = [this, accountId] {
-        if (const auto *entry = account(accountId)) {
-            clearGrants(entry->module, entry->activationFamily);
-            // Removal revokes every account, including native and already
-            // stopped sources, so none of its items stay in the queue or in
-            // what is saved of it.
-            emit accountIdentityRevoked(accountId);
-        }
-        stop(accountId);
-        m_networkEndpoints.remove(accountId);
-        if (const auto *removed = account(accountId)) {
-            const ProviderAccount gone = *removed;
-            const QString set = profileSet(gone);
-            std::erase_if(m_accounts, [&](const ProviderAccount& account) { return account.id == accountId; });
-            // A pinned startup profile moves to the same person on another
-            // server; otherwise the set falls back to its last-used viewer.
-            auto choice = m_startupChoices.value(set).toMap();
-            const auto other = std::find_if(m_accounts.cbegin(), m_accounts.cend(),
-                [&](const ProviderAccount& entry) { return sameProfile(entry, gone); });
-            if (choice.value(QStringLiteral("account")).toString() == accountId && other == m_accounts.cend()) {
-                m_startupChoices.remove(set);
-            } else if (choice.value(QStringLiteral("account")).toString() == accountId) {
-                choice.insert(QStringLiteral("account"), other->id);
-                m_startupChoices.insert(set, choice);
-            }
-            if (std::none_of(m_accounts.cbegin(), m_accounts.cend(),
-                    [&](const ProviderAccount& entry) { return profileSet(entry) == set; })) {
-                m_startupChoices.remove(set);
-                m_awaitingChoice.remove(set);
-            }
-        }
-        m_failedAccounts.remove(accountId);
-        m_accountErrors.remove(accountId);
-        m_lockedAccounts.remove(accountId);
-        m_expired.remove(accountId);
-        m_onboarding.remove(accountId);
-        m_unavailableConfigurations.remove(accountId);
-        m_removingAccounts.remove(accountId);
-        m_removedAccounts.append(accountId);
+        forgetAccount(accountId);
         persist(true);
         emit accountsChanged();
     };

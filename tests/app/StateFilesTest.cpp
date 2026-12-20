@@ -322,6 +322,35 @@ void databaseSample(const QString& directory)
     require(!sync.enabled() && sync.accountId() == account, "settings sync choices load");
 }
 
+void removeWaitingAccount(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "waiting account database opens");
+    const QString key = QString(ProviderAccountsKey);
+    const QJsonObject waiting { { "id", account }, { "module", "fixture.absent" }, { "label", "Robin" },
+        { "detail", "Media" }, { "enabled", false } };
+    database.saveSetting(key,
+        QString::fromUtf8(
+            QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { waiting } } }).toJson()));
+    require(CredentialStore::save(account, u"{}"_s), "waiting account credential saved");
+    {
+        ProviderRegistry registry(&database);
+        QCoro::waitFor(registry.restore());
+        const auto rows = registry.waitingAccounts();
+        require(rows.size() == 1 && rows.first().toMap().value("label") == "Robin on Media",
+            "a waiting account is named without exposing its configuration");
+        QString revoked;
+        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const auto& id) { revoked = id; });
+        registry.removeAccount(account);
+        require(registry.keptAccountIds().isEmpty() && revoked == account,
+            "even a disabled waiting account can be removed");
+    }
+    require(CredentialStore::load(account).isEmpty(), "the removed waiting account loses its credential");
+    const auto saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8()).object();
+    require(saved.value("accounts") == QJsonArray {}, "the waiting account does not return at the next start");
+}
+
 // A source that is missing for one start must not cost its accounts.
 void missingSource(const QString& directory)
 {
@@ -535,6 +564,7 @@ SPOOL_TEST_MAIN("state-files")
     historyRules(directory(u"history"_s));
     databaseSample(directory(u"database"_s));
     missingSource(directory(u"missing-source"_s));
+    removeWaitingAccount(directory(u"remove-waiting"_s));
     missingDatabase(directory(u"missing-database"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
 

@@ -19,6 +19,7 @@ Item {
         property bool startupChoicePending: false
         property bool hasAccounts: false
         property string keptAccountsNotice: ""
+        property var waitingAccounts: []
         signal accountSelectionFinished(string accountId, bool selected)
         function useAccount(id) {
             fixture.record("useAccount", id)
@@ -214,6 +215,8 @@ Item {
         calls = []
         routeArgs = ({})
         providers.accounts = []
+        providers.waitingAccounts = []
+        providers.keptAccountsNotice = ""
         providers.modules = []
         providers.startupChoicePending = false
         store.installedProviders = []
