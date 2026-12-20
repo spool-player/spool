@@ -1,4 +1,5 @@
 #include "app/SettingsSyncController.h"
+#include "../cache/DatabaseManagerTestAccess.h"
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -17,6 +18,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUuid>
@@ -433,6 +435,35 @@ void invalidLocalState()
     waitUntil([&] { return replica.sync->status() == "off"; }, "retry recovers a repaired setting");
     replica.edit("theme/reducedMotion", false);
     require(replica.ledger().value("counter") == "42", "the original ledger was read");
+}
+
+void removalDuringLoad()
+{
+    Server server;
+    const auto id = server.add("loading");
+    waitUntil([&] { return server.registry->accountSaved(id); }, "the loading account is saved");
+    Replica replica(server, "loading-state");
+    replica.database.saveSetting("settingsSync/enabled", "false");
+    const auto controls = QStringList { "settingsSync/overrides", "settingsSync/audioFilterRecovery" };
+    for (const auto& key : controls)
+        replica.database.saveSetting(key, QStringLiteral(R"({"%1":{"key":"private"}})").arg(id));
+
+    // Hold the replica's read until the independent registry has committed.
+    // No subsequent account event can rescue a missed reconciliation.
+    QSemaphore resume;
+    DatabaseManagerTestAccess::inspect(replica.database, [&] {
+        QMetaObject::invokeMethod(
+            QAbstractEventDispatcher::instance(), [&] { resume.acquire(); }, Qt::QueuedConnection);
+    });
+    auto loading = replica.sync->loadLocalAsync();
+    server.registry->removeAccount(id);
+    waitUntil([&] { return !server.registry->keptAccountIds().contains(id) && !server.registry->accountSaved(id); },
+        "the removal commits while the replica is still loading");
+    resume.release();
+    QCoro::waitFor(std::move(loading));
+    for (const auto& key : controls)
+        require(!QCoro::waitFor(replica.database.loadSettingAsync(key)).contains(id),
+            "load completion retires sync data removed during the read");
 }
 
 void removedAccountControls()
@@ -1298,6 +1329,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     weakConvergenceAndCas();
     optOutSourceAndRestart();
     invalidLocalState();
+    removalDuringLoad();
     removedAccountControls();
     editDeferralMalformedAndPolicy();
     persistentSelectionOrder();
