@@ -588,9 +588,12 @@ Item {
         readonly property real dropdownInset: hud.tightDropdown ? root.dp(4) : root.dp(16)
         readonly property real dropdownMaxHeight: Math.max(0, dropdownBottom - dropdownInset)
 
+        // Measure with the hinting AppText draws with: Windows rounds each
+        // letter, so the plain width can be too narrow there.
         FontMetrics {
             id: dropdownLabelFont
             font.family: Typography.sans
+            font.hintingPreference: Typography.sansHinting
             font.pixelSize: Metrics.metaSizePx + 2
             font.weight: Font.DemiBold
         }
@@ -598,6 +601,7 @@ Item {
         FontMetrics {
             id: dropdownDetailFont
             font.family: Typography.sans
+            font.hintingPreference: Typography.sansHinting
             font.pixelSize: Metrics.metaSizePx + 1
             font.weight: Font.Normal
         }
