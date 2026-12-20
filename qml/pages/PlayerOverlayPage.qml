@@ -27,6 +27,10 @@ FocusScope {
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
     readonly property bool desktopControlsAvailable: !smartTvPlatform && !touchscreenControls
+    // mpv's software volume/mute scales PCM buffers on webOS (Starfish/Pulse/ALSA),
+    // iOS/tvOS (AudioUnit) and Android (AudioTrack/OpenSL ES), except when SPDIF
+    // passthrough sends undecoded bitstreams straight to the receiver.
+    readonly property bool appVolumeAvailable: !desktopControlsAvailable && hasPlayer && !player.audioPassthroughEnabled
     readonly property int currentSyncDelayMs: syncTarget === "audioOutput" ? Settings.audioDelayMs : syncTarget
                                                                              === "subtitle" ? player.subtitleDelayMs :
                                                                                               player.fileAudioDelayMs
@@ -310,6 +314,15 @@ FocusScope {
                         "action": "speed",
                         "label": "Playback speed"
                     })
+        if (appVolumeAvailable) {
+            values.push({
+                            "action": "volume",
+                            "label": qsTr("Volume")
+                        }, {
+                            "action": "mute",
+                            "label": qsTr("Mute")
+                        })
+        }
         if (ProviderCapabilities.streamQuality)
             values.push({
                             "action": "quality",
@@ -732,6 +745,10 @@ FocusScope {
         // there sets the group's own repeat mode.
         if (action === "speed" && syncPlayActive)
             return "Disabled by SyncPlay"
+        if (action === "volume")
+            return qsTr("App volume")
+        if (action === "mute")
+            return hasPlayer && player.muted ? qsTr("On · App volume") : qsTr("Off · App volume")
         if (action === "repeat")
             return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
         if (action === "sleep") {
@@ -767,6 +784,8 @@ FocusScope {
             return player.selectedSubtitleIndex === index
         if (menuKind === "audio")
             return player.selectedAudioIndex === index
+        if (menuKind === "debug" && debugAction(index) === "mute")
+            return player.muted
         return false
     }
 
@@ -876,9 +895,15 @@ FocusScope {
             App.switchPlaybackSource(option.itemId)
         } else if (kind === "debug") {
             const action = debugAction(index)
-            // The speed row is a stepper, not a destination.
-            if (action === "" || action === "speed" || (action === "nightMode" && !nightModeAvailable))
+            // Stepper rows adjust horizontally rather than opening a submenu.
+            if (action === "" || action === "speed" || action === "volume" || (action === "nightMode" &&
+                                                                               !nightModeAvailable))
                 return
+            if (action === "mute") {
+                if (appVolumeAvailable)
+                    player.toggleMuted()
+                return
+            }
             menuKind = ""
             if (action === "queue") {
                 openQueuePanel()
@@ -1119,6 +1144,11 @@ FocusScope {
     function adjustPlaybackSpeed(direction) {
         if (hasPlayer && !playbackSpeedLocked)
             player.stepPlaybackSpeed(direction)
+    }
+
+    function adjustAppVolume(direction) {
+        if (appVolumeAvailable)
+            player.setVolume(Math.max(0, Math.min(100, Math.round(player.volume) + direction * 5)))
     }
 
     function toggleNightMode() {

@@ -140,6 +140,29 @@
     </message>
 </context>
 <context>
+    <name>PlayerOverlayPage</name>
+    <message>
+        <source>Volume</source>
+        <translation>Volume</translation>
+    </message>
+    <message>
+        <source>Mute</source>
+        <translation>Mute</translation>
+    </message>
+    <message>
+        <source>App volume</source>
+        <translation>App volume</translation>
+    </message>
+    <message>
+        <source>On · App volume</source>
+        <translation>On · App volume</translation>
+    </message>
+    <message>
+        <source>Off · App volume</source>
+        <translation>Off · App volume</translation>
+    </message>
+</context>
+<context>
     <name>PlayerQueuePanel</name>
     <message>
         <source>Queue</source>

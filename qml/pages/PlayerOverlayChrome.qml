@@ -102,8 +102,13 @@ Item {
     }
 
     function routeMenuKey(key, repeat) {
-        if (overlay.debugAction(menuList.currentIndex) === "speed" && InputKeys.isHorizontal(key)) {
+        const action = overlay.debugAction(menuList.currentIndex)
+        if (action === "speed" && InputKeys.isHorizontal(key)) {
             overlay.adjustPlaybackSpeed(key === Qt.Key_Left ? -1 : 1)
+            return true
+        }
+        if (action === "volume" && InputKeys.isHorizontal(key)) {
+            overlay.adjustAppVolume(key === Qt.Key_Left ? -1 : 1)
             return true
         }
         return menuList.routeKey(key, "press", repeat)
@@ -623,7 +628,8 @@ Item {
                 const detail = String(root.overlay.menuDetail(i) || "")
                 const textW = Math.ceil(Math.max(dropdownLabelFont.advanceWidth(label), dropdownDetailFont.advanceWidth(
                                                      detail)))
-                const hasStepper = root.overlay.debugAction(i) === "speed"
+                const action = root.overlay.debugAction(i)
+                const hasStepper = action === "speed" || action === "volume"
                 const needed = textW + rowMargins + bodyMargins + scrollAllowance + (hasStepper ? stepperW : checkWidth)
                       + root.dp(8)
                 if (needed > widest)
@@ -713,28 +719,39 @@ Item {
                     delegate: MenuRow {
                         required property int index
                         required property var modelData
+                        readonly property string rowDebugAction: root.overlay.debugAction(index)
                         width: Math.max(0, menuList.width - (menuScrollBar.visible ? menuScrollBar.width : 0))
                         label: root.overlay.menuLabel(modelData)
                         detail: root.overlay.menuDetail(index)
-                        detailObjectName: root.overlay.debugAction(index) === "repeat" ? "playerRepeatDetail" :
-                                                                                         root.overlay.debugAction(
-                                                                                             index) === "sleep"
-                                                                                         ? "playerSleepDetail" : ""
+                        detailObjectName: rowDebugAction === "repeat" ? "playerRepeatDetail" : rowDebugAction
+                                                                        === "sleep" ? "playerSleepDetail" : ""
                         compact: menuDialog.dropdown || root.overlay.touchscreenControls
                         labelElide: menuDialog.dropdown ? Text.ElideMiddle : Text.ElideRight
                         checked: root.overlay.menuItemSelected(index)
                         Accessible.role: Accessible.MenuItem
-                        Accessible.name: detail ? label + ", " + detail : label
+                        Accessible.name: {
+                            const parts = [label]
+                            if (stepperVisible && stepperText.length > 0)
+                                parts.push(stepperText)
+                            if (detail.length > 0)
+                                parts.push(detail)
+                            return parts.join(", ")
+                        }
                         Accessible.focusable: true
                         Accessible.focused: highlighted && visible
                         Accessible.checked: checked
                         Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
-                        stepperVisible: root.overlay.debugAction(index) === "speed"
-                        stepperEnabled: !root.overlay.syncPlayActive
-                        stepperText: root.overlay.formatPlaybackSpeed(root.overlay.player.effectivePlaybackSpeed)
+                        stepperVisible: rowDebugAction === "speed" || rowDebugAction === "volume"
+                        stepperEnabled: rowDebugAction === "speed" ? !root.overlay.syncPlayActive :
+                                                                     root.overlay.appVolumeAvailable
+                        stepperText: rowDebugAction === "volume" ? (root.overlay.hasPlayer ? Math.round(
+                                                                                                 root.overlay.player.volume)
+                                                                                             + "%" : "100%") :
+                                                                   root.overlay.formatPlaybackSpeed(
+                                                                       root.overlay.player.effectivePlaybackSpeed)
                         stepperEditText: Number(root.overlay.player.effectivePlaybackSpeed || 1).toFixed(2)
-                        stepperEditable: stepperVisible && root.overlay.desktopControlsAvailable
+                        stepperEditable: rowDebugAction === "speed" && root.overlay.desktopControlsAvailable
                         onStepperAccepted: text => {
                             stepperInvalid = !root.overlay.applyPlaybackSpeedText(text)
                             if (!stepperInvalid)
@@ -742,11 +759,17 @@ Item {
                         }
                         onDecreaseRequested: {
                             menuList.currentIndex = index
-                            root.overlay.adjustPlaybackSpeed(-1)
+                            if (rowDebugAction === "volume")
+                                root.overlay.adjustAppVolume(-1)
+                            else
+                                root.overlay.adjustPlaybackSpeed(-1)
                         }
                         onIncreaseRequested: {
                             menuList.currentIndex = index
-                            root.overlay.adjustPlaybackSpeed(1)
+                            if (rowDebugAction === "volume")
+                                root.overlay.adjustAppVolume(1)
+                            else
+                                root.overlay.adjustPlaybackSpeed(1)
                         }
                         onHovered: menuList.currentIndex = index
                         onActivated: {

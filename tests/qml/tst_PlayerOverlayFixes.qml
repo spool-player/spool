@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import Spool
 import "../../qml/pages" as Pages
 import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
@@ -286,6 +287,7 @@ TestCase {
         property bool hasPlaylistItems: true
         property bool canGoPrevious: true
         property bool canGoNext: true
+        property bool shuffled: false
         property string repeatMode: "RepeatNone"
         property var outline: playQueueOutline
         property var currentEntry: ({
@@ -404,10 +406,17 @@ TestCase {
         player.currentChapter = 0
         player.selectedAudioIndex = 0
         player.selectedSubtitleIndex = 0
+        player.volume = 100
+        player.muted = false
+        player.audioPassthroughEnabled = false
+        player.errorText = ""
+        player.playbackSpeed = 1
+        player.effectivePlaybackSpeed = 1
         player.debugOsdVisible = false
         liveTv.targetChannel = ({})
         liveTv.pendingNumber = ""
         playQueue.count = 2
+        playQueue.shuffled = false
         playQueue.currentEntry = {
             "movieId": "mov-01",
             "title": "Horizon Drift",
@@ -934,5 +943,92 @@ TestCase {
         diag.anchorBottom = true
         diag.bottomInset = 200
         verify(panel.y + panel.height <= diag.height - 200, "Diagnostics moves to bottom-right above controls")
+    }
+
+    function test_volumeAndMuteRowsOnTouchAndTvOnly() {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        try {
+            // Desktop: volume stays in transport bar, not duplicated in settings menu.
+            Platform.isTV = false
+            Platform.touchscreen = false
+            const desktopOverlay = createTemporaryObject(overlayComponent, testCase)
+            verify(desktopOverlay)
+            verify(!desktopOverlay.debugOptions.some(o => o.action === "volume" || o.action === "mute"),
+                   "desktop menu must not show Volume or Mute rows")
+
+            // Touch: Volume stepper (0..100 step 5) + Mute toggle with "App volume".
+            Platform.isTV = false
+            Platform.touchscreen = true
+            const touchOverlay = createTemporaryObject(overlayComponent, testCase)
+            verify(touchOverlay)
+            touchOverlay.openMenu("debug")
+            tryVerify(() => touchOverlay.menuKind === "debug")
+            const volumeIdx = touchOverlay.debugOptions.findIndex(o => o.action === "volume")
+            const muteIdx = touchOverlay.debugOptions.findIndex(o => o.action === "mute")
+            verify(volumeIdx >= 0 && muteIdx >= 0, "touch menu must expose Volume and Mute rows")
+            compare(touchOverlay.menuDetail(volumeIdx), "App volume")
+            verify(touchOverlay.menuDetail(muteIdx).indexOf("App volume") >= 0)
+
+            waitForRendering(touchOverlay)
+            const menuPanel = Utils.find(touchOverlay, it => it.objectName === "playerOptionMenu")
+            verify(menuPanel)
+            const menuList = Utils.list(menuPanel)
+            verify(menuList)
+            menuList.currentIndex = volumeIdx
+            menuList.positionViewAtIndex(volumeIdx, ListView.Contain)
+            waitForRendering(touchOverlay)
+            const volRow = menuList.itemAtIndex(volumeIdx)
+            verify(volRow && volRow.stepperVisible)
+            compare(volRow.stepperText, "100%")
+            volRow.decreaseRequested()
+            compare(player.volume, 95)
+            compare(volRow.stepperText, "95%")
+            volRow.increaseRequested()
+            compare(player.volume, 100)
+            // Clamps at 100 and 0.
+            volRow.increaseRequested()
+            compare(player.volume, 100)
+            player.volume = 0
+            volRow.decreaseRequested()
+            compare(player.volume, 0)
+
+            touchOverlay.activateMenuItem(muteIdx)
+            verify(player.muted, "activating Mute toggles player.muted on")
+            verify(touchOverlay.menuItemSelected(muteIdx))
+            touchOverlay.activateMenuItem(muteIdx)
+            verify(!player.muted, "activating Mute toggles player.muted off")
+
+            // TV remote: Left/Right on Volume steps by 5; OK on Mute toggles mute.
+            Platform.isTV = true
+            Platform.touchscreen = false
+            player.volume = 50
+            player.muted = false
+            const tvOverlay = createTemporaryObject(overlayComponent, testCase)
+            verify(tvOverlay)
+            tvOverlay.openMenu("debug")
+            tryVerify(() => tvOverlay.menuKind === "debug")
+            const tvMenuPanel = Utils.find(tvOverlay, it => it.objectName === "playerOptionMenu")
+            const tvList = Utils.list(tvMenuPanel)
+            const tvVolIdx = tvOverlay.debugOptions.findIndex(o => o.action === "volume")
+            const tvMuteIdx = tvOverlay.debugOptions.findIndex(o => o.action === "mute")
+            verify(tvVolIdx >= 0 && tvMuteIdx >= 0, "TV menu must expose Volume and Mute rows")
+            tvList.currentIndex = tvVolIdx
+            verify(tvOverlay.routeKey(Qt.Key_Left, "press", false))
+            compare(player.volume, 45)
+            verify(tvOverlay.routeKey(Qt.Key_Right, "press", false))
+            compare(player.volume, 50)
+            tvList.currentIndex = tvMuteIdx
+            tvOverlay.activate()
+            verify(player.muted)
+
+            // Hidden when audio passthrough bypasses mpv software gain.
+            player.audioPassthroughEnabled = true
+            verify(!tvOverlay.debugOptions.some(o => o.action === "volume" || o.action === "mute"),
+                   "passthrough must hide Volume and Mute rows")
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+        }
     }
 }
