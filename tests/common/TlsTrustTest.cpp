@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -122,6 +123,7 @@ SPOOL_TEST_MAIN("tls-trust")
 
     QTemporaryDir settingsDirectory;
     require(settingsDirectory.isValid(), "temporary settings directory was not created");
+    qputenv("SPOOL_CACHE_HOME", settingsDirectory.path().toUtf8());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
     QSettings().clear();
@@ -198,12 +200,25 @@ SPOOL_TEST_MAIN("tls-trust")
         require(directory.isValid(), "a private playback bundle directory exists");
         restored.rememberCertificate(url, certificate);
         const auto path = Spool::writeTrustBundle(directory.path(), restored.rememberedCertificatePems());
+#if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
+        require(QDir(settingsDirectory.path()).mkpath("tls"), "temporary leaf cache");
+        QFile leaf(settingsDirectory.filePath(
+            "tls/" + QString::fromLatin1(TlsTrustController::fingerprint(certificate)) + ".pem"));
+        require(leaf.open(QIODevice::WriteOnly) && leaf.write(certificate.toPem()) > 0, "playback cached a leaf");
+        leaf.close();
+#endif
         QUrl shared = url;
         shared.setScheme("wss");
         shared.setPath("/socket");
         restored.forgetUnusedOrigins({ url }, { shared }, directory.path());
         require(restored.isTrusted(url, certificate), "a kept account still needs this server's certificate");
+#if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
+        require(leaf.exists(), "a shared server keeps the playback leaf");
+#endif
         restored.forgetUnusedOrigins({ shared }, {}, directory.path());
+#if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
+        require(!leaf.exists(), "forgetting the last endpoint erases the cached leaf");
+#endif
         QFile bundle(path);
         require(restored.rememberedCertificates().isEmpty() && !TlsTrustController().isTrusted(url, certificate)
                 && (!bundle.exists()
@@ -211,6 +226,18 @@ SPOOL_TEST_MAIN("tls-trust")
             "the last removal forgets the endpoint on disk and in playback's bundle");
     }
 
+#if defined(Q_OS_UNIX)
+    {
+        QTemporaryDir directory;
+        restored.rememberCertificate(url, certificate);
+        const auto path = Spool::writeTrustBundle(directory.path(), restored.rememberedCertificatePems());
+        if (!QSslConfiguration::defaultConfiguration().caCertificates().isEmpty()) {
+            require(QFile::setPermissions(path, QFileDevice::ReadOwner), "make the bundle read only");
+            restored.forgetUnusedOrigins({ url }, {}, directory.path());
+            require(QFile::exists(path), "a failed bundle rewrite does not delete the existing bundle");
+        }
+    }
+#endif
     trust.removeRemembered(storedKey);
     require(request(manager, url, "after forgetting").error != QNetworkReply::NoError && trust.pending(),
         "a forgotten certificate should fail closed on the next request");

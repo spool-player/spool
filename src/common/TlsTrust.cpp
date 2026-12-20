@@ -1,4 +1,5 @@
 #include "TlsTrust.h"
+#include "../platform/PlatformPaths.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -47,8 +48,6 @@ QString writeTrustBundle(const QString& directory, const QList<QByteArray>& reme
         if (!pem.isEmpty())
             bundleBytes.append(pem);
     }
-    if (bundleBytes.isEmpty())
-        return {};
 
     const QString path = QDir(directory).filePath(QStringLiteral("ca-bundle.pem"));
     const QByteArray digest = QCryptographicHash::hash(bundleBytes, QCryptographicHash::Sha256);
@@ -59,6 +58,12 @@ QString writeTrustBundle(const QString& directory, const QList<QByteArray>& reme
     // Held across the write: preparation workers can overlap, and the cache
     // must name the digest of the bundle that is actually on disk.
     QMutexLocker locker(&bundleMutex);
+    if (bundleBytes.isEmpty()) {
+        // No roots at all (some platforms expose none). Only this case
+        // retires the file. A failed atomic replacement must leave it intact.
+        QFile::remove(path);
+        return {};
+    }
     if (cachedPath == path && cachedDigest == digest && QFileInfo::exists(path))
         return path;
 
@@ -286,9 +291,8 @@ void TlsTrustController::forgetUnusedOrigins(
     // Playback normally refreshes this file when it opens the next video.
     // The device may change hands before then.
     const auto path = QDir(bundleDirectory).filePath(QStringLiteral("ca-bundle.pem"));
-    if (!bundleDirectory.isEmpty() && QFileInfo::exists(path)
-        && writeTrustBundle(bundleDirectory, rememberedCertificatePems()).isEmpty())
-        QFile::remove(path);
+    if (!bundleDirectory.isEmpty() && QFileInfo::exists(path))
+        writeTrustBundle(bundleDirectory, rememberedCertificatePems());
     emit rememberedCertificatesChanged();
 }
 
@@ -495,6 +499,16 @@ void TlsTrustController::reloadRemembered()
             < right.toMap().value(QStringLiteral("authority")).toString();
     });
     QMutexLocker locker(&m_mutex);
+    // Playback also caches individual leaves by verified digest. The same
+    // leaf can still be trusted on another port or another server.
+    for (const auto& digest : std::as_const(m_fingerprints)) {
+        if (!fingerprints.key(digest).isEmpty())
+            continue;
+        const auto cache = startupCacheRoot({});
+        if (!cache.isEmpty())
+            QFile::remove(
+                QDir(cache).filePath(QStringLiteral("tls/") + QString::fromLatin1(digest) + QStringLiteral(".pem")));
+    }
     m_fingerprints = std::move(fingerprints);
     m_certificates = std::move(certificates);
     m_rememberedCertificates = std::move(entries);
