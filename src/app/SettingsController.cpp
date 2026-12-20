@@ -1562,8 +1562,6 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
     }
     case SettingTarget::RemoteControlTargetEnabled:
         m_remoteControlTargetEnabled = value.toBool();
-        if (apply || !m_localSettingsLoaded)
-            emit remoteControlTargetEnabledChanged(m_remoteControlTargetEnabled);
         break;
     case SettingTarget::ToneMappingVisualization:
         m_toneMappingVisualizationEnabled = value.toBool();

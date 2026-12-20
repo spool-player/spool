@@ -276,9 +276,13 @@ AppController::AppController(
     connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
     connect(provider, &SourceHub::accountEvent, this,
         [this](const QString& accountId, const QString& type, const QVariantMap& payload) {
-            if (type == QStringLiteral("remote"))
-                handleRemoteCommand(accountId, payload);
-            else if (type == QStringLiteral("playbackQueueStatus")
+            if (type == QStringLiteral("remote")) {
+                // The viewer's switch decides here, whatever a provider announced.
+                if (m_settings->remoteControlTargetEnabled())
+                    handleRemoteCommand(accountId, payload);
+                else
+                    qInfo() << "remote: refused, remote control is off";
+            } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(
                     QStringLiteral("This provider could not synchronize the playback queue. Playback continues."));
