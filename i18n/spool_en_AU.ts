@@ -140,6 +140,17 @@
     </message>
 </context>
 <context>
+    <name>PlayerOverlayChrome</name>
+    <message>
+        <source>Try again</source>
+        <translation>Try again</translation>
+    </message>
+    <message>
+        <source>Trying again...</source>
+        <translation>Trying again...</translation>
+    </message>
+</context>
+<context>
     <name>PlayerOverlayPage</name>
     <message>
         <source>Volume</source>

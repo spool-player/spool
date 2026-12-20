@@ -63,6 +63,7 @@ class AppController final : public QObject {
     // shell can hold the player surface up instead of dropping to the page
     // behind it for the length of a negotiate.
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
+    Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
     Q_PROPERTY(QString startupError READ startupError NOTIFY startupErrorChanged)
@@ -185,6 +186,11 @@ public:
     bool handleLocalControl(const QVariantMap& command);
     Q_INVOKABLE void transferPlaybackToRemote();
     void stopPlayback();
+    Q_INVOKABLE void retryPlayback();
+    bool playbackRetrying() const
+    {
+        return m_playbackRetrying;
+    }
     void stepLocalPlaybackQueue(int direction);
     Q_INVOKABLE void playQueueNext();
     Q_INVOKABLE void playQueuePrevious();
@@ -288,6 +294,7 @@ public:
 signals:
     void busyChanged();
     void playbackTransitionChanged();
+    void playbackRetryingChanged();
     void sleepTimerChanged();
     void upNextItemChanged();
     void upNextCountdownChanged();
@@ -311,6 +318,7 @@ signals:
 private:
     int claimInstanceSlot();
     void setBusy(bool busy, const QString& busyText = {});
+    void setPlaybackRetrying(bool retrying);
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetApplicationState();
@@ -469,6 +477,11 @@ private:
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
     bool m_busy = false;
     bool m_playbackTransition = false;
+    bool m_playbackRetrying = false;
+    qint64 m_retryPositionTicks = 0;
+    QList<QUrl> m_lastLocalFiles;
+    qint64 m_lastLocalPositionTicks = 0;
+    bool m_lastLocalMuted = false;
     quint64 m_playbackTransitionGeneration = 0;
     // A lookup accepted on the user's behalf is still the current intent;
     // completion notifications must not treat its target as stale.

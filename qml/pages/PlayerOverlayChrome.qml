@@ -427,9 +427,9 @@ Item {
 
         ColumnLayout {
             id: hudColumn
-            // Two rows of controls need more than the fixed height, so they
-            // grow upward from the foot instead.
-            height: actionRow.singleRow && !hud.compactHud ? parent.height : undefined
+            // Two rows of controls or an error bar need more than the fixed
+            // height, so they grow upward from the foot instead.
+            height: actionRow.singleRow && !hud.compactHud && !errorRow.visible ? parent.height : undefined
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -494,13 +494,45 @@ Item {
                 overlay: root.overlay
             }
 
-            AppText {
+            GridLayout {
+                id: errorRow
+                objectName: "playerErrorRow"
                 Layout.fillWidth: true
-                visible: root.overlay.hasPlayer && root.overlay.player.errorText.length > 0
-                text: root.overlay.hasPlayer ? root.overlay.player.errorText : ""
-                color: Theme.errorText
-                font.pixelSize: root.dp(18)
-                wrapMode: Text.Wrap
+                visible: root.overlay.hasError
+                columns: hud.compactHud ? 1 : 2
+                columnSpacing: root.dp(16)
+                rowSpacing: root.dp(10)
+
+                AppText {
+                    objectName: "playerErrorText"
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    text: root.overlay.hasPlayer ? root.overlay.player.errorText : ""
+                    color: Theme.errorText
+                    font.pixelSize: root.dp(18)
+                    wrapMode: Text.Wrap
+                }
+
+                AppText {
+                    objectName: "playerRetryingLabel"
+                    visible: root.overlay.retryingPlayback
+                    Layout.alignment: hud.compactHud ? Qt.AlignLeft : (Qt.AlignRight | Qt.AlignVCenter)
+                    text: qsTr("Trying again...")
+                    color: Theme.textSecondary
+                    font.pixelSize: root.dp(18)
+                    font.weight: Font.DemiBold
+                }
+
+                ActionButton {
+                    id: retryButton
+                    objectName: "playerRetryButton"
+                    visible: root.overlay.retryButtonVisible
+                    Layout.alignment: hud.compactHud ? Qt.AlignLeft : (Qt.AlignRight | Qt.AlignVCenter)
+                    kind: "primary"
+                    text: qsTr("Try again")
+                    focused: root.overlay.isControlsActive() && root.overlay.focusZone === "errorRetry"
+                    onClicked: root.overlay.retryPlayback()
+                }
             }
         }
     }

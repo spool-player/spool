@@ -59,6 +59,7 @@ public:
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("itemActions"));
         capabilities.append(QStringLiteral("remoteTargets"));
+        capabilities.append(QStringLiteral("liveTv"));
         if (!capabilities.contains(QStringLiteral("userState")))
             capabilities.append(QStringLiteral("userState"));
         if (!reporting)
@@ -71,6 +72,7 @@ export function createSource(configuration, sourceHost) {
     const items = {};
     for (let i = 0; i < 20; ++i)
         items['m' + i] = {id: 'm' + i, title: 'Movie ' + i, type: 'Movie', runtimeTicks: '600000000'};
+    items['ch1'] = {id: 'ch1', title: 'Channel 1', type: 'TvChannel', tunable: true};
     // Replies the test holds back, by call ('items:m1', 'resolve:m1'), so it
     // decides which of two requests finishes first.
     const held = {};
@@ -81,12 +83,13 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
-    const played = [], reports = [], starts = [];
+    const played = [], reports = [], starts = [], resolved = [];
     let offline = false;
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
-        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true}}; },
+        describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true, liveTv: true}}; },
+        channels() { return {items: [items['ch1']], exhausted: true}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
@@ -130,7 +133,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, starts, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, starts, resolved, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
         played(args) {
@@ -144,6 +147,7 @@ export function createSource(configuration, sourceHost) {
         },
         resolve(args) {
             starts.push(args.positionTicks);
+            resolved.push(args.itemId + '@' + String(args.positionTicks));
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -695,6 +699,73 @@ void lifecycle(QGuiApplication& application)
         "application exit stops playback and drains the held stop");
 }
 
+void retryPlaybackPreservesItemPositionLiveLooseAndQueue()
+{
+    Fixture f;
+    // 1. Item in the middle of a queue keeps queue, index, and saved position.
+    auto queueItems = f.movies(3);
+    queueItems[1].resumeTicks = 123'000'000;
+    f.app->playQueue()->playNow(queueItems, 1, false);
+    f.app->playQueueItem(1);
+    waitUntil([&] { return f.errorToasts == 1; }, "middle queue item fails initial resolve");
+    require(f.current() == QStringLiteral("m1") && f.app->playQueue()->currentIndex() == 1
+            && f.queue() == QStringList({ QStringLiteral("m0"), QStringLiteral("m1"), QStringLiteral("m2") }),
+        "queue and currentIndex stay on the middle item after failure");
+
+    // Simulate failure at a mid-playback position (250s) and trigger manual retry.
+    emit f.player->playbackLoadFailed(
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Stream lost"), false, -1, -1, std::nullopt);
+    require(!f.app->property("playbackRetrying").toBool(), "non-retryable failure is not auto-retrying");
+    require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "AppController exposes retryPlayback()");
+    waitUntil([&] { return f.errorToasts == 2; }, "manual retry re-resolves the failed item");
+    const QStringList resolvedAfterQueue = f.stats().value(QStringLiteral("resolved")).toStringList();
+    require(resolvedAfterQueue.last() == QStringLiteral("m1@250000000"),
+        "manual retry restarts the same middle queue item at the same position");
+    require(f.app->playQueue()->currentIndex() == 1
+            && f.queue() == QStringList({ QStringLiteral("m0"), QStringLiteral("m1"), QStringLiteral("m2") }),
+        "manual retry preserves queue order and current index");
+
+    // 2. Automatic codec fallback sets playbackRetrying until it gives up.
+    f.hold(QStringLiteral("resolve:m1"));
+    emit f.player->playbackLoadFailed(
+        f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, -1, -1, std::nullopt);
+    waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "codec fallback auto-retry started");
+    require(f.app->property("playbackRetrying").toBool(), "playbackRetrying is true while Spool retries on its own");
+    f.release(QStringLiteral("resolve:m1"));
+    waitUntil([&] { return f.errorToasts == 3; }, "codec fallback attempt fails");
+    require(!f.app->property("playbackRetrying").toBool(), "playbackRetrying clears once auto-retry fails");
+
+    // 3. Live channel retries at position 0 (live edge).
+    f.app->playItemId(f.scoped(QStringLiteral("ch1")));
+    waitUntil([&] { return f.errorToasts == 4; }, "live channel fails initial resolve");
+    require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "live retry invokes retryPlayback()");
+    waitUntil([&] { return f.errorToasts == 5; }, "live channel retry re-resolves");
+    const QStringList resolvedAfterLive = f.stats().value(QStringLiteral("resolved")).toStringList();
+    require(resolvedAfterLive.last() == QStringLiteral("ch1@0"), "live channel retry starts at live edge (0)");
+
+    // 4. Loose local file retries the same file at the same position.
+    const PlaybackSession loose = SpoolTests::audioSession(f.directory.path(), QStringLiteral("loose-retry"), 15);
+    const QUrl localUrl(loose.url);
+    QStringList localTitles;
+    QList<double> localStartPositions;
+    QObject::connect(f.player.get(), &PlayerController::sessionActiveChanged, f.player.get(), [&] {
+        if (f.player->sessionActive()) {
+            localTitles.append(f.player->title());
+            localStartPositions.append(f.player->positionSeconds());
+        }
+    });
+    f.app->playExternalFiles({ localUrl }, false, 50'000'000, true);
+    waitUntil([&] { return !f.player->sessionActive() && !localTitles.isEmpty(); }, "loose file attempt settles");
+    require(localTitles.last() == QStringLiteral("loose-retry.wav") && qAbs(localStartPositions.last() - 5.0) < 0.01,
+        "initial loose file starts at 5 s");
+    emit f.player->localEntryEnded(QStringLiteral("1"), 70'000'000, false);
+    require(QMetaObject::invokeMethod(f.app.get(), "retryPlayback"), "loose file retry invokes retryPlayback()");
+    waitUntil(
+        [&] { return localTitles.size() == 2 && !f.player->sessionActive(); }, "loose file retry restarts and settles");
+    require(localTitles.last() == QStringLiteral("loose-retry.wav") && qAbs(localStartPositions.last() - 7.0) < 0.01,
+        "loose file retries the same file at its saved position (7 s)");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("app-controller")
@@ -720,6 +791,7 @@ SPOOL_TEST_MAIN("app-controller")
     editAfterFailedStop();
     stopAcceptance(true);
     stopAcceptance(false);
+    retryPlaybackPreservesItemPositionLiveLooseAndQueue();
     lifecycle(application);
     std::cout << "app-controller: shuffle, remote queueing, failed plays and browse refresh passed\n";
     return 0;

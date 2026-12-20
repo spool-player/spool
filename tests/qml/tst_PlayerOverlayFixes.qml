@@ -32,7 +32,12 @@ TestCase {
         id: app
         property bool busy: false
         property bool playbackTransition: false
+        property bool playbackRetrying: false
         property string busyText: ""
+        property int retryCalls: 0
+        function retryPlayback() {
+            ++retryCalls
+        }
         property var playbackAlternates: []
         property var upNextItem: ({
                                       "title": ""
@@ -258,7 +263,9 @@ TestCase {
         function setVolume(v) {
             volume = v
         }
+        property int stopCalls: 0
         function stopWithReason() {
+            ++stopCalls
         }
         function toggleDebugOsd() {
             debugOsdVisible = !debugOsdVisible
@@ -396,6 +403,9 @@ TestCase {
 
         app.playingItemId = "mov-01"
         app.playbackTransition = false
+        app.playbackRetrying = false
+        app.retryCalls = 0
+        player.stopCalls = 0
         player.sessionActive = true
         player.live = false
         player.seekable = true
@@ -1122,5 +1132,65 @@ TestCase {
         verify(overlay.routeKey(Qt.Key_Red, "release", false))
         compare(guideRequests, 3)
         settings.redButtonAction = ""
+    }
+
+    function test_errorPinsControlsFocusesRetryAndShowsAutoRetry() {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        Platform.isTV = true
+        Platform.touchscreen = false
+        try {
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.controlsVisible = false
+            waitForRendering(overlay)
+
+            // Setting an error pins controls, focuses "Try again", and prevents fade-out.
+            player.errorText = "Stream failed to open."
+            waitForRendering(overlay)
+            verify(overlay.isPinned(), "error state must pin controls")
+            verify(overlay.controlsVisible, "error state must reveal controls")
+            verify(!overlay.hideControls(), "autohide must not dismiss controls while error is shown")
+            compare(overlay.focusZone, "errorRetry")
+
+            const errText = Utils.find(overlay, it => it.objectName === "playerErrorText")
+            const retryBtn = Utils.find(overlay, it => it.objectName === "playerRetryButton")
+            const retryingLbl = Utils.find(overlay, it => it.objectName === "playerRetryingLabel")
+            verify(errText && errText.visible && errText.text === "Stream failed to open.")
+            verify(retryBtn && retryBtn.visible, "Try again button must be visible on error")
+            compare(retryBtn.text, "Try again")
+            verify(retryBtn.focused, "Try again button must be focused when error appears")
+            verify(!retryingLbl || !retryingLbl.visible)
+
+            // Activating via remote OK calls App.retryPlayback().
+            overlay.activate()
+            compare(app.retryCalls, 1)
+
+            // Tapping / clicking Try again also calls App.retryPlayback().
+            mouseClick(retryBtn, retryBtn.width / 2, retryBtn.height / 2)
+            compare(app.retryCalls, 2)
+
+            // While Spool retries on its own, show "Trying again..." and hide the button.
+            app.playbackRetrying = true
+            waitForRendering(overlay)
+            verify(!retryBtn.visible, "Try again button must hide during automatic retry")
+            verify(retryingLbl && retryingLbl.visible, "Trying again... label must show during automatic retry")
+            compare(retryingLbl.text, "Trying again...")
+            overlay.activate()
+            compare(app.retryCalls, 2, "activating while auto-retrying must not double-retry")
+
+            // When automatic retry gives up, Try again reappears and regains focus.
+            app.playbackRetrying = false
+            waitForRendering(overlay)
+            verify(retryBtn.visible && retryBtn.focused)
+            compare(overlay.focusZone, "errorRetry")
+
+            // Back still leaves playback even though controls are pinned by the error.
+            verify(overlay.back())
+            compare(player.stopCalls, 1)
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+        }
     }
 }

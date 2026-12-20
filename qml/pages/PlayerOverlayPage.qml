@@ -11,6 +11,9 @@ FocusScope {
     readonly property var player: Player
     readonly property var playQueue: PlayQueue
     readonly property bool hasPlayer: player.sessionActive
+    readonly property bool hasError: hasPlayer && player.errorText.length > 0
+    readonly property bool retryingPlayback: Boolean(App.playbackRetrying)
+    readonly property bool retryButtonVisible: hasError && !retryingPlayback
     readonly property bool liveStream: hasPlayer && player.live
     readonly property bool canSeek: !liveStream || player.seekable
     readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
@@ -576,8 +579,14 @@ FocusScope {
     }
 
     function isPinned() {
-        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || browsePanelVisible
-                || chaptersPanelVisible || (upNextVisible && focusZone === "upNext")
+        return audioOnly || scrubbing || hasError || isMenuOpen() || audioSyncVisible || queuePanelVisible
+                || browsePanelVisible || chaptersPanelVisible || (upNextVisible && focusZone === "upNext")
+    }
+
+    function retryPlayback() {
+        if (!retryButtonVisible)
+            return
+        App.retryPlayback()
     }
 
     function isControlsActive() {
@@ -1440,6 +1449,8 @@ FocusScope {
             App.dismissUpNext()
             return true
         }
+        if (hasError)
+            return leavePlayback()
 
         if (touchscreenControls)
             return leavePlayback()
@@ -1544,6 +1555,11 @@ FocusScope {
             leavePlayback()
             return
         }
+        if (focusZone === "errorRetry") {
+            if (retryButtonVisible)
+                retryPlayback()
+            return
+        }
         if (input.activateSegment())
             return
         if (focusZone === "timeline") {
@@ -1573,15 +1589,37 @@ FocusScope {
         browsePanelVisible = false
         queuePanelVisible = false
         browsePanelLoaded = false
-        focusZone = defaultZone
+        focusZone = visible && retryButtonVisible ? "errorRetry" : defaultZone
         chapterMenuRow = -1
         chaptersPanelVisible = false
         actionIndex = pauseActionIndex
         controlsVisible = visible
-        if (visible)
+        if (visible && !isPinned())
             restartAutohide()
         if (visible && hasPlayer && player.fileLoaded)
             tooltipSessionHadFile = true
+    }
+
+    onHasErrorChanged: {
+        if (hasError) {
+            controlsVisible = true
+            autohide.stop()
+            if (!retryingPlayback)
+                focusZone = "errorRetry"
+        } else {
+            if (focusZone === "errorRetry")
+                focusZone = defaultZone
+            maybeRestartAutohide()
+        }
+    }
+    onRetryingPlaybackChanged: {
+        if (hasError && !retryingPlayback) {
+            controlsVisible = true
+            autohide.stop()
+            focusZone = "errorRetry"
+        } else if (retryingPlayback && focusZone === "errorRetry") {
+            focusZone = defaultZone
+        }
     }
 
     onVisibleChanged: resetForVisibility()

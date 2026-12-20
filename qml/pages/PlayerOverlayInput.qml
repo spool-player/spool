@@ -100,12 +100,24 @@ Item {
         const visibleActions = overlay.barActions !== undefined ? overlay.barActions : overlay.actions
         const timelineFocusable = overlay.canSeek
         if (key === Qt.Key_Up) {
+            if (zone === "errorRetry") {
+                overlay.showControls("actions")
+                return true
+            }
             overlay.showControls(zone === "actions" ? (timelineFocusable ? "timeline" : (overlay.segmentPromptVisible
                                                                                          ? "skip" : "back")) : zone
                                                       === "timeline" && overlay.segmentPromptVisible ? "skip" : "back")
             return true
         }
         if (key === Qt.Key_Down) {
+            if (zone === "errorRetry") {
+                overlay.showControls("errorRetry")
+                return true
+            }
+            if (zone === "actions" && overlay.retryButtonVisible) {
+                overlay.showControls("errorRetry")
+                return true
+            }
             if (zone === "actions" && visibleActions[overlay.actionIndex] === "pause") {
                 overlay.openAudioSync()
                 return true
@@ -119,6 +131,10 @@ Item {
             return true
         }
         if (key === Qt.Key_Left) {
+            if (overlay.focusZone === "errorRetry") {
+                overlay.showControls("errorRetry")
+                return true
+            }
             if (overlay.focusZone === "skipDismiss") {
                 overlay.focusZone = "skip"
             } else if (overlay.focusZone === "timeline") {
@@ -134,6 +150,10 @@ Item {
             return true
         }
         if (key === Qt.Key_Right) {
+            if (overlay.focusZone === "errorRetry") {
+                overlay.showControls("errorRetry")
+                return true
+            }
             if (overlay.focusZone === "skip")
                 overlay.focusZone = "skipDismiss"
             else if (overlay.focusZone === "timeline")

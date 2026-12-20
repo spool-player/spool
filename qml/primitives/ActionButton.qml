@@ -7,10 +7,12 @@ T.Control {
     property string kind: "secondary"
     property string iconName: ""
     property bool pointerHovered: hover.hovered
+    property bool focused: false
     property string text: ""
     property string captionObjectName: ""
     property int minimumWidth: Metrics.scaled(132)
     signal clicked
+    readonly property bool showFocus: (Metrics.keyboardFocusActive && root.activeFocus) || root.focused
     readonly property color foreground: !enabled ? Theme.textMuted : kind === "primary" || kind === "blue"
                                                    ? Theme.accentText : kind === "danger" ? Theme.errorText :
                                                                                             Theme.textPrimary
@@ -21,7 +23,7 @@ T.Control {
     Accessible.role: Accessible.Button
     Accessible.name: text
     Accessible.focusable: enabled
-    Accessible.focused: activeFocus
+    Accessible.focused: activeFocus || focused
     Accessible.pressed: tap.pressed
     Accessible.onPressAction: if (enabled)
                                   clicked()
@@ -38,18 +40,18 @@ T.Control {
                                                                                                     === "flat"
                                                                                                     ? "transparent" :
                                                                                                       Theme.bgPanel
-        border.width: Metrics.keyboardFocusActive && root.activeFocus ? Theme.focusBorderWidth : root.pointerHovered ? Theme.hoverBorderWidth :
-                                                                                                                       root.kind
-                                                                                                                       === "flat"
-                                                                                                                       ? 0 : Theme.hoverBorderWidth
-        border.color: root.kind === "blue" ? (Metrics.keyboardFocusActive && root.activeFocus ? Theme.textPrimary : Qt.darker(Theme.paletteBlue,
-                                                                                                                              1.4)) : !root.enabled
-                                             ? Theme.border : Metrics.keyboardFocusActive && root.activeFocus
-                                               ? Theme.textPrimary : root.pointerHovered ? Theme.borderStrong :
-                                                                                           root.kind === "primary"
-                                                                                           ? Theme.accentDim :
-                                                                                             root.kind === "danger"
-                                                                                             ? Qt.rgba(Theme.errorText.r,
+        border.width: root.showFocus ? Theme.focusBorderWidth : root.pointerHovered ? Theme.hoverBorderWidth :
+                                                                                      root.kind === "flat" ? 0 :
+                                                                                                             Theme.hoverBorderWidth
+        border.color: root.kind === "blue" ? (root.showFocus ? Theme.textPrimary : Qt.darker(Theme.paletteBlue, 1.4)) :
+                                             !root.enabled ? Theme.border : root.showFocus ? Theme.textPrimary :
+                                                                                             root.pointerHovered
+                                                                                             ? Theme.borderStrong :
+                                                                                               root.kind === "primary"
+                                                                                               ? Theme.accentDim :
+                                                                                                 root.kind === "danger"
+                                                                                                 ? Qt.rgba(
+                                                                                                       Theme.errorText.r,
                                                                                                        Theme.errorText.g,
                                                                                                        Theme.errorText.b,
                                                                                                        0.35) : Theme.border
