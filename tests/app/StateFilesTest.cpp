@@ -359,16 +359,36 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
     require(saved.value("accounts") == QJsonArray {}, "the waiting account does not return at the next start");
 }
 
-void localFolderRemoval(const QString& directory)
+void removalClearsStores(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
     DatabaseManager database;
     require(database.initialize(QDir(directory).filePath("cache.sqlite")), "local state database opens");
-    const QJsonObject row { { "id", account }, { "module", "spool.local" }, { "label", "Local" } };
+    const QUrl origin("https://test.invalid");
+    const QJsonObject row { { "id", account }, { "module", "spool.local" }, { "label", "Local" },
+        { "origins", QJsonArray { origin.toString() } } };
     database.saveSetting(QString(ProviderAccountsKey),
         QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { row } } }).toJson()));
     ProviderRegistry registry(&database);
-    connectLocalStateCleanup(registry, directory);
+    const auto library = SourceHub::scoped(account, "library");
+    const auto view = libraryViewSettingsKey(account, library);
+    const auto legacy = u"browse/libraryViews/v1/legacy"_s;
+    QSettings settings;
+    settings.setValue(view, "saved");
+    settings.setValue(legacy, "old");
+    settings.setValue("home/libraryOrder", QStringList { library });
+    settings.setValue("home/hiddenLibraries", QStringList { library });
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    const QSslCertificate cert(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem")));
+    trust.rememberCertificate(origin, cert);
+    const auto bundle = writeTrustBundle(directory, trust.rememberedCertificatePems());
+    require(trust.isTrusted(origin, cert) && read(bundle).contains(cert.toPem()), "playback trusts the saved endpoint");
+    ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    const auto picture = QDir(directory).filePath("pictures/title");
+    require(QDir(directory).mkpath("pictures"), "a picture folder exists");
+    write(picture, "art");
+    connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
     QCoro::waitFor(registry.restore());
     const auto owned = localStateDirectory(directory, account);
     const auto sibling = localStateDirectory(directory, "second");
@@ -380,6 +400,13 @@ void localFolderRemoval(const QString& directory)
     registry.removeAccount(account);
     require(QDir(owned).exists(), "local progress remains until the removal commits");
     SpoolTests::waitUntil([&] { return registry.keptAccountIds().isEmpty(); }, "removed local folder account");
+    require(!settings.contains(view) && !settings.contains(legacy), "one removal clears both generations of views");
+    require(libraries.hiddenLibraryIds().isEmpty() && settings.value("home/libraryOrder").toStringList().isEmpty()
+            && settings.value("home/hiddenLibraries").toStringList().isEmpty(),
+        "the removed library loses its order and hidden slots");
+    require(!trust.isTrusted(origin, cert) && (!QFile::exists(bundle) || !read(bundle).contains(cert.toPem())),
+        "removal forgets both the endpoint and its playback trust");
+    SpoolTests::waitUntil([&] { return !QFile::exists(picture); }, "the last saved removal clears the artwork cache");
     require(!QDir(owned).exists() && QDir(sibling).exists("position.json") && QDir(offline).exists("position.json"),
         "a saved removal erases only its local folder progress");
 }
@@ -681,12 +708,17 @@ SPOOL_TEST_MAIN("state-files")
         return root.filePath(name);
     };
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+    qputenv("SPOOL_CACHE_HOME", root.path().toUtf8());
+    QCoreApplication::setOrganizationName("SpoolTests");
+    QCoreApplication::setApplicationName("StateFiles");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.path());
     historyRules(directory(u"history"_s));
     databaseSample(directory(u"database"_s));
     missingSource(directory(u"missing-source"_s));
     removeWaitingAccount(directory(u"remove-waiting"_s));
     removeWaitingAccount(directory(u"uninstall-waiting"_s), true);
-    localFolderRemoval(directory(u"local-folders"_s));
+    removalClearsStores(directory(u"local-folders"_s));
     sharedServerRemovals(directory(u"shared-server"_s));
     missingDatabase(directory(u"missing-database"_s));
     damagedAccountList(directory(u"damaged-account-list"_s));

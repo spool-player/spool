@@ -1,9 +1,15 @@
 #pragma once
 
+#include "../common/TlsTrust.h"
+#include "../models/LibraryListModel.h"
 #include "../provider/ProviderRegistry.h"
+#include "../provider/SourceHub.h"
+#include "ArtworkService.h"
+#include "LibraryQuery.h"
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QSettings>
 
 namespace Spool {
 
@@ -13,8 +19,23 @@ inline QString localStateDirectory(const QString& dataRoot, const QString& accou
     return QDir(dataRoot).filePath(QStringLiteral("local-state/") + QString::fromLatin1(digest));
 }
 
-inline void connectLocalStateCleanup(ProviderRegistry& providers, const QString& dataRoot)
+inline void connectAccountCleanup(ProviderRegistry& providers, LibraryListModel& libraries, TlsTrustController& trust,
+    ArtworkService& artwork, const QString& dataRoot, const QString& bundleDirectory)
 {
+    QObject::connect(&providers, &ProviderRegistry::accountOriginsRemoved, &trust,
+        [&trust, bundleDirectory](const QList<QUrl>& removed, const QList<QUrl>& kept) {
+            trust.forgetUnusedOrigins(removed, kept, bundleDirectory);
+        });
+    QObject::connect(&providers, &ProviderRegistry::lastAccountRemoved, &artwork, &ArtworkService::clearCache);
+    QObject::connect(&providers, &ProviderRegistry::accountRemoved, &libraries, [&libraries](const QString& id) {
+        QSettings().remove(libraryViewSettingsGroup(id));
+        libraries.forgetLibraries([&](const QString& library) { return SourceHub::belongsTo(library, id); });
+    });
+    // Earlier keys hashed both IDs together. Only the last removal can
+    // retire choices for libraries that were never reopened.
+    QObject::connect(&providers, &ProviderRegistry::lastAccountRemoved, &libraries,
+        [] { QSettings().remove(QStringLiteral("browse/libraryViews/v1")); });
+
     // Only local folders write this per-account directory. Downloads live
     // separately in offline-state and survive removal of their source.
     QObject::connect(&providers, &ProviderRegistry::accountRemoved, &providers, [dataRoot](const QString& id) {

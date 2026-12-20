@@ -1109,12 +1109,6 @@ int main(int argc, char **argv)
     // own name later, on a luna thread, and again whenever it is renamed.
     QString deviceName = capabilities.deviceName;
     Spool::ProviderRegistry providers(&database);
-    Spool::connectLocalStateCleanup(providers, Spool::persistentDataRoot());
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountOriginsRemoved, &tlsTrust,
-        [&tlsTrust](const QList<QUrl>& removed, const QList<QUrl>& kept) {
-            tlsTrust.forgetUnusedOrigins(
-                removed, kept, QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
-        });
 #if defined(SPOOL_WEBOS)
     Spool::requestWebOSDeviceName(
         [registry = QPointer<Spool::ProviderRegistry>(&providers), &deviceName](const QString& name) {
@@ -1197,8 +1191,6 @@ int main(int argc, char **argv)
     auto player = std::make_unique<Spool::PlayerController>(
         &window, hub.playback(), &tlsTrust, Spool::bundledFontsPath(appRootPath));
     player->setTrickplayService(&trickplay);
-    QObject::connect(&providers, &Spool::ProviderRegistry::lastAccountRemoved, artworkService.get(),
-        &Spool::ArtworkService::clearCache);
     QObject::connect(artworkService.get(), &Spool::ArtworkService::fetchingChanged, player.get(),
         &Spool::PlayerController::setBackgroundNetwork);
     player->setBackgroundNetwork(artworkService->fetching());
@@ -1254,16 +1246,8 @@ int main(int argc, char **argv)
             }
             history->setAccounts(retained, visible, providers.accountListSaved());
         });
-    QObject::connect(&providers, &Spool::ProviderRegistry::accountRemoved, controller->libraries(),
-        [libraries = controller->libraries()](const QString& id) {
-            QSettings().remove(Spool::libraryViewSettingsGroup(id));
-            libraries->forgetLibraries(
-                [&](const QString& library) { return Spool::SourceHub::belongsTo(library, id); });
-        });
-    // Earlier view keys hashed the pair, so only the last removal can
-    // identify all of them as belonging to former accounts.
-    QObject::connect(&providers, &Spool::ProviderRegistry::lastAccountRemoved, controller.get(),
-        [] { QSettings().remove(QStringLiteral("browse/libraryViews/v1")); });
+    Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
+        Spool::persistentDataRoot(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
