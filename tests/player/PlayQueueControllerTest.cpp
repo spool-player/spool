@@ -122,6 +122,15 @@ void testPersistence()
     restored.clear();
     restored.flushPersistence();
     require(stored() == saved, "group queue replacement and clear never overwrite local state");
+    restored.forgetItems([](const QString& id) { return id.startsWith("89abcdef:"); });
+    PlayQueueController afterGroup;
+    afterGroup.setPersistenceDatabase(&database);
+    QCoro::waitFor(afterGroup.restorePersistedQueue(resolve));
+    require(afterGroup.count() == 3 && afterGroup.shuffled() && afterGroup.repeatMode() == "RepeatOne"
+            && afterGroup.itemAt(0).playlistItemId == "entry-a" && afterGroup.itemAt(1).playlistItemId == "duplicate-a"
+            && afterGroup.itemAt(2).id == entries[3].id,
+        "revocation during a group keeps every surviving occurrence in the saved queue");
+    database.saveSetting(key, saved);
     int resolutions = 0;
     QCoro::waitFor(restored.restorePersistedQueue([&](QStringList ids) {
         ++resolutions;
@@ -134,6 +143,8 @@ void testPersistence()
     restored.setRepeatMode(QStringLiteral("RepeatNone"));
     restored.flushPersistence();
     require(stored() == saved, "leaving a group cannot accidentally save its old queue");
+    restored.forgetItems([](const QString&) { return false; });
+    require(stored() == saved, "revoking an unrelated account leaves the saved queue untouched after a group");
     restored.clear();
     require(stored().isEmpty(), "explicit local clear wipes saved state");
     database.saveSetting(key, saved);
@@ -147,7 +158,11 @@ void testPersistence()
     restored.playNow(item(QStringLiteral("local-playlist:1"), QStringLiteral("Native file")));
     restored.flushPersistence();
     require(stored() == saved, "native file playlists do not overwrite the saved provider queue");
-    restored.discardPersistedQueue(); // Logout also clears state during external playback.
+    restored.forgetItems([](const QString& id) { return id.startsWith("0123abcd:"); });
+    require(stored().contains(entries[1].id) && !stored().contains(entries[0].id) && !stored().contains(entries[3].id)
+            && restored.currentItem().id == "local-playlist:1",
+        "revocation during local playback prunes only the revoked account from the saved queue");
+    restored.forgetItems([](const QString&) { return true; });
     require(stored().isEmpty(), "logout wipes saved state even while a group or native playlist owns the model");
     restored.setPersistenceEnabled(true);
     restored.playNow(entries, 0);

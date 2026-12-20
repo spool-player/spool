@@ -14,6 +14,7 @@
 
 #include "../media/MediaTypes.h"
 
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -68,6 +69,8 @@ public:
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
+    // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
+    void updateSetting(const QString& key, std::function<QString(const QString&)> transform);
     // saveSetting, saying whether the value reached durable state. The future
     // finishes on the database thread, after every write queued before it;
     // false once the session saves nothing.

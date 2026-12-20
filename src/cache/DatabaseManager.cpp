@@ -1304,6 +1304,16 @@ void DatabaseManager::saveSetting(const QString& key, const QString& value)
     invokeOnWorkerAsync([this, key, value]() { m_worker->setValue(key, value); });
 }
 
+void DatabaseManager::updateSetting(const QString& key, std::function<QString(const QString&)> transform)
+{
+    invokeOnWorkerAsync([worker = m_worker, key, transform = std::move(transform)] {
+        const QString before = worker->value(key).toString();
+        const QString after = transform(before);
+        if (after != before)
+            worker->setValue(key, after);
+    });
+}
+
 QFuture<bool> DatabaseManager::commitSetting(const QString& key, const QString& value)
 {
     auto promise = std::make_shared<QPromise<bool>>();

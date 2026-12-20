@@ -720,7 +720,7 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
     if (ownsPending)
         m_activePlaybackItem = {};
     // Compared by the id itself: an account that did not start owns waiting rows.
-    const auto owned = [&](const QString& id) { return SourceHub::belongsTo(id, accountId); };
+    const auto owned = [accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); };
     if (restarting) {
         m_playQueue->suspendItems(
             owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });

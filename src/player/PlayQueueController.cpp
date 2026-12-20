@@ -82,6 +82,55 @@ namespace {
         return snapshot;
     }
 
+    std::pair<std::vector<int>, int> survivingOrder(const QueueSnapshot& snapshot, const std::vector<int>& remap)
+    {
+        std::vector<int> order;
+        int currentOrder = -1;
+        bool passedCurrent = false;
+        for (const int previous : snapshot.order) {
+            passedCurrent = passedCurrent || previous == snapshot.currentIndex;
+            const int next = remap[static_cast<size_t>(previous)];
+            if (next < 0)
+                continue;
+            // If current was pruned, select its next surviving playback successor.
+            if (currentOrder < 0 && passedCurrent)
+                currentOrder = static_cast<int>(order.size());
+            order.push_back(next);
+        }
+        if (currentOrder < 0)
+            currentOrder = static_cast<int>(order.size()) - 1;
+        return { std::move(order), currentOrder };
+    }
+
+    QString pruneSavedQueue(const QString& payload, const std::function<bool(const QString&)>& owned)
+    {
+        const auto snapshot = decodeQueue(payload);
+        if (!snapshot)
+            return payload;
+        auto root = QJsonDocument::fromJson(payload.toUtf8()).object();
+        const auto before = root.value(QStringLiteral("items")).toArray();
+        QJsonArray items;
+        std::vector<int> remap;
+        for (qsizetype row = 0; row < before.size(); ++row) {
+            const bool remove = owned(snapshot->ids.at(row));
+            remap.push_back(remove ? -1 : static_cast<int>(items.size()));
+            if (!remove)
+                items.append(before.at(row));
+        }
+        if (items.size() == before.size())
+            return payload;
+        if (items.isEmpty())
+            return {};
+        const auto [order, current] = survivingOrder(*snapshot, remap);
+        QJsonArray positions;
+        for (const int row : order)
+            positions.append(row);
+        root.insert(QStringLiteral("items"), items);
+        root.insert(QStringLiteral("order"), positions);
+        root.insert(QStringLiteral("currentIndex"), order[static_cast<size_t>(current)]);
+        return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+
     QString displayTitle(const MovieItem& item)
     {
         return item.title.isEmpty() ? item.seriesName : item.title;
@@ -494,10 +543,11 @@ void PlayQueueController::forgetItems(const std::function<bool(const QString&)>&
     ++m_persistenceGeneration;
     if (m_deferredRestorePending)
         m_deferredRestoreGeneration = m_persistenceGeneration;
-    // What is saved but not in this model, as during a group, cannot be told apart.
+    // A group or native playlist can own the model while the saved queue lives only on disk.
     const bool known = m_localQueue && m_persistenceEnabled && (m_waiting || !m_entries.empty());
-    if (!known)
-        discardPersistedQueue();
+    if (!known && m_database)
+        m_database->updateSetting(QString::fromLatin1(kQueueStateKey),
+            [owned](const QString& payload) { return pruneSavedQueue(payload, owned); });
     for (int row = count() - 1; row >= 0; --row) {
         if (owned(m_entries[static_cast<size_t>(row)].id))
             removeItem(row);
@@ -657,21 +707,7 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
         }
         co_return;
     }
-    std::vector<int> order;
-    int currentOrder = -1;
-    bool passedCurrent = false;
-    for (const int previous : snapshot->order) {
-        passedCurrent = passedCurrent || previous == snapshot->currentIndex;
-        const int next = remap[static_cast<size_t>(previous)];
-        if (next < 0)
-            continue;
-        // If current was pruned, select its next surviving playback successor.
-        if (currentOrder < 0 && passedCurrent)
-            currentOrder = static_cast<int>(order.size());
-        order.push_back(next);
-    }
-    if (currentOrder < 0)
-        currentOrder = static_cast<int>(order.size()) - 1;
+    auto [order, currentOrder] = survivingOrder(*snapshot, remap);
     if (resolved.hadTransientFailures) {
         quint64 expectedGeneration = generation;
         if (!matchesRestoredState(entries, userQueued, order, currentOrder, snapshot->shuffled, snapshot->repeat)) {
