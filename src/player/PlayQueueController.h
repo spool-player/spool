@@ -93,7 +93,6 @@ public:
         QStringList deferredAccounts;
     };
     using ItemResolver = std::function<QCoro::Task<ResolvedItems>(QStringList)>;
-    static constexpr int kMaxDeferredRestoreRetries = 5;
     // Stop showing an identity that needs authorization again, without
     // treating the viewer's saved rows as deleted.
     void suspendItems(const std::function<bool(const QString&)>& owned, ItemResolver resolve);
@@ -264,7 +263,6 @@ private:
     std::optional<WaitingQueue> m_waiting;
     bool m_deferredRestorePending = false;
     quint64 m_deferredRestoreGeneration = 0;
-    int m_deferredRetryAttempts = 0;
     ItemResolver m_deferredResolver;
     QSet<QString> m_deferredAccounts;
 };

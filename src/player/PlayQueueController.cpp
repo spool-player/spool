@@ -565,18 +565,13 @@ void PlayQueueController::clearDeferredRestore()
 {
     m_deferredRestorePending = false;
     m_deferredRestoreGeneration = 0;
-    m_deferredRetryAttempts = 0;
     m_deferredResolver = {};
     m_deferredAccounts.clear();
 }
 
 void PlayQueueController::armDeferredRestore(ItemResolver resolve, const QStringList& deferredAccounts)
 {
-    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
-        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
-        clearDeferredRestore();
-        return;
-    }
+    // Retries come from availability events. A late authorization still counts.
     m_deferredResolver = std::move(resolve);
     m_deferredAccounts = QSet<QString>(deferredAccounts.cbegin(), deferredAccounts.cend());
     m_deferredRestorePending = true;
@@ -616,13 +611,7 @@ QCoro::Task<void> PlayQueueController::retryDeferredRestore(QString accountId)
     }
     if (!accountId.isEmpty() && !m_deferredAccounts.isEmpty() && !m_deferredAccounts.contains(accountId))
         co_return;
-    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
-        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
-        clearDeferredRestore();
-        co_return;
-    }
     flushPersistence(); // The retry reads what is saved.
-    ++m_deferredRetryAttempts;
     ItemResolver resolver = m_deferredResolver;
     co_await runRestore(std::move(resolver), true);
 }

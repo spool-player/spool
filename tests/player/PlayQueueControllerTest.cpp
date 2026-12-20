@@ -467,21 +467,25 @@ void testPersistence()
     }
 
     database.saveSetting(key, saved);
-    PlayQueueController bounded;
-    bounded.setPersistenceDatabase(&database);
-    int boundedCalls = 0;
-    QCoro::waitFor(bounded.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
-        ++boundedCalls;
+    PlayQueueController late;
+    late.setPersistenceDatabase(&database);
+    bool authorized = false;
+    QCoro::waitFor(late.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        if (authorized)
+            co_return co_await resolve(std::move(ids));
         co_return PlayQueueController::ResolvedItems { {}, true, { QStringLiteral("flapping-account") } };
     }));
-    for (int i = 0; i < PlayQueueController::kMaxDeferredRestoreRetries + 3; ++i)
-        QCoro::waitFor(bounded.retryDeferredRestore(QStringLiteral("flapping-account")));
-    require(boundedCalls == 1 + PlayQueueController::kMaxDeferredRestoreRetries && !bounded.hasDeferredRestore()
-            && stored() == saved,
-        "deferred in-session retries are strictly bounded and keep the snapshot for the next launch");
-    bounded.setRepeatMode(QStringLiteral("RepeatAll"));
+    for (int i = 0; i < 8; ++i)
+        QCoro::waitFor(late.retryDeferredRestore(QStringLiteral("flapping-account")));
+    require(!late.count() && late.hasDeferredRestore() && stored() == saved,
+        "repeated failed authorization keeps the private snapshot for this session");
+    late.setRepeatMode(QStringLiteral("RepeatAll"));
+    late.flushPersistence();
     require(QJsonDocument::fromJson(stored().toUtf8()).object().value("items").toArray().size() == 4,
-        "also when the viewer changes Repeat after the last retry");
+        "also when the viewer changes Repeat after many retries");
+    authorized = true;
+    QCoro::waitFor(late.retryDeferredRestore(QStringLiteral("flapping-account")));
+    require(late.count() == 4 && !late.hasDeferredRestore(), "a late authorization brings back the entire queue");
 
     database.saveSetting(key, saved);
     PlayQueueController userEdited;

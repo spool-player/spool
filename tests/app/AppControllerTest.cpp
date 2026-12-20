@@ -761,7 +761,14 @@ void uninstallForgetsQueue()
     Fixture f;
     f.app->playQueue()->playNow(f.movies(2), 0);
     f.app->playQueue()->flushPersistence();
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "an unacknowledged mark is pending at uninstall");
+    f.registry->setAccountEnabled(f.account, false);
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
+    emit f.hub->sourceAvailable(f.account);
+    turn(50);
+    require(!f.app->itemState()->writesPending() && !f.errorToasts, "a removed account never retries its held mark");
     require(f.queue().isEmpty() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty(),
         "uninstall clears the module's visible and saved queue");
 }
