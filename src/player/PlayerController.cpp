@@ -4084,7 +4084,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             mpv_hook_continue(handle, id);
             return;
         }
-        postMpvEvent(generation, [this, id] { mpv_hook_continue(m_mpvLifecycle.handle(), id); });
+        postMpvEvent(generation, [handle, id] { mpv_hook_continue(handle, id); });
     };
     switch (event->event_id) {
     case MPV_EVENT_HOOK:

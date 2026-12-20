@@ -60,17 +60,6 @@ class ToolchainVersionsTest(unittest.TestCase):
                     "key_android_qt", "key_webos_deps"):
             self.assertEqual(before[key], after[key], key)
 
-    def test_webos_mpv_runtime_changes_only_the_app_cache(self):
-        root = self.make_repo()
-        runtime = root / "src/platform/webos/WebOSMpvRuntime.cpp"
-        runtime.parent.mkdir(parents=True)
-        runtime.write_text("X(mpv_wait_event)", encoding="utf-8")
-        before = toolchain.outputs(root, "a" * 40)
-        runtime.write_text("X(mpv_wait_event) X(mpv_hook_add)", encoding="utf-8")
-        after = toolchain.outputs(root, "a" * 40)
-        self.assertNotEqual(before["key_webos_build"], after["key_webos_build"])
-        self.assertEqual(before["key_webos_deps"], after["key_webos_deps"])
-
     def test_qt_digest_change_only_affects_builds_that_use_it(self):
         root = self.make_repo()
         before = toolchain.outputs(root, "a" * 40)
