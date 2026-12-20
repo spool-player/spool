@@ -178,6 +178,16 @@ void RouterController::setFrame(const QString& route, const QVariantMap& args, c
     persistSnapshot();
 }
 
+void RouterController::resetForViewerChange(bool active)
+{
+    QSettings().remove(QLatin1String(kSnapshotKey));
+    // Profiles & servers may be asking about the person taking over.
+    if (m_route == QStringLiteral("accounts"))
+        reset(m_route, m_args);
+    else
+        reset(active ? QStringLiteral("home") : QStringLiteral("accounts"));
+}
+
 void RouterController::reset(const QString& route, const QVariantMap& args)
 {
     const bool historyChanged = !m_stack.isEmpty() || !m_forwardStack.isEmpty();
@@ -261,12 +271,8 @@ void RouterController::persistSnapshot()
     m_checkpointTimer.stop();
     if (!m_sessionStarted)
         return;
-    if (!recoverableRoute(m_route)) {
-        // The accounts screen may be the boundary between two viewers.
-        if (m_route == QStringLiteral("accounts"))
-            QSettings().remove(QLatin1String(kSnapshotKey));
+    if (!recoverableRoute(m_route))
         return;
-    }
 
     QVariantList safeStack;
     safeStack.reserve(m_stack.size());

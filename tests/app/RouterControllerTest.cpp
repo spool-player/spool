@@ -205,8 +205,12 @@ SPOOL_TEST_MAIN("router-controller")
     const QVariantMap signedOut = restoredAfterCrash([](Spool::RouterController& router) {
         router.push("itemDetails", { { "title", "Private title" } });
         require(!storedSnapshot().isEmpty(), "details were saved");
-        router.reset("accounts");
-        require(!QSettings().contains("uiSession/snapshot"), "resetting to accounts removes the last title");
+        const auto page = storedSnapshot();
+        router.push("accounts");
+        require(storedSnapshot() == page, "opening Profiles and servers preserves the viewer's last page");
+        router.resetForViewerChange(false);
+        require(!router.canPop() && !QSettings().contains("uiSession/snapshot"),
+            "a real viewer change clears both history and the saved title");
     });
     require(!signedOut.value("pending").toBool(), "a crash after sign-out cannot restore the last viewer's page");
 

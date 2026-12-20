@@ -1503,12 +1503,7 @@ int main(int argc, char **argv)
                 active |= account.value(QStringLiteral("enabled")).toBool()
                     && account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
             }
-            // Profiles & servers shows no media, and may be asking about the
-            // person who just took over; every other page is dropped.
-            if (router->route() == QStringLiteral("accounts"))
-                router->reset(router->route(), router->args());
-            else
-                router->reset(active ? QStringLiteral("home") : QStringLiteral("accounts"));
+            router->resetForViewerChange(active);
             identityRoutePending = !active;
         });
     Spool::ApplicationHooks applicationHooks;
