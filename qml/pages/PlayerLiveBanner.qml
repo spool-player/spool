@@ -10,14 +10,17 @@ Item {
 
     property bool live: false
     property bool controlsVisible: false
+    property real maximumWidth: Metrics.scaled(520)
     // Follows every channel press, before the channel has tuned.
     readonly property var channel: LiveTv.targetChannel
     readonly property string number: LiveTv.pendingNumber
-    readonly property real airingProgress: {
-        const start = Number(channel.airingStartMs || 0)
-        const end = Number(channel.airingEndMs || 0)
-        return end > start ? Math.max(0, Math.min(1, (clock.now - start) / (end - start))) : 0
-    }
+    readonly property real startMs: Number(channel.airingStartMs || 0)
+    readonly property real endMs: Number(channel.airingEndMs || 0)
+    readonly property bool expired: endMs > 0 && clock.now >= endMs
+    readonly property bool hasProgramme: live && startMs > 0 && endMs > startMs && !expired
+    readonly property string programmeTitle: expired ? "" : String(channel.airingTitle || "").trim()
+    readonly property string untilText: hasProgramme ? qsTr("until %1").arg(clockTime(endMs)) : ""
+    readonly property real airingProgress: hasProgramme ? Math.max(0, (clock.now - startMs) / (endMs - startMs)) : 0
 
     function show() {
         hideTimer.restart()
@@ -30,7 +33,7 @@ Item {
     visible: live && (controlsVisible || hideTimer.running || number.length > 0)
     // The layout sizes itself from its rows; the margins live here, so its
     // implicit size never depends on its own geometry.
-    implicitWidth: Math.min(Metrics.scaled(520), panel.implicitWidth + Metrics.scaled(28))
+    implicitWidth: Math.min(maximumWidth, panel.implicitWidth + Metrics.scaled(28))
     implicitHeight: panel.implicitHeight + Metrics.scaled(24)
     width: implicitWidth
     height: implicitHeight
@@ -58,11 +61,13 @@ Item {
         property real now: Date.now()
     }
 
+    onVisibleChanged: clock.now = Date.now()
+    onEndMsChanged: clock.now = Date.now()
     Timer {
-        interval: 30000
-        running: root.visible
+        // Wake at the programme boundary even if it falls between clock ticks.
+        interval: Math.max(1, Math.min(30000, root.endMs - clock.now))
+        running: root.visible && root.hasProgramme
         repeat: true
-        triggeredOnStart: true
         onTriggered: clock.now = Date.now()
     }
 
@@ -109,11 +114,9 @@ Item {
             objectName: "liveAiringTitle"
             Layout.fillWidth: true
             visible: text.length > 0
-            text: {
-                const title = String(root.channel.airingTitle || "")
-                const end = root.clockTime(Number(root.channel.airingEndMs || 0))
-                return title.length > 0 && end.length > 0 ? qsTr("%1 · until %2").arg(title).arg(end) : title
-            }
+            text: root.programmeTitle && root.untilText ? root.programmeTitle + " · " + root.untilText :
+                                                          root.programmeTitle
+
             font.pixelSize: Metrics.bodySizePx
             elide: Text.ElideRight
         }

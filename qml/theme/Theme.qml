@@ -84,6 +84,11 @@ QtObject {
 
     readonly property color focusedFill: "#30383D"
     readonly property color floatingPanel: "#F0181818"
+    readonly property color overlayFeedback: "#C9161616"
+    readonly property color overlayPill: "#C8101010"
+    readonly property color overlayPillBorder: "#33FFFFFF"
+    readonly property color overlayScrim: "#99000000"
+    readonly property color overlayScrimMid: "#B8000000"
     readonly property color overlayScrimStrong: "#CC000000"
     readonly property color busyScrim: "#AA0E0E0E"
     readonly property color backdropScrimTop: "#A0000000"

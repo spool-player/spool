@@ -15,6 +15,30 @@ OverlayDialog {
     z: 45
     onDismissed: overlay.closeAudioSync()
 
+    component SyncButton: ActionButton {
+        id: syncBtn
+        property bool syncFocused: false
+        property string focusRingObjectName: ""
+        focusPolicy: Qt.NoFocus
+        Accessible.focused: syncFocused
+
+        SyncRing {
+            objectName: syncBtn.focusRingObjectName
+            visible: syncBtn.syncFocused
+        }
+    }
+
+    component SyncRing: Rectangle {
+        anchors.fill: parent
+        anchors.margins: -(Theme.focusBorderWidth + 2)
+        radius: Theme.radiusMedium + Theme.focusBorderWidth + 2
+        color: "transparent"
+        border.width: Theme.focusBorderWidth
+        border.color: Theme.accent
+        antialiasing: true
+        Accessible.ignored: true
+    }
+
     AppText {
         Layout.fillWidth: true
         text: root.overlay.syncTarget === "subtitle" ? "Subtitle sync" : "Audio sync"
@@ -27,21 +51,25 @@ OverlayDialog {
         Layout.fillWidth: true
         visible: root.overlay.syncTarget !== "subtitle"
         Layout.preferredHeight: visible ? implicitHeight : 0
-        spacing: 10
+        spacing: Math.max(12, Metrics.scaled(12))
 
-        ActionButton {
+        SyncButton {
             Layout.fillWidth: true
             text: "This file"
             kind: root.overlay.syncTarget === "audioFile" ? "primary" : "secondary"
+            syncFocused: root.overlay.audioSyncRow === "target" && root.overlay.syncTarget === "audioFile"
+            focusRingObjectName: "audioSyncFocusRing_audioFile"
             onClicked: {
                 root.overlay.syncTarget = "audioFile"
                 root.overlay.audioSyncRow = "target"
             }
         }
-        ActionButton {
+        SyncButton {
             Layout.fillWidth: true
             text: Settings.audioDelayTargetLabel
             kind: root.overlay.syncTarget === "audioOutput" ? "primary" : "secondary"
+            syncFocused: root.overlay.audioSyncRow === "target" && root.overlay.syncTarget === "audioOutput"
+            focusRingObjectName: "audioSyncFocusRing_audioOutput"
             onClicked: {
                 root.overlay.syncTarget = "audioOutput"
                 root.overlay.audioSyncRow = "target"
@@ -49,55 +77,73 @@ OverlayDialog {
         }
     }
 
-    RowLayout {
+    Item {
         Layout.fillWidth: true
-        spacing: 18
+        implicitHeight: delayControls.implicitHeight
+        implicitWidth: delayControls.implicitWidth
+        Accessible.role: Accessible.Slider
+        Accessible.name: root.overlay.formatAudioDelay(root.overlay.currentSyncDelayMs)
+        Accessible.focusable: true
+        Accessible.focused: root.overlay.audioSyncRow === "delay"
+        Accessible.onDecreaseAction: root.overlay.adjustAudioDelay(-1)
+        Accessible.onIncreaseAction: root.overlay.adjustAudioDelay(1)
 
-        ActionButton {
-            text: "−"
-            kind: root.overlay.audioSyncRow === "delay" ? "primary" : "secondary"
-            onClicked: {
-                root.overlay.audioSyncRow = "delay"
-                root.overlay.adjustAudioDelay(-1)
-            }
+        SyncRing {
+            objectName: "audioSyncFocusRing_delay"
+            visible: root.overlay.audioSyncRow === "delay"
         }
+        RowLayout {
+            id: delayControls
+            anchors.fill: parent
+            spacing: 18
+            ActionButton {
+                focusPolicy: Qt.NoFocus
+                text: "−"
+                kind: "secondary"
+                onClicked: {
+                    root.overlay.audioSyncRow = "delay"
+                    root.overlay.adjustAudioDelay(-1)
+                }
+            }
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 4
-            AppText {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: root.overlay.formatAudioDelay(root.overlay.currentSyncDelayMs)
-                color: Theme.textPrimary
-                font.pixelSize: Math.round(Metrics.titleSizePx * 1.8)
-                font.weight: Font.Bold
-                horizontalAlignment: Text.AlignHCenter
+                spacing: 4
+                AppText {
+                    Layout.fillWidth: true
+                    text: root.overlay.formatAudioDelay(root.overlay.currentSyncDelayMs)
+                    color: Theme.textPrimary
+                    font.pixelSize: Math.round(Metrics.titleSizePx * 1.8)
+                    font.weight: Font.Bold
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                AppText {
+                    Layout.fillWidth: true
+                    text: root.overlay.syncTarget === "subtitle" ? "Negative values show subtitles earlier" :
+                                                                   "Negative values advance audio; positive values delay it"
+                    color: Theme.textMuted
+                    font.pixelSize: Metrics.metaSizePx
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                AppText {
+                    Layout.fillWidth: true
+                    visible: root.overlay.syncTarget !== "subtitle"
+                    text: "Effective A/V correction: " + root.overlay.formatAudioDelay(
+                              root.overlay.player.effectiveAudioDelayMs - Settings.displayLatencyMs)
+                    color: Theme.textMuted
+                    font.pixelSize: Metrics.metaSizePx
+                    horizontalAlignment: Text.AlignHCenter
+                }
             }
-            AppText {
-                Layout.fillWidth: true
-                text: root.overlay.syncTarget === "subtitle" ? "Negative values show subtitles earlier" :
-                                                               "Negative values advance audio; positive values delay it"
-                color: Theme.textMuted
-                font.pixelSize: Metrics.metaSizePx
-                horizontalAlignment: Text.AlignHCenter
-            }
-            AppText {
-                Layout.fillWidth: true
-                visible: root.overlay.syncTarget !== "subtitle"
-                text: "Effective A/V correction: " + root.overlay.formatAudioDelay(
-                          root.overlay.player.effectiveAudioDelayMs - Settings.displayLatencyMs)
-                color: Theme.textMuted
-                font.pixelSize: Metrics.metaSizePx
-                horizontalAlignment: Text.AlignHCenter
-            }
-        }
 
-        ActionButton {
-            text: "+"
-            kind: root.overlay.audioSyncRow === "delay" ? "primary" : "secondary"
-            onClicked: {
-                root.overlay.audioSyncRow = "delay"
-                root.overlay.adjustAudioDelay(1)
+            ActionButton {
+                focusPolicy: Qt.NoFocus
+                text: "+"
+                kind: "secondary"
+                onClicked: {
+                    root.overlay.audioSyncRow = "delay"
+                    root.overlay.adjustAudioDelay(1)
+                }
             }
         }
     }
@@ -112,15 +158,17 @@ OverlayDialog {
 
     RowLayout {
         Layout.fillWidth: true
-        spacing: 10
+        spacing: Math.max(12, Metrics.scaled(12))
 
         Repeater {
             model: root.overlay.audioSyncSteps.length
-            delegate: ActionButton {
+            delegate: SyncButton {
                 required property int index
                 Layout.fillWidth: true
                 text: root.overlay.audioSyncSteps[index] + " ms"
                 kind: root.overlay.audioSyncStepIndex === index ? "primary" : "secondary"
+                syncFocused: root.overlay.audioSyncRow === "step" && root.overlay.audioSyncStepIndex === index
+                focusRingObjectName: "audioSyncFocusRing_step" + index
                 onClicked: {
                     root.overlay.audioSyncRow = "step"
                     root.overlay.audioSyncStepIndex = index
@@ -144,11 +192,13 @@ OverlayDialog {
                                                                                                                      "No active audio filters")
     }
 
-    ActionButton {
+    SyncButton {
         Layout.fillWidth: true
         visible: root.overlay.syncTarget !== "subtitle" && Settings.nightModeAvailable
         enabled: root.overlay.nightModeAvailable
-        kind: root.overlay.audioSyncRow === "nightMode" ? "primary" : "secondary"
+        kind: root.overlay.nightModeEnabled ? "primary" : "secondary"
+        syncFocused: root.overlay.audioSyncRow === "nightMode"
+        focusRingObjectName: "audioSyncFocusRing_nightMode"
         text: root.overlay.nightModeEnabled ? qsTr("Night mode · On") : qsTr("Night mode · Off")
         onClicked: {
             root.overlay.audioSyncRow = "nightMode"

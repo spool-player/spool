@@ -2,7 +2,6 @@ import QtQuick
 import Spool
 import "../theme"
 import "../primitives"
-import "ChapterNavigation.js" as ChapterNavigation
 
 Item {
     id: root
@@ -18,8 +17,6 @@ Item {
                                                                                             localHovering
                                                                                             ? overlay.timelineHoverSeconds :
                                                                                               overlay.positionSeconds()
-    readonly property string chapterTitle: ChapterNavigation.titleAt(previewPlayer ? previewPlayer.chapters : [],
-                                                                     previewSeconds)
     property var trickplayData: ({})
     property bool selectionPending: active
     readonly property bool ready: trickplayData && trickplayData.available === true
@@ -82,7 +79,7 @@ Item {
     anchors.right: parent.right
     anchors.bottom: parent.bottom
     anchors.bottomMargin: dp(200)
-    height: displayHeight + dp(32)
+    height: displayHeight
     visible: active
     z: 22
 
@@ -93,10 +90,11 @@ Item {
         x: Math.max(root.dp(52), Math.min(parent.width - imageWidth - root.dp(52), root.previewRatio * parent.width
                                           - imageWidth / 2))
         width: imageWidth
-        height: imageHeight + root.dp(32)
+        height: imageHeight
 
         Rectangle {
             id: frame
+            objectName: "trickplayFrame"
             width: parent.imageWidth
             height: parent.imageHeight
             color: "transparent"
@@ -112,25 +110,35 @@ Item {
                 source: root.ready ? root.trickplayData.url : ""
                 crop: root.sourceCrop()
             }
-        }
 
-        AppText {
-            objectName: "trickplayPositionLabel"
-            anchors.horizontalCenter: frame.horizontalCenter
-            anchors.top: frame.bottom
-            anchors.topMargin: root.dp(4)
-            width: frame.width
-            text: root.overlay.formatClock(root.previewSeconds) + (root.chapterTitle.length > 0 ? "  ·  "
-                                                                                                  + root.chapterTitle :
-                                                                                                  "")
-            horizontalAlignment: Text.AlignHCenter
-            maximumLineCount: 1
-            elide: Text.ElideRight
-            color: Theme.textPrimary
-            // The same size as the clock under the title: this is the same
-            // reading, just closer to the frame it belongs to.
-            font.pixelSize: root.dp(22)
-            font.weight: Font.Medium
+            Rectangle {
+                id: captionPill
+                objectName: "trickplayCaptionPill"
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: root.dp(8)
+                width: Math.min(parent.width - root.dp(16), captionText.implicitWidth + root.dp(20))
+                height: Math.ceil(captionText.implicitHeight) + root.dp(8)
+                radius: height / 2
+                color: Theme.overlayPill
+                border.width: 1
+                border.color: Theme.overlayPillBorder
+                antialiasing: true
+
+                AppText {
+                    id: captionText
+                    objectName: "trickplayPositionLabel"
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width - root.dp(16))
+                    text: root.overlay.formatClock(root.previewSeconds)
+                    horizontalAlignment: Text.AlignHCenter
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    color: Theme.textPrimary
+                    font.pixelSize: root.dp(20)
+                    font.weight: Font.Medium
+                }
+            }
         }
     }
 }

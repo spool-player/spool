@@ -129,7 +129,41 @@
     </message>
 </context>
 <context>
+    <name>BrowseSurface</name>
+    <message>
+        <source>Add to queue</source>
+        <translation>Add to queue</translation>
+    </message>
+    <message>
+        <source>Close add to queue</source>
+        <translation>Close add to queue</translation>
+    </message>
+</context>
+<context>
+    <name>PlayerQueuePanel</name>
+    <message>
+        <source>Queue</source>
+        <translation>Queue</translation>
+    </message>
+    <message>
+        <source>Close queue</source>
+        <translation>Close queue</translation>
+    </message>
+    <message>
+        <source>Add to queue</source>
+        <translation>Add to queue</translation>
+    </message>
+    <message>
+        <source>Queue move undone</source>
+        <translation>Queue move undone</translation>
+    </message>
+</context>
+<context>
     <name>PlayerSeekBar</name>
+    <message>
+        <source>Elapsed %1</source>
+        <translation>Elapsed %1</translation>
+    </message>
     <message>
         <source>Ends at %1</source>
         <translation>Ends at %1</translation>
@@ -220,8 +254,8 @@
         <translation>LIVE</translation>
     </message>
     <message>
-        <source>%1 · until %2</source>
-        <translation>%1 · until %2</translation>
+        <source>until %1</source>
+        <translation>until %1</translation>
     </message>
 </context>
 <context>
