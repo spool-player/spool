@@ -588,12 +588,9 @@ Item {
         readonly property real dropdownInset: hud.tightDropdown ? root.dp(4) : root.dp(16)
         readonly property real dropdownMaxHeight: Math.max(0, dropdownBottom - dropdownInset)
 
-        // Measure with the hinting AppText draws with: Windows rounds each
-        // letter, so the plain width can be too narrow there.
         FontMetrics {
             id: dropdownLabelFont
             font.family: Typography.sans
-            font.hintingPreference: Typography.sansHinting
             font.pixelSize: Metrics.metaSizePx + 2
             font.weight: Font.DemiBold
         }
@@ -601,9 +598,14 @@ Item {
         FontMetrics {
             id: dropdownDetailFont
             font.family: Typography.sans
-            font.hintingPreference: Typography.sansHinting
             font.pixelSize: Metrics.metaSizePx + 1
             font.weight: Font.Normal
+        }
+
+        // Native text on Windows rounds every letter to a whole pixel, which
+        // can add half a pixel each to the width measured here.
+        function drawnWidth(metrics, text) {
+            return Math.ceil(metrics.advanceWidth(text) + text.length / 2)
         }
 
         readonly property real dropdownDesiredWidth: {
@@ -621,9 +623,7 @@ Item {
             for (let i = 0; i < options.length; ++i) {
                 const label = String(root.overlay.menuLabel(options[i]) || "")
                 const detail = String(root.overlay.menuDetail(i) || "")
-                const textW = Math.max(Math.ceil(dropdownLabelFont.advanceWidth(label)), detail.length > 0 ? Math.ceil(dropdownDetailFont.advanceWidth(
-                                                                                                                           detail)) :
-                                                                                                             0)
+                const textW = Math.max(drawnWidth(dropdownLabelFont, label), drawnWidth(dropdownDetailFont, detail))
                 const hasStepper = root.overlay.debugAction(i) === "speed"
                 const needed = textW + rowMargins + bodyMargins + scrollAllowance + (hasStepper ? stepperW : checkWidth)
                       + root.dp(8)
