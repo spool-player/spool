@@ -13,6 +13,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QScopeGuard>
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -139,7 +140,13 @@ SettingsSyncController::~SettingsSyncController()
 
 QCoro::Task<void> SettingsSyncController::loadLocalAsync()
 {
+    if (std::exchange(m_loading, true))
+        co_return;
     QPointer<SettingsSyncController> guard(this);
+    const auto finished = qScopeGuard([guard] {
+        if (guard)
+            guard->m_loading = false;
+    });
     const auto controls = co_await m_database->loadValuesAsync({ QStringLiteral("settingsSync/enabled"),
         QStringLiteral("settingsSync/accountId"), QStringLiteral("settingsSync/overrides"), RecoveryStateKey });
     if (!guard)
@@ -169,8 +176,14 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
         if (!m_accountId.isEmpty())
             restoreLedger(stored.first().toString());
     } catch (const std::exception&) {
-        m_persistenceFailed = true;
-        m_problem = tr("Saved settings sync state is invalid. Turn sync off before linking again.");
+        // Retry must read the original controls and ledger again. A parse
+        // error may have left only part of the replica in memory.
+        m_keys.clear();
+        m_replica.clear();
+        m_counter = QStringLiteral("0");
+        resetLibrary();
+        loadFailed();
+        co_return;
     }
     m_loaded = true;
     // Recovery consumes explicit unfinished applications, never a replica/local
@@ -461,7 +474,7 @@ quint64 SettingsSyncController::keyGeneration(const QString& key) const
 
 QVariantMap SettingsSyncController::serializedLedger() const
 {
-    if (m_accountId.isEmpty())
+    if (m_accountId.isEmpty() || m_loadFailed)
         return {};
     // A union of individually bounded remote winners can exceed the wire
     // budget. Keep that bounded local union durably; encoding for upload then
@@ -765,6 +778,7 @@ void SettingsSyncController::resolveAudioLibraryChoice(const QString& choice)
 
 void SettingsSyncController::loadFailed()
 {
+    m_loaded = false;
     m_loadFailed = true;
     m_persistenceFailed = true;
     m_problem = tr("Saved settings sync state could not be read. Sync is paused; Retry, or restart Spool.");
@@ -1017,6 +1031,8 @@ void SettingsSyncController::setIntent(const QString& key, const QVariant& value
 QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values)
 {
     ++m_pendingLocalCommits;
+    if (m_loadFailed)
+        return {};
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const auto *spec = findSettingSpec(it.key());
         if (!spec || spec->syncPolicy == SettingSyncPolicy::Never)

@@ -406,6 +406,35 @@ void optOutSourceAndRestart()
         "removing the selected source retains an explicit selection prompt instead of importing B");
 }
 
+void invalidLocalState()
+{
+    Server server;
+    const auto id = server.add("retry");
+    Replica replica(server, "invalid");
+    const QString ledger = "settingsSync/state/" + id;
+    const QVariantMap saved { { "settingsSync/accountId", id }, { "settingsSync/enabled", "false" },
+        { "settingsSync/overrides", "{invalid" },
+        { "settingsSync/audioFilterRecovery", QStringLiteral(R"({"%1":{"key":"private"}})").arg(id) },
+        { ledger, R"({"format":1,"counter":"42","keys":{},"replica":{"format":1,"entries":{}}})" } };
+    QCoro::waitFor(replica.database.saveSettings(saved));
+    replica.load();
+    require(replica.sync->status() == "saveFailed", "invalid controls pause sync");
+    bool retried = false;
+    QObject::connect(replica.sync.get(), &SettingsSyncController::changed, [&] { retried = true; });
+    replica.sync->retry();
+    replica.sync->retry();
+    waitUntil([&] { return retried; }, "retry reads the controls again");
+    replica.edit("theme/reducedMotion", true);
+    require(replica.sync->status() == "saveFailed"
+            && QCoro::waitFor(replica.database.loadValuesAsync(saved.keys())) == saved,
+        "retry and local edits cannot replace unread sync controls or ledger with defaults");
+    replica.database.saveSetting("settingsSync/overrides", "{}");
+    replica.sync->retry();
+    waitUntil([&] { return replica.sync->status() == "off"; }, "retry recovers a repaired setting");
+    replica.edit("theme/reducedMotion", false);
+    require(replica.ledger().value("counter") == "42", "the original ledger was read");
+}
+
 void removedAccountControls()
 {
     Server server;
@@ -1268,6 +1297,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
     optOutSourceAndRestart();
+    invalidLocalState();
     removedAccountControls();
     editDeferralMalformedAndPolicy();
     persistentSelectionOrder();
