@@ -2045,15 +2045,25 @@ QCoro::Task<std::vector<MovieItem>> SourceHub::fetchItemsByIds(QStringList itemI
 QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemIds)
 {
     const QPointer<SourceHub> guard(this);
-    QHash<QString, QStringList> byAccount;
-    for (const QString& id : std::as_const(itemIds))
-        byAccount[accountOf(id)].append(rawId(id));
-    std::vector<std::pair<QString, QCoro::Task<std::vector<MovieItem>>>> pending;
-    for (auto it = byAccount.cbegin(); it != byAccount.cend(); ++it) {
-        if (Provider *provider = source(it.key()))
-            pending.emplace_back(it.key(), provider->catalog()->fetchItemsByIds(it.value()));
-    }
     ItemLookup lookup;
+    const QStringList expected = m_registry ? m_registry->expectedAccountIds() : QStringList();
+    QHash<QString, QStringList> byAccount;
+    for (const QString& id : std::as_const(itemIds)) {
+        if (const QString account = accountOf(id); source(account)) {
+            byAccount[account].append(rawId(id));
+            continue;
+        }
+        // Not started, for example because its server is off. That says nothing about the item.
+        for (const QString& account : expected) {
+            if (id == scoped(account, rawId(id)) && !lookup.transientFailedAccounts.contains(account))
+                lookup.transientFailedAccounts.append(account);
+        }
+    }
+    lookup.hadTransientFailures
+        = !lookup.transientFailedAccounts.isEmpty() || (m_registry && m_registry->accountListUnreadable());
+    std::vector<std::pair<QString, QCoro::Task<std::vector<MovieItem>>>> pending;
+    for (auto it = byAccount.cbegin(); it != byAccount.cend(); ++it)
+        pending.emplace_back(it.key(), source(it.key())->catalog()->fetchItemsByIds(it.value()));
     QHash<QString, MovieItem> found;
     for (auto& [accountId, task] : pending) {
         try {

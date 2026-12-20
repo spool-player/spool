@@ -189,6 +189,8 @@ public:
         return query.value(0);
     }
 
+    // Holds every key asked for, null when it was never saved. Empty when the
+    // read failed, so nobody takes that for "nothing was saved".
     QVariantMap values(const QStringList& keys)
     {
         QVariantMap result;
@@ -208,10 +210,14 @@ public:
             query.addBindValue(key);
         if (!query.exec()) {
             qWarning() << "database: batch value load failed" << query.lastError().text();
-            return result;
+            return {};
         }
         while (query.next())
             result.insert(query.value(0).toString(), query.value(1));
+        if (query.lastError().isValid()) {
+            qWarning() << "database: batch value load stopped" << query.lastError().text();
+            return {};
+        }
         return result;
     }
 

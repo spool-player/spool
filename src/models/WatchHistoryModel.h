@@ -53,7 +53,8 @@ public:
     bool hasHistory() const;
 
     // Removed accounts are pruned; inactive accounts stay on disk but are hidden.
-    void setAccounts(const QSet<QString>& retained, const QSet<QString>& visible);
+    // Without prune they also stay, for a session that cannot tell who was removed.
+    void setAccounts(QSet<QString> retained, const QSet<QString>& visible, bool prune = true);
     void record(const QString& accountId, const MovieItem& item, qint64 positionTicks, qint64 durationTicks,
         bool completed, const QDateTime& watchedAt = QDateTime::currentDateTimeUtc());
     // Missing/hidden entries return nullopt; zero means play from the start.

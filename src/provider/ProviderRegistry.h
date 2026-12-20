@@ -7,6 +7,7 @@
 
 #include <QCoroTask>
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QPromise>
@@ -77,6 +78,7 @@ class ProviderRegistry final : public QObject {
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(bool restored READ restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
+    Q_PROPERTY(QString keptAccountsNotice READ keptAccountsNotice NOTIFY accountsChanged)
     Q_PROPERTY(QVariantMap networkConsent READ networkConsent NOTIFY networkConsentChanged)
     // Some server's viewers wait for an explicit choice at startup.
     Q_PROPERTY(bool startupChoicePending READ startupChoicePending NOTIFY accountsChanged)
@@ -111,6 +113,21 @@ public:
     {
         return m_restored;
     }
+    // False while storage holds no account list, as when it is unavailable or
+    // was reset: accounts missing here were then not removed by the viewer.
+    bool accountListSaved() const
+    {
+        return m_accountListSaved;
+    }
+    // The saved accounts could not be read. This session has none of them, saves
+    // none, and cannot tell which were removed.
+    bool accountListUnreadable() const
+    {
+        return m_restoreFailed;
+    }
+    // Accounts whose source is meant to run: while it does not, what belongs to
+    // them is unavailable, not gone.
+    QStringList expectedAccountIds() const;
     bool hasAccounts() const
     {
         return !m_accounts.empty();
@@ -119,6 +136,11 @@ public:
     {
         return m_accounts;
     }
+    // accountList() and the saved accounts whose source did not load: what is
+    // kept per account is kept for these.
+    QSet<QString> keptAccountIds() const;
+    // Says that saved accounts wait for their source; empty when none do.
+    QString keptAccountsNotice() const;
 
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
@@ -289,6 +311,8 @@ private:
     void applyStartupChoices();
     void clearGrants(const QString& moduleId, const QString& family = {});
     QCoro::Task<void> startRestored(QStringList ids);
+    // Adds the stored configuration to each account, or marks it unavailable.
+    QCoro::Task<std::vector<ProviderAccount>> withConfigurations(std::vector<ProviderAccount> accounts);
     void restartModule(const QString& moduleId);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
@@ -325,6 +349,9 @@ private:
     // removal can never land on top of a newer explicit install.
     QHash<QString, QFuture<void>> m_installTails;
     std::vector<ProviderAccount> m_accounts;
+    // Saved accounts whose source is missing or unreadable in this session, as
+    // stored. They are saved back unchanged until install() brings the source.
+    std::vector<QJsonObject> m_unloadedAccounts;
     QHash<QString, Running> m_running;
     QHash<QString, QString> m_runtimeSources;
     QHash<QString, QString> m_preparing;
@@ -358,6 +385,8 @@ private:
     // rather than accounts whose valid configuration happens to be empty.
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
+    bool m_restoreFailed = false;
+    bool m_accountListSaved = false;
     QStringList m_removedAccounts;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
