@@ -122,6 +122,17 @@ struct PlayerControllerTestAccess {
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
 
+    static bool retriedCurrentEntry(const PlayerController& player)
+    {
+        return player.m_audioFilterRetryEntry == player.m_localEntryId;
+    }
+
+    static void installBrokenFilter(PlayerController& player)
+    {
+        player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+        player.setAudioFilterChain({ QStringLiteral("no_such_filter=1"), {} });
+    }
+
     static QTimer& progressTimer(PlayerController& player)
     {
         return player.m_progressTimer;
@@ -1330,12 +1341,49 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
         });
     int providerStops = 0;
     QObject::connect(&player, &PlayerController::playbackStopped, &player, [&] { ++providerStops; });
+    PlayerControllerTestAccess::installBrokenFilter(player);
+    bool bypassed = false;
+    QObject::connect(&player, &PlayerController::audioFilterBypassedChanged, &player,
+        [&] { bypassed |= player.audioFilterBypassed(); });
     player.playLocalFiles({ QUrl::fromLocalFile(playlist.fileName()), QUrl(tail.url) });
     waitUntil([&] { return endedIds.size() == 2 && !player.sessionActive(); },
         "mpv redirect expands and plays the following file before final idle teardown");
+    require(bypassed, "the local playlist recovered from its broken startup filter");
     require(endedIds[0] != endedIds[1] && providerStops == 0,
         "native entries retain distinct mpv identities and do not trigger provider queue/autoplay");
     player.teardownMpv();
+
+    // Leave Qt's event queue untouched across a normal track boundary.
+    // Read mpv directly so processing the hook on the GUI thread cannot pass.
+    PlayerController gapless(&window, nullptr, nullptr, {});
+    gapless.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    PlayerControllerTestAccess::installBrokenFilter(gapless);
+    const auto next = audioSession(directory, QStringLiteral("native-next"), 10);
+    gapless.playLocalFiles({ QUrl(first.url), QUrl(next.url) });
+    waitUntil([&] { return gapless.fileLoaded() && gapless.audioFilterBypassed(); },
+        "the first local entry starts on its retry");
+    require(PlayerControllerTestAccess::retriedCurrentEntry(gapless), "the automatic restart retains its retry guard");
+    const QString firstItem = gapless.playbackItemId();
+    const QString firstId = gapless.localPlaylistEntries().first().toMap().value(QStringLiteral("id")).toString();
+    QElapsedTimer blocked;
+    blocked.start();
+    const auto tailPlaying = [&] {
+        // Not the path: mpv rewrites it with backslashes on Windows.
+        return PlayerControllerTestAccess::mpvProperty(gapless, "playlist-playing-pos") == "1"
+            && !PlayerControllerTestAccess::mpvProperty(gapless, "time-pos").isEmpty();
+    };
+    while (!tailPlaying() && blocked.elapsed() < 3000)
+        QThread::msleep(5);
+    require(tailPlaying(), "mpv starts the next track while the main thread is blocked");
+    waitUntil([&] { return gapless.fileLoaded() && gapless.playbackItemId() != firstItem; },
+        "the controller observes the second track after the main thread resumes");
+    gapless.selectLocalPlaylistEntry(firstId);
+    waitUntil([&] { return gapless.fileLoaded() && gapless.playbackItemId() == firstItem; },
+        "the viewer can select the first track again");
+    require(!PlayerControllerTestAccess::retriedCurrentEntry(gapless), "a new selection gets its own retry");
+    gapless.stop();
+    gapless.teardownMpv();
+
     QFile empty(directory + QStringLiteral("/native-empty.m3u"));
     require(empty.open(QIODevice::WriteOnly), "empty native playlist fixture opens");
     require(empty.write("#EXTM3U\n") == 8, "empty native playlist fixture writes");
@@ -1609,7 +1657,6 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     waitUntil([&] { return mpvProperty(player, "audio-out-params/hr-channels") == "stereo"; },
         "audio negotiates stereo before live filter fallback check");
 #endif
-    Q_UNUSED(mediaPath);
 
     // Verify live runtime rejection while playing also falls back to unfiltered audio.
     player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
@@ -1629,11 +1676,21 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         "changing to a valid filter graph clears the rejection state");
     player.teardownMpv();
 
+    // With no video keeping the file open, a broken graph ends the
+    // track before FILE_LOADED. Exercise that path even on phones.
+    struct FilterCase {
+        const char *level;
+        QString path;
+    };
+    const FilterCase cases[] {
+        { "warn", mediaPath },
+        { "no", mediaPath },
+        { "fatal", mediaPath },
 #ifdef TEST_SOURCE_DIR
-    // Verify pre-installed audio filter recovery keeps working when mpvLogLevel
-    // is "no" or "fatal", while "no" emits zero mpv log lines and "fatal"
-    // emits nothing noisier than fatal. Needs the fixture with video: an
-    // audio-only file ends as soon as its filter fails.
+        { "no", QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4") },
+        { "fatal", QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4") },
+#endif
+    };
     static std::atomic<int> quietMpvLogs { 0 };
     static std::atomic<int> nonFatalMpvLogs { 0 };
     static QtMessageHandler forwardQuietLogs = nullptr;
@@ -1647,9 +1704,9 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
             forwardQuietLogs(type, context, message);
     };
     const char *printProbe[] { "print-text", "spool-silent-log-probe", nullptr };
-    for (const char *level : { "no", "fatal" }) {
+    for (const auto& [level, fixture] : cases) {
         PlayerController quietPlayer(&window, nullptr, nullptr, {});
-        quietPlayer.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+        const bool audioOnly = fixture == mediaPath;
         auto *quietHandle = mpv_create();
         require(quietHandle && mpv_set_option_string(quietHandle, "config", "no") >= 0
                 && mpv_set_option_string(quietHandle, "vo", "null") >= 0
@@ -1659,9 +1716,13 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
             "initialize a quiet-log mpv handle for audio filter fallback test");
         quietPlayer.observeMpvProperties(quietHandle);
         const quint64 quietGeneration = quietPlayer.m_mpvEventGeneration;
+        std::atomic<int> starts { 0 };
         require(quietPlayer.m_mpvLifecycle.adopt(quietHandle,
-                    [&quietPlayer, quietGeneration, quietHandle](
-                        mpv_event *event) { quietPlayer.handleMpvEvent(event, quietGeneration, quietHandle); }),
+                    [&quietPlayer, quietGeneration, quietHandle, &starts](mpv_event *event) {
+                        if (event->event_id == MPV_EVENT_START_FILE)
+                            ++starts;
+                        quietPlayer.handleMpvEvent(event, quietGeneration, quietHandle);
+                    }),
             "adopt quiet-log mpv handle");
         quietPlayer.m_sessionActive = true;
         quietPlayer.setMpvLogLevel(QStringLiteral("info"));
@@ -1672,34 +1733,43 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
         nonFatalMpvLogs = 0;
         forwardQuietLogs = qInstallMessageHandler(countQuietMpvLogs);
         require(mpv_command(quietHandle, printProbe) >= 0, "mpv accepts a print probe at quiet log levels");
-        quietPlayer.setAudioFilterChain({ QStringLiteral("no_such_quiet_filter=1"), {} });
+        installBrokenFilter(quietPlayer);
+        if (audioOnly)
+            require(mpv_set_property_string(quietHandle, "start", "1") >= 0, "resume the WAV one second in");
         require(!quietPlayer.m_appliedAudioFilter.isEmpty(),
             "idle af add succeeds before audio stream initialization at quiet log levels");
-        const QByteArray quietPath
-            = QFile::encodeName(QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4"));
+        int stops = 0;
+        QObject::connect(&quietPlayer, &PlayerController::playbackStopped, [&] { ++stops; });
+        const QByteArray quietPath = QFile::encodeName(fixture);
         const char *loadQuiet[] { "loadfile", quietPath.constData(), nullptr };
         require(mpv_command(quietHandle, loadQuiet) >= 0, "load fixture with pre-installed broken audio filter");
         QElapsedTimer deadline;
         deadline.start();
         while (deadline.elapsed() < 3000) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            if (quietPlayer.audioFilterBypassed() && quietPlayer.m_appliedAudioFilter.isEmpty()
-                && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo")
+            if (quietPlayer.fileLoaded() && quietPlayer.audioFilterBypassed()
+                && quietPlayer.m_appliedAudioFilter.isEmpty()
+                && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo"
+                && (!audioOnly || !mpvProperty(quietPlayer, "playback-time").isEmpty()))
                 break;
             QThread::msleep(10);
         }
         qInstallMessageHandler(forwardQuietLogs);
+        require(starts == (audioOnly ? 2 : 1), "only the audio-only track restarts and only once");
+        if (audioOnly)
+            require(mpvProperty(quietPlayer, "playback-time").toDouble() >= 0.99, "retry keeps the resume point");
+        require(stops == 0 && quietPlayer.m_sessionActive, "filter rejection must not stop the queued track");
         require(quietPlayer.m_appliedAudioFilter.isEmpty() && quietPlayer.audioFilterBypassed()
                 && !mpvProperty(quietPlayer, "af").contains("spool-audio")
                 && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo",
-            "pre-installed broken audio filter must recover when mpv log level is 'no' or 'fatal'");
-        require(
-            nonFatalMpvLogs.load() == 0, "mpv log level 'no' or 'fatal' emits no info, warn or error mpv log lines");
+            "pre-installed broken audio filter must recover at normal and quiet log levels");
+        if (qstrcmp(level, "warn") != 0)
+            require(nonFatalMpvLogs.load() == 0,
+                "mpv log level 'no' or 'fatal' emits no info, warn or error mpv log lines");
         if (qstrcmp(level, "no") == 0)
             require(quietMpvLogs.load() == 0, "mpv log level 'no' emits zero mpv log lines");
         quietPlayer.teardownMpv();
     }
-#endif
 }
 
 // Adoption re-applies tone mapping, both delays, speed and the subtitle

@@ -36,6 +36,8 @@ extern "C" {
     X(mpv_destroy)                                                                                                     \
     X(mpv_terminate_destroy)                                                                                           \
     X(mpv_wait_event)                                                                                                  \
+    X(mpv_hook_add)                                                                                                    \
+    X(mpv_hook_continue)                                                                                               \
     X(mpv_wakeup)                                                                                                      \
     X(mpv_request_log_messages)                                                                                        \
     X(mpv_observe_property)                                                                                            \
@@ -352,6 +354,20 @@ mpv_event *mpv_wait_event(mpv_handle *ctx, double timeout)
     if (!Spool::WebOSMpvRuntime::ensureLoaded())
         return nullptr;
     return g_api.mpv_wait_event(ctx, timeout);
+}
+
+int mpv_hook_add(mpv_handle *ctx, uint64_t reply_userdata, const char *name, int priority)
+{
+    if (!Spool::WebOSMpvRuntime::ensureLoaded())
+        return MPV_ERROR_GENERIC;
+    return g_api.mpv_hook_add(ctx, reply_userdata, name, priority);
+}
+
+int mpv_hook_continue(mpv_handle *ctx, uint64_t id)
+{
+    if (!Spool::WebOSMpvRuntime::ensureLoaded())
+        return MPV_ERROR_GENERIC;
+    return g_api.mpv_hook_continue(ctx, id);
 }
 
 void mpv_wakeup(mpv_handle *ctx)
