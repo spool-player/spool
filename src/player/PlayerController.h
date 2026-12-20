@@ -790,6 +790,7 @@ private:
     QByteArray m_appliedAudioFilter;
     QByteArray m_rejectedAudioFilter;
     bool m_restoreAudioTrackAfterFilterFailure = false;
+    qint64 m_audioFilterRetryEntry = -1;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
     std::atomic<int> m_audioDelayMs = 0;
     std::atomic<int> m_fileAudioDelayMs = 0;
