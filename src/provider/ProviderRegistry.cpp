@@ -461,7 +461,7 @@ ProviderRegistry::~ProviderRegistry()
         // A pending removal can outlive the event loop. Its database future
         // completes on the worker, so a final edit still follows its result.
         const auto saving = std::exchange(m_removalSave, {});
-        const bool removed = saving.isValid() && saving.result();
+        const bool removed = saving && saving->result();
         persist(m_saveAgain, removed ? m_removingAccounts.values() : QStringList {});
     }
     for (const QString& id : m_running.keys())
@@ -1354,8 +1354,9 @@ void ProviderRegistry::stop(const QString& sourceId, bool revokeIdentity)
     if (!prepared.isEmpty())
         stopPublished(prepared);
     if (const auto *entry = account(sourceId); revokeIdentity && entry && m_running.value(sourceId).provider) {
+        const bool protectedIdentity = !entry->activationFamily.isEmpty();
         emit sourceRestarting(sourceId);
-        if (!entry->activationFamily.isEmpty())
+        if (protectedIdentity)
             emit accountIdentityRevoked(sourceId, true);
     }
     stopPublished(sourceId);
@@ -1387,7 +1388,8 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, const QStringList& rem
         return {};
     // An intervening save must see either the committed removal or the
     // restored account. Never queue a second, speculative account list.
-    if (m_removalSave.isValid()) {
+    // The continuation future can still be unstarted while SQLite is busy.
+    if (m_removalSave) {
         m_saveAgain = true;
         return {};
     }
@@ -3103,7 +3105,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
     }
     emit accountsChanged();
     m_removalSave = persist(true, ids);
-    auto saved = m_removalSave;
+    auto saved = *m_removalSave;
     const bool committed = co_await qCoro(saved).result();
     if (!guard)
         co_return false;
