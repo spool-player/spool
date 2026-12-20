@@ -5,6 +5,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
+#include "app/AccountCleanup.h"
 #include "app/DownloadManager.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
@@ -358,6 +359,31 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
     require(saved.value("accounts") == QJsonArray {}, "the waiting account does not return at the next start");
 }
 
+void localFolderRemoval(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "local state database opens");
+    const QJsonObject row { { "id", account }, { "module", "spool.local" }, { "label", "Local" } };
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { row } } }).toJson()));
+    ProviderRegistry registry(&database);
+    connectLocalStateCleanup(registry, directory);
+    QCoro::waitFor(registry.restore());
+    const auto owned = localStateDirectory(directory, account);
+    const auto sibling = localStateDirectory(directory, "second");
+    const auto offline = QDir(directory).filePath("offline-state");
+    for (const auto& path : { owned, sibling, offline }) {
+        require(QDir().mkpath(path), "a local progress folder exists");
+        write(QDir(path).filePath("position.json"), "{}");
+    }
+    registry.removeAccount(account);
+    require(QDir(owned).exists(), "local progress remains until the removal commits");
+    SpoolTests::waitUntil([&] { return registry.keptAccountIds().isEmpty(); }, "removed local folder account");
+    require(!QDir(owned).exists() && QDir(sibling).exists("position.json") && QDir(offline).exists("position.json"),
+        "a saved removal erases only its local folder progress");
+}
+
 void sharedServerRemovals(const QString& directory)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
@@ -660,6 +686,7 @@ SPOOL_TEST_MAIN("state-files")
     missingSource(directory(u"missing-source"_s));
     removeWaitingAccount(directory(u"remove-waiting"_s));
     removeWaitingAccount(directory(u"uninstall-waiting"_s), true);
+    localFolderRemoval(directory(u"local-folders"_s));
     sharedServerRemovals(directory(u"shared-server"_s));
     missingDatabase(directory(u"missing-database"_s));
     damagedAccountList(directory(u"damaged-account-list"_s));

@@ -1,3 +1,4 @@
+#include "app/AccountCleanup.h"
 #include "app/AppController.h"
 #include "app/ArtworkImageProvider.h"
 #include "app/ArtworkService.h"
@@ -57,7 +58,6 @@
 #endif
 
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -1109,6 +1109,7 @@ int main(int argc, char **argv)
     // own name later, on a luna thread, and again whenever it is renamed.
     QString deviceName = capabilities.deviceName;
     Spool::ProviderRegistry providers(&database);
+    Spool::connectLocalStateCleanup(providers, Spool::persistentDataRoot());
     QObject::connect(&providers, &Spool::ProviderRegistry::accountOriginsRemoved, &tlsTrust,
         [&tlsTrust](const QList<QUrl>& removed, const QList<QUrl>& kept) {
             tlsTrust.forgetUnusedOrigins(
@@ -1145,11 +1146,9 @@ int main(int argc, char **argv)
         providers.addNativeModule(
             folder,
             [](const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
-                const QString key = QString::fromLatin1(
-                    QCryptographicHash::hash(accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
                 return new Spool::LocalProvider(accountId,
                     configuration.value(QStringLiteral("folders")).toStringList(), parent, {},
-                    QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("local-state/") + key));
+                    Spool::localStateDirectory(Spool::persistentDataRoot(), accountId));
             },
             QUrl(QStringLiteral("qrc:/qt/qml/Spool/qml/pages/")));
     }
