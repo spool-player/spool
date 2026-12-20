@@ -3119,8 +3119,12 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         }
         if (!removedOrigins.isEmpty())
             emit accountOriginsRemoved(removedOrigins, keptOrigins);
-        if (keptAccountIds().isEmpty())
+        if (keptAccountIds().isEmpty()) {
+            m_database->clearAccountListBackups();
+            m_backupAccounts.clear();
+            m_backupsReadable = true;
             emit lastAccountRemoved();
+        }
     } else {
         reportProblem(tr("The account could not be removed. Try again."));
     }

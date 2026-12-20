@@ -585,6 +585,13 @@ void damagedAccountList(const QString& directory)
     SettingsSyncController next(&settings, &database, &reopened, nullptr, QByteArray("next-session"));
     QCoro::waitFor(next.loadLocalAsync());
     checkControls();
+    reopened.removeAccount(id);
+    SpoolTests::waitUntil([&] { return reopened.keptAccountIds().isEmpty(); }, "last removal committed");
+    require(QCoro::waitFor(database.loadSettingAsync(backup, "missing")) == "missing",
+        "the last saved removal deletes the set-aside account list");
+    for (const auto& control : keys)
+        require(!QCoro::waitFor(database.loadSettingAsync(control)).contains(account),
+            "the last removal retires sync data protected by the copy");
 }
 
 // A read that fails says nothing about what was saved.

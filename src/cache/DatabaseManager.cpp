@@ -236,6 +236,17 @@ public:
         return result;
     }
 
+    void clearAccountListBackups()
+    {
+        if (!m_unsavedReason.isEmpty())
+            return;
+        QSqlQuery query(m_database);
+        query.prepare(QStringLiteral("DELETE FROM kv WHERE key GLOB ?"));
+        query.addBindValue(QString(ProviderAccountsKey) + QStringLiteral("/invalid/*"));
+        if (!query.exec())
+            stopSavingAfter(query.lastError());
+    }
+
     // Whether the value reached durable state.
     bool setValue(const QString& key, const QVariant& value)
     {
@@ -1304,6 +1315,11 @@ QCoro::Task<std::optional<QStringList>> DatabaseManager::accountListBackups()
         co_return std::nullopt;
     auto *worker = m_worker;
     co_return co_await workerTask(worker, [worker] { return worker->accountListBackups(); });
+}
+
+void DatabaseManager::clearAccountListBackups()
+{
+    invokeOnWorkerAsync([worker = m_worker] { worker->clearAccountListBackups(); });
 }
 
 QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList keys)
