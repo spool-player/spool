@@ -278,9 +278,10 @@ PlayQueueController::PlayQueueController(PlaybackSource *api, QObject *parent)
     });
 }
 
-void PlayQueueController::setPersistenceDatabase(DatabaseManager *database)
+void PlayQueueController::setPersistenceDatabase(DatabaseManager *database, std::function<bool(const QString&)> hidden)
 {
     m_database = database;
+    m_hidden = std::move(hidden);
 }
 
 void PlayQueueController::setPersistenceEnabled(bool enabled)
@@ -1072,16 +1073,24 @@ bool PlayQueueController::removeItem(int index)
     return true;
 }
 
+void PlayQueueController::replaceVisibleRows()
+{
+    if (m_waiting && m_hidden)
+        rebuildWaitingQueue([this](const auto& id) { return !m_hidden(id); });
+    else
+        m_waiting.reset();
+}
+
 void PlayQueueController::clear()
 {
     cancelEpisodeSuccessors();
     setRepeatMode(QStringLiteral("RepeatNone"));
+    replaceVisibleRows();
     if (m_entries.empty()) {
-        if (m_persistenceEnabled)
+        if (m_persistenceEnabled && !m_waiting)
             discardPersistedQueue();
         return;
     }
-    m_waiting.reset();
     m_localQueue = m_persistenceEnabled;
     const int previousCurrent = currentIndex();
     beginResetModel();
@@ -1132,7 +1141,7 @@ bool PlayQueueController::replaceQueue(
     cancelEpisodeSuccessors();
     const int previousCurrent = currentIndex();
     if (!keepWaiting)
-        m_waiting.reset();
+        replaceVisibleRows();
     beginResetModel();
     m_entries = std::move(nextEntries);
     m_localQueue = m_persistenceEnabled;

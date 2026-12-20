@@ -276,7 +276,10 @@ void UserItemStateController::settle(const QStringList& ids)
 
 bool UserItemStateController::writesPending() const
 {
-    return !m_pendingWrites.isEmpty() || !m_pendingPlaybackWatched.isEmpty();
+    const auto visible = [this](const auto& pending) {
+        return std::any_of(pending.keyBegin(), pending.keyEnd(), [this](const auto& id) { return !suspended(id); });
+    };
+    return visible(m_pendingWrites) || visible(m_pendingPlaybackWatched);
 }
 
 bool UserItemStateController::unsaved(const QString& itemId) const

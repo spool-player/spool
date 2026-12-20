@@ -100,7 +100,10 @@ AppController::AppController(
     , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
     m_playQueue = new PlayQueueController(m_playback, this);
-    m_playQueue->setPersistenceDatabase(database);
+    m_playQueue->setPersistenceDatabase(database, [provider](const QString& id) {
+        // A different viewer may replace or clear their own queue.
+        return provider->accountOf(id).isEmpty();
+    });
     if (m_database) {
         if (!m_database->initializationError().isEmpty())
             m_startupError = m_database->initializationError();
@@ -722,6 +725,7 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
     // Compared by the id itself: an account that did not start owns waiting rows.
     const auto owned = [accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); };
     if (restarting) {
+        m_itemState->suspendAccount(accountId);
         m_playQueue->suspendItems(
             owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
     } else {

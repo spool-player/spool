@@ -964,7 +964,7 @@ void ProviderRegistry::commitSelection(const ProviderAccount& candidate)
         }
     }
     for (const auto& id : revoked)
-        emit accountIdentityRevoked(id);
+        emit accountIdentityRevoked(id, true);
     for (const auto& id : retired)
         stop(id);
 }
@@ -2971,7 +2971,7 @@ void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
         const bool wasEnabled = std::exchange(entry->enabled, false);
         clearGrants(entry->module, entry->activationFamily);
         if (wasEnabled)
-            emit accountIdentityRevoked(accountId);
+            emit accountIdentityRevoked(accountId, true);
         stop(accountId);
         persist();
         emit accountsChanged();

@@ -81,7 +81,7 @@ public:
 
     // Durable local state only. External queues may use the model, but never
     // replace the saved local queue, even after external control ends.
-    void setPersistenceDatabase(DatabaseManager *database);
+    void setPersistenceDatabase(DatabaseManager *database, std::function<bool(const QString&)> hidden = {});
     void setPersistenceEnabled(bool enabled);
     void flushPersistence();
     void discardPersistedQueue();
@@ -233,6 +233,8 @@ private:
     quint64 m_successorGeneration = 0;
     QString m_successorItemId;
     QPointer<DatabaseManager> m_database;
+    std::function<bool(const QString&)> m_hidden;
+    void replaceVisibleRows();
     QTimer m_saveTimer;
     quint64 m_persistenceGeneration = 0;
     bool m_persistenceEnabled = true;
@@ -243,8 +245,8 @@ private:
     bool m_suppressPersistenceSave = false;
     // The saved queue while some of its rows are unavailable: rows[i] is the
     // saved row shown as row i. It outlives the retries of this session and
-    // follows edits and automatic successors. Only the viewer's own playNow()
-    // replaces the queue and ends the wait.
+    // follows edits and automatic successors. An explicit replacement ends the wait
+    // for this viewer only. Other profiles keep their hidden rows.
     struct WaitingQueue {
         QJsonObject saved;
         std::vector<int> rows;

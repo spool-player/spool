@@ -664,7 +664,49 @@ void restartingAccountWaitsForAuthorization()
     require(queue->currentIndex() == 1 && queue->repeatMode() == "RepeatAll", "restart keeps the cursor and repeat");
     f.app->revokeAccountIdentity(f.account, true);
     f.registry->setAccountEnabled(f.account, false);
-    require(!queue->hasDeferredRestore() && stored().isEmpty(), "turning off an account ends its wait");
+    require(!queue->count() && stored().contains(f.scoped("m1")), "turning off hides and keeps a queue");
+    emit f.hub->sourceAvailable("another");
+    turn(100);
+    require(!queue->count() && stored().contains(f.scoped("m1")), "another account cannot reveal or prune hidden rows");
+    f.registry->setAccountEnabled(f.account, true);
+    waitUntil([&] { return queue->count() == 3; }, "turning the account back on restores the queue");
+}
+
+void switchProfiles()
+{
+    Fixture f;
+    const auto second = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "second profile starts");
+    f.registry->useAccount(f.account);
+    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "first profile is selected");
+    auto *queue = f.app->playQueue();
+    queue->playNow(f.movies(2), 1);
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "first profile has a pending watched mark");
+    f.registry->useAccount(second);
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "switch to second profile");
+    turn(100);
+    require(!queue->count() && queue->currentEntry().isEmpty() && !f.app->itemState()->writesPending() && !f.errorToasts
+            && QCoro::waitFor(f.hub->call(second, "stats")).value("played").toList().isEmpty(),
+        "the second viewer sees no queue, pending writes or notice and receives no watched mark");
+    const auto secondId = SourceHub::scoped(second, "m0");
+    queue->playNow(QCoro::waitFor(f.hub->fetchItemsByIds({ secondId })), 0);
+    queue->flushPersistence();
+    require(queue->count() == 1 && queue->currentItem().id == secondId
+            && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+        "playing as a second viewer leaves the first viewer's saved rows alone");
+    f.registry->useAccount(f.account);
+    waitUntil([&] { return queue->count() == 2 && !f.app->itemState()->writesPending(); },
+        "switching back restores only the first profile and finishes its pending write");
+    require(queue->itemAt(1).id == f.scoped("m1") && f.stats().value("played").toStringList() == QStringList { "m1" },
+        "the first profile receives its own watched mark once");
+    queue->clear();
+    f.registry->useAccount(second);
+    waitUntil([&] { return queue->count() == 1 && queue->currentItem().id == secondId; },
+        "clearing a queue does not clear another profile's queue");
 }
 
 void uninstallForgetsQueue()
@@ -868,6 +910,7 @@ SPOOL_TEST_MAIN("app-controller")
     signOutTakesOnlyItsOwnItems();
     queueWaitsForSignIn();
     watchedWriteSurvivesUpdate();
+    switchProfiles();
     restartingAccountWaitsForAuthorization();
     uninstallForgetsQueue();
     confirmEmptyLibraries();
