@@ -84,6 +84,29 @@ SPOOL_TEST_MAIN("collection-editing")
     const auto settled = [&] { waitUntil([&] { return !editor.busy(); }, "collection operation settles"); };
     const auto stats = [&] { return QCoro::waitFor(hub.call(account, QStringLiteral("stats"))); };
 
+    setup();
+    open();
+    editor.selectEntry("second");
+    QCoro::waitFor(hub.call(account, "setup", { { "mode", "missing" } }));
+    editor.refresh();
+    settled();
+    require(!editor.problem().isEmpty() && entryIds(editor) == QStringList({ "first", "second" })
+            && editor.selectedEntryId() == "second" && !editor.removable() && !editor.movable(),
+        "a failed read keeps the selected occurrence visible but requires a refresh before editing");
+    QCoro::waitFor(hub.call(account, "setup", { { "mode", "empty" } }));
+    editor.refresh();
+    settled();
+    require(editor.problem().isEmpty() && editor.entries().isEmpty() && editor.selectedEntryId().isEmpty(),
+        "a successful empty playlist replaces the retained entries");
+
+    setup();
+    open();
+    QCoro::waitFor(hub.call(account, "setup", { { "mode", "missing" } }));
+    editor.removeEntry("second");
+    settled();
+    require(!editor.problem().isEmpty() && editor.entries().isEmpty() && !editor.removable(),
+        "a failed read after a mutation discards uncertain occurrence IDs");
+
     setup(QStringLiteral("slow"));
     open();
     require(entryIds(editor) == QStringList({ "first", "second" }) && editor.hasMore(),

@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -120,6 +121,7 @@ private:
     };
 
     void finishDetailRowLoad(RequestGeneration::Token generation);
+    void clearDetailRows();
     void setPersonCredits(PersonCredits credits);
     void clearPersonItems();
 
@@ -130,6 +132,8 @@ private:
     MovieGridModel m_detailSimilarItems;
     MovieGridModel m_detailTrailers;
     MovieGridModel m_detailExtras;
+    QStringList m_detailRowsKey;
+    bool m_detailRowsFailed = false;
     std::vector<PersonItemSection> m_personItemSections;
     MovieGridModel m_linkedItems;
     MovieItem m_detailItem;
