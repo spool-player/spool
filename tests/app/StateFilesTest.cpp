@@ -358,6 +358,33 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
     require(saved.value("accounts") == QJsonArray {}, "the waiting account does not return at the next start");
 }
 
+void sharedServerRemovals(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "shared server database opens");
+    const auto second = u"89abcdef-0000-4000-8000-000000000002"_s;
+    const QUrl server("https://media.invalid");
+    QJsonObject row { { "id", account }, { "module", "fixture.absent" },
+        { "origins", QJsonArray { server.toString() } } };
+    QJsonArray accounts { row };
+    row.insert("id", second);
+    accounts.append(row);
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", accounts } }).toJson()));
+    ProviderRegistry registry(&database);
+    QCoro::waitFor(registry.restore());
+    QList<bool> shared;
+    QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoved, [&](const auto& removed, const auto& kept) {
+        require(removed.contains(server), "the removed server is identified");
+        shared.append(kept.contains(server));
+    });
+    registry.removeAccount(account);
+    registry.removeAccount(second);
+    SpoolTests::waitUntil([&] { return shared.size() == 2; }, "both account lists committed");
+    require(shared == QList<bool> { true, false }, "only the second committed removal can forget the shared server");
+}
+
 // A source that is missing for one start must not cost its accounts.
 void missingSource(const QString& directory)
 {
@@ -601,6 +628,7 @@ SPOOL_TEST_MAIN("state-files")
     missingSource(directory(u"missing-source"_s));
     removeWaitingAccount(directory(u"remove-waiting"_s));
     removeWaitingAccount(directory(u"uninstall-waiting"_s), true);
+    sharedServerRemovals(directory(u"shared-server"_s));
     missingDatabase(directory(u"missing-database"_s));
     damagedAccountList(directory(u"damaged-account-list"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));

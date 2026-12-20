@@ -1369,6 +1369,15 @@ void ProviderRegistry::persist(bool credentials)
     }
     const QStringList removed = credentials ? std::exchange(m_removedAccounts, {}) : QStringList {};
     const auto removedOrigins = credentials ? std::exchange(m_removedOrigins, {}) : QList<QUrl> {};
+    // A second removal may already be in memory when the first write
+    // completes. Its server is still in the first committed list.
+    QList<QUrl> keptOrigins;
+    if (!removedOrigins.isEmpty()) {
+        for (const auto& entry : m_accounts)
+            keptOrigins.append(entry.origins);
+        for (const auto& row : m_unloadedAccounts)
+            keptOrigins.append(fromJson(row).origins);
+    }
     QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
@@ -1390,24 +1399,25 @@ void ProviderRegistry::persist(bool credentials)
     // the destructor flushes the database before this pool goes.
     const QPointer<ProviderRegistry> guard(this);
     saved.then(QtFuture::Launch::Sync,
-        [this, guard, credentials, ids, secrets, removed, removedOrigins, stored = m_savedAccountIds](
+        [this, guard, credentials, ids, secrets, removed, removedOrigins, keptOrigins, stored = m_savedAccountIds](
             QFuture<bool> result) {
             const bool committed = result.resultCount() > 0 && result.result();
             if (committed)
                 QMetaObject::invokeMethod(
                     this,
-                    [this, ids, removed, removedOrigins] {
+                    [this, ids, removed, removedOrigins, keptOrigins] {
                         m_savedAccountIds = ids;
                         m_accountListSaved = true;
                         m_invalidAccountList = false;
                         for (const auto& id : removed)
                             emit accountRemoved(id);
                         if (!removedOrigins.isEmpty()) {
-                            QList<QUrl> kept;
-                            for (const auto& entry : m_accounts)
-                                kept.append(entry.origins);
-                            for (const auto& row : m_unloadedAccounts)
-                                kept.append(fromJson(row).origins);
+                            auto kept = keptOrigins;
+                            // Include sign-ins made while this write was pending.
+                            for (const auto& entry : m_accounts) {
+                                if (!ids.contains(entry.id))
+                                    kept.append(entry.origins);
+                            }
                             emit accountOriginsRemoved(removedOrigins, kept);
                         }
                         if (!removed.isEmpty() && ids.isEmpty() && keptAccountIds().isEmpty())
