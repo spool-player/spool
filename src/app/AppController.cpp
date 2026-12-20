@@ -128,7 +128,6 @@ AppController::AppController(
             this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
             "retry local queue restore");
     };
-    connect(provider, &SourceHub::sourceAvailable, this, retryQueue);
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
             return;
@@ -227,7 +226,13 @@ AppController::AppController(
     connect(provider, &SourceHub::accountRemovalStarted, this,
         [this](const QString& id) { revokeAccountIdentity(id, true); });
     connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
-    connect(provider, &SourceHub::sourceAvailable, m_itemState, &UserItemStateController::resumeAccount);
+    connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
+        // A request from the previous viewer can finish after the switch.
+        if (!m_provider->accountEnabled(id) || !m_provider->source(id))
+            return;
+        retryQueue(id);
+        m_itemState->resumeAccount(id);
+    });
     m_libraryRetry.setSingleShot(true);
     connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
         if (!m_shuttingDown)

@@ -690,6 +690,8 @@ void switchProfiles()
     waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "first profile has a pending watched mark");
     f.registry->useAccount(second);
     waitUntil([&] { return f.registry->sourceRunning(second); }, "switch to second profile");
+    // A library request started before the switch can report recovery late.
+    emit f.hub->sourceAvailable(f.account);
     turn(100);
     require(!queue->count() && queue->currentEntry().isEmpty() && !f.app->itemState()->writesPending() && !f.errorToasts
             && QCoro::waitFor(f.hub->call(second, "stats")).value("played").toList().isEmpty(),
@@ -768,7 +770,7 @@ void uninstallForgetsQueue()
     QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
     int published = 0;
     QObject::connect(f.app->itemState(), &UserItemStateController::playedChanged, [&] { ++published; });
-    emit f.hub->sourceAvailable(f.account);
+    f.app->itemState()->resumeAccount(f.account);
     turn(50);
     require(!published && !f.app->itemState()->writesPending() && !f.errorToasts,
         "a removed account never retries or publishes its held mark");
