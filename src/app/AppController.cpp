@@ -211,6 +211,8 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_prefetch, this);
     m_itemState = new UserItemStateController(
         provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
+    connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
+    connect(provider, &SourceHub::sourceAvailable, m_itemState, &UserItemStateController::resumeAccount);
     m_libraryRetry.setSingleShot(true);
     connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
         if (!m_shuttingDown)
@@ -677,7 +679,6 @@ void AppController::resetVisibleModels()
     m_content->reset();
     m_search->reset();
     m_staleQueueItems.clear();
-    m_itemState->reset();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
     m_catalog->cancelRequests(BrowseScope);
@@ -703,11 +704,12 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
     if (ownsPending)
         m_activePlaybackItem = {};
     // Compared by the id itself: an account that did not start owns waiting rows.
-    const auto owned = [&](const QString& id) { return id == SourceHub::scoped(accountId, SourceHub::rawId(id)); };
+    const auto owned = [&](const QString& id) { return SourceHub::belongsTo(id, accountId); };
     if (restarting) {
         m_playQueue->suspendItems(
             owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
     } else {
+        m_itemState->forgetAccount(accountId);
         m_playQueue->forgetItems(owned);
         m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     }

@@ -244,6 +244,7 @@ signals:
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);
     void sourceStopped(const QString& accountId);
+    void sourceRestarting(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
     void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);

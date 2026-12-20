@@ -46,6 +46,7 @@ public:
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
     std::unique_ptr<AppController> app;
+    ProviderPackageContents package;
     QString account;
     int errorToasts = 0;
 
@@ -54,7 +55,7 @@ public:
         require(directory.isValid(), "fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
-        auto package = ProviderFixture::package(QStringLiteral("fixture.app-controller"));
+        package = ProviderFixture::package(QStringLiteral("fixture.app-controller"));
         auto manifest = QJsonDocument::fromJson(package.files.value(QStringLiteral("manifest.json"))).object();
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("itemActions"));
@@ -603,6 +604,22 @@ void signOutTakesOnlyItsOwnItems()
     require(saved().isEmpty(), "the last sign-out also clears the saved queue");
 }
 
+void watchedWriteSurvivesUpdate()
+{
+    Fixture f;
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the old instance has not acknowledged the mark");
+    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
+    manifest.insert("version", "1.1.0");
+    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
+    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
+    QCoro::waitFor(f.registry->install(f.package));
+    waitUntil([&] { return f.registry->sourceRunning(f.account) && !f.app->itemState()->writesPending(); },
+        "the replacement account acknowledges the mark");
+    require(f.stats().value("played").toStringList() == QStringList { "m1" }, "the new source received the mark once");
+}
+
 void restartingAccountWaitsForAuthorization()
 {
     Fixture f;
@@ -806,6 +823,7 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    watchedWriteSurvivesUpdate();
     restartingAccountWaitsForAuthorization();
     uninstallForgetsQueue();
     confirmEmptyLibraries();

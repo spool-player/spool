@@ -116,6 +116,11 @@ public:
 
     // Scoping. `accountOf` answers for any scoped ID, empty when unscoped.
     static QString scoped(const QString& accountId, const QString& rawId);
+    // Unlike accountOf(), works even while the source is stopped.
+    static bool belongsTo(const QString& id, const QString& accountId)
+    {
+        return id == scoped(accountId, rawId(id));
+    }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
@@ -306,6 +311,7 @@ public:
 signals:
     void startupSourcesReady();
     void sourceAvailable(const QString& accountId);
+    void sourceRestarting(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     void homeAccountRemoved(const QString& prefix);
