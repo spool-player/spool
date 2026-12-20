@@ -413,7 +413,6 @@ AppController::AppController(
         m_home->loadCachedPayload();
         loadLibraries();
     });
-    connect(m_provider, &Provider::sessionEnded, this, &AppController::resetApplicationState);
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
@@ -661,24 +660,6 @@ QCoro::Task<void> AppController::initializeAsync()
         co_return;
     m_initialized = true;
     emit initializedChanged();
-}
-
-void AppController::resetApplicationState()
-{
-    if (m_shuttingDown)
-        return;
-    m_playQueue->discardPersistedQueue();
-    cancelSleepTimer();
-    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
-    m_remoteQueueGeneration.invalidate();
-    cancelPendingPlaybackRequests(true);
-    resetVisibleModels();
-    m_playQueue->clear();
-    m_activePlaybackItem = {};
-    m_activeAudioStreamIndex = -1;
-    m_activeSubtitleStreamIndex = -1;
-    m_qualityFallbackBitrate = -1;
-    m_qualityFallbackHeight = 0;
 }
 
 void AppController::resetVisibleModels()

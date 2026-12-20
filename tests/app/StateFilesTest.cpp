@@ -322,7 +322,7 @@ void databaseSample(const QString& directory)
     require(!sync.enabled() && sync.accountId() == account, "settings sync choices load");
 }
 
-void removeWaitingAccount(const QString& directory)
+void removeWaitingAccount(const QString& directory, bool uninstall = false)
 {
     qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
     DatabaseManager database;
@@ -342,7 +342,10 @@ void removeWaitingAccount(const QString& directory)
             "a waiting account is named without exposing its configuration");
         QString revoked;
         QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const auto& id) { revoked = id; });
-        registry.removeAccount(account);
+        if (uninstall)
+            QCoro::waitFor(registry.uninstall("fixture.absent"));
+        else
+            registry.removeAccount(account);
         require(registry.keptAccountIds().isEmpty() && revoked == account,
             "even a disabled waiting account can be removed");
     }
@@ -565,6 +568,7 @@ SPOOL_TEST_MAIN("state-files")
     databaseSample(directory(u"database"_s));
     missingSource(directory(u"missing-source"_s));
     removeWaitingAccount(directory(u"remove-waiting"_s));
+    removeWaitingAccount(directory(u"uninstall-waiting"_s), true);
     missingDatabase(directory(u"missing-database"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
 

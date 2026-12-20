@@ -199,6 +199,8 @@ export function createSource(configuration, sourceHost) {
         window = std::make_unique<NativeAppWindow>(QStringLiteral("app-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        QObject::connect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(),
+            &AppController::revokeAccountIdentity);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
             if (isError)
                 ++errorToasts;
@@ -592,6 +594,16 @@ void signOutTakesOnlyItsOwnItems()
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
 }
 
+void uninstallForgetsQueue()
+{
+    Fixture f;
+    f.app->playQueue()->playNow(f.movies(2), 0);
+    f.app->playQueue()->flushPersistence();
+    QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
+    require(f.queue().isEmpty() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty(),
+        "uninstall clears the module's visible and saved queue");
+}
+
 void filteredFirstPage()
 {
     Fixture f;
@@ -767,6 +779,7 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();
     failedFeedPreservesState();

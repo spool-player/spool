@@ -1731,11 +1731,36 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
         co_await qCoro(previous).result();
     if (!guard)
         co_return;
-    clearGrants(moduleId);
     const ProviderModule *existing = module(moduleId);
-    if (!existing || (existing->bundled && !existing->overridesBundled) || existing->native)
+    if (existing && ((existing->bundled && !existing->overridesBundled) || existing->native))
         co_return;
-    const bool hadBundled = existing->overridesBundled;
+    const bool hadBundled = existing && existing->overridesBundled;
+    // Removing an update to a bundled source only changes its code.
+    // An actual uninstall also signs out disabled and still waiting accounts.
+    if (!hadBundled) {
+        QStringList ids;
+        for (const auto& entry : m_accounts) {
+            if (entry.module == moduleId)
+                ids.append(entry.id);
+        }
+        for (const auto& row : m_unloadedAccounts) {
+            if (row.value(QStringLiteral("module")).toString() == moduleId)
+                ids.append(row.value(QStringLiteral("id")).toString());
+        }
+        if (!ids.isEmpty()) {
+            if (const auto unsaved = m_database->unsavedReason(); !unsaved.isEmpty()) {
+                reportProblem(tr("Source not removed. ") + unsaved);
+                co_return;
+            }
+            for (const auto& id : ids)
+                forgetAccount(id);
+            persist(true);
+            emit accountsChanged();
+        }
+    }
+    if (!existing)
+        co_return;
+    clearGrants(moduleId);
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
             stop(id, true);
@@ -1749,13 +1774,6 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     if (hadBundled) {
         loadModules();
         restartModule(moduleId);
-    } else {
-        for (const ProviderAccount& account : m_accounts) {
-            if (account.module == moduleId)
-                m_removedAccounts.append(account.id);
-        }
-        std::erase_if(m_accounts, [&](const ProviderAccount& account) { return account.module == moduleId; });
-        persist(true);
     }
     emit modulesChanged();
     emit accountsChanged();

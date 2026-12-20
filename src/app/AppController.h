@@ -313,7 +313,6 @@ private:
     void setBusy(bool busy, const QString& busyText = {});
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
-    void resetApplicationState();
     void resetVisibleModels();
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
