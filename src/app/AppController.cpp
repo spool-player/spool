@@ -113,13 +113,18 @@ AppController::AppController(
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
     });
-    connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& accountId) {
-        if (!m_playQueue->hasDeferredRestore() || m_player->sessionActive())
+    const auto retryQueue = [this](const QString& accountId) {
+        if (m_shuttingDown || !m_playQueue->hasDeferredRestore())
             return;
+        if (m_player->sessionActive()) {
+            m_retryQueueWhenStopped = true;
+            return;
+        }
         Async::runScoped(
             this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
             "retry local queue restore");
-    });
+    };
+    connect(provider, &SourceHub::sourceAvailable, this, retryQueue);
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
             return;
@@ -303,11 +308,14 @@ AppController::AppController(
     connect(this, &AppController::busyChanged, this, updateProbeActivity);
     connect(this, &AppController::playbackTransitionChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updateProbeActivity);
-    connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
-        if (m_player->sessionActive())
+    connect(m_player, &PlayerController::sessionActiveChanged, this, [this, retryQueue] {
+        if (m_player->sessionActive()) {
             m_browse->cancelPendingRetries();
-        else
+        } else {
             m_playingAccountId.clear();
+            if (std::exchange(m_retryQueueWhenStopped, false))
+                retryQueue({});
+        }
     });
     connect(m_browse, &BrowseSessionController::pagingChanged, this, updateProbeActivity);
     connect(m_search, &SearchController::busyChanged, this, updateProbeActivity);

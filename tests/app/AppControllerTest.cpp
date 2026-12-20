@@ -624,9 +624,13 @@ void queueWaitsForSignIn()
         !queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
         "a 401 hides the queue without erasing it");
     expire(false);
+    f.play();
     emit f.hub->sourceAvailable(f.account);
-    waitUntil(
-        [&] { return queue->count() == 2 && queue->currentIndex() == 1; }, "renewed sign-in restores the saved row");
+    turn(100);
+    require(!queue->count(), "restoration does not change the queue during playback");
+    f.player->stop();
+    waitUntil([&] { return queue->count() == 2 && queue->currentIndex() == 1; },
+        "renewed sign-in restores the saved row once playback stops");
 }
 
 void watchedWriteSurvivesUpdate()

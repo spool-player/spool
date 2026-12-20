@@ -454,6 +454,7 @@ private:
     int m_activeSourceWidth = 0;
     QString m_activePlayMethod;
     QString m_playingAccountId;
+    bool m_retryQueueWhenStopped = false;
     int m_activeAudioStreamIndex = -1;
     int m_activeSubtitleStreamIndex = -1;
     RebufferMonitor m_rebuffer;
