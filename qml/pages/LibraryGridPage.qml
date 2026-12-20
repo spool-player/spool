@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/ItemTypes.js" as ItemTypes
 import "LibraryNavigation.js" as LibraryNavigation
 import "LibraryFilters.js" as LibraryFilters
 import "../shell/ItemActivation.js" as ItemActivation
@@ -1819,13 +1820,30 @@ FocusScope {
 
                         SecondaryText {
                             id: rowSubtitle
-                            anchors.right: parent.right
-                            anchors.rightMargin: Metrics.scaled(14)
+                            anchors.right: rowWatchedMark.left
+                            anchors.rightMargin: rowWatchedMark.width > 0 ? Metrics.scaled(8) : 0
                             anchors.verticalCenter: parent.verticalCenter
                             text: listRow.displaySubtitle
                             color: Theme.textMuted
                             font.pixelSize: Metrics.metaSizePx + Metrics.scaled(1)
                             maximumLineCount: 1
+                        }
+
+                        // Keeps its place on unwatched rows so the years line up.
+                        MaterialIcon {
+                            id: rowWatchedMark
+                            objectName: "libraryListWatchedMark"
+                            anchors.right: parent.right
+                            anchors.rightMargin: Metrics.scaled(14)
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: listRow.loaded && ItemTypes.supportsWatchedState(listRow.item.itemType) ? iconSize :
+                                                                                                             0
+
+                            visible: width > 0 && ItemTypes.progress(listRow.item) <= 0 && ItemTypes.isWatched(
+                                         listRow.item)
+                            name: "check"
+                            iconSize: Metrics.scaled(18)
+                            iconColor: Theme.textMuted
                         }
 
                         Component.onCompleted: gridReveal.schedule()
