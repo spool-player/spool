@@ -143,21 +143,31 @@ QCoro::Task<void> SettingsSyncController::loadLocalAsync()
         QStringLiteral("settingsSync/accountId"), QStringLiteral("settingsSync/overrides"), RecoveryStateKey });
     if (!guard)
         co_return;
+    if (controls.isEmpty()) {
+        loadFailed();
+        co_return;
+    }
+    const QString accountId = controls.value(QStringLiteral("settingsSync/accountId")).toString();
+    const auto stored = co_await m_database->loadValuesAsync({ stateKey(accountId) });
+    if (!guard)
+        co_return;
+    if (stored.isEmpty()) {
+        loadFailed();
+        co_return;
+    }
+    if (std::exchange(m_loadFailed, false)) {
+        m_persistenceFailed = false;
+        m_problem.clear();
+    }
     m_enabled = controls.value(QStringLiteral("settingsSync/enabled"), QStringLiteral("true")).toString()
         != QStringLiteral("false");
-    m_accountId = controls.value(QStringLiteral("settingsSync/accountId")).toString();
+    m_accountId = accountId;
     try {
         m_overrides = parseMap(controls.value(QStringLiteral("settingsSync/overrides")).toString(), 64 * 1024);
         m_audioFilterRecovery = parseMap(controls.value(RecoveryStateKey).toString(), 64 * 1024);
-        if (!m_accountId.isEmpty()) {
-            const auto stored = co_await m_database->loadSettingAsync(stateKey(m_accountId));
-            if (!guard)
-                co_return;
-            restoreLedger(stored);
-        }
+        if (!m_accountId.isEmpty())
+            restoreLedger(stored.first().toString());
     } catch (const std::exception&) {
-        if (!guard)
-            co_return;
         m_persistenceFailed = true;
         m_problem = tr("Saved settings sync state is invalid. Turn sync off before linking again.");
     }
@@ -339,8 +349,15 @@ QVariantMap SettingsSyncController::states() const
     return result;
 }
 
+bool SettingsSyncController::accountKept() const
+{
+    return m_registry->accountListUnreadable() || m_registry->keptAccountIds().contains(m_accountId);
+}
+
 QString SettingsSyncController::status() const
 {
+    if (m_loadFailed)
+        return QStringLiteral("saveFailed");
     if (!m_enabled)
         return QStringLiteral("off");
     if (m_persistenceFailed)
@@ -378,7 +395,7 @@ QString SettingsSyncController::status() const
                 return QStringLiteral("pending");
         return QStringLiteral("synced");
     }
-    return QStringLiteral("removed");
+    return accountKept() ? QStringLiteral("unloaded") : QStringLiteral("removed");
 }
 
 QString SettingsSyncController::summary() const
@@ -390,6 +407,8 @@ QString SettingsSyncController::summary() const
         return tr("Choose an account that supports settings sync.");
     if (state == QStringLiteral("removed"))
         return tr("Your sync account was removed. Choose another account.");
+    if (state == QStringLiteral("unloaded"))
+        return tr("The source of your sync account did not load. Sync resumes when it is installed again.");
     if (state == QStringLiteral("signedOut"))
         return tr("Sign in to your sync account again to resume.");
     if (state == QStringLiteral("starting"))
@@ -578,6 +597,11 @@ void SettingsSyncController::invalidate()
 
 void SettingsSyncController::setEnabled(bool enabled)
 {
+    // A choice made now could not be saved: keep the notice and its Retry.
+    if (m_loadFailed) {
+        emit changed();
+        return;
+    }
     if (m_enabled == enabled)
         return;
     invalidate();
@@ -599,6 +623,10 @@ void SettingsSyncController::setEnabled(bool enabled)
 
 void SettingsSyncController::setAccountId(const QString& id)
 {
+    if (m_loadFailed || m_registry->accountListUnreadable()) {
+        emit changed();
+        return;
+    }
     if (id.isEmpty() || id == m_accountId)
         return;
     bool exists = false;
@@ -733,8 +761,18 @@ void SettingsSyncController::resolveAudioLibraryChoice(const QString& choice)
     emit changed();
 }
 
+void SettingsSyncController::loadFailed()
+{
+    m_loadFailed = true;
+    m_persistenceFailed = true;
+    m_problem = tr("Saved settings sync state could not be read. Sync is paused; Retry, or restart Spool.");
+    emit changed();
+}
+
 void SettingsSyncController::persistControls(QVariantMap extra)
 {
+    if (m_loadFailed)
+        return;
     auto serialized = serializedControls();
     for (auto it = extra.cbegin(); it != extra.cend(); ++it)
         serialized.insert(it.key(), it.value());
@@ -810,7 +848,17 @@ void SettingsSyncController::reconcileAccounts()
             }
             break;
         }
-        if (!found && m_registry->restored()) {
+        if (!found && accountKept()) {
+            // Its source did not load. Keep everything until it is back.
+            m_storageAvailable = false;
+            const auto state = QStringLiteral("unloaded");
+            if (m_lastConnectionState != state) {
+                invalidate();
+                m_lastConnectionState = state;
+                m_confirmed.clear();
+                m_settings->cancelRemoteApplications({}, false);
+            }
+        } else if (!found && m_registry->restored()) {
             invalidate();
             m_keys.clear();
             m_replica.clear();
@@ -852,6 +900,12 @@ void SettingsSyncController::refresh()
 
 void SettingsSyncController::retry()
 {
+    if (m_loadFailed) {
+        Async::runScoped(
+            this, loadLocalAsync(), [this] { schedule(0, true); }, [this](const std::exception_ptr&) { loadFailed(); },
+            "read settings sync state again");
+        return;
+    }
     if (m_persistenceFailed) {
         ++m_controlWrites;
         Async::runScoped(

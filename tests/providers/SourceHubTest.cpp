@@ -191,7 +191,7 @@ SPOOL_TEST_MAIN("source-hub")
         SourceHub::scoped(QStringLiteral("removed-account"), QStringLiteral("gone")), latest[0].id }));
     require(!removedLookup.hadTransientFailures && removedLookup.transientFailedAccounts.isEmpty()
             && removedLookup.items.size() == 3,
-        "a non-running or removed account is authoritative and does not flag transient failure");
+        "a removed account is authoritative and does not flag transient failure");
 
     for (const QString& code : { QStringLiteral("network_error"), QStringLiteral("operation_timeout"),
              QStringLiteral("connection refused"), QStringLiteral("connection reset"), QStringLiteral("DNS failure"),

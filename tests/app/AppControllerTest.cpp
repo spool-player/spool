@@ -574,6 +574,16 @@ void queueFollowsSource()
     require(f.stats().value("starts").toStringList().last() == "0", "explicit play from start stays at zero");
 }
 
+void signOutTakesOnlyItsOwnItems()
+{
+    Fixture f;
+    f.app->playQueue()->playNow(f.movies(3), 0);
+    f.app->revokeAccountIdentity(QStringLiteral("fedcba98-0000-4000-8000-000000000009"));
+    require(f.queue().size() == 3, "signing out of another account leaves the queue alone");
+    f.app->revokeAccountIdentity(f.account);
+    require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
+}
+
 void failedFeedPreservesState()
 {
     Fixture f;
@@ -703,6 +713,7 @@ SPOOL_TEST_MAIN("app-controller")
     itemChangesRefreshOpenDetails();
     quittingFinishesReports();
     queueFollowsSource();
+    signOutTakesOnlyItsOwnItems();
     failedFeedPreservesState();
     sourceHiddenFromHomeStillReconciles();
     stopAndEdit();

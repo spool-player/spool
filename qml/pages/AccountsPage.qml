@@ -617,6 +617,16 @@ FocusScope {
             }
 
             AppText {
+                objectName: "keptAccountsNotice"
+                Layout.fillWidth: true
+                visible: text.length > 0 && !root.onboardingId.length
+                text: Providers.keptAccountsNotice || ""
+                wrapMode: Text.WordWrap
+                horizontalAlignment: Text.AlignHCenter
+                color: Theme.textSecondary
+            }
+
+            AppText {
                 id: status
                 objectName: "accountsNotice"
                 Layout.fillWidth: true
