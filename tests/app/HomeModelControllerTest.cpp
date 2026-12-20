@@ -1,6 +1,7 @@
 #include "app/HomeModelController.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/LibraryPrefetchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/MetaJson.h"
@@ -367,6 +368,20 @@ void testMergeAndScope(const QString& path)
     const int requests = betaSource->resumeRequests;
     writer.refresh(libraries);
     require(betaSource->resumeRequests == requests, "one failing account does not reload a Home that has cards");
+
+    const auto merged = hub.homeScopeKey({});
+    const auto single = beta.left(8);
+    const auto kept = alpha.left(8);
+    for (const auto& key : { single, merged, kept })
+        database.saveHomePayload(key, 1, { { "title", "Cached title" } });
+    registry.setAccountEnabled(beta, false);
+    require(!QCoro::waitFor(database.loadHomePayloadAsync(merged, 1)).isEmpty(), "disabled accounts keep Home");
+    registry.removeAccount(beta);
+    SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadHomePayloadAsync(single, 1)).isEmpty(); },
+        "removal clears the saved Home even for a disabled account");
+    require(QCoro::waitFor(database.loadHomePayloadAsync(merged, 1)).isEmpty()
+            && !QCoro::waitFor(database.loadHomePayloadAsync(kept, 1)).isEmpty(),
+        "mixed scopes lose the removed viewer's titles and unrelated scopes survive");
 }
 
 void testCacheAndFailures()

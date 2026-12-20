@@ -235,6 +235,9 @@ HomeModelController::HomeModelController(DatabaseManager *database, Catalog *cat
     , m_libraries(libraries, *this)
 {
     if (m_sources) {
+        if (m_database)
+            connect(m_sources, &SourceHub::homeAccountRemoved, m_database, &DatabaseManager::clearHomePayloads,
+                Qt::UniqueConnection);
         m_providerAccountScopeKey = m_sources->homeScopeKey(m_homeQuery);
         connect(m_sources, &SourceHub::homeProvidersChanged, this, &HomeModelController::updateProviderScope);
     }

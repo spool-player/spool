@@ -1012,6 +1012,15 @@ public:
         return {};
     }
 
+    void clearHomePayloads(const QString& prefix)
+    {
+        // A merged Home contains titles from every member. Its exact scope
+        // cannot be used again after removal. Other scopes are still valid.
+        QSqlQuery query(m_cacheDatabase);
+        runCacheQuery(query, QStringLiteral("DELETE FROM home_payload WHERE instr('+' || key || '+', '+' || ? || '+')"),
+            { prefix });
+    }
+
     void setHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)
     {
         const QByteArray encoded = QJsonDocument(payload).toJson(QJsonDocument::Compact);
@@ -1242,6 +1251,11 @@ QCoro::Task<QJsonObject> DatabaseManager::loadHomePayloadAsync(QString key, int 
     DatabaseWorker *worker = m_worker;
     co_return co_await workerTask(worker,
         [worker, key, schemaVersion]() { return worker ? worker->homePayload(key, schemaVersion) : QJsonObject(); });
+}
+
+void DatabaseManager::clearHomePayloads(const QString& accountPrefix)
+{
+    invokeOnWorkerAsync([this, accountPrefix] { m_worker->clearHomePayloads(accountPrefix); });
 }
 
 void DatabaseManager::saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)

@@ -60,6 +60,7 @@ public:
     void saveDeviceId(const QString& deviceId);
 
     QCoro::Task<QJsonObject> loadHomePayloadAsync(QString key, int schemaVersion);
+    void clearHomePayloads(const QString& accountPrefix);
     void saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload);
 
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});

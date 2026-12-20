@@ -1363,9 +1363,11 @@ void ProviderRegistry::persist(bool credentials)
             if (committed)
                 QMetaObject::invokeMethod(
                     this,
-                    [this, ids] {
+                    [this, ids, removed] {
                         m_savedAccountIds = ids;
                         m_accountListSaved = true;
+                        for (const auto& id : removed)
+                            emit accountRemoved(id);
                     },
                     Qt::QueuedConnection);
             if (!credentials)

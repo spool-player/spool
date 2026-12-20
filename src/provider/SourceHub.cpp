@@ -524,6 +524,8 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    connect(registry, &ProviderRegistry::accountRemoved, this,
+        [this](const QString& id) { emit homeAccountRemoved(prefixOf(id)); });
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
     // Every saved account has started or failed by now, so the launch burst
     // is over and Home need not wait out the rest of the settle window.

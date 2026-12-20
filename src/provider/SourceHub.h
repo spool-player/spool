@@ -308,6 +308,7 @@ signals:
     void sourceAvailable(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    void homeAccountRemoved(const QString& prefix);
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
     void streamingQualityChanged();
     void itemActionsReady(int requestId, const QVariantList& actions, const QString& problem);
