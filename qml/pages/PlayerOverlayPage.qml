@@ -72,14 +72,21 @@ FocusScope {
             }
             closeChaptersPanel()
         } else if (retryChapterItem) {
-            if (retryChapterItem === App.playingItemId && visible) {
-                actionIndex = Math.max(0, barActions.indexOf("chapters"))
-                showControls("actions")
-                if (retryChapterRow >= 0)
-                    openChaptersPanel(retryChapterRow)
-            }
-            retryChapterItem = ""
+            Qt.callLater(restoreChapterFocus)
         }
+    }
+    function restoreChapterFocus() {
+        const row = barActions.indexOf("chapters")
+        const sameItem = retryChapterItem.length > 0 && retryChapterItem === App.playingItemId
+        retryChapterItem = ""
+        if (!sameItem || !visible || !chaptersAvailable || modalOpen)
+            return
+        if (row >= 0) {
+            actionIndex = row
+            showControls("actions")
+        }
+        if (retryChapterRow >= 0)
+            openChaptersPanel(retryChapterRow)
     }
     readonly property real chaptersPanelWidth: chaptersPanel.panelWidth
     readonly property real queuePanelWidth: browsePanelVisible && browsePanel ? browsePanel.panelWidth :
@@ -206,7 +213,9 @@ FocusScope {
             values.push("prevQueue")
         if (chaptersAvailable)
             values.push("prevChapter")
-        if (canSeek)
+        // A channel reports whether it can seek only once it has loaded. Keep
+        // the row still until then, so changing channels does not move it.
+        if (canSeek || !player.fileLoaded)
             values.push("back", "pause", "forward")
         else
             values.push("pause")
@@ -1072,6 +1081,7 @@ FocusScope {
     }
 
     function closeChaptersPanel() {
+        chapterMenuRow = -1
         if (!chaptersPanelVisible)
             return
         chaptersPanelVisible = false
@@ -1531,7 +1541,7 @@ FocusScope {
     onScrubbingChanged: if (!scrubbing)
                             maybeRestartAutohide()
     onSegmentPromptVisibleChanged: if (!segmentPromptVisible && input.segmentFocused)
-                                       focusZone = "actions"
+                                       focusZone = promptAllowed ? defaultZone : "actions"
     onUpNextScrubbingChanged: App.setUpNextScrubbing(upNextScrubbing)
     onUpNextVisibleChanged: {
         if (upNextVisible && !controlsVisible)

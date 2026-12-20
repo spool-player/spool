@@ -540,8 +540,23 @@ TestCase {
         verify(overlay.chaptersPanelVisible)
         compare(list.currentIndex, 2)
         verify(list.activeFocus)
+        const chapters = player.chapters
+        overlay.openMenu("debug")
         player.chapters = []
         verify(!overlay.chaptersPanelVisible)
+        player.chapters = chapters
+        overlay.openMenu("subtitles")
+        overlay.closeMenu()
+        verify(!overlay.chaptersPanelVisible, "a forgotten row must not open the panel later")
+    }
+
+    function test_endedSkipCardReturnsToTimeline() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("skip")
+        verify(overlay.segmentPromptVisible)
+        player.activeSegmentEndSeconds = 0
+        verify(!overlay.segmentPromptVisible)
+        compare(overlay.focusZone, "timeline")
     }
 
     function test_reconnectRestoresOnlySameItemChapterFocus() {
@@ -563,6 +578,7 @@ TestCase {
             player.sessionActive = true
             app.playbackTransition = false
             player.chapters = chapters
+            wait(1)
             compare(overlay.chaptersPanelVisible, same)
             if (same) {
                 tryVerify(() => list.activeFocus)
@@ -762,6 +778,10 @@ TestCase {
         const overlay = liveOverlay(false)
         verify(!overlay.canPreviewSeek())
         verify(!overlay.barActions.includes("back") && !overlay.barActions.includes("forward"))
+        player.fileLoaded = false
+        verify(overlay.barActions.includes("back") && overlay.barActions.includes("forward"),
+               "the row keeps its shape while a channel loads")
+        player.fileLoaded = true
         overlay.routeKey(Qt.Key_Down, "release", false, Qt.NoModifier)
         compare(overlay.focusZone, "actions")
         compare(overlay.barActions[overlay.actionIndex], "pause")

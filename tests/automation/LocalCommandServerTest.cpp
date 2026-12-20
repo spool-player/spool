@@ -500,10 +500,12 @@ void testSearchAndPlayback(const Client& client, ProviderRegistry& registry, Sou
     bool replaced = false;
     const auto stopped
         = QObject::connect(&player, &PlayerController::playbackStopped, &player, [&] { replaced = true; });
+    player.setFileAudioDelayMs(120);
     app.selectStreamingQuality(1'000'000, 0);
     waitUntil([&] { return replaced && player.fileLoaded(); }, "a quality change replaces the muted session's core");
     QObject::disconnect(stopped);
     require(player.muted() && getMuted(), "a same-item quality change keeps the session mute on the new core");
+    waitUntil([&] { return player.fileAudioDelayMs() == 120; }, "it restarts the same item, so its delay stays too");
 
     const auto playing = client.result("status");
     require(!playing["playback"].toObject()["title"].toString().isEmpty()

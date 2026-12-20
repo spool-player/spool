@@ -84,7 +84,7 @@ Item {
                 color: "transparent"
                 border.width: Theme.focusBorderWidth
                 border.color: Theme.accent
-                visible: root.liveMode && root.focused
+                visible: root.liveMode && root.focused && !root.overlay.touchscreenControls
                 Accessible.ignored: true
             }
             color: root.focused ? Theme.textPrimary : Theme.textSecondary

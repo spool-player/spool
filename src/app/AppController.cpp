@@ -2478,7 +2478,7 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
     // play() still tears it down synchronously before the new one begins.
     setBusy(true, QStringLiteral("Changing quality…"));
     Async::runScoped(
-        this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
+        this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, true), []() {},
         [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback quality change");
 }
 
