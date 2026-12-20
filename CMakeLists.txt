@@ -1608,6 +1608,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             toast-layer tests/qml/tst_ToastLayer.qml
             player-seek-bar-hover tests/qml/tst_PlayerSeekBarHover.qml
             player-chapters-panel tests/qml/tst_PlayerChaptersPanel.qml
+            player-overlay-fixes tests/qml/tst_PlayerOverlayFixes.qml
             list-scroll-bar tests/qml/tst_ListScrollBar.qml
             letter-scroll-bar tests/qml/tst_LetterScrollBar.qml
             inline-slider tests/qml/tst_InlineSlider.qml
@@ -1684,6 +1685,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_LiveTvGuide.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
                 tests/qml/tst_PlayerChaptersPanel.qml
+                tests/qml/tst_PlayerOverlayFixes.qml
                 tests/qml/tst_PlayerSkipSegment.qml
                 tests/qml/tst_PlayerUpNextOverlay.qml
                 tests/qml/tst_SourceMenu.qml
@@ -1725,7 +1727,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "details-pages")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
-            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide)$")
+            elseif(qml_test_name MATCHES "^(player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")

@@ -1670,6 +1670,7 @@ KeyRouter {
             sourceComponent: DiagnosticsOverlay {
                 route: root.route
                 focusedItemId: RoutePolicy.itemIdFor(root.currentMediaItem())
+                topInset: !root.navBarAtBottom && navBar.visible ? navBar.height + root.safeTopPx : root.safeTopPx
             }
         }
         Rectangle {

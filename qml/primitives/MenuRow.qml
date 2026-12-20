@@ -17,6 +17,7 @@ Item {
     property bool highlighted: false
     property bool actionable: true
     property bool pointerActivationEnabled: true
+    property int labelElide: Text.ElideRight
     // Rows are sized for a remote by default. A pointer opens the same menu as
     // a dropdown beside its button, where that scale reads as oversized and
     // costs the width the labels need.
@@ -122,7 +123,7 @@ Item {
                     font.pixelSize: root.compact ? Metrics.metaSizePx + 2 : Metrics.bodySizePx + Metrics.scaled(2)
                     font.weight: root.highlighted ? Font.DemiBold : Font.Medium
                     maximumLineCount: 1
-                    elide: Text.ElideRight
+                    elide: root.labelElide
                 }
                 SecondaryText {
                     objectName: root.detailObjectName

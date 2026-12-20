@@ -98,9 +98,11 @@ Item {
     function handleControlsKey(key) {
         const zone = overlay.focusZone
         const visibleActions = overlay.barActions !== undefined ? overlay.barActions : overlay.actions
+        const timelineFocusable = !overlay.liveStream
         if (key === Qt.Key_Up) {
-            overlay.showControls(zone === "actions" ? "timeline" : zone === "timeline" && overlay.segmentPromptVisible
-                                                      ? "skip" : "back")
+            overlay.showControls(zone === "actions" ? (timelineFocusable ? "timeline" : (overlay.segmentPromptVisible
+                                                                                         ? "skip" : "back")) : zone
+                                                      === "timeline" && overlay.segmentPromptVisible ? "skip" : "back")
             return true
         }
         if (key === Qt.Key_Down) {
@@ -108,11 +110,12 @@ Item {
                 overlay.openAudioSync()
                 return true
             }
-            if (zone === "timeline")
+            if (zone === "timeline" || (!timelineFocusable && (zone === "back" || segmentFocused)))
                 overlay.actionIndex = overlay.pauseActionIndex
-            overlay.showControls(zone === "back" && overlay.segmentPromptVisible ? "skip" : zone === "back"
-                                                                                   || segmentFocused ? "timeline" :
-                                                                                                       "actions")
+            overlay.showControls(zone === "back" && overlay.segmentPromptVisible ? "skip" : (zone === "back"
+                                                                                             || segmentFocused)
+                                                                                   && timelineFocusable ? "timeline" :
+                                                                                                          "actions")
             return true
         }
         if (key === Qt.Key_Left) {

@@ -10,6 +10,7 @@ Item {
 
     property bool live: false
     property bool controlsVisible: false
+    property real maximumWidth: Metrics.scaled(520)
     // Follows every channel press, before the channel has tuned.
     readonly property var channel: LiveTv.targetChannel
     readonly property string number: LiveTv.pendingNumber
@@ -30,7 +31,7 @@ Item {
     visible: live && (controlsVisible || hideTimer.running || number.length > 0)
     // The layout sizes itself from its rows; the margins live here, so its
     // implicit size never depends on its own geometry.
-    implicitWidth: Math.min(Metrics.scaled(520), panel.implicitWidth + Metrics.scaled(28))
+    implicitWidth: Math.min(maximumWidth, panel.implicitWidth + Metrics.scaled(28))
     implicitHeight: panel.implicitHeight + Metrics.scaled(24)
     width: implicitWidth
     height: implicitHeight

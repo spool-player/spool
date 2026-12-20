@@ -24,7 +24,7 @@ FocusScope {
                                                !player.audioPassthroughEnabled
     readonly property bool playbackSpeedShortcutsEnabled: hasPlayer && !isMenuOpen() && !audioSyncVisible &&
                                                           !subtitleSettingsVisible && !browsePanelVisible &&
-                                                          !queuePanelVisible
+                                                          !queuePanelVisible && !chaptersPanelVisible
     readonly property bool playbackSpeedLocked: syncPlayActive
     readonly property int controlAutohideMs: Number(Settings.values["playback/controlFadeDelaySeconds"] || 4) * 1000
     signal playbackBackRequested(var item)
@@ -44,9 +44,25 @@ FocusScope {
     property bool queuePanelVisible: false
     property bool chaptersPanelVisible: false
     readonly property real chaptersPanelWidth: chaptersPanel.panelWidth
-    readonly property real queuePanelWidth: browsePanelVisible ? browsePanel.panelWidth : queuePanel.panelWidth
+    readonly property real queuePanelWidth: browsePanelVisible && browsePanel ? browsePanel.panelWidth :
+                                                                                queuePanel.panelWidth
     property bool browsePanelVisible: false
     readonly property var browsePanel: browsePanelLoader.item
+    readonly property bool sidePanelVisible: browsePanelVisible || queuePanelVisible || chaptersPanelVisible
+    readonly property real sidePanelOccupiedWidth: browsePanelVisible ? (browsePanel ? browsePanel.occupiedWidth : 0) :
+                                                                        queuePanelVisible ? queuePanel.occupiedWidth :
+                                                                                            chaptersPanelVisible
+                                                                                            ? chaptersPanel.occupiedWidth :
+                                                                                              0
+    readonly property bool modalOpen: isMenuOpen() || audioSyncVisible || subtitleSettingsVisible || queuePanelVisible
+                                      || browsePanelVisible || chaptersPanelVisible
+    readonly property var liveChannel: LiveTv.targetChannel
+    readonly property string liveProgrammeTitle: String((liveChannel && liveChannel.airingTitle) || "").trim()
+    readonly property real liveProgrammeStartMs: Number((liveChannel && liveChannel.airingStartMs) || 0)
+    readonly property real liveProgrammeEndMs: Number((liveChannel && liveChannel.airingEndMs) || 0)
+    readonly property bool hasLiveProgrammeTimes: liveStream && liveProgrammeStartMs > 0 && liveProgrammeEndMs
+                                                  > liveProgrammeStartMs
+    readonly property bool seekBarVisible: !liveStream || hasLiveProgrammeTimes
     property string audioSyncRow: "delay"
     property int audioSyncStepIndex: 2
     property string syncTarget: "audioFile"
@@ -79,8 +95,8 @@ FocusScope {
     readonly property bool hasActiveSegment: ProviderCapabilities.segments && hasPlayer
                                              && player.activeSegmentEndSeconds > 0
     readonly property bool promptAllowed: !scrubbing && !remoteScrubbing && !subtitleSettingsVisible &&
-                                          !audioSyncVisible && !queuePanelVisible && !browsePanelVisible && !isMenuOpen(
-                                              ) && !syncPlayWaiting
+                                          !audioSyncVisible && !queuePanelVisible && !browsePanelVisible &&
+                                          !chaptersPanelVisible && !isMenuOpen() && !syncPlayWaiting
     readonly property bool skipPromptVisible: hasActiveSegment && (!upNextVisible || player.activeSegmentType
                                                                    !== "Outro") && promptAllowed
     // After heavy buffering, the offer of a better copy shares the skip card,
@@ -131,8 +147,10 @@ FocusScope {
     }
     readonly property bool showEpisodeTitle: episodeQueue && !Boolean(currentQueueItem.genericEpisodeTitle) && String(
                                                  currentQueueItem.title || "").trim().length > 0
-    readonly property string overlayTitle: episodeQueue ? String(currentQueueItem.title || "") : hasPlayer
-                                                          ? player.title : ""
+    readonly property string overlayTitle: liveStream ? liveProgrammeTitle : episodeQueue ? String(
+                                                                                                currentQueueItem.title
+                                                                                                || "") : hasPlayer
+                                                                                            ? player.title : ""
     readonly property bool playlistQueue: playQueue ? playQueue.hasPlaylistItems : false
     readonly property bool episodeQueue: String(currentQueueItem.itemType || "") === "Episode"
     readonly property bool episodeContextMissing: episodeQueue && playQueue.count <= 1 && String(
@@ -179,7 +197,7 @@ FocusScope {
             values.push("chapters")
         if (syncPlay)
             values.push("syncplay")
-        if (desktopControlsAvailable)
+        if (desktopControlsAvailable && !audioOnly)
             values.push("fullscreen")
         values.push("debug")
         return values
@@ -483,8 +501,8 @@ FocusScope {
     }
 
     function isPinned() {
-        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || chaptersPanelVisible
-                || (upNextVisible && focusZone === "upNext")
+        return audioOnly || scrubbing || isMenuOpen() || audioSyncVisible || queuePanelVisible || browsePanelVisible
+                || chaptersPanelVisible || (upNextVisible && focusZone === "upNext")
     }
 
     function isControlsActive() {
@@ -514,7 +532,7 @@ FocusScope {
     // never went away on its own.
     function showControlsFromPointer() {
         if (!controlsVisible) {
-            raiseControls("local", upNextVisible ? focusZone : "timeline")
+            raiseControls("local", upNextVisible ? focusZone : (liveStream ? "actions" : "timeline"))
             return
         }
         showControls(focusZone)
@@ -547,7 +565,7 @@ FocusScope {
     }
 
     function canPreviewSeek() {
-        return !controlsVisible || focusZone === "timeline"
+        return !liveStream && (!controlsVisible || focusZone === "timeline")
     }
 
     // Held seeking moves a preview along the timeline rather than asking mpv
@@ -713,6 +731,9 @@ FocusScope {
             sourceOptionsRequest = Sources.requestSourceChoices(App.playingItemId)
         }
         menuKind = kind
+        queuePanel.cancelReorder()
+        queuePanelVisible = false
+        browsePanelVisible = false
         chaptersPanelVisible = false
         audioSyncVisible = false
         subtitleSettingsVisible = false
@@ -738,6 +759,9 @@ FocusScope {
             return
         }
         menuKind = ""
+        queuePanel.cancelReorder()
+        queuePanelVisible = false
+        browsePanelVisible = false
         chaptersPanelVisible = false
         audioSyncVisible = false
         subtitleSettingsVisible = false
@@ -844,6 +868,9 @@ FocusScope {
 
     function openAudioSync() {
         menuKind = ""
+        queuePanel.cancelReorder()
+        queuePanelVisible = false
+        browsePanelVisible = false
         chaptersPanelVisible = false
         syncTarget = "audioFile"
         audioSyncVisible = true
@@ -867,6 +894,9 @@ FocusScope {
 
     function openSubtitleSync() {
         menuKind = ""
+        queuePanel.cancelReorder()
+        queuePanelVisible = false
+        browsePanelVisible = false
         chaptersPanelVisible = false
         syncTarget = "subtitle"
         audioSyncVisible = true
@@ -877,6 +907,9 @@ FocusScope {
 
     function openSubtitleSettings() {
         menuKind = ""
+        queuePanel.cancelReorder()
+        queuePanelVisible = false
+        browsePanelVisible = false
         chaptersPanelVisible = false
         audioSyncVisible = false
         subtitleSettingsLoaded = true
@@ -1418,7 +1451,7 @@ FocusScope {
         subtitleSettingsVisible = false
         browsePanelVisible = false
         queuePanelVisible = false
-        focusZone = "timeline"
+        focusZone = liveStream ? "actions" : "timeline"
         chaptersPanelVisible = false
         actionIndex = pauseActionIndex
         controlsVisible = visible
@@ -1628,9 +1661,14 @@ FocusScope {
     PlayerLiveBanner {
         id: liveBanner
         z: 70
+        readonly property real safeLeft: overlay.touchscreenControls ? overlay.SafeArea.margins.left : 0
+        readonly property real safeTop: overlay.touchscreenControls ? overlay.SafeArea.margins.top : 0
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.margins: Metrics.pageMarginPx
+        anchors.leftMargin: overlay.controlsVisible ? (safeLeft + chrome.backButtonRight + overlay.dp(16)) : (safeLeft
+                                                                                                              + Metrics.pageMarginPx)
+        anchors.topMargin: overlay.controlsVisible ? (safeTop + chrome.backButtonTop) : (safeTop + Metrics.pageMarginPx)
+        maximumWidth: Math.max(Metrics.scaled(120), overlay.width - anchors.leftMargin - Metrics.pageMarginPx)
         live: overlay.liveStream
         controlsVisible: overlay.controlsVisible
     }

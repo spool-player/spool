@@ -16,6 +16,7 @@ FocusScope {
         return Metrics.lane(available) === "compact" ? available : Math.min(Math.round(available * 0.42), Metrics.scaled(
                                                                                 430))
     }
+    readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     signal dismissed
 
@@ -46,12 +47,14 @@ FocusScope {
     }
 
     Surface {
+        id: panelSurface
+        objectName: "chaptersPanelSurface"
         anchors.left: list.left
         anchors.right: list.right
         anchors.top: heading.top
         anchors.bottom: list.bottom
         anchors.margins: -Metrics.scaled(14)
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
         elevated: true
     }
 

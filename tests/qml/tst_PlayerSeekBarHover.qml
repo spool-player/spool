@@ -182,7 +182,7 @@ TestCase {
         compare(timestamp.text, "60")
         compare(title.text, "Act II")
         verify(title.visible)
-        compare(previewLabel.text, "60  ·  Act II")
+        compare(previewLabel.text, "60")
         compare(overlayDouble.committedSeconds, -1)
 
         mouseMove(seekBar, 299, 5)

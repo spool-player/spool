@@ -18,6 +18,7 @@ FocusScope {
     id: root
 
     property string rootTitle: "Add to queue"
+    property bool closeButtonVisible: false
     // [{ action, icon, label }] offered on every playable row.
     property var rowActions: []
     // Item id of whatever is playing, so the list can mark it.
@@ -177,7 +178,7 @@ FocusScope {
 
         Item {
             width: parent.width
-            height: Math.max(backButton.height, headingText.implicitHeight)
+            height: Math.max(backButton.height, closeButton.height, headingText.implicitHeight)
 
             IconButton {
                 id: backButton
@@ -195,13 +196,27 @@ FocusScope {
                 id: headingText
                 anchors.left: backButton.visible ? backButton.right : parent.left
                 anchors.leftMargin: backButton.visible ? Metrics.scaled(6) : 0
-                anchors.right: parent.right
+                anchors.right: closeButton.visible ? closeButton.left : parent.right
+                anchors.rightMargin: closeButton.visible ? Metrics.scaled(12) : 0
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.titleOf(root.level)
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 maximumLineCount: 1
                 elide: Text.ElideRight
+            }
+
+            IconButton {
+                id: closeButton
+                objectName: "browseCloseButton"
+                visible: root.closeButtonVisible
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                focusPolicy: Qt.NoFocus
+                chromeless: true
+                iconName: "close"
+                accessibleName: qsTr("Close add to queue")
+                onClicked: root.dismissed()
             }
         }
 

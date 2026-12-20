@@ -19,6 +19,7 @@ FocusScope {
             return available
         return Math.min(Math.round(available * 0.52), Metrics.scaled(560))
     }
+    readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     signal dismissed
 
@@ -89,12 +90,14 @@ FocusScope {
     }
 
     Surface {
+        id: panelSurface
+        objectName: "browsePanelSurface"
         anchors.left: surface.left
         anchors.right: surface.right
         anchors.top: surface.top
         anchors.bottom: surface.bottom
         anchors.margins: -overlay.dp(14)
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
         elevated: true
     }
 
@@ -103,7 +106,7 @@ FocusScope {
 
         readonly property real inset: Metrics.pageMarginPx
 
-        width: root.panelWidth
+        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: parent.right
@@ -111,6 +114,7 @@ FocusScope {
         anchors.bottomMargin: inset
         anchors.rightMargin: inset
         rootTitle: "Add to queue"
+        closeButtonVisible: !Platform.isTV
         rowActions: root.queueActions
         currentItemId: {
             const item = root.overlay.currentQueueItem

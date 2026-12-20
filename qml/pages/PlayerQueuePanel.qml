@@ -48,6 +48,7 @@ FocusScope {
             return available
         return Math.min(Math.round(available * 0.42), Metrics.scaled(430))
     }
+    readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     function focusSourceRow(sourceRow) {
         const target = root.outline.rowForSourceRow(sourceRow)
@@ -240,12 +241,14 @@ FocusScope {
     }
 
     Surface {
+        id: panelSurface
+        objectName: "queuePanelSurface"
         anchors.left: list.left
         anchors.right: list.right
         anchors.top: heading.top
         anchors.bottom: addButton.bottom
         anchors.margins: -overlay.dp(14)
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
         elevated: true
     }
 
@@ -308,7 +311,7 @@ FocusScope {
 
         readonly property real inset: Metrics.pageMarginPx
 
-        width: root.panelWidth
+        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
         anchors.top: heading.bottom
         anchors.bottom: addButton.top
         anchors.right: parent.right
@@ -405,7 +408,7 @@ FocusScope {
         anchors.right: list.right
         anchors.bottom: parent.bottom
         anchors.bottomMargin: list.inset
-        kind: "primary"
+        kind: "secondary"
         iconName: "add"
         text: "Add to queue"
         onClicked: root.addRequested()
