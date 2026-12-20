@@ -24,6 +24,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -709,6 +711,51 @@ void switchProfiles()
         "clearing a queue does not clear another profile's queue");
 }
 
+void failedRemovalKeepsViewer()
+{
+    Fixture f;
+    auto *queue = f.app->playQueue();
+    queue->playNow(f.movies(2), 1);
+    queue->flushPersistence();
+    const SeriesTrackScope scope { f.account, f.scoped("series") };
+    const SeriesTrackPreference off;
+    f.database.saveSeriesTrackPreference(scope, TrackKind::Subtitle, off);
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1 && f.registry->accountSaved(f.account); },
+        "fixture has a saved account and one unacknowledged write");
+    auto db = QSqlDatabase::addDatabase("QSQLITE", "fail-removal");
+    db.setDatabaseName(f.directory.filePath("state.sqlite"));
+    require(db.open(), "open the account database to reject the next removal");
+    const auto execute = [&](const QString& sql) {
+        QSqlQuery query(db);
+        require(query.exec(sql), "install or remove the failing account-list trigger");
+    };
+    execute("CREATE TRIGGER fail_removal BEFORE UPDATE ON kv WHEN new.key = 'providers/accounts/2' "
+            "BEGIN SELECT RAISE(ABORT, 'refuse removal'); END");
+    int removed = 0;
+    QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    f.registry->removeAccount(f.account);
+    require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
+    waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
+        "a rejected removal restores the viewer and queue in the same session");
+    require(!removed && queue->currentIndex() == 1 && f.registry->accountSaved(f.account)
+            && QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle == off
+            && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+        "a failed save retires neither account, saved queue nor series preferences");
+    f.release("played:m1");
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the original mark is acknowledged");
+    require(f.stats().value("played").toStringList().contains("m1"), "a failed removal keeps the watched write");
+    execute("DROP TRIGGER fail_removal");
+    db = {};
+    QSqlDatabase::removeDatabase("fail-removal");
+    f.registry->removeAccount(f.account);
+    waitUntil([&] { return removed == 1; }, "the same removal can be retried");
+    require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
+            && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
+        "a saved retry removes the queue and track choice");
+}
+
 void uninstallForgetsQueue()
 {
     Fixture f;
@@ -912,6 +959,7 @@ SPOOL_TEST_MAIN("app-controller")
     watchedWriteSurvivesUpdate();
     switchProfiles();
     restartingAccountWaitsForAuthorization();
+    failedRemovalKeepsViewer();
     uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();

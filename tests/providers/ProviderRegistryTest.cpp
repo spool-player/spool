@@ -474,7 +474,7 @@ void profileStartupChoices()
                 && problems.isEmpty(),
             "an explicit switch reports one actionable error on the profile, not a second toast");
         registry.removeAccount(offline);
-        require(row(registry, offline).isEmpty(), "a profile that never opened can be removed");
+        waitUntil([&] { return row(registry, offline).isEmpty(); }, "a profile that never opened can be removed");
 
         const QVariantMap erin { { QStringLiteral("module"), QStringLiteral("fixture.test") },
             { QStringLiteral("account"), QStringLiteral("erin") },
@@ -502,7 +502,8 @@ void profileStartupChoices()
         require(registry.finishSetup({}, erin) == slow, "retrying keeps the same profile");
         waitUntil([&] { return row(registry, slow).value(QStringLiteral("pending")).toBool(); }, "a retry is pending");
         registry.removeAccount(slow);
-        require(row(registry, slow).isEmpty() && registry.sourceRunning(bob), "a pending profile can be removed");
+        waitUntil([&] { return row(registry, slow).isEmpty() && registry.sourceRunning(bob); },
+            "a pending profile can be removed");
     }
     {
         ProviderRegistry registry(&database);
@@ -899,7 +900,9 @@ void failedAccountSaveKeepsTheCredential()
 
         SpoolTests::refuseDurableWrites(database, statePath);
         registry.removeAccount(kept);
-        waitUntil([&] { return !find(registry, QStringLiteral("Kept")); }, "the removal runs in the session");
+        require(row(registry, kept).value("removing").toBool(), "the removal runs in the session");
+        waitUntil([&] { return registry.sourceRunning(kept) && !row(registry, kept).value("removing").toBool(); },
+            "a failed save brings the active profile back");
         waitUntil([&] { return !database.unsavedReason().isEmpty(); }, "the refused save stops the session saving");
         waitUntil([&] { return notices.contains(database.unsavedReason()); }, "and tells the user why");
 
@@ -1164,7 +1167,7 @@ SPOOL_TEST_MAIN("provider-registry")
             registry.setAccountEnabled(id, false);
             registry.removeAccount(id);
         }
-        require(registry.accountList().empty(), "migrated accounts can be removed");
+        waitUntil([&] { return registry.accountList().empty(); }, "migrated accounts can be removed");
 
         bool denied = false;
         auto *probe = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test")));

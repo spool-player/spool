@@ -102,7 +102,8 @@ AppController::AppController(
     m_playQueue = new PlayQueueController(m_playback, this);
     m_playQueue->setPersistenceDatabase(database, [provider](const QString& id) {
         // A different viewer may replace or clear their own queue.
-        return provider->accountOf(id).isEmpty();
+        const auto owner = provider->accountOf(id);
+        return owner.isEmpty() || !provider->accountEnabled(owner);
     });
     if (m_database) {
         if (!m_database->initializationError().isEmpty())
@@ -223,6 +224,8 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_prefetch, this);
     m_itemState = new UserItemStateController(
         provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
+    connect(provider, &SourceHub::accountRemovalStarted, this,
+        [this](const QString& id) { revokeAccountIdentity(id, true); });
     connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
     connect(provider, &SourceHub::sourceAvailable, m_itemState, &UserItemStateController::resumeAccount);
     m_libraryRetry.setSingleShot(true);

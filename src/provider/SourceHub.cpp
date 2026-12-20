@@ -533,6 +533,7 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         if (m_settled.isActive())
             m_settled.start(0);
     });
+    connect(registry, &ProviderRegistry::accountRemovalStarted, this, &SourceHub::accountRemovalStarted);
     connect(registry, &ProviderRegistry::sourceRestarting, this, &SourceHub::sourceRestarting);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
@@ -770,7 +771,7 @@ bool SourceHub::accountEnabled(const QString& accountId) const
     const auto& accounts = m_registry->accountList();
     const auto found = std::find_if(accounts.begin(), accounts.end(), [&](const auto& a) { return a.id == accountId; });
     // A native source with no saved account (tests, the local folder) is browsed.
-    return found == accounts.end() || found->enabled;
+    return !m_registry->removingAccount(accountId) && (found == accounts.end() || found->enabled);
 }
 
 // Choosing another user of a server promotes an account that was already

@@ -124,6 +124,7 @@ public:
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
+    bool accountEnabled(const QString& accountId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
@@ -312,6 +313,7 @@ signals:
     void startupSourcesReady();
     void sourceAvailable(const QString& accountId);
     void sourceRestarting(const QString& accountId);
+    void accountRemovalStarted(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     void homeAccountRemoved(const QString& prefix);
@@ -347,7 +349,6 @@ private:
     void cancelSpeedTest();
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
-    bool accountEnabled(const QString& accountId) const;
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
     bool accountReachable(const QString& accountId) const;
     // A built-in source with no saved account: the downloads on this device.

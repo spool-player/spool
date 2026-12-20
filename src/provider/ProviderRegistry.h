@@ -167,6 +167,10 @@ public:
     void cancelSourceScope(const QString& sourceId, const QString& scope);
     void cancelSourceReadScope(const QString& sourceId, const QString& scope);
     bool sourceRunning(const QString& sourceId) const;
+    bool removingAccount(const QString& id) const
+    {
+        return m_removingAccounts.contains(id);
+    }
     int inFlightOperations() const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
@@ -245,6 +249,7 @@ signals:
     void sourceStarted(Spool::Provider *provider);
     void sourceStopped(const QString& accountId);
     void sourceRestarting(const QString& accountId);
+    void accountRemovalStarted(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
     void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
@@ -296,9 +301,12 @@ private:
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
-    void forgetAccount(const QString& accountId);
+    QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
+    void forgetAccount(const QString& accountId, bool signOut);
+    void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
+        QVariantMap& options, QVariantMap& endpoints) const;
     void stop(const QString& sourceId, bool revokeIdentity = false);
-    void stopPublished(const QString& accountId);
+    void stopPublished(const QString& accountId, bool signOut = false);
     QString runtimeSourceId(const QString& sourceId) const;
     bool lastUsedIdentity(const ProviderAccount& candidate) const;
     void commitSelection(const ProviderAccount& candidate);
@@ -328,7 +336,7 @@ private:
     void restartModule(const QString& moduleId);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
-    void persist(bool credentials = false);
+    QFuture<bool> persist(bool credentials = false, const QStringList& removed = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);
@@ -400,8 +408,9 @@ private:
     bool m_restoreFailed = false;
     bool m_invalidAccountList = false;
     bool m_accountListSaved = false;
-    QStringList m_removedAccounts;
-    QList<QUrl> m_removedOrigins;
+    QFuture<void> m_removalTail;
+    bool m_savingRemoval = false;
+    bool m_saveAgain = false;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
     // alone and removes none, so the credential store never runs ahead of
