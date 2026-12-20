@@ -165,12 +165,22 @@ Item {
         id: targetRoot
         required property string action
         property int targetSize: root.fullTarget
-        objectName: action === "debug" ? "playerSettingsButton" : ""
+        objectName: action === "debug" ? "playerSettingsButton" : action === "guide" ? "playerGuideButton" : ""
         readonly property int globalIndex: root.overlay.barActions.indexOf(action)
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "actions"
                                         && root.overlay.actionIndex === globalIndex
         readonly property bool selected: action === "syncplay" && root.overlay.syncPlayMenuOpen
         readonly property bool emphasized: focused || selected || (hover.hovered && Metrics.pointerActive)
+        Accessible.role: Accessible.Button
+        Accessible.name: root.overlay.actionTooltip(action)
+        Accessible.focusable: true
+        Accessible.focused: focused
+        Accessible.onPressAction: {
+            root.overlay.controlsVisible = true
+            root.overlay.focusZone = "actions"
+            root.overlay.actionIndex = targetRoot.globalIndex
+            root.overlay.activateAction()
+        }
         readonly property bool modalBlocked: Boolean(root.overlay.modalOpen || (root.overlay.isMenuOpen
                                                                                 && root.overlay.isMenuOpen())
                                                      || root.overlay.audioSyncVisible

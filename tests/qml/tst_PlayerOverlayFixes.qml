@@ -1081,4 +1081,46 @@ TestCase {
         group.enabled = true
         verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
     }
+
+    function test_liveGuideTargetAndColorKeyAction() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.controlsVisible = true
+        waitForRendering(overlay)
+
+        const bar = Utils.find(overlay, it => it.objectName === "playerTransportBar")
+        verify(bar)
+        // Regular film: no Guide button in utility actions.
+        verify(overlay.utilityActions.indexOf("guide") < 0, "film must not show Guide utility action")
+        verify(!bar.actionTarget("guide"))
+
+        // Live channel: Guide target present with live_tv glyph and activates guideRequested.
+        let guideRequests = 0
+        overlay.guideRequested.connect(() => ++guideRequests)
+        player.live = true
+        waitForRendering(overlay)
+        verify(overlay.utilityActions.indexOf("guide") >= 0, "live session exposes Guide utility action")
+        compare(overlay.actionIcon("guide"), "live_tv")
+        compare(overlay.actionTooltip("guide"), "Guide")
+        const guideBtn = bar.actionTarget("guide")
+        verify(guideBtn, "transport bar renders Guide target on live stream")
+
+        // Remote focus + OK triggers guideRequested.
+        overlay.focusZone = "actions"
+        overlay.actionIndex = overlay.barActions.indexOf("guide")
+        overlay.activate()
+        compare(guideRequests, 1)
+
+        // Touch/mouse tap triggers guideRequested.
+        mouseClick(guideBtn, guideBtn.width / 2, guideBtn.height / 2)
+        compare(guideRequests, 2)
+
+        // Colour key mapped to "guide" triggers guideRequested.
+        settings.redButtonAction = "guide"
+        overlay.controlsVisible = false
+        verify(overlay.routeKey(Qt.Key_Red, "press", false))
+        verify(overlay.routeKey(Qt.Key_Red, "release", false))
+        compare(guideRequests, 3)
+        settings.redButtonAction = ""
+    }
 }

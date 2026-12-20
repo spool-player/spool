@@ -202,6 +202,9 @@ Item {
         case "queueNext":
             overlay.playNext()
             break
+        case "guide":
+            overlay.openGuide()
+            break
         case "showInfo":
             overlay.toggleDebugStats()
             break

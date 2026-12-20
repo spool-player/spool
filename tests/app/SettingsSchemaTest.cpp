@@ -619,6 +619,7 @@ void buttonChoicesAndLabelsExposePlayerActions()
         QStringLiteral("skipForward90"),
         QStringLiteral("skipBackAndEnableSubs"),
         QStringLiteral("skipSegment"),
+        QStringLiteral("guide"),
         QStringLiteral("showInfo"),
         QStringLiteral("stop"),
     };

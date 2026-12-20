@@ -240,6 +240,8 @@ FocusScope {
     readonly property int pauseActionIndex: Math.max(0, barActions.indexOf("pause"))
     readonly property var utilityActions: {
         const values = []
+        if (liveStream)
+            values.push("guide")
         if (!audioOnly)
             values.push("subtitles")
         if (audioSelectable)
@@ -495,6 +497,8 @@ FocusScope {
             return "skip_previous"
         if (action === "nextQueue" || action === "nextChapter")
             return "skip_next"
+        if (action === "guide")
+            return "live_tv"
         if (action === "subtitles")
             return "closed_caption"
         if (action === "audio")
@@ -527,6 +531,8 @@ FocusScope {
             return "Previous chapter"
         if (action === "nextChapter")
             return "Next chapter"
+        if (action === "guide")
+            return qsTr("Guide")
         if (action === "subtitles")
             return "Subtitles"
         if (action === "audio")
@@ -1351,6 +1357,8 @@ FocusScope {
             player.previousChapter()
         else if (action === "nextChapter")
             player.nextChapter()
+        else if (action === "guide")
+            openGuide()
         else if (action === "queue")
             openQueuePanel()
         else if (action === "chapters")

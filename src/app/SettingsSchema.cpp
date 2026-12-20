@@ -143,7 +143,7 @@ namespace {
         { "skipBack30", "Skip back 30 s" }, { "skipForward30", "Skip forward 30 s" },
         { "skipBack90", "Skip back 90 s" }, { "skipForward90", "Skip forward 90 s" },
         { "skipBackAndEnableSubs", "Skip back 10 s + enable subs" }, { "skipSegment", "Skip intro / outro" },
-        { "showInfo", "Show info" }, { "stop", "Stop playback" } };
+        { "guide", "Open guide" }, { "showInfo", "Show info" }, { "stop", "Stop playback" } };
 
     SettingSpec toggleSpec(const char *key, const char *group, const char *title, const char *description,
         bool defaultOn, SettingTarget target)

@@ -173,6 +173,10 @@
         <source>Off</source>
         <translation>Off</translation>
     </message>
+    <message>
+        <source>Guide</source>
+        <translation>Guide</translation>
+    </message>
 </context>
 <context>
     <name>PlayerQueuePanel</name>
