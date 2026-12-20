@@ -9,6 +9,7 @@
 #include "provider/SourceHub.h"
 
 #include <QBuffer>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
@@ -82,6 +83,14 @@ SPOOL_TEST_MAIN("artwork-authentication")
                     socket->write("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:"
                         + QByteArray::number(foreignServer.serverPort())
                         + "/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    socket->disconnectFromHost();
+                    return;
+                }
+                if (request.startsWith("GET /poster?X-Plex-Token=query-secret ")) {
+                    socket->write(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: public, max-age=86400\r\n"
+                        "Content-Length: "
+                        + QByteArray::number(aliceImage.size()) + "\r\nConnection: close\r\n\r\n" + aliceImage);
                     socket->disconnectFromHost();
                     return;
                 }
@@ -349,5 +358,21 @@ export function createSource(config) {
     nativeFetch(nativeRemote, false);
     require(requests == 10 && foreignRequests == 0,
         "foreign origins, redirects and removed accounts cannot receive credentials or cached previews");
+    // A server that takes its token in the address: the poster comes back
+    // from disk without a second request, and no cache file holds the token.
+    const QString poster = origin + QStringLiteral("/poster?X-Plex-Token=query-secret");
+    require(fetch(poster, true).pixelColor(8, 8) == QColor(Qt::green), "a poster loads with its token in the address");
+    artwork.releaseMemory(false);
+    require(fetch(poster, true).pixelColor(8, 8) == QColor(Qt::green) && requests == 11,
+        "the poster is read from disk after memory eviction");
+    int cacheFiles = 0;
+    QDirIterator files(directory.filePath("qml-image-cache"), QDir::Files, QDirIterator::Subdirectories);
+    while (files.hasNext()) {
+        QFile file(files.next());
+        require(file.open(QIODevice::ReadOnly), "a cache file opens");
+        require(!file.readAll().contains("query-secret"), "no cache file holds a sign-in token");
+        ++cacheFiles;
+    }
+    require(cacheFiles > 0, "the poster is on disk");
     return 0;
 }

@@ -755,6 +755,12 @@ Item {
 
     auto *shell = scene->findChild<QObject *>(QStringLiteral("appShell"));
     require(shell, "shell fixture is reachable");
+    // Libraries still loading after the sign-in above clear the flag when they
+    // finish, and every command runs the event loop that lets them.
+    const auto heldBusy = QObject::connect(&app, &AppController::busyChanged, &app, [&] {
+        if (!app.property("busy").toBool())
+            app.setProperty("busy", true);
+    });
     app.setProperty("busy", true);
     require(!client.result("idle")["idle"].toBool()
             && client.result("idle")["pending"].toArray().contains(QJsonValue("app-busy")),
@@ -768,6 +774,7 @@ Item {
     require(client.result("idle")["awaitingInput"].toArray() == QJsonArray { "network-consent" },
         "a connection prompt is awaited input too");
     shell->setProperty("networkConsentPending", false);
+    QObject::disconnect(heldBusy);
     app.setProperty("busy", false);
 
     auto *routes = scene->findChild<QObject *>(QStringLiteral("shellRouteStack"));
