@@ -35,6 +35,7 @@ TestCase {
     QtObject {
         id: overlayStub
         property bool hasPlayer: true
+        property bool canSeek: true
         property bool controlsVisible: true
         property bool segmentPromptVisible: false
         property bool playbackSpeedShortcutsEnabled: true

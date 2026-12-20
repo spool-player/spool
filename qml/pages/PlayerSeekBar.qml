@@ -12,9 +12,10 @@ Item {
 
     required property var overlay
     readonly property bool liveMode: Boolean(overlay.liveStream)
-    readonly property real liveStartMs: Number(overlay.liveProgrammeStartMs || 0)
-    readonly property real liveEndMs: Number(overlay.liveProgrammeEndMs || 0)
-    readonly property bool hasLiveProgramme: liveMode && liveStartMs > 0 && liveEndMs > liveStartMs
+    // mpv exposes no seekable range here. Programme progress is a clock,
+    // never a stream offset. The elapsed label follows keys and remote seeks.
+    readonly property bool hasLiveProgramme: liveMode && overlay.liveUntil.length > 0
+    readonly property bool showElapsed: !hasLiveProgramme || overlay.canSeek
     readonly property double labelSeconds: overlay.scrubbing || overlay.remoteScrubbing ? overlay.scrubSeconds :
                                                                                           overlay.timelineHovering
                                                                                           && overlay.controlsReason
@@ -25,24 +26,19 @@ Item {
                                                                                      ? overlay.player.chapters : [],
                                                                                      labelSeconds)
     readonly property double ratio: {
-        if (liveMode) {
-            return hasLiveProgramme ? Math.max(0, Math.min(1, (liveClock.now - liveStartMs) / (liveEndMs
-                                                                                               - liveStartMs))) : 0
-        }
+        if (liveMode)
+            return overlay.programmeProgress
         return overlay.hasPlayer && overlay.player.durationSeconds > 0 ? Math.max(0, Math.min(1, overlay.positionSeconds(
                                                                                                   ) / overlay.player.durationSeconds)) :
                                                                          0
     }
-    readonly property bool focused: !liveMode && overlay.isControlsActive() && overlay.focusZone === "timeline"
+    readonly property bool focused: (!liveMode || overlay.canSeek) && overlay.isControlsActive() && overlay.focusZone
+                                    === "timeline"
     readonly property bool hasActiveSegment: !liveMode && overlay.hasPlayer && overlay.player.activeSegmentType.length
                                              > 0 && overlay.player.durationSeconds > 0
 
     function dp(value) {
         return overlay.dp(value)
-    }
-
-    function clockTime(ms) {
-        return ms > 0 ? new Date(ms).toLocaleTimeString(Qt.locale(), Locale.ShortFormat) : ""
     }
 
     function endsAtText() {
@@ -55,22 +51,9 @@ Item {
         return qsTr("Ends at %1").arg(endTime.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
     }
 
-    visible: !liveMode || hasLiveProgramme
     Layout.fillWidth: true
-    Layout.preferredHeight: visible ? dp(76) : 0
-
-    QtObject {
-        id: liveClock
-        property real now: Date.now()
-    }
-
-    Timer {
-        interval: 30000
-        running: root.visible && root.liveMode
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: liveClock.now = Date.now()
-    }
+    property bool compact: false
+    Layout.preferredHeight: compact ? dp(32) : dp(76)
 
     RowLayout {
         anchors.left: parent.left
@@ -80,9 +63,30 @@ Item {
         spacing: root.dp(12)
 
         AppText {
+            visible: root.hasLiveProgramme
+            text: root.hasLiveProgramme ? root.overlay.liveProgrammeStart : ""
+            color: Theme.textSecondary
+            font.pixelSize: root.dp(22)
+            font.weight: Font.Medium
+        }
+        AppText {
             objectName: "seekPositionLabel"
-            text: root.liveMode ? (root.hasLiveProgramme ? root.clockTime(root.liveStartMs) : "") : root.overlay.formatClock(
-                                      root.labelSeconds)
+            visible: root.showElapsed
+            Layout.leftMargin: root.hasLiveProgramme ? root.dp(12) : 0
+            text: {
+                const time = root.overlay.formatClock(root.labelSeconds)
+                return root.hasLiveProgramme ? qsTr("Elapsed %1").arg(time) : time
+            }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -root.dp(5)
+                radius: Theme.radiusSmall
+                color: "transparent"
+                border.width: Theme.focusBorderWidth
+                border.color: Theme.accent
+                visible: root.liveMode && root.focused
+                Accessible.ignored: true
+            }
             color: root.focused ? Theme.textPrimary : Theme.textSecondary
             font.pixelSize: root.dp(22)
             font.weight: Font.Medium
@@ -107,10 +111,8 @@ Item {
         maximumLineCount: 1
         elide: Text.ElideRight
         text: {
-            if (root.liveMode) {
-                const end = root.hasLiveProgramme ? root.clockTime(root.liveEndMs) : ""
-                return end.length > 0 ? qsTr("until %1").arg(end) : ""
-            }
+            if (root.liveMode)
+                return root.overlay.liveUntil
             const duration = root.overlay.hasPlayer ? root.overlay.player.durationSeconds : 0
             const endsAt = root.endsAtText()
             return endsAt.length > 0 ? root.overlay.formatClock(duration) + "  ·  " + endsAt : root.overlay.formatClock(
@@ -123,11 +125,12 @@ Item {
 
     Rectangle {
         id: track
+        visible: !root.compact && (!root.liveMode || root.hasLiveProgramme)
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.dp(18)
-        height: root.focused ? root.dp(16) : root.dp(10)
+        height: root.focused && !root.liveMode ? root.dp(16) : root.dp(10)
         // Barely softened rather than a pill: a rounded cap on a progress bar
         // reads as part of the fill and blurs where playback actually sits.
         radius: Math.max(1, root.dp(2))

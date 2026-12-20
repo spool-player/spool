@@ -22,17 +22,21 @@ OverlayDialog {
         focusPolicy: Qt.NoFocus
         Accessible.focused: syncFocused
 
-        Rectangle {
+        SyncRing {
             objectName: syncBtn.focusRingObjectName
-            anchors.fill: parent
-            anchors.margins: -(Theme.focusBorderWidth + 2)
-            radius: Theme.radiusMedium + Theme.focusBorderWidth + 2
-            color: "transparent"
-            border.width: Theme.focusBorderWidth
-            border.color: Theme.accent
             visible: syncBtn.syncFocused
-            antialiasing: true
         }
+    }
+
+    component SyncRing: Rectangle {
+        anchors.fill: parent
+        anchors.margins: -(Theme.focusBorderWidth + 2)
+        radius: Theme.radiusMedium + Theme.focusBorderWidth + 2
+        color: "transparent"
+        border.width: Theme.focusBorderWidth
+        border.color: Theme.accent
+        antialiasing: true
+        Accessible.ignored: true
     }
 
     AppText {
@@ -73,59 +77,73 @@ OverlayDialog {
         }
     }
 
-    RowLayout {
+    Item {
         Layout.fillWidth: true
-        spacing: 18
+        implicitHeight: delayControls.implicitHeight
+        implicitWidth: delayControls.implicitWidth
+        Accessible.role: Accessible.Slider
+        Accessible.name: root.overlay.formatAudioDelay(root.overlay.currentSyncDelayMs)
+        Accessible.focusable: true
+        Accessible.focused: root.overlay.audioSyncRow === "delay"
+        Accessible.onDecreaseAction: root.overlay.adjustAudioDelay(-1)
+        Accessible.onIncreaseAction: root.overlay.adjustAudioDelay(1)
 
-        SyncButton {
-            text: "−"
-            kind: "secondary"
-            syncFocused: root.overlay.audioSyncRow === "delay"
-            focusRingObjectName: "audioSyncFocusRing_delayMinus"
-            onClicked: {
-                root.overlay.audioSyncRow = "delay"
-                root.overlay.adjustAudioDelay(-1)
-            }
+        SyncRing {
+            objectName: "audioSyncFocusRing_delay"
+            visible: root.overlay.audioSyncRow === "delay"
         }
+        RowLayout {
+            id: delayControls
+            anchors.fill: parent
+            spacing: 18
+            ActionButton {
+                focusPolicy: Qt.NoFocus
+                text: "−"
+                kind: "secondary"
+                onClicked: {
+                    root.overlay.audioSyncRow = "delay"
+                    root.overlay.adjustAudioDelay(-1)
+                }
+            }
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 4
-            AppText {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: root.overlay.formatAudioDelay(root.overlay.currentSyncDelayMs)
-                color: Theme.textPrimary
-                font.pixelSize: Math.round(Metrics.titleSizePx * 1.8)
-                font.weight: Font.Bold
-                horizontalAlignment: Text.AlignHCenter
+                spacing: 4
+                AppText {
+                    Layout.fillWidth: true
+                    text: root.overlay.formatAudioDelay(root.overlay.currentSyncDelayMs)
+                    color: Theme.textPrimary
+                    font.pixelSize: Math.round(Metrics.titleSizePx * 1.8)
+                    font.weight: Font.Bold
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                AppText {
+                    Layout.fillWidth: true
+                    text: root.overlay.syncTarget === "subtitle" ? "Negative values show subtitles earlier" :
+                                                                   "Negative values advance audio; positive values delay it"
+                    color: Theme.textMuted
+                    font.pixelSize: Metrics.metaSizePx
+                    horizontalAlignment: Text.AlignHCenter
+                }
+                AppText {
+                    Layout.fillWidth: true
+                    visible: root.overlay.syncTarget !== "subtitle"
+                    text: "Effective A/V correction: " + root.overlay.formatAudioDelay(
+                              root.overlay.player.effectiveAudioDelayMs - Settings.displayLatencyMs)
+                    color: Theme.textMuted
+                    font.pixelSize: Metrics.metaSizePx
+                    horizontalAlignment: Text.AlignHCenter
+                }
             }
-            AppText {
-                Layout.fillWidth: true
-                text: root.overlay.syncTarget === "subtitle" ? "Negative values show subtitles earlier" :
-                                                               "Negative values advance audio; positive values delay it"
-                color: Theme.textMuted
-                font.pixelSize: Metrics.metaSizePx
-                horizontalAlignment: Text.AlignHCenter
-            }
-            AppText {
-                Layout.fillWidth: true
-                visible: root.overlay.syncTarget !== "subtitle"
-                text: "Effective A/V correction: " + root.overlay.formatAudioDelay(
-                          root.overlay.player.effectiveAudioDelayMs - Settings.displayLatencyMs)
-                color: Theme.textMuted
-                font.pixelSize: Metrics.metaSizePx
-                horizontalAlignment: Text.AlignHCenter
-            }
-        }
 
-        SyncButton {
-            text: "+"
-            kind: "secondary"
-            syncFocused: root.overlay.audioSyncRow === "delay"
-            focusRingObjectName: "audioSyncFocusRing_delayPlus"
-            onClicked: {
-                root.overlay.audioSyncRow = "delay"
-                root.overlay.adjustAudioDelay(1)
+            ActionButton {
+                focusPolicy: Qt.NoFocus
+                text: "+"
+                kind: "secondary"
+                onClicked: {
+                    root.overlay.audioSyncRow = "delay"
+                    root.overlay.adjustAudioDelay(1)
+                }
             }
         }
     }

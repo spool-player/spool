@@ -173,7 +173,7 @@ Item {
         gradient: Gradient {
             GradientStop {
                 position: 0
-                color: "#99000000"
+                color: Theme.overlayScrim
             }
             GradientStop {
                 position: 1
@@ -196,11 +196,11 @@ Item {
             }
             GradientStop {
                 position: 0.28
-                color: "#99000000"
+                color: Theme.overlayScrim
             }
             GradientStop {
                 position: 0.55
-                color: "#B8000000"
+                color: Theme.overlayScrimMid
             }
             GradientStop {
                 position: 1
@@ -221,9 +221,9 @@ Item {
         height: width
         radius: width / 2
         visible: root.overlay.controlsVisible
-        color: highlighted ? Qt.tint("#C8101010", Qt.alpha(Theme.accent, 0.2)) : "#C8101010"
+        color: highlighted ? Qt.tint(Theme.overlayPill, Qt.alpha(Theme.accent, 0.2)) : Theme.overlayPill
         border.width: highlighted ? Theme.focusBorderWidth : 1
-        border.color: highlighted ? Theme.accent : "#33FFFFFF"
+        border.color: highlighted ? Theme.accent : Theme.overlayPillBorder
         antialiasing: true
         Accessible.role: Accessible.Button
         Accessible.name: root.overlay.canMinimize ? qsTr("Minimize player") : qsTr("Back")
@@ -297,7 +297,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            color: "#C9161616"
+            color: Theme.overlayFeedback
             border.width: 1
             border.color: Theme.borderStrong
         }
@@ -349,7 +349,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            color: "#C9161616"
+            color: Theme.overlayFeedback
             border.width: 1
             border.color: Theme.borderStrong
         }
@@ -413,7 +413,10 @@ Item {
                                                                                                   sidePanelSpace
                                                                                                   + root.dp(20))) :
                                              sideMargin
-        anchors.bottomMargin: compactHud ? Metrics.pageMarginPx : root.dp(52)
+        // Make room for at least one scrollable row in a short window.
+        readonly property bool tightDropdown: menuDialog.visible && menuDialog.dropdown && root.height
+                                              < actionRow.implicitHeight + root.dp(210)
+        anchors.bottomMargin: tightDropdown ? root.dp(4) : compactHud ? Metrics.pageMarginPx : root.dp(52)
         height: Math.max(root.overlay.audioOnly ? root.dp(176) : root.dp(276), hudColumn.implicitHeight)
         visible: root.overlay.controlsVisible && !sheetCoversHud
 
@@ -427,11 +430,15 @@ Item {
             anchors.bottom: parent.bottom
             // A title on its own sits closer to the clock beneath it; a
             // metadata line in between earns the wider gap.
-            spacing: metadataLine.visible ? root.dp(16) : root.dp(8)
+            spacing: hud.tightDropdown ? 0 : metadataLine.visible ? root.dp(16) : root.dp(8)
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: root.dp(20)
+                // A short dropdown can share the heading's space, but Back
+                // and the clock still need to be legible beside it.
+                visible: !menuDialog.visible || !menuDialog.dropdown || root.height >= actionRow.implicitHeight
+                         + root.dp(330)
 
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -472,12 +479,13 @@ Item {
 
             PlayerSeekBar {
                 id: seekBar
+                compact: hud.tightDropdown
                 overlay: root.overlay
             }
 
             PlayerTransportBar {
                 id: actionRow
-                Layout.topMargin: metadataLine.visible ? 0 : root.dp(8)
+                Layout.topMargin: metadataLine.visible || hud.tightDropdown ? 0 : root.dp(8)
                 overlay: root.overlay
             }
 
@@ -533,7 +541,7 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            color: menuDialog.dropdown ? "transparent" : "#99000000"
+            color: menuDialog.dropdown ? "transparent" : Theme.overlayScrim
             MouseArea {
                 anchors.fill: parent
                 onClicked: root.overlay.closeMenu()
@@ -546,6 +554,9 @@ Item {
             void root.width
             void root.height
             void actionRow.singleRow
+            void actionRow.y
+            void hudColumn.y
+            void hud.y
             if (!menuDialog.visible)
                 return Qt.rect(0, 0, 0, 0)
             const target = actionRow.actionTarget(root.overlay.menuKind) || actionRow.actionTarget("debug")
@@ -560,6 +571,8 @@ Item {
             void root.height
             void hud.y
             void hud.height
+            void seekBar.y
+            void hudColumn.y
             if (!menuDialog.visible)
                 return hud.y
             if (seekBar.visible)
@@ -572,7 +585,8 @@ Item {
             return Math.min(buttonTop, seekBarTop) - root.dp(10)
         }
 
-        readonly property real dropdownMaxHeight: Math.max(root.dp(72), dropdownBottom - root.dp(16))
+        readonly property real dropdownInset: hud.tightDropdown ? root.dp(4) : root.dp(16)
+        readonly property real dropdownMaxHeight: Math.max(0, dropdownBottom - dropdownInset)
 
         FontMetrics {
             id: dropdownLabelFont
@@ -638,7 +652,7 @@ Item {
             y: {
                 if (!menuDialog.dropdown)
                     return (parent.height - height) / 2
-                return Math.max(root.dp(16), menuDialog.dropdownBottom - height)
+                return Math.max(menuDialog.dropdownInset, menuDialog.dropdownBottom - height)
             }
             elevated: true
             clip: true
@@ -649,7 +663,7 @@ Item {
             ColumnLayout {
                 id: menuBody
                 anchors.fill: parent
-                anchors.margins: menuDialog.dropdown ? root.dp(10) : root.dp(20)
+                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(20)
                 spacing: menuDialog.dropdown ? root.dp(6) : root.dp(12)
 
                 AppText {

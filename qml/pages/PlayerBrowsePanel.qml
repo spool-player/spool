@@ -113,7 +113,6 @@ FocusScope {
         anchors.topMargin: inset
         anchors.bottomMargin: inset
         anchors.rightMargin: inset
-        rootTitle: "Add to queue"
         closeButtonVisible: !Platform.isTV
         rowActions: root.queueActions
         currentItemId: {

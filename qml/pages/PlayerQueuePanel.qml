@@ -90,16 +90,19 @@ FocusScope {
         return true
     }
 
-    function cancelReorder() {
+    function cancelReorder(closing = false) {
         if (grabbedRow < 0)
             return false
-        if (grabbedRow !== grabbedOrigin)
-            App.previewQueueMoveRange(grabbedRow, grabbedCount, grabbedOrigin)
+        const undone = grabbedRow !== grabbedOrigin && App.previewQueueMoveRange(grabbedRow, grabbedCount,
+                                                                                 grabbedOrigin)
         const origin = grabbedOrigin
         endGrab()
         pointerDragging = false
         list.interactive = true
-        focusSourceRow(origin)
+        if (!closing)
+            focusSourceRow(origin)
+        else if (undone)
+            App.toastMessage(qsTr("Queue move undone"), false)
         return true
     }
 
@@ -259,7 +262,7 @@ FocusScope {
         anchors.left: list.left
         anchors.right: list.right
         anchors.topMargin: list.inset
-        height: Math.max(closeButton.height, headingText.implicitHeight + hint.height)
+        height: Math.max(closeButton.height, headingText.implicitHeight + (hint.visible ? hint.implicitHeight : 0))
 
         AppText {
             id: headingText
@@ -267,7 +270,7 @@ FocusScope {
             anchors.right: closeButton.visible ? closeButton.left : parent.right
             anchors.rightMargin: Metrics.scaled(12)
             anchors.top: parent.top
-            text: "Queue"
+            text: qsTr("Queue")
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
             maximumLineCount: 1
@@ -281,7 +284,6 @@ FocusScope {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: headingText.bottom
-            height: visible ? implicitHeight : 0
             visible: root.reordering || (root.overlay.syncPlayActive && list.count > 0)
             text: root.reordering ? "Moving — Up/Down to place, OK to drop, Back to cancel" :
                                     "Changes apply to everyone in the group"
@@ -301,7 +303,7 @@ FocusScope {
             focusPolicy: Qt.NoFocus
             chromeless: true
             iconName: "close"
-            accessibleName: "Close queue"
+            accessibleName: qsTr("Close queue")
             onClicked: root.dismissed()
         }
     }
@@ -410,7 +412,7 @@ FocusScope {
         anchors.bottomMargin: list.inset
         kind: "secondary"
         iconName: "add"
-        text: "Add to queue"
+        text: qsTr("Add to queue")
         onClicked: root.addRequested()
 
         Keys.onUpPressed: event => {

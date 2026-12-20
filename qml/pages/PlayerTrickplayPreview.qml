@@ -2,7 +2,6 @@ import QtQuick
 import Spool
 import "../theme"
 import "../primitives"
-import "ChapterNavigation.js" as ChapterNavigation
 
 Item {
     id: root
@@ -18,8 +17,6 @@ Item {
                                                                                             localHovering
                                                                                             ? overlay.timelineHoverSeconds :
                                                                                               overlay.positionSeconds()
-    readonly property string chapterTitle: ChapterNavigation.titleAt(previewPlayer ? previewPlayer.chapters : [],
-                                                                     previewSeconds)
     property var trickplayData: ({})
     property bool selectionPending: active
     readonly property bool ready: trickplayData && trickplayData.available === true
@@ -123,9 +120,9 @@ Item {
                 width: Math.min(parent.width - root.dp(16), captionText.implicitWidth + root.dp(20))
                 height: Math.ceil(captionText.implicitHeight) + root.dp(8)
                 radius: height / 2
-                color: "#C8101010"
+                color: Theme.overlayPill
                 border.width: 1
-                border.color: "#33FFFFFF"
+                border.color: Theme.overlayPillBorder
                 antialiasing: true
 
                 AppText {

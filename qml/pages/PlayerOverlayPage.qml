@@ -12,6 +12,17 @@ FocusScope {
     readonly property var playQueue: PlayQueue
     readonly property bool hasPlayer: player.sessionActive
     readonly property bool liveStream: hasPlayer && player.live
+    readonly property bool canSeek: !liveStream || player.seekable
+    readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
+    readonly property string defaultZone: canSeek ? "timeline" : "actions"
+    onCanSeekChanged: {
+        if (!canSeek && focusZone === "timeline") {
+            input.reset()
+            remoteScrubbing = false
+            focusZone = "actions"
+            actionIndex = pauseActionIndex
+        }
+    }
     signal guideRequested
     readonly property bool smartTvPlatform: Platform.isTV
     readonly property bool touchscreenControls: Boolean(Platform.touchscreen)
@@ -43,10 +54,38 @@ FocusScope {
     readonly property var subtitleSettings: subtitleSettingsLoader.item
     property bool queuePanelVisible: false
     property bool chaptersPanelVisible: false
+    property int chapterMenuRow: -1
+    // Reconnecting can end the session before the replacement stream starts.
+    // Only restore focus for that item, never for the next queue entry.
+    property string retryChapterItem: ""
+    property int retryChapterRow: -1
+    onChaptersAvailableChanged: {
+        if (!chaptersAvailable) {
+            if (!player.sessionActive && (chaptersPanelVisible || (focusZone === "actions" && focusedAction
+                                                                   === "chapters"))) {
+                retryChapterItem = App.playingItemId
+                retryChapterRow = chaptersPanelVisible ? chaptersPanel.currentRow : -1
+                Qt.callLater(function () {
+                    if (!player.sessionActive && !App.busy && !App.playbackTransition)
+                        retryChapterItem = ""
+                })
+            }
+            closeChaptersPanel()
+        } else if (retryChapterItem) {
+            if (retryChapterItem === App.playingItemId && visible) {
+                actionIndex = Math.max(0, barActions.indexOf("chapters"))
+                showControls("actions")
+                if (retryChapterRow >= 0)
+                    openChaptersPanel(retryChapterRow)
+            }
+            retryChapterItem = ""
+        }
+    }
     readonly property real chaptersPanelWidth: chaptersPanel.panelWidth
     readonly property real queuePanelWidth: browsePanelVisible && browsePanel ? browsePanel.panelWidth :
                                                                                 queuePanel.panelWidth
     property bool browsePanelVisible: false
+    property bool browsePanelLoaded: false
     readonly property var browsePanel: browsePanelLoader.item
     readonly property bool sidePanelVisible: browsePanelVisible || queuePanelVisible || chaptersPanelVisible
     readonly property real sidePanelOccupiedWidth: browsePanelVisible ? (browsePanel ? browsePanel.occupiedWidth : 0) :
@@ -56,13 +95,10 @@ FocusScope {
                                                                                               0
     readonly property bool modalOpen: isMenuOpen() || audioSyncVisible || subtitleSettingsVisible || queuePanelVisible
                                       || browsePanelVisible || chaptersPanelVisible
-    readonly property var liveChannel: LiveTv.targetChannel
-    readonly property string liveProgrammeTitle: String((liveChannel && liveChannel.airingTitle) || "").trim()
-    readonly property real liveProgrammeStartMs: Number((liveChannel && liveChannel.airingStartMs) || 0)
-    readonly property real liveProgrammeEndMs: Number((liveChannel && liveChannel.airingEndMs) || 0)
-    readonly property bool hasLiveProgrammeTimes: liveStream && liveProgrammeStartMs > 0 && liveProgrammeEndMs
-                                                  > liveProgrammeStartMs
-    readonly property bool seekBarVisible: !liveStream || hasLiveProgrammeTimes
+    readonly property string liveProgrammeTitle: liveBanner.programmeTitle
+    readonly property string liveProgrammeStart: liveBanner.hasProgramme ? liveBanner.clockTime(liveBanner.startMs) : ""
+    readonly property string liveUntil: liveBanner.untilText
+    readonly property real programmeProgress: liveBanner.airingProgress
     property string audioSyncRow: "delay"
     property int audioSyncStepIndex: 2
     property string syncTarget: "audioFile"
@@ -168,10 +204,13 @@ FocusScope {
         const nextEpisode = (queueNavigationAvailable && playQueue.canGoNext) || episodeContextMissing
         if (previousEpisode)
             values.push("prevQueue")
-        if (hasPlayer && player.hasChapters)
+        if (chaptersAvailable)
             values.push("prevChapter")
-        values.push("back", "pause", "forward")
-        if (hasPlayer && player.hasChapters)
+        if (canSeek)
+            values.push("back", "pause", "forward")
+        else
+            values.push("pause")
+        if (chaptersAvailable)
             values.push("nextChapter")
         if (nextEpisode)
             values.push("nextQueue")
@@ -193,7 +232,7 @@ FocusScope {
             values.push("audio")
         if (playQueue && playQueue.count > 0)
             values.push("queue")
-        if (hasPlayer && player.hasChapters)
+        if (chaptersAvailable)
             values.push("chapters")
         if (syncPlay)
             values.push("syncplay")
@@ -248,7 +287,7 @@ FocusScope {
                             "action": "queue",
                             "label": qsTr("Play queue")
                         })
-        if (overflowUtilityActions.indexOf("chapters") >= 0 && hasPlayer && player.hasChapters)
+        if (overflowUtilityActions.indexOf("chapters") >= 0 && chaptersAvailable)
             values.push({
                             "action": "chapters",
                             "label": qsTr("Chapters")
@@ -489,7 +528,7 @@ FocusScope {
 
     function raiseControls(reason, preferredZone) {
         if (preferredZone)
-            focusZone = preferredZone
+            focusZone = preferredZone === "timeline" ? defaultZone : preferredZone
         controlsReason = reason
         if (reason === "local")
             remoteScrubbing = false
@@ -532,7 +571,7 @@ FocusScope {
     // never went away on its own.
     function showControlsFromPointer() {
         if (!controlsVisible) {
-            raiseControls("local", upNextVisible ? focusZone : (liveStream ? "actions" : "timeline"))
+            raiseControls("local", upNextVisible ? focusZone : defaultZone)
             return
         }
         showControls(focusZone)
@@ -552,12 +591,14 @@ FocusScope {
         timelineHovering = false
         controlsVisible = false
         controlsReason = ""
-        focusZone = "timeline"
+        focusZone = defaultZone
         actionIndex = pauseActionIndex
         return true
     }
 
     function seekBy(delta) {
+        if (!canSeek)
+            return
         showControls("timeline")
         scrubbing = false
         if (hasPlayer)
@@ -565,14 +606,14 @@ FocusScope {
     }
 
     function canPreviewSeek() {
-        return !liveStream && (!controlsVisible || focusZone === "timeline")
+        return canSeek && (!controlsVisible || focusZone === "timeline")
     }
 
     // Held seeking moves a preview along the timeline rather than asking mpv
     // for a new position on every repeat: one seek lands at the end of the
     // gesture, so the picture never thrashes and the seek bar stays smooth.
     function seekPreviewBy(delta) {
-        if (!hasPlayer || delta === 0)
+        if (!hasPlayer || !canSeek || delta === 0)
             return
         showControls("timeline")
         if (!scrubbing) {
@@ -593,7 +634,7 @@ FocusScope {
             maybeRestartAutohide()
             return
         }
-        if (!hasPlayer || isPinned())
+        if (!hasPlayer || !canSeek || isPinned())
             return
         // Remote previews lease the existing inactivity deadline rather than
         // becoming local scrubs. If the sender disappears before teardown,
@@ -730,8 +771,14 @@ FocusScope {
             sourceOptions = Sources.sourceNames(App.playingItemId)
             sourceOptionsRequest = Sources.requestSourceChoices(App.playingItemId)
         }
+        // Settings can be opened beside Chapters. Keep the viewer's row
+        // through its quality submenu as well as the subsequent reload.
+        if (chaptersPanelVisible && (kind === "debug" || kind === "quality"))
+            chapterMenuRow = chaptersPanel.currentRow
+        else if (kind !== "quality")
+            chapterMenuRow = -1
         menuKind = kind
-        queuePanel.cancelReorder()
+        queuePanel.cancelReorder(true)
         queuePanelVisible = false
         browsePanelVisible = false
         chaptersPanelVisible = false
@@ -759,7 +806,7 @@ FocusScope {
             return
         }
         menuKind = ""
-        queuePanel.cancelReorder()
+        queuePanel.cancelReorder(true)
         queuePanelVisible = false
         browsePanelVisible = false
         chaptersPanelVisible = false
@@ -778,6 +825,11 @@ FocusScope {
             return
         }
         menuKind = ""
+        if (chapterMenuRow >= 0 && chaptersAvailable) {
+            openChaptersPanel(chapterMenuRow)
+            chapterMenuRow = -1
+            return
+        }
         showControls(focusZone)
     }
 
@@ -868,7 +920,7 @@ FocusScope {
 
     function openAudioSync() {
         menuKind = ""
-        queuePanel.cancelReorder()
+        queuePanel.cancelReorder(true)
         queuePanelVisible = false
         browsePanelVisible = false
         chaptersPanelVisible = false
@@ -894,7 +946,7 @@ FocusScope {
 
     function openSubtitleSync() {
         menuKind = ""
-        queuePanel.cancelReorder()
+        queuePanel.cancelReorder(true)
         queuePanelVisible = false
         browsePanelVisible = false
         chaptersPanelVisible = false
@@ -907,7 +959,7 @@ FocusScope {
 
     function openSubtitleSettings() {
         menuKind = ""
-        queuePanel.cancelReorder()
+        queuePanel.cancelReorder(true)
         queuePanelVisible = false
         browsePanelVisible = false
         chaptersPanelVisible = false
@@ -961,6 +1013,8 @@ FocusScope {
     // The sheet sits in the queue's own slot and Back returns to the queue,
     // so adding several things is one gesture in and one gesture out.
     function openBrowsePanel() {
+        queuePanel.cancelReorder(true)
+        browsePanelLoaded = true
         browsePanelVisible = true
         showControls("actions")
         Qt.callLater(function () {
@@ -991,14 +1045,15 @@ FocusScope {
     function closeQueuePanel() {
         if (!queuePanelVisible)
             return
-        queuePanel.cancelReorder()
+        queuePanel.cancelReorder(true)
         browsePanelVisible = false
         queuePanelVisible = false
+        browsePanelLoaded = false
         showControls("actions")
     }
 
-    function openChaptersPanel() {
-        if (!hasPlayer || !player.hasChapters)
+    function openChaptersPanel(row = player.currentChapter) {
+        if (!chaptersAvailable)
             return
         closeQueuePanel()
         menuKind = ""
@@ -1012,7 +1067,7 @@ FocusScope {
         showControls("actions")
         Qt.callLater(function () {
             if (chaptersPanelVisible)
-                chaptersPanel.focusRow(player.currentChapter)
+                chaptersPanel.focusRow(row)
         })
     }
 
@@ -1259,7 +1314,7 @@ FocusScope {
         if (showing) {
             autohide.stop()
             controlsVisible = false
-            focusZone = "timeline"
+            focusZone = defaultZone
         } else {
             showControls(focusZone)
         }
@@ -1449,9 +1504,12 @@ FocusScope {
         chrome.closeSyncPlayMenu()
         audioSyncVisible = false
         subtitleSettingsVisible = false
+        queuePanel.cancelReorder(true)
         browsePanelVisible = false
         queuePanelVisible = false
-        focusZone = liveStream ? "actions" : "timeline"
+        browsePanelLoaded = false
+        focusZone = defaultZone
+        chapterMenuRow = -1
         chaptersPanelVisible = false
         actionIndex = pauseActionIndex
         controlsVisible = visible
@@ -1473,13 +1531,13 @@ FocusScope {
     onScrubbingChanged: if (!scrubbing)
                             maybeRestartAutohide()
     onSegmentPromptVisibleChanged: if (!segmentPromptVisible && input.segmentFocused)
-                                       focusZone = "timeline"
+                                       focusZone = "actions"
     onUpNextScrubbingChanged: App.setUpNextScrubbing(upNextScrubbing)
     onUpNextVisibleChanged: {
         if (upNextVisible && !controlsVisible)
             focusZone = "upNext"
         else if (!upNextVisible && focusZone === "upNext") {
-            focusZone = "timeline"
+            focusZone = defaultZone
             maybeRestartAutohide()
         }
     }
@@ -1522,11 +1580,6 @@ FocusScope {
 
     Connections {
         target: player
-
-        function onChaptersChanged() {
-            if (!player.hasChapters)
-                overlay.closeChaptersPanel()
-        }
 
         function onPlaybackStateChanged() {
             if (player.sessionActive && player.fileLoaded)
@@ -1627,8 +1680,8 @@ FocusScope {
         onAddRequested: overlay.openBrowsePanel()
     }
 
-    // Built once the queue has been opened at least once, so a session that
-    // never touches the queue never pays for it.
+    // A dropdown hides the sheet, but its folder, selection and scroll
+    // position survive until the queue or the player is explicitly closed.
     Loader {
         id: browsePanelLoader
 
@@ -1638,7 +1691,7 @@ FocusScope {
         readonly property var host: overlay
 
         anchors.fill: parent
-        active: overlay.queuePanelVisible || overlay.browsePanelVisible
+        active: overlay.browsePanelLoaded
         visible: overlay.browsePanelVisible
         enabled: visible
         z: 59

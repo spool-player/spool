@@ -207,7 +207,7 @@ TestCase {
         overlayDouble.scrubbing = true
         overlayDouble.scrubSeconds = 90
         compare(findChild(seekBar, "seekChapterTitle").text, "Act II")
-        compare(preview.chapterTitle, "Act II")
+        compare(findChild(preview, "trickplayPositionLabel").text, "90")
 
         overlayDouble.scrubbing = false
         overlayDouble.controlsReason = "remote"

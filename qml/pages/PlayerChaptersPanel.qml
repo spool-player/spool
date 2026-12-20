@@ -10,6 +10,8 @@ FocusScope {
     objectName: "playerChaptersPanel"
 
     required property var overlay
+    // A reset of the model can precede the session notification.
+    property int currentRow: 0
     readonly property var chapters: overlay.hasPlayer ? overlay.player.chapters : []
     readonly property real panelWidth: {
         const available = parent ? parent.width : 0
@@ -106,6 +108,8 @@ FocusScope {
         dismissOnBack: false
         dismissOnHorizontal: false
         model: root.chapters
+        onCurrentIndexChanged: if (currentIndex >= 0)
+                                   root.currentRow = currentIndex
         onAccepted: root.activate()
 
         delegate: MenuRow {

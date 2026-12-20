@@ -30,6 +30,7 @@ TestCase {
     QtObject {
         id: app
         property bool busy: false
+        property bool playbackTransition: false
         property string busyText: ""
         property var playbackAlternates: []
         property var upNextItem: ({
@@ -54,8 +55,11 @@ TestCase {
         }
         function playQueueItem() {
         }
-        function previewQueueMoveRange() {
-            return false
+        signal toastMessage(string message, bool isError)
+        property int movedTo: -1
+        function previewQueueMoveRange(first, count, to) {
+            movedTo = to
+            return true
         }
         function commitQueueMoveRange() {
         }
@@ -130,6 +134,16 @@ TestCase {
         property bool sessionActive: true
         property bool fileLoaded: true
         property bool live: false
+        property bool seekable: true
+        function seekAnchorSeconds() {
+            return positionSeconds
+        }
+        function seekBack() {
+            positionSeconds -= 10
+        }
+        function seekForward() {
+            positionSeconds += 10
+        }
         property bool paused: false
         property bool buffering: false
         property bool seeking: false
@@ -361,8 +375,12 @@ TestCase {
         testCase.width = 1440
         testCase.height = 900
 
+        app.playingItemId = "mov-01"
+        app.playbackTransition = false
         player.sessionActive = true
         player.live = false
+        player.seekable = true
+        player.fileLoaded = true
         player.mediaKind = "video"
         player.title = "Horizon Drift"
         player.positionSeconds = 15
@@ -421,8 +439,24 @@ TestCase {
                  {
                      "w": 915,
                      "h": 412
+                 },
+                 {
+                     w: 915,
+                     h: 412,
+                     zoom: 150
+                 },
+                 {
+                     w: 1280,
+                     h: 720,
+                     zoom: 150
+                 },
+                 {
+                     w: 915,
+                     h: 288,
+                     zoom: 150
                  }
              ]) {
+            ThemeModule.Metrics.zoomPercent = vp.zoom || 100
             ThemeModule.Metrics.viewportWidth = vp.w
             ThemeModule.Metrics.viewportHeight = vp.h
             testCase.width = vp.w
@@ -468,6 +502,12 @@ TestCase {
                     verify(rowLabel, "audio row label found")
                     compare(rowLabel.elide, Text.ElideMiddle, "dropdown rows must elide in the middle")
                 }
+                if (kind === "debug" && vp.zoom && vp.w === 915) {
+                    const list = Utils.list(menuPanel)
+                    verify(list.height > 0 && list.contentHeight > list.height)
+                    list.currentIndex = list.count - 1
+                    tryVerify(() => list.contentY > 0)
+                }
                 if (kind === "debug" && vp.w === 1440) {
                     const speedLabel = Utils.find(menuPanel, it => it.visible && it.text === "Playback speed")
                     verify(speedLabel, "Playback speed label found")
@@ -476,6 +516,103 @@ TestCase {
             }
             overlay.destroy()
         }
+    }
+
+    function test_chapterFocusDuringRestart() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("actions")
+        overlay.actionIndex = overlay.barActions.indexOf("chapters")
+        overlay.openChaptersPanel()
+        const list = Utils.find(overlay, it => it.objectName === "chapterList")
+        tryVerify(() => list.activeFocus)
+        list.currentIndex = 2
+        overlay.openMenu("debug")
+        overlay.openMenu("quality")
+        overlay.closeMenu()
+        tryVerify(() => list.activeFocus)
+        compare(list.currentIndex, 2)
+        player.fileLoaded = false
+        player.playbackStateChanged()
+        verify(overlay.chaptersPanelVisible)
+        compare(overlay.barActions[overlay.actionIndex], "chapters")
+        player.fileLoaded = true
+        player.playbackStateChanged()
+        verify(overlay.chaptersPanelVisible)
+        compare(list.currentIndex, 2)
+        verify(list.activeFocus)
+        player.chapters = []
+        verify(!overlay.chaptersPanelVisible)
+    }
+
+    function test_reconnectRestoresOnlySameItemChapterFocus() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const chapters = player.chapters
+        const list = Utils.find(overlay, it => it.objectName === "chapterList")
+        for (const same of [true, false]) {
+            overlay.openChaptersPanel()
+            tryVerify(() => list.activeFocus)
+            list.currentIndex = 2
+            app.playbackTransition = true
+            player.sessionActive = false
+            player.chapters = []
+            overlay.visible = false
+            wait(1)
+            if (!same)
+                app.playingItemId = "mov-02"
+            overlay.visible = true
+            player.sessionActive = true
+            app.playbackTransition = false
+            player.chapters = chapters
+            compare(overlay.chaptersPanelVisible, same)
+            if (same) {
+                tryVerify(() => list.activeFocus)
+                compare(list.currentIndex, 2)
+            }
+        }
+    }
+
+    function test_queueMoveUndoneWhenPanelHidden() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        const queue = Utils.find(overlay, it => typeof it.beginGrab === "function")
+        for (const target of ["audio", "browse", "reset"]) {
+            overlay.openQueuePanel()
+            verify(queue.beginGrab(0))
+            verify(queue.previewMoveTo(1))
+            compare(app.movedTo, 1)
+            if (target === "audio")
+                overlay.openMenu("audio")
+            else if (target === "browse")
+                overlay.openBrowsePanel()
+            else
+                overlay.resetForVisibility()
+            verify(!queue.reordering)
+            compare(app.movedTo, 0)
+        }
+    }
+
+    function test_browseSurvivesMenuAndHiddenSkipLosesFocus() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        overlay.showControls("skip")
+        verify(overlay.segmentPromptVisible)
+        overlay.openMenu("audio")
+        compare(overlay.focusZone, "actions")
+        overlay.closeMenu()
+        overlay.openQueuePanel()
+        overlay.openBrowsePanel()
+        tryVerify(() => overlay.browsePanel && overlay.browsePanel.visible)
+        const surface = Utils.find(overlay.browsePanel, it => it.levels !== undefined)
+        surface.push({
+                         kind: "items",
+                         title: "Folder",
+                         model: []
+                     })
+        overlay.openMenu("audio")
+        overlay.closeMenu()
+        overlay.openQueuePanel()
+        overlay.openBrowsePanel()
+        const restored = Utils.find(overlay.browsePanel, it => it.levels !== undefined)
+        compare(restored.levels.length, 2)
+        compare(restored.level.title, "Folder")
     }
 
     function test_sideSheetsReserveControlColumnOpaqueGroundAndBrowseClose() {
@@ -564,7 +701,7 @@ TestCase {
                + durationLabel.text)
         compare(overlay.overlayTitle, "Global Evening Briefing", "Live title line shows programme title")
 
-        // Without programme times: no seek bar and no duplicate channel title
+        // Without guide data the elapsed clock stays, with no duration or duplicate title.
         liveTv.targetChannel = {
             "channelNumber": "101",
             "title": "Spool News HD",
@@ -572,8 +709,81 @@ TestCase {
             "airingStartMs": 0,
             "airingEndMs": 0
         }
-        tryCompare(seekBar, "visible", false)
+        verify(seekBar.visible)
+        compare(Utils.find(seekBar, it => it.objectName === "seekPositionLabel").text, "0:01")
+        compare(durationLabel.text, "")
         compare(overlay.overlayTitle, "", "Live title line is empty when no programme title")
+    }
+
+    function liveOverlay(seekable) {
+        player.live = true
+        player.seekable = seekable
+        player.activeSegmentEndSeconds = 0
+        player.chapters = []
+        const now = Date.now()
+        liveTv.targetChannel = {
+            title: "Spool News HD",
+            airingTitle: "News",
+            airingStartMs: now - 60000,
+            airingEndMs: now + 120000
+        }
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.hideControls()
+        return overlay
+    }
+
+    function test_liveSeekableKeysButtonsAndRemoteReadout() {
+        const overlay = liveOverlay(true)
+        verify(overlay.canPreviewSeek())
+        verify(overlay.routeKey(Qt.Key_Right, "press", false, Qt.NoModifier))
+        verify(overlay.scrubbing)
+        compare(overlay.focusZone, "timeline")
+        const label = Utils.find(overlay, it => it.objectName === "seekPositionLabel")
+        compare(label.text, "Elapsed 0:25")
+        verify(overlay.routeKey(Qt.Key_Right, "release", false, Qt.NoModifier))
+        compare(player.positionSeconds, 25)
+        overlay.showControls("actions")
+        for (const action of ["back", "forward"]) {
+            overlay.actionIndex = overlay.barActions.indexOf(action)
+            verify(overlay.actionIndex >= 0)
+            overlay.activateAction()
+            compare(player.positionSeconds, action === "back" ? 15 : 25)
+        }
+        overlay.routeKey(Qt.Key_Up, "release", false, Qt.NoModifier)
+        compare(overlay.focusZone, "timeline")
+        overlay.showRemoteSeekPreview(45, true)
+        compare(label.text, "Elapsed 0:45")
+        player.seekable = false
+        compare(overlay.focusZone, "actions")
+    }
+
+    function test_liveNotSeekableSkipsTimeline() {
+        const overlay = liveOverlay(false)
+        verify(!overlay.canPreviewSeek())
+        verify(!overlay.barActions.includes("back") && !overlay.barActions.includes("forward"))
+        overlay.routeKey(Qt.Key_Down, "release", false, Qt.NoModifier)
+        compare(overlay.focusZone, "actions")
+        compare(overlay.barActions[overlay.actionIndex], "pause")
+        overlay.routeKey(Qt.Key_Up, "release", false, Qt.NoModifier)
+        compare(overlay.focusZone, "back")
+        overlay.showControls("timeline")
+        compare(overlay.focusZone, "actions")
+    }
+
+    function test_programmeEndClearsBarAndBanner() {
+        const overlay = liveOverlay(false)
+        overlay.showControls("actions")
+        const end = Utils.find(overlay, it => it.objectName === "seekDurationLabel")
+        const airing = Utils.find(overlay, it => it.objectName === "liveAiringTitle")
+        liveTv.targetChannel = Object.assign({}, liveTv.targetChannel, {
+                                                 airingEndMs: Date.now() + 200
+                                             })
+        verify(end.text.includes("until") && airing.text.includes("until"))
+        tryCompare(end, "text", "", 2000)
+        verify(!airing.text.includes("until"))
+        compare(Utils.find(overlay, it => it.objectName === "seekPositionLabel").text, "0:15")
+        compare(Utils.find(overlay, it => it.objectName === "playerSeekBar").ratio, 0)
     }
 
     function test_audioModeHasNoEpBadgeNoFullscreenAndChaptersOnlyWhenPresent() {
@@ -653,12 +863,17 @@ TestCase {
         overlay.handleAudioSyncKey(Qt.Key_Down)
         compare(overlay.audioSyncRow, "delay")
         verify(!thisFileRing.visible, "unfocused selected target loses focus ring")
-        const minusRing = Utils.find(overlay, it => it.objectName === "audioSyncFocusRing_delayMinus")
-        verify(minusRing && minusRing.visible, "focused delay control exposes focus ring")
+        const visibleRings = () => Utils.all(overlay, it => it.visible && it.objectName.startsWith(
+                                                                "audioSyncFocusRing_"))
+        compare(visibleRings().length, 1)
+        const delayRing = visibleRings()[0]
+        verify(delayRing.parent.Accessible.focused)
+        verify(delayRing.Accessible.ignored)
 
         overlay.handleAudioSyncKey(Qt.Key_Down)
         compare(overlay.audioSyncRow, "step")
-        verify(!minusRing.visible)
+        verify(!delayRing.visible)
+        compare(visibleRings().length, 1)
         verify(step10Ring.visible, "focused step control exposes focus ring")
         verify(!thisFileRing.visible)
     }

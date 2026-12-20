@@ -17,7 +17,7 @@ import "../shell/ItemActivation.js" as ItemActivation
 FocusScope {
     id: root
 
-    property string rootTitle: "Add to queue"
+    property string rootTitle: qsTr("Add to queue")
     property bool closeButtonVisible: false
     // [{ action, icon, label }] offered on every playable row.
     property var rowActions: []

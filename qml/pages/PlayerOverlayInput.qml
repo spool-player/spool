@@ -98,7 +98,7 @@ Item {
     function handleControlsKey(key) {
         const zone = overlay.focusZone
         const visibleActions = overlay.barActions !== undefined ? overlay.barActions : overlay.actions
-        const timelineFocusable = !overlay.liveStream
+        const timelineFocusable = overlay.canSeek
         if (key === Qt.Key_Up) {
             overlay.showControls(zone === "actions" ? (timelineFocusable ? "timeline" : (overlay.segmentPromptVisible
                                                                                          ? "skip" : "back")) : zone
