@@ -86,6 +86,7 @@ export function createSource(configuration, sourceHost) {
     let offline = false;
     let listing = 'full';
     let missingPage = false;
+    let expired = false;
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
@@ -147,7 +148,9 @@ export function createSource(configuration, sourceHost) {
         },
         favorite() { return {}; },
         progress() { reports.push('clear'); return {}; },
+        expire(args) { expired = args.enabled; return {}; },
         items(args) {
+            if (expired) throw new Error('http_401');
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
         },
@@ -604,6 +607,28 @@ void signOutTakesOnlyItsOwnItems()
     require(saved().isEmpty(), "the last sign-out also clears the saved queue");
 }
 
+void queueWaitsForSignIn()
+{
+    Fixture f;
+    PlayQueueController before;
+    before.setPersistenceDatabase(&f.database);
+    before.playNow(f.movies(2), 1);
+    before.flushPersistence();
+    const auto expire
+        = [&](bool enabled) { QCoro::waitFor(f.hub->call(f.account, "expire", { { "enabled", enabled } })); };
+    expire(true);
+    emit f.hub->startupSourcesReady();
+    auto *queue = f.app->playQueue();
+    waitUntil([&] { return queue->hasDeferredRestore(); }, "a rejected sign-in defers queue restoration");
+    require(
+        !queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+        "a 401 hides the queue without erasing it");
+    expire(false);
+    emit f.hub->sourceAvailable(f.account);
+    waitUntil(
+        [&] { return queue->count() == 2 && queue->currentIndex() == 1; }, "renewed sign-in restores the saved row");
+}
+
 void watchedWriteSurvivesUpdate()
 {
     Fixture f;
@@ -823,6 +848,7 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    queueWaitsForSignIn();
     watchedWriteSurvivesUpdate();
     restartingAccountWaitsForAuthorization();
     uninstallForgetsQueue();

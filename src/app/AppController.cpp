@@ -77,7 +77,11 @@ namespace {
         if (!provider)
             co_return PlayQueueController::ResolvedItems { {}, true, {} };
         auto lookup = co_await provider->fetchItemLookup(std::move(ids));
-        co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+        // A rejected sign-in says nothing about whether the saved items
+        // still exist. Only queue restoration waits for that account.
+        lookup.transientFailedAccounts.append(lookup.accountFailedAccounts);
+        co_return PlayQueueController::ResolvedItems { std::move(lookup.items),
+            lookup.hadTransientFailures || !lookup.accountFailedAccounts.isEmpty(),
             std::move(lookup.transientFailedAccounts) };
     }
 
