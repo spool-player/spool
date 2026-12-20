@@ -122,6 +122,11 @@ struct PlayerControllerTestAccess {
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
 
+    static bool retriedCurrentEntry(const PlayerController& player)
+    {
+        return player.m_audioFilterRetryEntry == player.m_localEntryId;
+    }
+
     static void installBrokenFilter(PlayerController& player)
     {
         player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
@@ -1347,6 +1352,38 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     require(endedIds[0] != endedIds[1] && providerStops == 0,
         "native entries retain distinct mpv identities and do not trigger provider queue/autoplay");
     player.teardownMpv();
+
+    // Leave Qt's event queue untouched across a normal track boundary.
+    // Read mpv directly so processing the hook on the GUI thread cannot pass.
+    PlayerController gapless(&window, nullptr, nullptr, {});
+    gapless.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    PlayerControllerTestAccess::installBrokenFilter(gapless);
+    const auto next = audioSession(directory, QStringLiteral("native-next"), 10);
+    const auto nextPath = QFile::encodeName(QUrl(next.url).toLocalFile());
+    gapless.playLocalFiles({ QUrl(first.url), QUrl(next.url) });
+    waitUntil([&] { return gapless.fileLoaded() && gapless.audioFilterBypassed(); },
+        "the first local entry starts on its retry");
+    require(PlayerControllerTestAccess::retriedCurrentEntry(gapless), "the automatic restart retains its retry guard");
+    const QString firstItem = gapless.playbackItemId();
+    const QString firstId = gapless.localPlaylistEntries().first().toMap().value(QStringLiteral("id")).toString();
+    QElapsedTimer blocked;
+    blocked.start();
+    const auto tailPlaying = [&] {
+        return PlayerControllerTestAccess::mpvProperty(gapless, "path") == nextPath
+            && !PlayerControllerTestAccess::mpvProperty(gapless, "time-pos").isEmpty();
+    };
+    while (!tailPlaying() && blocked.elapsed() < 3000)
+        QThread::msleep(5);
+    require(tailPlaying(), "mpv starts the next track while the main thread is blocked");
+    waitUntil([&] { return gapless.fileLoaded() && gapless.playbackItemId() != firstItem; },
+        "the controller observes the second track after the main thread resumes");
+    gapless.selectLocalPlaylistEntry(firstId);
+    waitUntil([&] { return gapless.fileLoaded() && gapless.playbackItemId() == firstItem; },
+        "the viewer can select the first track again");
+    require(!PlayerControllerTestAccess::retriedCurrentEntry(gapless), "a new selection gets its own retry");
+    gapless.stop();
+    gapless.teardownMpv();
+
     QFile empty(directory + QStringLiteral("/native-empty.m3u"));
     require(empty.open(QIODevice::WriteOnly), "empty native playlist fixture opens");
     require(empty.write("#EXTM3U\n") == 8, "empty native playlist fixture writes");
