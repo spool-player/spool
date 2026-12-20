@@ -284,6 +284,15 @@ void testPersistence()
     database.saveSetting(key, saved);
     const QStringList all = savedIds();
     {
+        PlayQueueController continued;
+        bool recovered = false;
+        waitingQueue(continued, recovered);
+        continued.setShuffled(false);
+        continued.removeItem(0);
+        require(savedIds() == QStringList { "duplicate-a", "entry-b", "" },
+            "a waiting occurrence whose predecessor went away stays after the playing row");
+    }
+    {
         PlayQueueController added;
         bool recovered = false;
         waitingQueue(added, recovered);

@@ -370,11 +370,16 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
         remaining.insert(origin.back());
     }
     QHash<int, QList<int>> following;
+    // A row that was always first stays first. If every earlier shown row
+    // has gone, keep its followers within reach of the play cursor.
+    constexpr int afterCurrent = -2;
     int previous = -1;
     for (int row = 0; row < before.size(); ++row) {
         if (shown[static_cast<size_t>(row)]) {
             if (remaining.contains(row))
                 previous = row;
+            else if (previous == -1)
+                previous = afterCurrent;
         } else {
             const auto item = before.at(row).toObject();
             const auto id = item.value(QStringLiteral("id")).toString();
@@ -404,11 +409,15 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
     for (size_t i = 0; i < m_entries.size(); ++i) {
         rows.push_back(static_cast<int>(items.size()));
         items.append(savedRow(i));
+        if (continued && static_cast<int>(i) == currentIndex())
+            placeFollowing(afterCurrent);
         if (origin[i] >= 0)
             placeFollowing(origin[i]);
     }
     if (!continued)
         placeFollowing(-1);
+    if (!continued || m_entries.empty())
+        placeFollowing(afterCurrent);
     QJsonArray order;
     if (m_shuffled) {
         for (const int row : m_order)
