@@ -19,6 +19,21 @@ TestCase {
     Item {
         id: returnFocus
     }
+    TestScreenshot {
+        id: screenshot
+    }
+    Component {
+        id: framedPanelComponent
+        Rectangle {
+            property alias queuePanel: innerPanel
+            color: "#141820"
+            Pages.PlayerQueuePanel {
+                id: innerPanel
+                anchors.fill: parent
+                overlay: overlayFixture
+            }
+        }
+    }
     QtObject {
         id: overlayFixture
         property bool syncPlayActive: false
@@ -428,5 +443,56 @@ TestCase {
             PlayQueue.removeItem(PlayQueue.count - 1)
         tryCompare(list, "count", 1)
         verify(!shuffleBtn.visible)
+    }
+
+    function test_captureQueueScreenshots() {
+        if (!TestScreenshots.directory)
+            return
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        const previousZoom = ThemeModule.Metrics.zoomPercent
+        const previousW = ThemeModule.Metrics.viewportWidth
+        const previousH = ThemeModule.Metrics.viewportHeight
+
+        function capture(name, w, h, zoom, isTv, isTouch, focusRemove) {
+            Platform.isTV = isTv
+            Platform.touchscreen = isTouch
+            ThemeModule.Metrics.viewportWidth = w
+            ThemeModule.Metrics.viewportHeight = h
+            ThemeModule.Metrics.zoomPercent = zoom
+            ThemeModule.Metrics.coarsePointer = isTouch
+            SurfaceFixture.resetQueue()
+            PlayQueue.shuffled = true
+            const frame = createTemporaryObject(framedPanelComponent, testCase, {
+                                                    "width": w,
+                                                    "height": h
+                                                })
+            verify(frame)
+            const qp = frame.queuePanel
+            const lv = Utils.list(qp)
+            tryCompare(lv, "count", 4)
+            qp.focusRow(1)
+            tryVerify(() => lv.currentItem !== null && lv.activeFocus)
+            if (focusRemove)
+                qp.routeKey(Qt.Key_Right, "press", false)
+            waitForRendering(frame)
+            screenshot.save(testCase, frame, name)
+            frame.destroy()
+        }
+
+        try {
+            capture("queue-touch-412x915", 412, 915, 100, false, true, false)
+            capture("queue-touch-412x915-150", 412, 915, 150, false, true, false)
+            capture("queue-desktop-1440x900", 1440, 900, 100, false, false, false)
+            capture("queue-tv-1920x1080", 1920, 1080, 100, true, false, true)
+            capture("queue-tv-1920x1080-150", 1920, 1080, 150, true, false, true)
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.zoomPercent = previousZoom
+            ThemeModule.Metrics.viewportWidth = previousW
+            ThemeModule.Metrics.viewportHeight = previousH
+            ThemeModule.Metrics.coarsePointer = false
+        }
     }
 }

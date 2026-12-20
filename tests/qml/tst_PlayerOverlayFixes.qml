@@ -359,11 +359,27 @@ TestCase {
         }
     }
 
+    TestScreenshot {
+        id: screenshot
+    }
+
     Component {
         id: overlayComponent
         Pages.PlayerOverlayPage {
             width: testCase.width
             height: testCase.height
+        }
+    }
+
+    Component {
+        id: framedOverlayComponent
+        Rectangle {
+            property alias overlay: innerOverlay
+            color: "#141820"
+            Pages.PlayerOverlayPage {
+                id: innerOverlay
+                anchors.fill: parent
+            }
         }
     }
 
@@ -1234,5 +1250,145 @@ TestCase {
         verify(speedToast.visible)
         verify(Utils.text(speedToast, "Playback speed 1.00×"))
         verify(durationLabel.text.indexOf("×") < 0, "returning to 1x removes speed indicator from seek label")
+    }
+
+    function test_captureTouchRemoteScreenshots() {
+        if (!TestScreenshots.directory)
+            return
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        const previousZoom = ThemeModule.Metrics.zoomPercent
+        const previousW = testCase.width
+        const previousH = testCase.height
+
+        function capture(name, w, h, zoom, isTv, isTouch, setupFn) {
+            Platform.isTV = isTv
+            Platform.touchscreen = isTouch
+            ThemeModule.Metrics.viewportWidth = w
+            ThemeModule.Metrics.viewportHeight = h
+            ThemeModule.Metrics.zoomPercent = zoom
+            ThemeModule.Metrics.coarsePointer = isTouch
+            const frame = createTemporaryObject(framedOverlayComponent, testCase, {
+                                                    "width": w,
+                                                    "height": h
+                                                })
+            verify(frame)
+            setupFn(frame.overlay)
+            waitForRendering(frame)
+            screenshot.save(testCase, frame, name)
+            frame.destroy()
+        }
+
+        try {
+            // Item 2 & 3: Touch & TV settings menus with Volume, Mute, Shuffle
+            capture("menu-touch-412x915", 412, 915, 100, false, true, function (ov) {
+                player.volume = 80
+                player.muted = false
+                playQueue.count = 4
+                playQueue.shuffled = true
+                ov.openMenu("debug")
+            })
+            capture("menu-touch-412x915-150", 412, 915, 150, false, true, function (ov) {
+                player.volume = 80
+                player.muted = true
+                playQueue.count = 4
+                playQueue.shuffled = true
+                ov.openMenu("debug")
+            })
+            capture("menu-tv-1920x1080", 1920, 1080, 100, true, false, function (ov) {
+                player.volume = 65
+                player.muted = false
+                playQueue.count = 4
+                playQueue.shuffled = false
+                ov.openMenu("debug")
+            })
+            capture("menu-tv-1920x1080-150", 1920, 1080, 150, true, false, function (ov) {
+                player.volume = 65
+                player.muted = true
+                playQueue.count = 4
+                playQueue.shuffled = true
+                ov.openMenu("debug")
+            })
+
+            // Item 4: Live TV Guide button in transport bar
+            capture("live-guide-412x915", 412, 915, 100, false, true, function (ov) {
+                player.live = true
+                player.seekable = false
+                ov.controlsVisible = true
+                ov.focusZone = "actions"
+                ov.actionIndex = ov.barActions.indexOf("guide")
+            })
+            capture("live-guide-1440x900", 1440, 900, 100, false, false, function (ov) {
+                player.live = true
+                player.seekable = false
+                ov.controlsVisible = true
+                ov.focusZone = "actions"
+                ov.actionIndex = ov.barActions.indexOf("guide")
+            })
+            capture("live-guide-1920x1080", 1920, 1080, 100, true, false, function (ov) {
+                player.live = true
+                player.seekable = false
+                ov.controlsVisible = true
+                ov.focusZone = "actions"
+                ov.actionIndex = ov.barActions.indexOf("guide")
+            })
+
+            // Item 5: Error pinned with focused Try again + auto-retrying state
+            player.live = false
+            player.seekable = true
+            capture("error-retry-412x915", 412, 915, 100, false, true, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Playback failed: connection reset by server."
+            })
+            capture("error-retry-1440x900", 1440, 900, 100, false, false, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Playback failed: connection reset by server."
+            })
+            capture("error-retry-1440x900-150", 1440, 900, 150, false, false, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Playback failed: connection reset by server."
+            })
+            capture("error-retry-1920x1080", 1920, 1080, 100, true, false, function (ov) {
+                app.playbackRetrying = false
+                player.errorText = "Playback failed: connection reset by server."
+            })
+            capture("error-retrying-1440x900", 1440, 900, 100, false, false, function (ov) {
+                app.playbackRetrying = true
+                player.errorText = "Playback failed: connection reset by server."
+            })
+
+            // Item 6: Speed toast + seek bar speed badge
+            app.playbackRetrying = false
+            player.errorText = ""
+            capture("speed-412x915", 412, 915, 100, false, true, function (ov) {
+                ov.controlsVisible = true
+                ov.adjustPlaybackSpeed(1)
+            })
+            capture("speed-1440x900", 1440, 900, 100, false, false, function (ov) {
+                player.playbackSpeed = 1
+                player.effectivePlaybackSpeed = 1
+                ov.controlsVisible = true
+                ov.adjustPlaybackSpeed(1)
+            })
+            capture("speed-1440x900-150", 1440, 900, 150, false, false, function (ov) {
+                player.playbackSpeed = 1
+                player.effectivePlaybackSpeed = 1
+                ov.controlsVisible = true
+                ov.adjustPlaybackSpeed(1)
+            })
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+            ThemeModule.Metrics.zoomPercent = previousZoom
+            ThemeModule.Metrics.viewportWidth = previousW
+            ThemeModule.Metrics.viewportHeight = previousH
+            ThemeModule.Metrics.coarsePointer = false
+            player.errorText = ""
+            app.playbackRetrying = false
+            player.live = false
+            player.seekable = true
+            player.playbackSpeed = 1
+            player.effectivePlaybackSpeed = 1
+        }
     }
 }
