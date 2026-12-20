@@ -738,7 +738,7 @@ ArtworkService::ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int 
     // QNetworkDiskCache sizes and expires only its own entries, so local
     // thumbnails keep a directory of their own beside it.
     m_worker
-        = new ArtworkFetchWorker(cacheRoot.isEmpty() ? QString() : QDir(cacheRoot).filePath(QStringLiteral("artwork")),
+        = new ArtworkFetchWorker(cacheRoot.isEmpty() ? QString() : QDir(cacheRoot).filePath(QStringLiteral("pictures")),
             networkCacheBytes, m_byteCache, this, tlsTrust);
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
