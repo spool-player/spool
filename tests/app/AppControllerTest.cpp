@@ -817,7 +817,10 @@ void lifecycle(QGuiApplication& application)
 {
     Fixture f;
     f.play();
+    f.app->playQueue()->addToQueue(f.movies(3).back());
     emit application.applicationStateChanged(Qt::ApplicationHidden);
+    require(QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m2")),
+        "hiding the app flushes the last queue edit before the debounce timer");
     turn(400);
     require(f.reports().contains("progress"), "hiding the application reports playback without waiting for a tick");
     emit application.applicationStateChanged(Qt::ApplicationActive);

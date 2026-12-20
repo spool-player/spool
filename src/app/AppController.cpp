@@ -251,6 +251,8 @@ AppController::AppController(
         connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             if (state != Qt::ApplicationActive) {
+                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                    m_playQueue->flushPersistence();
                 if (m_awaySinceMs == 0)
                     m_awaySinceMs = now;
                 return;
