@@ -190,6 +190,10 @@ public:
         engine->rootContext()->setContextProperty("Settings", settings);
         return sparse.get();
     }
+    Q_INVOKABLE void setSparsePlayed(const QString& itemId, bool played)
+    {
+        sparse->items()->updatePlayed(itemId, played);
+    }
     Q_INVOKABLE int sparseBlockRequests() const
     {
         return blockRequests;

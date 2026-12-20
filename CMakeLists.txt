@@ -752,6 +752,7 @@ qt_add_qml_module(spool
         qml/primitives/ImageCard.qml
         qml/primitives/LazyMenuPanel.qml
         qml/primitives/OptionPickerDialog.qml
+        qml/primitives/OverlayPill.qml
         qml/primitives/InputKeys.qml
         qml/primitives/MediaItemCard.qml
         qml/primitives/MediaListRow.qml
@@ -1576,6 +1577,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             search-page tests/qml/tst_SearchPage.qml
             popup-menu-input tests/qml/tst_PopupMenuInput.qml
             option-picker-input tests/qml/tst_OptionPickerInput.qml
+            media-item-card tests/qml/tst_MediaItemCard.qml
             media-row tests/qml/tst_MediaRow.qml
             home-search tests/qml/tst_HomeSearch.qml
             metrics tests/qml/tst_Metrics.qml
@@ -1650,6 +1652,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         qt_add_resources(spool-e2e-tests "component_qml_tests"
             PREFIX "/qt/qml/Spool"
             FILES
+                tests/qml/tst_MediaItemCard.qml
                 tests/qml/tst_MediaRow.qml
                 tests/qml/tst_RouteStack.qml
                 tests/qml/tst_HomeSearch.qml
