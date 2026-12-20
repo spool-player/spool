@@ -67,6 +67,7 @@ public:
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
+    QCoro::Task<std::optional<QStringList>> accountListBackups();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
     // Serialize a read-modify-write with the other saves. The transform runs on the database thread.

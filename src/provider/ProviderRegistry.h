@@ -130,6 +130,10 @@ public:
     {
         return m_restoreFailed || m_invalidAccountList;
     }
+    bool keepSyncState(const QString& id) const
+    {
+        return accountListUnreadable() || !m_backupsReadable || m_backupAccounts.contains(id) || accountSaved(id);
+    }
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
     QStringList expectedAccountIds() const;
@@ -407,6 +411,8 @@ private:
     bool m_restored = false;
     bool m_restoreFailed = false;
     bool m_invalidAccountList = false;
+    bool m_backupsReadable = false;
+    QSet<QString> m_backupAccounts;
     bool m_accountListSaved = false;
     QFuture<void> m_removalTail;
     bool m_savingRemoval = false;

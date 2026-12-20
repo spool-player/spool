@@ -543,14 +543,24 @@ void damagedAccountList(const QString& directory)
     DatabaseManager database;
     require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
     const QString key(ProviderAccountsKey);
-    const QString damaged = u"{not a list"_s;
+    const QString damaged = uR"({"accounts":[{"id":"%1"},{"id":"truncated)"_s.arg(account);
+    const auto keys = QStringList { u"settingsSync/overrides"_s, u"settingsSync/audioFilterRecovery"_s };
+    const auto controls = uR"({"%1":{"key":"private","outputSecret":"secret"},"gone":{"key":"other"}})"_s.arg(account);
+    for (const auto& control : keys)
+        database.saveSetting(control, controls);
+    database.saveSetting(u"settingsSync/enabled"_s, u"false"_s);
     database.saveSetting(key, damaged);
+    SettingsController settings(&database, nullptr, nullptr);
     ProviderRegistry registry(&database);
     addNativeSource(registry, directory);
     QCoro::waitFor(registry.restore());
     require(
         registry.accountListUnreadable() && !registry.accountListSaved() && !registry.keptAccountsNotice().isEmpty(),
         "a damaged list is reported and cannot prove an account is gone");
+    SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("damaged-list"));
+    QCoro::waitFor(sync.loadLocalAsync());
+    for (const auto& control : keys)
+        require(QCoro::waitFor(database.loadSettingAsync(control)) == controls, "unreadable accounts keep sync state");
     const auto id = registry.finishSetup({},
         { { "module", "fixture.native" }, { "account", "new" }, { "label", "New" },
             { "configuration", QVariantMap {} } });
@@ -560,6 +570,21 @@ void damagedAccountList(const QString& directory)
     require(QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
             && QCoro::waitFor(database.loadSettingAsync(key)).contains(id),
         "the new list and the unparseable text both survive");
+    const auto checkControls = [&] {
+        for (const auto& control : keys) {
+            const auto saved = QCoro::waitFor(database.loadSettingAsync(control));
+            require(saved.contains(account) && saved.contains("secret") && !saved.contains("gone"),
+                "only profiles named in the set-aside copy retain their sync exclusions and recovery secrets");
+        }
+    };
+    emit registry.accountsChanged();
+    checkControls();
+    ProviderRegistry reopened(&database);
+    addNativeSource(reopened, directory);
+    QCoro::waitFor(reopened.restore());
+    SettingsSyncController next(&settings, &database, &reopened, nullptr, QByteArray("next-session"));
+    QCoro::waitFor(next.loadLocalAsync());
+    checkControls();
 }
 
 // A read that fails says nothing about what was saved.

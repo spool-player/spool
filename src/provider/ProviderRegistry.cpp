@@ -702,6 +702,21 @@ QCoro::Task<void> ProviderRegistry::restore()
         m_invalidAccountList = copied;
         root = {};
     }
+    // Even a truncated list can contain complete account IDs. Read only
+    // these opaque strings, never restore a profile from damaged metadata.
+    const auto backups = co_await m_database->accountListBackups();
+    if (!guard)
+        co_return;
+    m_backupsReadable = backups.has_value();
+    m_backupAccounts.clear();
+    if (backups) {
+        static const QRegularExpression idField(QStringLiteral(R"re("id"\s*:\s*"([^"]+)")re"));
+        for (const auto& backup : *backups) {
+            auto fields = idField.globalMatch(backup);
+            while (fields.hasNext())
+                m_backupAccounts.insert(fields.next().captured(1));
+        }
+    }
     if (accountListUnreadable())
         reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();

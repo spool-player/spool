@@ -365,7 +365,7 @@ QVariantMap SettingsSyncController::states() const
 
 bool SettingsSyncController::accountKept() const
 {
-    return !m_registry->accountListSaved() || m_registry->accountSaved(m_accountId)
+    return !m_registry->accountListSaved() || m_registry->keepSyncState(m_accountId)
         || m_registry->keptAccountIds().contains(m_accountId);
 }
 
@@ -814,10 +814,10 @@ void SettingsSyncController::reconcileAccounts()
     // Controls outlive a switch of sync account. Retire them only after a
     // saved removal, including one that finished while sync was loading.
     QVariantMap cleared;
-    if (m_registry->restored() && m_registry->accountListSaved()) {
+    if (m_registry->restored() && m_registry->accountListSaved() && !m_registry->accountListUnreadable()) {
         const auto kept = m_registry->keptAccountIds();
         for (const auto& id : m_overrides.keys() + m_audioFilterRecovery.keys()) {
-            if (kept.contains(id) || m_registry->accountSaved(id))
+            if (kept.contains(id) || m_registry->keepSyncState(id))
                 continue;
             m_overrides.remove(id);
             m_audioFilterRecovery.remove(id);

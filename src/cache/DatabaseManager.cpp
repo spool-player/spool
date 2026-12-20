@@ -221,6 +221,21 @@ public:
         return result;
     }
 
+    std::optional<QStringList> accountListBackups()
+    {
+        QSqlQuery query(m_database);
+        query.prepare(QStringLiteral("SELECT value FROM kv WHERE key GLOB ?"));
+        query.addBindValue(QString(ProviderAccountsKey) + QStringLiteral("/invalid/*"));
+        if (!query.exec())
+            return std::nullopt;
+        QStringList result;
+        while (query.next())
+            result.append(query.value(0).toString());
+        if (query.lastError().isValid())
+            return std::nullopt;
+        return result;
+    }
+
     // Whether the value reached durable state.
     bool setValue(const QString& key, const QVariant& value)
     {
@@ -1282,6 +1297,15 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
     DatabaseWorker *worker = m_worker;
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
 }
+
+QCoro::Task<std::optional<QStringList>> DatabaseManager::accountListBackups()
+{
+    if (!co_await awaitInitialization())
+        co_return std::nullopt;
+    auto *worker = m_worker;
+    co_return co_await workerTask(worker, [worker] { return worker->accountListBackups(); });
+}
+
 QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList keys)
 {
     if (!m_initializationFuture.isValid())
