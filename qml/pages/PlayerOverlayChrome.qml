@@ -724,7 +724,9 @@ Item {
                         label: root.overlay.menuLabel(modelData)
                         detail: root.overlay.menuDetail(index)
                         detailObjectName: rowDebugAction === "repeat" ? "playerRepeatDetail" : rowDebugAction
-                                                                        === "sleep" ? "playerSleepDetail" : ""
+                                                                        === "shuffle" ? "playerShuffleDetail" :
+                                                                                        rowDebugAction === "sleep"
+                                                                                        ? "playerSleepDetail" : ""
                         compact: menuDialog.dropdown || root.overlay.touchscreenControls
                         labelElide: menuDialog.dropdown ? Text.ElideMiddle : Text.ElideRight
                         checked: root.overlay.menuItemSelected(index)

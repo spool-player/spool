@@ -392,4 +392,41 @@ TestCase {
             overlayFixture.syncPlayActive = false
         }
     }
+
+    function test_shuffleHeaderButtonTogglesAndHidesForSingleOrGroup() {
+        const shuffleBtn = Utils.find(panel, item => item.objectName === "queueShuffleButton")
+        verify(shuffleBtn, "queue panel header exposes shuffle IconButton")
+        verify(shuffleBtn.visible)
+        verify(!shuffleBtn.selected)
+        verify(!PlayQueue.shuffled)
+
+        // Pointer/touch click toggles PlayQueue.shuffled.
+        mouseClick(shuffleBtn, shuffleBtn.width / 2, shuffleBtn.height / 2)
+        verify(PlayQueue.shuffled)
+        verify(shuffleBtn.selected)
+
+        // Remote: Up from row 0 focuses shuffle button, OK toggles, Down returns to list.
+        panel.focusRow(0)
+        tryVerify(() => list.activeFocus && list.currentIndex === 0)
+        verify(panel.routeKey(Qt.Key_Up, "press", false))
+        verify(shuffleBtn.activeFocus)
+        panel.activate()
+        verify(!PlayQueue.shuffled)
+        verify(!shuffleBtn.selected)
+        verify(panel.routeKey(Qt.Key_Down, "press", false))
+        verify(list.activeFocus)
+        compare(list.currentIndex, 0)
+
+        // Hidden while a group session owns the queue.
+        overlayFixture.syncPlayActive = true
+        verify(!shuffleBtn.visible)
+        overlayFixture.syncPlayActive = false
+        verify(shuffleBtn.visible)
+
+        // Hidden for a single-item queue.
+        while (PlayQueue.count > 1)
+            PlayQueue.removeItem(PlayQueue.count - 1)
+        tryCompare(list, "count", 1)
+        verify(!shuffleBtn.visible)
+    }
 }

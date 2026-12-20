@@ -24,6 +24,7 @@ FocusScope {
     // Editing works in a SyncPlay group too: AppController publishes the change
     // to the server and the group's broadcast settles everyone's queue.
     readonly property bool editable: true
+    readonly property bool shuffleAvailable: Boolean(root.queue && root.queue.count > 1 && !root.overlay.syncPlayActive)
 
     // A picked-up block, whether by remote or by pointer. Both funnel through
     // the same preview/commit pair so there is one reorder path to reason
@@ -222,6 +223,11 @@ FocusScope {
             dropReorder()
             return
         }
+        if (shuffleButton.activeFocus) {
+            if (shuffleAvailable)
+                root.queue.shuffled = !root.queue.shuffled
+            return
+        }
         if (addButton.activeFocus) {
             root.addRequested()
             return
@@ -268,6 +274,21 @@ FocusScope {
             return true
         }
 
+        if (shuffleButton.activeFocus) {
+            if (key === Qt.Key_Down) {
+                if (list.count > 0)
+                    InputKeys.focus(list)
+                else
+                    addButton.forceActiveFocus()
+                return true
+            }
+            if (key === Qt.Key_Left) {
+                root.dismissed()
+                return true
+            }
+            return true
+        }
+
         if (addButton.activeFocus) {
             if (key === Qt.Key_Up && list.count > 0) {
                 removeFocused = false
@@ -306,6 +327,10 @@ FocusScope {
         if (key === Qt.Key_Up || key === Qt.Key_Down)
             removeFocused = false
 
+        if (key === Qt.Key_Up && list.currentIndex <= 0 && shuffleButton.visible) {
+            shuffleButton.forceActiveFocus()
+            return true
+        }
         if (key === Qt.Key_Down && (list.count === 0 || list.currentIndex >= list.count - 1)) {
             addButton.forceActiveFocus()
             return true
@@ -332,12 +357,15 @@ FocusScope {
         anchors.left: list.left
         anchors.right: list.right
         anchors.topMargin: list.inset
-        height: Math.max(closeButton.height, headingText.implicitHeight + (hint.visible ? hint.implicitHeight : 0))
+        height: Math.max(closeButton.height, shuffleButton.visible ? shuffleButton.height : 0, headingText.implicitHeight + (
+                             hint.visible ? hint.implicitHeight : 0))
 
         AppText {
             id: headingText
             anchors.left: parent.left
-            anchors.right: closeButton.visible ? closeButton.left : parent.right
+            anchors.right: shuffleButton.visible ? shuffleButton.left : closeButton.visible ? closeButton.left :
+                                                                                              parent.right
+
             anchors.rightMargin: Metrics.scaled(12)
             anchors.top: parent.top
             text: qsTr("Queue")
@@ -361,6 +389,32 @@ FocusScope {
             font.pixelSize: Metrics.metaSizePx
             maximumLineCount: 1
             elide: Text.ElideRight
+        }
+
+        IconButton {
+            id: shuffleButton
+            objectName: "queueShuffleButton"
+            visible: root.shuffleAvailable
+            anchors.right: closeButton.visible ? closeButton.left : parent.right
+            anchors.rightMargin: closeButton.visible ? Metrics.scaled(4) : 0
+            anchors.top: parent.top
+            chromeless: !selected
+            selected: Boolean(root.queue && root.queue.shuffled)
+            iconName: "shuffle"
+            accessibleName: selected ? qsTr("Turn off shuffle") : qsTr("Shuffle queue")
+            Accessible.checked: selected
+            onClicked: {
+                if (root.shuffleAvailable)
+                    root.queue.shuffled = !root.queue.shuffled
+            }
+            onVisibleChanged: {
+                if (!visible && activeFocus) {
+                    if (list.count > 0)
+                        InputKeys.focus(list)
+                    else
+                        addButton.forceActiveFocus()
+                }
+            }
         }
 
         // Pointer-only, matching the subtitle panel: a remote closes with Back,

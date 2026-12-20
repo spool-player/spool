@@ -122,6 +122,22 @@ TestCase {
     }
 
     QtObject {
+        id: group
+        property bool enabled: false
+        property bool waitingForPlayback: false
+        property string repeatMode: "RepeatNone"
+        property bool shuffled: false
+        property bool ignoreWait: false
+        property bool busy: false
+        property string groupId: ""
+        property string groupName: ""
+        property var groups: []
+        signal groupChanged
+        function refreshGroups() {
+        }
+    }
+
+    QtObject {
         id: nativeWindow
         property bool fullScreen: false
         property real systemMemoryBytes: 0
@@ -360,6 +376,7 @@ TestCase {
         SurfaceFixture.install("Home", home)
         SurfaceFixture.install("Settings", settings)
         SurfaceFixture.install("ProviderCapabilities", capabilities)
+        SurfaceFixture.install("Group", group)
         SurfaceFixture.install("NativeWindow", nativeWindow)
         SurfaceFixture.install("Player", player)
         SurfaceFixture.install("LiveTv", liveTv)
@@ -417,6 +434,8 @@ TestCase {
         liveTv.pendingNumber = ""
         playQueue.count = 2
         playQueue.shuffled = false
+        capabilities.groupPlayback = false
+        group.enabled = false
         playQueue.currentEntry = {
             "movieId": "mov-01",
             "title": "Horizon Drift",
@@ -1030,5 +1049,36 @@ TestCase {
             Platform.isTV = previousTv
             Platform.touchscreen = previousTouch
         }
+    }
+
+    function test_shuffleRowInMenuAndHiddenWhenSingleOrGroup() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.openMenu("debug")
+        tryVerify(() => overlay.menuKind === "debug")
+
+        const repeatIdx = overlay.debugOptions.findIndex(o => o.action === "repeat")
+        const shuffleIdx = overlay.debugOptions.findIndex(o => o.action === "shuffle")
+        verify(repeatIdx >= 0 && shuffleIdx === repeatIdx + 1, "Shuffle row sits beside Repeat")
+        compare(overlay.menuDetail(shuffleIdx), "Off")
+        verify(!overlay.menuItemSelected(shuffleIdx))
+
+        overlay.activateMenuItem(shuffleIdx)
+        verify(playQueue.shuffled, "activating Shuffle turns PlayQueue.shuffled on")
+        compare(overlay.menuDetail(shuffleIdx), "On")
+        verify(overlay.menuItemSelected(shuffleIdx))
+
+        overlay.activateMenuItem(shuffleIdx)
+        verify(!playQueue.shuffled, "activating Shuffle again turns PlayQueue.shuffled off")
+
+        // Single-item queue hides Shuffle.
+        playQueue.count = 1
+        verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "single-item queue hides Shuffle")
+
+        // Group session hides Shuffle even with multiple items.
+        playQueue.count = 3
+        capabilities.groupPlayback = true
+        group.enabled = true
+        verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
     }
 }

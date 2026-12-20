@@ -168,6 +168,7 @@ FocusScope {
     readonly property bool syncPlayWaiting: syncPlayActive && syncPlay.waitingForPlayback
     // In a group, repeat is the group's policy.
     readonly property string repeatMode: syncPlayActive ? syncPlay.repeatMode : playQueue.repeatMode
+    readonly property bool shuffleAvailable: Boolean(playQueue && playQueue.count > 1 && !syncPlayActive)
     readonly property bool syncPlayMenuOpen: chrome.syncPlayMenuOpen
     readonly property string episodeContextText: {
         if (!episodeQueue)
@@ -336,7 +337,14 @@ FocusScope {
         values.push({
                         "action": "repeat",
                         "label": "Repeat"
-                    }, {
+                    })
+        if (shuffleAvailable) {
+            values.push({
+                            "action": "shuffle",
+                            "label": qsTr("Shuffle")
+                        })
+        }
+        values.push({
                         "action": "sleep",
                         "label": "Sleep timer",
                         "enabled": !syncPlayActive
@@ -751,6 +759,8 @@ FocusScope {
             return hasPlayer && player.muted ? qsTr("On · App volume") : qsTr("Off · App volume")
         if (action === "repeat")
             return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
+        if (action === "shuffle")
+            return playQueue && playQueue.shuffled ? qsTr("On") : qsTr("Off")
         if (action === "sleep") {
             if (syncPlayActive)
                 return "Unavailable in SyncPlay"
@@ -786,6 +796,8 @@ FocusScope {
             return player.selectedAudioIndex === index
         if (menuKind === "debug" && debugAction(index) === "mute")
             return player.muted
+        if (menuKind === "debug" && debugAction(index) === "shuffle")
+            return Boolean(playQueue && playQueue.shuffled)
         return false
     }
 
@@ -902,6 +914,11 @@ FocusScope {
             if (action === "mute") {
                 if (appVolumeAvailable)
                     player.toggleMuted()
+                return
+            }
+            if (action === "shuffle") {
+                if (shuffleAvailable)
+                    playQueue.shuffled = !playQueue.shuffled
                 return
             }
             menuKind = ""

@@ -161,6 +161,18 @@
         <source>Off · App volume</source>
         <translation>Off · App volume</translation>
     </message>
+    <message>
+        <source>Shuffle</source>
+        <translation>Shuffle</translation>
+    </message>
+    <message>
+        <source>On</source>
+        <translation>On</translation>
+    </message>
+    <message>
+        <source>Off</source>
+        <translation>Off</translation>
+    </message>
 </context>
 <context>
     <name>PlayerQueuePanel</name>
@@ -179,6 +191,14 @@
     <message>
         <source>Queue move undone</source>
         <translation>Queue move undone</translation>
+    </message>
+    <message>
+        <source>Shuffle queue</source>
+        <translation>Shuffle queue</translation>
+    </message>
+    <message>
+        <source>Turn off shuffle</source>
+        <translation>Turn off shuffle</translation>
     </message>
 </context>
 <context>
