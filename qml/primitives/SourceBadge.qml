@@ -4,24 +4,23 @@ import "../theme"
 // Where something comes from, when there is more than one place it could:
 // a provider's mark beside a server's name, as a quiet pill that reads over
 // artwork as well as over the page.
-Rectangle {
+OverlayPill {
     id: root
 
     property url iconUrl
     property string text: ""
-    // Over artwork the pill needs its own dark ground; on the page it does not.
-    property bool overlay: false
     property int iconSize: Metrics.scaled(18)
     property real maximumWidth: Metrics.scaled(260)
 
-    visible: text.length > 0
-    implicitWidth: content.implicitWidth + Metrics.scaled(overlay ? 16 : 14)
+    readonly property real horizontalPadding: Metrics.scaled(overlay ? 16 : 14)
+    readonly property bool iconReady: icon.status === Image.Ready
+    readonly property real labelMaxWidth: Math.max(0, Math.min(Metrics.scaled(220), maximumWidth - horizontalPadding - (
+                                                                   iconReady ? iconSize + content.spacing : 0)))
+
+    visible: text.length > 0 && maximumWidth > 0
+    implicitWidth: Math.min(maximumWidth, content.implicitWidth + horizontalPadding)
     implicitHeight: Math.max(iconSize, label.implicitHeight) + Metrics.scaled(10)
-    radius: height / 2
-    color: overlay ? "#C8101010" : Theme.bgPanel
-    border.width: 1
-    border.color: overlay ? "#33FFFFFF" : Theme.border
-    antialiasing: true
+    clip: true
 
     Row {
         id: content
@@ -29,10 +28,11 @@ Rectangle {
         spacing: Metrics.scaled(7)
 
         Image {
+            id: icon
             anchors.verticalCenter: parent.verticalCenter
             width: root.iconSize
             height: root.iconSize
-            visible: status === Image.Ready
+            visible: root.iconReady
             source: root.iconUrl
             sourceSize.width: width * 2
             sourceSize.height: height * 2
@@ -44,8 +44,8 @@ Rectangle {
         AppText {
             id: label
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(0, Math.min(implicitWidth, Metrics.scaled(220), root.maximumWidth - Metrics.scaled(
-                                            root.overlay ? 16 : 14) - root.iconSize - content.spacing))
+            visible: text.length > 0 && root.labelMaxWidth > 0
+            width: Math.min(Math.ceil(implicitWidth), root.labelMaxWidth)
             text: root.text
             color: Theme.textPrimary
             font.pixelSize: Metrics.metaSizePx
