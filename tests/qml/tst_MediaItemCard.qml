@@ -1,0 +1,776 @@
+import QtQuick
+import QtQuick.Layouts
+import Qt.labs.qmlmodels
+import QtTest
+import Spool
+import "../../qml/primitives" as Primitives
+import "../../qml/theme"
+
+TestCase {
+    id: testCase
+    name: "MediaItemCard"
+    width: 640
+    height: 480
+    visible: true
+    when: windowShown
+
+    readonly property real ticksPerSecond: 10000000
+    readonly property real hourTicks: 3600 * ticksPerSecond
+
+    TestScreenshot {
+        id: screenshot
+    }
+
+    Component {
+        id: cardComponent
+
+        Primitives.MediaItemCard {
+            width: 180
+            height: 330
+            item: ({})
+        }
+    }
+
+    Component {
+        id: rowComponent
+
+        Primitives.MediaListRow {
+            width: 480
+            item: ({})
+        }
+    }
+
+    Component {
+        id: dynamicListComponent
+
+        ListView {
+            width: 400
+            height: 340
+            orientation: ListView.Horizontal
+            model: TableModel {
+                TableModelColumn {
+                    display: "item"
+                }
+                rows: [
+                    {
+                        "item": {
+                            "movieId": "aaaaaaaa:film-1",
+                            "title": "Harbor Lights",
+                            "itemType": "Movie",
+                            "year": 2024,
+                            "played": false,
+                            "resumeTicks": 0,
+                            "runtimeTicks": 36000000000
+                        }
+                    }
+                ]
+            }
+            delegate: Primitives.MediaItemCard {
+                required property var display
+                width: 160
+                height: 300
+                kind: "poster"
+                item: display
+            }
+        }
+    }
+
+    Component {
+        id: libraryMediaRowComponent
+
+        Primitives.MediaRow {
+            width: 600
+            cardKind: "library"
+            cardWidth: 180
+            cardGap: 16
+            model: [
+                {
+                    "name": "Films",
+                    "libraryId": "aaaaaaaa:movies",
+                    "collectionType": "movies",
+                    "played": true,
+                    "item": {
+                        "itemType": "CollectionFolder",
+                        "played": true,
+                        "resumeTicks": 18000000000,
+                        "runtimeTicks": 36000000000
+                    }
+                }
+            ]
+        }
+    }
+
+    Component {
+        id: personMediaRowComponent
+
+        Primitives.MediaRow {
+            width: 600
+            cardKind: "person"
+            cardWidth: 140
+            cardGap: 16
+            model: [
+                {
+                    "name": "Morgan Reed",
+                    "role": "Director",
+                    "played": true,
+                    "item": {
+                        "itemType": "Person",
+                        "played": true,
+                        "resumeTicks": 18000000000,
+                        "runtimeTicks": 36000000000
+                    }
+                }
+            ]
+        }
+    }
+
+    Component {
+        id: showcaseComponent
+
+        Rectangle {
+            id: stage
+            property bool compact: width < 600
+            property real posterW: compact ? 86 : Math.min(132, Math.floor((width - Metrics.scaled(96)) / 6.5))
+            color: Theme.bg
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Metrics.scaled(12)
+                spacing: Metrics.scaled(10)
+
+                Primitives.AppText {
+                    text: "Cards — " + stage.width + "x" + stage.height + " @ " + Metrics.zoomPercent + "%"
+                    font.pixelSize: Metrics.bodySizePx
+                    font.weight: Font.DemiBold
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Metrics.scaled(10)
+
+                    // Played poster on bright artwork
+                    Primitives.MediaItemCard {
+                        width: stage.posterW
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        fallbackTint: "#EFECE4"
+                        item: ({
+                                   "itemType": "Movie",
+                                   "title": "Sunlit Coast",
+                                   "year": 2024,
+                                   "played": true
+                               })
+                    }
+
+                    // In-progress poster
+                    Primitives.MediaItemCard {
+                        width: stage.posterW
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        fallbackTint: "#DCE6F2"
+                        item: ({
+                                   "itemType": "Movie",
+                                   "title": "Midnight Express",
+                                   "year": 2023,
+                                   "played": false,
+                                   "resumeTicks": 16200000000,
+                                   "runtimeTicks": 36000000000
+                               })
+                    }
+
+                    // Narrow 120px poster with BOTH source pill and watched tick
+                    Primitives.MediaItemCard {
+                        width: 120
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        badgeText: "Living Room Server"
+                        fallbackTint: "#F5F2EB"
+                        item: ({
+                                   "itemType": "Movie",
+                                   "title": "Narrow Poster",
+                                   "year": 2025,
+                                   "played": true
+                               })
+                    }
+
+                    // Unplayed poster (clean)
+                    Primitives.MediaItemCard {
+                        width: stage.posterW
+                        height: Math.round(width * 1.5) + Metrics.scaled(46)
+                        kind: "poster"
+                        fallbackTint: "#28303D"
+                        item: ({
+                                   "itemType": "Movie",
+                                   "title": "Untouched Film",
+                                   "year": 2022,
+                                   "played": false
+                               })
+                    }
+
+                    // Played landscape episode on bright artwork
+                    Primitives.MediaItemCard {
+                        width: stage.compact ? 156 : Math.round(stage.posterW * 1.55)
+                        height: Math.round(width * 9 / 16) + Metrics.scaled(46)
+                        kind: "landscape"
+                        badgeText: "Home Media"
+                        fallbackTint: "#FAF6E8"
+                        item: ({
+                                   "itemType": "Episode",
+                                   "seriesName": "Northern Line",
+                                   "title": "Pilot",
+                                   "subtitle": "S1 E1",
+                                   "played": true
+                               })
+                    }
+
+                    // Played square card
+                    Primitives.MediaItemCard {
+                        width: stage.posterW
+                        height: width + Metrics.scaled(46)
+                        kind: "square"
+                        fallbackTint: "#E7F0E4"
+                        item: ({
+                                   "itemType": "Series",
+                                   "title": "Winter Harbor",
+                                   "year": 2021,
+                                   "played": true
+                               })
+                    }
+
+                    // Non-media album (must show nothing)
+                    Primitives.MediaItemCard {
+                        width: stage.posterW
+                        height: width + Metrics.scaled(46)
+                        kind: "square"
+                        fallbackTint: "#30283D"
+                        item: ({
+                                   "itemType": "MusicAlbum",
+                                   "title": "Quiet Nights",
+                                   "year": 2020,
+                                   "played": true,
+                                   "resumeTicks": 18000000000,
+                                   "runtimeTicks": 36000000000
+                               })
+                    }
+                }
+
+                Primitives.AppText {
+                    text: "List rows"
+                    font.pixelSize: Metrics.bodySizePx
+                    font.weight: Font.DemiBold
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Metrics.scaled(4)
+
+                    Primitives.MediaListRow {
+                        Layout.fillWidth: true
+                        kind: "poster"
+                        showChevron: true
+                        item: ({
+                                   "itemType": "Movie",
+                                   "title": "Sunlit Coast",
+                                   "year": 2024,
+                                   "played": true
+                               })
+                    }
+
+                    Primitives.MediaListRow {
+                        Layout.fillWidth: true
+                        kind: "landscape"
+                        showChevron: true
+                        item: ({
+                                   "itemType": "Episode",
+                                   "seriesName": "Northern Line",
+                                   "title": "Crossing",
+                                   "episodeCode": "S1 E2",
+                                   "played": false,
+                                   "resumeTicks": 18000000000,
+                                   "runtimeTicks": 36000000000
+                               })
+                    }
+
+                    Primitives.MediaListRow {
+                        Layout.fillWidth: true
+                        kind: "poster"
+                        showChevron: true
+                        item: ({
+                                   "itemType": "Series",
+                                   "title": "Winter Harbor",
+                                   "recursiveItemCount": 12,
+                                   "played": true
+                               })
+                    }
+
+                    Primitives.MediaListRow {
+                        Layout.fillWidth: true
+                        kind: "poster"
+                        showChevron: true
+                        item: ({
+                                   "itemType": "Movie",
+                                   "title": "Untouched Film",
+                                   "year": 2022,
+                                   "played": false
+                               })
+                    }
+
+                    Primitives.MediaListRow {
+                        Layout.fillWidth: true
+                        kind: "square"
+                        trailingText: "3:42"
+                        item: ({
+                                   "itemType": "Audio",
+                                   "title": "Track One",
+                                   "played": true
+                               })
+                    }
+                }
+
+                Item {
+                    Layout.fillHeight: true
+                }
+            }
+        }
+    }
+
+    function findByObjectName(rootItem, targetName) {
+        if (!rootItem)
+            return null
+        if (rootItem.objectName === targetName)
+            return rootItem
+        const kids = rootItem.children || []
+        for (let i = 0; i < kids.length; ++i) {
+            const match = findByObjectName(kids[i], targetName)
+            if (match)
+                return match
+        }
+        return null
+    }
+
+    function test_playedFilmShowsTickOnEveryShape() {
+        const shapes = ["poster", "landscape", "square"]
+        for (let i = 0; i < shapes.length; ++i) {
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "kind": shapes[i],
+                                                   "item": {
+                                                       "itemType": "Movie",
+                                                       "title": "Harbor Lights",
+                                                       "year": 2024,
+                                                       "played": true
+                                                   }
+                                               })
+            verify(card !== null)
+            const badge = findByObjectName(card, "mediaCardStateBadge")
+            const label = findByObjectName(card, "mediaCardStateLabel")
+            const bar = findByObjectName(card, "mediaCardProgressBar")
+            verify(badge !== null, "state badge exists on " + shapes[i])
+            verify(label !== null, "state label exists on " + shapes[i])
+            verify(bar !== null, "progress bar exists on " + shapes[i])
+            compare(badge.visible, true, "played movie shows tick on " + shapes[i])
+            compare(label.text, "check", "tick uses Material check glyph on " + shapes[i])
+            compare(bar.visible, false, "played movie hides progress bar on " + shapes[i])
+        }
+
+        const supportedTypes = ["Movie", "Episode", "Video", "MusicVideo", "Series", "Season", "BoxSet"]
+        for (let j = 0; j < supportedTypes.length; ++j) {
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "kind": "poster",
+                                                   "item": {
+                                                       "itemType": supportedTypes[j],
+                                                       "title": "Sample " + supportedTypes[j],
+                                                       "played": true
+                                                   }
+                                               })
+            const badge = findByObjectName(card, "mediaCardStateBadge")
+            verify(badge !== null)
+            compare(badge.visible, true, supportedTypes[j] + " carries watched state")
+        }
+    }
+
+    function test_inProgressShowsProgressBarOnlyIncludingPosters() {
+        const shapes = ["poster", "landscape", "square"]
+        for (let i = 0; i < shapes.length; ++i) {
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "kind": shapes[i],
+                                                   "item": {
+                                                       "itemType": "Movie",
+                                                       "title": "Halfway Home",
+                                                       "played": true,
+                                                       "resumeTicks": 1800 * ticksPerSecond,
+                                                       "runtimeTicks": hourTicks
+                                                   }
+                                               })
+            const badge = findByObjectName(card, "mediaCardStateBadge")
+            const bar = findByObjectName(card, "mediaCardProgressBar")
+            verify(badge !== null && bar !== null)
+            compare(bar.visible, true, "in-progress movie shows progress bar on " + shapes[i])
+            compare(badge.visible, false, "in-progress movie suppresses tick on " + shapes[i])
+        }
+
+        // Below 5 seconds is not a meaningful resume position.
+        const tinyResume = createTemporaryObject(cardComponent, testCase, {
+                                                     "kind": "poster",
+                                                     "item": {
+                                                         "itemType": "Movie",
+                                                         "title": "Just Started",
+                                                         "played": false,
+                                                         "resumeTicks": 3 * ticksPerSecond,
+                                                         "runtimeTicks": hourTicks
+                                                     }
+                                                 })
+        compare(findByObjectName(tinyResume, "mediaCardProgressBar").visible, false)
+        compare(findByObjectName(tinyResume, "mediaCardStateBadge").visible, false)
+
+        // At or past runtime is not in progress; played shows tick.
+        const finishedResume = createTemporaryObject(cardComponent, testCase, {
+                                                         "kind": "poster",
+                                                         "item": {
+                                                             "itemType": "Movie",
+                                                             "title": "Finished",
+                                                             "played": true,
+                                                             "resumeTicks": hourTicks,
+                                                             "runtimeTicks": hourTicks
+                                                         }
+                                                     })
+        compare(findByObjectName(finishedResume, "mediaCardProgressBar").visible, false)
+        compare(findByObjectName(finishedResume, "mediaCardStateBadge").visible, true)
+    }
+
+    function test_unplayedAndUnknownShowNothing() {
+        const cases = [
+                  {
+                      "itemType": "Movie",
+                      "title": "Unplayed Film",
+                      "played": false
+                  },
+                  {
+                      "itemType": "Series",
+                      "title": "Unplayed Series",
+                      "played": false
+                  },
+                  ({})]
+        for (let i = 0; i < cases.length; ++i) {
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "kind": "poster",
+                                                   "item": cases[i]
+                                               })
+            compare(findByObjectName(card, "mediaCardProgressBar").visible, false)
+            compare(findByObjectName(card, "mediaCardStateBadge").visible, false)
+        }
+    }
+
+    function test_nonMediaCardsNeverShowState() {
+        const excludedTypes = ["Audio", "MusicAlbum", "MusicArtist", "Playlist", "Folder", "Photo", "Book", "TvChannel",
+                               "TvProgram", "Person", "CollectionFolder"]
+        for (let i = 0; i < excludedTypes.length; ++i) {
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "kind": "poster",
+                                                   "item": {
+                                                       "itemType": excludedTypes[i],
+                                                       "title": "Excluded " + excludedTypes[i],
+                                                       "played": true,
+                                                       "resumeTicks": 1800 * ticksPerSecond,
+                                                       "runtimeTicks": hourTicks
+                                                   }
+                                               })
+            compare(findByObjectName(card, "mediaCardStateBadge").visible, false, excludedTypes[i]
+                    + " never shows tick")
+            compare(findByObjectName(card, "mediaCardProgressBar").visible, false, excludedTypes[i]
+                    + " never shows bar")
+        }
+
+        const audiobook = createTemporaryObject(cardComponent, testCase, {
+                                                    "kind": "square",
+                                                    "item": {
+                                                        "itemType": "AudioBook",
+                                                        "title": "Long Listen",
+                                                        "played": true,
+                                                        "resumeTicks": 1800 * ticksPerSecond,
+                                                        "runtimeTicks": hourTicks
+                                                    }
+                                                })
+        compare(findByObjectName(audiobook, "mediaCardStateBadge").visible, false)
+        verify(findByObjectName(audiobook, "mediaCardProgressBar").visible, "an audiobook keeps its progress bar")
+
+        const trailer = createTemporaryObject(cardComponent, testCase, {
+                                                  "kind": "landscape",
+                                                  "item": {
+                                                      "itemType": "Trailer",
+                                                      "title": "Coming Soon",
+                                                      "resumeTicks": 60 * ticksPerSecond,
+                                                      "runtimeTicks": 120 * ticksPerSecond
+                                                  }
+                                              })
+        verify(findByObjectName(trailer, "mediaCardProgressBar").visible, "a trailer keeps its progress bar")
+
+        const liveCard = createTemporaryObject(cardComponent, testCase, {
+                                                   "kind": "landscape",
+                                                   "item": {
+                                                       "itemType": "Movie",
+                                                       "title": "Live Broadcast",
+                                                       "tunable": true,
+                                                       "played": true,
+                                                       "resumeTicks": 1800 * ticksPerSecond,
+                                                       "runtimeTicks": hourTicks
+                                                   }
+                                               })
+        compare(findByObjectName(liveCard, "mediaCardStateBadge").visible, false)
+        compare(findByObjectName(liveCard, "mediaCardProgressBar").visible, false)
+
+        const libraryRow = createTemporaryObject(libraryMediaRowComponent, testCase)
+        waitForRendering(libraryRow)
+        const libraryBadge = findByObjectName(libraryRow, "mediaCardStateBadge")
+        const libraryBar = findByObjectName(libraryRow, "mediaCardProgressBar")
+        verify(libraryBadge !== null && libraryBar !== null)
+        compare(libraryBadge.visible, false, "library card never shows tick")
+        compare(libraryBar.visible, false, "library card never shows bar")
+
+        const personRow = createTemporaryObject(personMediaRowComponent, testCase)
+        waitForRendering(personRow)
+        const personBadge = findByObjectName(personRow, "mediaCardStateBadge")
+        const personBar = findByObjectName(personRow, "mediaCardProgressBar")
+        verify(personBadge !== null && personBar !== null)
+        compare(personBadge.visible, false, "person card never shows tick")
+        compare(personBar.visible, false, "person card never shows bar")
+    }
+
+    function test_narrowPosterPillsDoNotOverlap() {
+        const savedZoom = Metrics.zoomPercent
+        try {
+            const scales = [100, 150]
+            for (let i = 0; i < scales.length; ++i) {
+                Metrics.zoomPercent = scales[i]
+                const card = createTemporaryObject(cardComponent, testCase, {
+                                                       "width": 120,
+                                                       "height": 240,
+                                                       "kind": "poster",
+                                                       "badgeText": "Home Media Server With A Very Long Name",
+                                                       "item": {
+                                                           "itemType": "Movie",
+                                                           "title": "Narrow Film",
+                                                           "played": true
+                                                       }
+                                                   })
+                waitForRendering(card)
+                const sourceBadge = findByObjectName(card, "mediaCardSourceBadge")
+                const stateBadge = findByObjectName(card, "mediaCardStateBadge")
+                verify(sourceBadge !== null && stateBadge !== null)
+                // Large text leaves no room for a name beside the tick here.
+                compare(sourceBadge.visible, scales[i] === 100, "source pill at " + scales[i] + "%")
+                compare(stateBadge.visible, true, "state pill visible at " + scales[i] + "%")
+                verify(!sourceBadge.visible || sourceBadge.x + sourceBadge.width < stateBadge.x, "source pill right ("
+                       + (sourceBadge.x + sourceBadge.width) + ") must clear state pill left (" + stateBadge.x
+                       + ") at " + scales[i] + "%")
+            }
+        } finally {
+            Metrics.zoomPercent = savedZoom
+        }
+    }
+
+    function test_watchedWithUnknownLengthStillShowsTick() {
+        const item = {
+            "itemType": "Movie",
+            "title": "No Length",
+            "played": true,
+            "resumeTicks": 1800 * ticksPerSecond,
+            "runtimeTicks": 0
+        }
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               "item": item
+                                           })
+        compare(findByObjectName(card, "mediaCardProgressBar").visible, false)
+        compare(findByObjectName(card, "mediaCardStateBadge").visible, true)
+        const row = createTemporaryObject(rowComponent, testCase, {
+                                              "item": item
+                                          })
+        compare(findByObjectName(row, "mediaRowStateMark").visible, true)
+    }
+
+    function test_sourcePillIsNeverEmpty() {
+        for (const width of [60, 86, 120, 180]) {
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "width": width,
+                                                   "height": width * 2,
+                                                   "kind": "poster",
+                                                   "badgeText": "Living Room",
+                                                   "item": {
+                                                       "itemType": "Movie",
+                                                       "title": "Narrow Film",
+                                                       "played": true
+                                                   }
+                                               })
+            const badge = findByObjectName(card, "mediaCardSourceBadge")
+            compare(badge.visible, badge.labelFits, "no icon here, so a pill without a name is empty at " + width)
+        }
+    }
+
+    function test_livePlayedUpdateWithoutRecreatingDelegate() {
+        const list = createTemporaryObject(dynamicListComponent, testCase)
+        verify(list !== null)
+        waitForRendering(list)
+        const delegate = list.itemAtIndex(0)
+        verify(delegate !== null)
+        const badge = findByObjectName(delegate, "mediaCardStateBadge")
+        const label = findByObjectName(delegate, "mediaCardStateLabel")
+        verify(badge !== null && label !== null)
+        compare(badge.visible, false)
+
+        list.model.setRow(0, {
+                              "item": {
+                                  "movieId": "aaaaaaaa:film-1",
+                                  "title": "Harbor Lights",
+                                  "itemType": "Movie",
+                                  "year": 2024,
+                                  "played": true,
+                                  "resumeTicks": 0,
+                                  "runtimeTicks": 36000000000
+                              }
+                          })
+        compare(list.itemAtIndex(0), delegate, "delegate instance is preserved")
+        compare(badge.visible, true, "tick appears on live model update")
+        compare(label.text, "check")
+
+        list.model.setRow(0, {
+                              "item": {
+                                  "movieId": "aaaaaaaa:film-1",
+                                  "title": "Harbor Lights",
+                                  "itemType": "Movie",
+                                  "year": 2024,
+                                  "played": false,
+                                  "resumeTicks": 0,
+                                  "runtimeTicks": 36000000000
+                              }
+                          })
+        compare(list.itemAtIndex(0), delegate)
+        compare(badge.visible, false, "tick disappears when marked unplayed")
+    }
+
+    function test_mediaListRowWatchedMarkAndProgress() {
+        const playedRow = createTemporaryObject(rowComponent, testCase, {
+                                                    "kind": "poster",
+                                                    "item": {
+                                                        "itemType": "Movie",
+                                                        "title": "Harbor Lights",
+                                                        "year": 2024,
+                                                        "played": true
+                                                    }
+                                                })
+        const playedMark = findByObjectName(playedRow, "mediaRowStateMark")
+        const playedBar = findByObjectName(playedRow, "mediaRowProgressBar")
+        verify(playedMark !== null && playedBar !== null)
+        compare(playedMark.visible, true)
+        compare(playedMark.text, "check")
+        compare(playedBar.visible, false)
+
+        const inProgressRow = createTemporaryObject(rowComponent, testCase, {
+                                                        "kind": "landscape",
+                                                        "item": {
+                                                            "itemType": "Episode",
+                                                            "seriesName": "Northern Line",
+                                                            "title": "Pilot",
+                                                            "played": true,
+                                                            "resumeTicks": 1800 * ticksPerSecond,
+                                                            "runtimeTicks": hourTicks
+                                                        }
+                                                    })
+        compare(findByObjectName(inProgressRow, "mediaRowProgressBar").visible, true)
+        compare(findByObjectName(inProgressRow, "mediaRowStateMark").visible, false)
+
+        const unplayedRow = createTemporaryObject(rowComponent, testCase, {
+                                                      "kind": "poster",
+                                                      "item": {
+                                                          "itemType": "Movie",
+                                                          "title": "Untouched",
+                                                          "played": false
+                                                      }
+                                                  })
+        compare(findByObjectName(unplayedRow, "mediaRowProgressBar").visible, false)
+        compare(findByObjectName(unplayedRow, "mediaRowStateMark").visible, false)
+
+        const audioRow = createTemporaryObject(rowComponent, testCase, {
+                                                   "kind": "square",
+                                                   "item": {
+                                                       "itemType": "Audio",
+                                                       "title": "Track One",
+                                                       "played": true
+                                                   }
+                                               })
+        compare(findByObjectName(audioRow, "mediaRowStateMark").visible, false)
+    }
+
+    function test_captureVisualReviewScreenshots() {
+        if (!TestScreenshots.directory)
+            return
+        const savedW = Metrics.viewportWidth
+        const savedH = Metrics.viewportHeight
+        const savedZoom = Metrics.zoomPercent
+        const savedMobile = Metrics.mobileLayout
+        try {
+            const configs = [
+                      {
+                          "tag": "phone-100",
+                          "w": 390,
+                          "h": 844,
+                          "zoom": 100,
+                          "mobile": true
+                      },
+                      {
+                          "tag": "phone-150",
+                          "w": 390,
+                          "h": 844,
+                          "zoom": 150,
+                          "mobile": true
+                      },
+                      {
+                          "tag": "desktop-100",
+                          "w": 1280,
+                          "h": 800,
+                          "zoom": 100,
+                          "mobile": false
+                      },
+                      {
+                          "tag": "desktop-150",
+                          "w": 1280,
+                          "h": 800,
+                          "zoom": 150,
+                          "mobile": false
+                      },
+                      {
+                          "tag": "tv-100",
+                          "w": 1920,
+                          "h": 1080,
+                          "zoom": 100,
+                          "mobile": false
+                      },
+                      {
+                          "tag": "tv-150",
+                          "w": 1920,
+                          "h": 1080,
+                          "zoom": 150,
+                          "mobile": false
+                      }
+                  ]
+            for (let i = 0; i < configs.length; ++i) {
+                const cfg = configs[i]
+                Metrics.viewportWidth = cfg.w
+                Metrics.viewportHeight = cfg.h
+                Metrics.zoomPercent = cfg.zoom
+                Metrics.mobileLayout = cfg.mobile
+                const scene = createTemporaryObject(showcaseComponent, testCase, {
+                                                        "width": cfg.w,
+                                                        "height": cfg.h
+                                                    })
+                verify(scene !== null)
+                waitForRendering(scene)
+                screenshot.save(testCase, scene, "card-badges-" + cfg.tag)
+                scene.destroy()
+            }
+        } finally {
+            Metrics.viewportWidth = savedW
+            Metrics.viewportHeight = savedH
+            Metrics.zoomPercent = savedZoom
+            Metrics.mobileLayout = savedMobile
+        }
+    }
+}

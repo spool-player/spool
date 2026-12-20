@@ -1,5 +1,6 @@
 import QtQuick
 import "../theme"
+import "ItemTypes.js" as ItemTypes
 
 Item {
     id: root
@@ -20,6 +21,7 @@ Item {
     property bool useSeriesPoster: false
     property bool preferEpisodeTitle: false
     property real progress: -1
+    property bool showWatchState: true
     property bool artworkVisible: true
     property bool artworkEnabled: true
     // Keep what is shown but start nothing new; see ImageCard.
@@ -34,7 +36,10 @@ Item {
                                                                                            0
     readonly property real artHeight: width * (squareKind ? 1 : posterKind ? 1.5 : 9 / 16)
     readonly property real titleAvailableHeight: Math.max(0, height - art.height - Metrics.scaled(10) - metadataHeight)
-    readonly property real effectiveProgress: playbackProgress()
+    readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
+                                                                                    ItemTypes.progress(item)
+    // The bar says it while something is under way; the tick says it after.
+    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && ItemTypes.isWatched(item)
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
                                                                                      ? metadataLabel.y
@@ -96,14 +101,6 @@ Item {
         return year > 0 ? String(year) : (type || "Poster")
     }
 
-    function playbackProgress() {
-        if (progress >= 0)
-            return Math.max(0, Math.min(1, progress))
-        const resumeTicks = Number(item && item.resumeTicks || 0)
-        const runtimeTicks = Number(item && item.runtimeTicks || 0)
-        return resumeTicks > 0 && runtimeTicks > 0 ? Math.max(0, Math.min(1, resumeTicks / runtimeTicks)) : 0
-    }
-
     ImageCard {
         id: art
         anchors.top: parent.top
@@ -121,22 +118,47 @@ Item {
     }
 
     Rectangle {
+        objectName: "mediaCardProgressBar"
         anchors.left: art.left
         anchors.bottom: art.bottom
         width: art.width * root.effectiveProgress
         height: Metrics.scaled(4)
-        visible: !root.posterKind && root.effectiveProgress > 0
+        visible: root.effectiveProgress > 0
         color: Theme.accent
     }
 
     SourceBadge {
+        id: sourceBadge
+        objectName: "mediaCardSourceBadge"
         anchors.left: art.left
         anchors.top: art.top
         anchors.margins: Metrics.scaled(8)
         overlay: true
-        maximumWidth: Math.max(0, art.width - Metrics.scaled(16))
+        maximumWidth: Math.max(0, art.width - Metrics.scaled(16) - (stateBadge.visible ? stateBadge.width + Metrics.scaled(
+                                                                                             6) : 0))
         iconUrl: root.badgeIcon
         text: root.badgeText
+    }
+
+    OverlayPill {
+        id: stateBadge
+        objectName: "mediaCardStateBadge"
+        anchors.right: art.right
+        anchors.top: art.top
+        anchors.margins: Metrics.scaled(8)
+        overlay: true
+        visible: root.watchedMarkShown
+        height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
+        width: height
+
+        MaterialIcon {
+            id: stateMark
+            objectName: "mediaCardStateLabel"
+            anchors.centerIn: parent
+            name: "check"
+            iconSize: sourceBadge.iconSize
+            iconColor: Theme.textPrimary
+        }
     }
 
     Rectangle {

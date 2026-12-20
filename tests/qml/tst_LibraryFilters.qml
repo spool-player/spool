@@ -266,6 +266,16 @@ TestCase {
         tryVerify(() => page.paneItem && page.paneItem.movieId)
         const poster = findChild(page, "libraryListPreviewPoster")
         verify(poster && poster.imageUrl.length > 0, "List preview must bind selected item's poster URL")
+
+        // The tick follows the item while the row stays.
+        const listRow = grid.itemAtIndex(0)
+        const tick = findChild(listRow, "libraryListWatchedMark")
+        verify(tick && !tick.visible)
+        ArtworkFixture.setSparsePlayed(listRow.item.movieId, true)
+        tryVerify(() => tick.visible)
+        ArtworkFixture.setSparsePlayed(listRow.item.movieId, false)
+        tryVerify(() => !tick.visible)
+        compare(grid.itemAtIndex(0), listRow)
     }
 
     SignalSpy {

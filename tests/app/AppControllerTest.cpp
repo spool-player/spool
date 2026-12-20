@@ -823,6 +823,51 @@ void confirmEmptyLibraries()
         "confirmed removal clears only the empty account's libraries");
 }
 
+void filteredFirstPage()
+{
+    Fixture f;
+    f.openLibrary();
+    auto *browse = f.app->browse();
+    QCoro::waitFor(f.hub->call(f.account, "setMissingPage", { { "enabled", true } }));
+    browse->setQueryValue("watched", "watched");
+    waitUntil([&] { return !browse->loadingMore(); }, "locally filtered page settles");
+    require(browse->loadFailed(), "local filtering must not hide a missing first page with a positive total");
+    QCoro::waitFor(f.hub->call(f.account, "setMissingPage", { { "enabled", false } }));
+    browse->retry();
+    waitUntil([&] { return !browse->loadingMore(); }, "filtered page retry settles");
+    require(!browse->loadFailed() && browse->rowCount() == 0, "a valid page with no matching items is empty");
+}
+
+void confirmEmptyLibraries()
+{
+    Fixture f(true, true);
+    auto *libraries = f.app->libraries();
+    waitUntil([&] { return libraries->rowCount() == 2 && !f.app->home()->loading(); }, "both accounts have libraries");
+    const auto refresh = [&](const QString& state) {
+        QCoro::waitFor(f.hub->call(f.account, "setListing", { { "state", state } }));
+        emit f.hub->contentChanged({});
+        waitUntil([&] { return !f.app->home()->loading(); }, "library refresh settles");
+    };
+    refresh("empty");
+    require(libraries->rowCount() == 2 && f.app->libraryRetries() == 1,
+        "an unexpected empty listing keeps that account's libraries and starts a retry");
+    refresh("full");
+    require(
+        libraries->rowCount() == 2 && f.app->libraryRetries() == 0, "a recovered account cancels the pending removal");
+    refresh("failed");
+    require(
+        libraries->rowCount() == 2 && f.app->libraryRetries() == 1, "a failed request also keeps the last libraries");
+    refresh("empty");
+    require(libraries->rowCount() == 2 && f.app->libraryRetries() == 1,
+        "a failed listing does not count as an empty answer");
+    refresh("failed");
+    require(libraries->rowCount() == 2, "a failure never confirms an empty answer");
+    refresh("empty");
+    require(f.app->libraryRetries() == 0, "a failure in between does not forget the first empty answer");
+    require(libraries->rowCount() == 1 && f.hub->accountOf(libraries->libraryAt(0).id) != f.account,
+        "confirmed removal clears only the empty account's libraries");
+}
+
 void failedFeedPreservesState()
 {
     Fixture f;
