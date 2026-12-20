@@ -38,10 +38,8 @@ Item {
     readonly property real titleAvailableHeight: Math.max(0, height - art.height - Metrics.scaled(10) - metadataHeight)
     readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
                                                                                     ItemTypes.progress(item)
-    readonly property bool inProgress: progress >= 0 ? progress > 0 && progress < 1 : ItemTypes.isInProgress(item)
-    // A count of unwatched episodes can use the same label later.
-    readonly property bool stateMarkIsIcon: showWatchState && !inProgress && ItemTypes.isWatched(item)
-    readonly property string stateMarkText: stateMarkIsIcon ? "check" : ""
+    // The bar says it while something is under way; the tick says it after.
+    readonly property bool watchedMarkShown: showWatchState && effectiveProgress <= 0 && ItemTypes.isWatched(item)
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
                                                                                      ? metadataLabel.y
@@ -149,27 +147,17 @@ Item {
         anchors.top: art.top
         anchors.margins: Metrics.scaled(8)
         overlay: true
-        visible: root.stateMarkText.length > 0
-        height: Math.max(sourceBadge.iconSize, stateMarkLabel.implicitHeight) + Metrics.scaled(10)
-        width: root.stateMarkIsIcon ? height : Math.max(height, Math.ceil(stateMarkLabel.implicitWidth) + Metrics.scaled(
-                                                            16))
+        visible: root.watchedMarkShown
+        height: Math.max(sourceBadge.iconSize, stateMark.implicitHeight) + Metrics.scaled(10)
+        width: height
 
-        Text {
-            id: stateMarkLabel
+        MaterialIcon {
+            id: stateMark
             objectName: "mediaCardStateLabel"
             anchors.centerIn: parent
-            text: root.stateMarkText
-            color: Theme.textPrimary
-            textFormat: Text.PlainText
-            antialiasing: root.stateMarkIsIcon ? false : Theme.antialiasedText
-            renderType: root.stateMarkIsIcon ? Text.QtRendering : Theme.normalTextRenderType
-            font.family: root.stateMarkIsIcon ? Typography.material : Typography.sans
-            font.pixelSize: root.stateMarkIsIcon ? sourceBadge.iconSize : Metrics.metaSizePx
-            font.weight: root.stateMarkIsIcon ? Font.Normal : Font.DemiBold
-            font.hintingPreference: root.stateMarkIsIcon ? Font.PreferNoHinting : Typography.sansHinting
-            font.preferTypoLineMetrics: !root.stateMarkIsIcon
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+            name: "check"
+            iconSize: sourceBadge.iconSize
+            iconColor: Theme.textPrimary
         }
     }
 

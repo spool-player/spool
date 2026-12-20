@@ -17,7 +17,11 @@ OverlayPill {
     readonly property real labelMaxWidth: Math.max(0, Math.min(Metrics.scaled(220), maximumWidth - horizontalPadding - (
                                                                    iconReady ? iconSize + content.spacing : 0)))
 
-    visible: text.length > 0 && maximumWidth > 0
+    // A letter or two says nothing: with no room for a name show the mark
+    // alone, or nothing.
+    readonly property bool labelFits: labelMaxWidth >= Metrics.scaled(24)
+
+    visible: text.length > 0 && (labelFits || iconReady)
     implicitWidth: Math.min(maximumWidth, content.implicitWidth + horizontalPadding)
     implicitHeight: Math.max(iconSize, label.implicitHeight) + Metrics.scaled(10)
     clip: true
@@ -44,7 +48,7 @@ OverlayPill {
         AppText {
             id: label
             anchors.verticalCenter: parent.verticalCenter
-            visible: text.length > 0 && root.labelMaxWidth > 0
+            visible: root.labelFits
             width: Math.min(Math.ceil(implicitWidth), root.labelMaxWidth)
             text: root.text
             color: Theme.textPrimary

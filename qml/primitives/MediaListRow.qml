@@ -43,10 +43,6 @@ Item {
     readonly property real artWidth: square ? artHeight : poster ? Math.round(artHeight / 1.5) : Math.round(artHeight
                                                                                                             * 16 / 9)
     readonly property real effectiveProgress: progress >= 0 ? Math.min(1, progress) : ItemTypes.progress(item)
-    readonly property bool inProgress: progress >= 0 ? progress > 0 && progress < 1 : ItemTypes.isInProgress(item)
-    // A count of unwatched episodes can use the same label later.
-    readonly property bool stateMarkIsIcon: !inProgress && ItemTypes.isWatched(item)
-    readonly property string stateMarkText: stateMarkIsIcon ? "check" : ""
 
     signal activated
     signal actionTriggered(string action)
@@ -209,23 +205,13 @@ Item {
             maximumLineCount: 1
         }
 
-        Text {
-            id: stateMark
+        MaterialIcon {
             objectName: "mediaRowStateMark"
-            visible: row.stateMarkText.length > 0
+            visible: row.effectiveProgress <= 0 && ItemTypes.isWatched(row.item)
             Layout.alignment: Qt.AlignVCenter
-            text: row.stateMarkText
-            color: Theme.textMuted
-            textFormat: Text.PlainText
-            antialiasing: row.stateMarkIsIcon ? false : Theme.antialiasedText
-            renderType: row.stateMarkIsIcon ? Text.QtRendering : Theme.normalTextRenderType
-            font.family: row.stateMarkIsIcon ? Typography.material : Typography.sans
-            font.pixelSize: row.stateMarkIsIcon ? Metrics.iconSizePx : Metrics.metaSizePx
-            font.hintingPreference: row.stateMarkIsIcon ? Font.PreferNoHinting : Typography.sansHinting
-            font.preferTypoLineMetrics: !row.stateMarkIsIcon
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            maximumLineCount: 1
+            name: "check"
+            iconSize: Metrics.iconSizePx
+            iconColor: Theme.textMuted
         }
 
         // Trailing actions. They only appear on the row being looked at, so a

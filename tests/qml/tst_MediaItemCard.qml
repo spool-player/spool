@@ -493,6 +493,17 @@ TestCase {
         compare(findByObjectName(audiobook, "mediaCardStateBadge").visible, false)
         verify(findByObjectName(audiobook, "mediaCardProgressBar").visible, "an audiobook keeps its progress bar")
 
+        const trailer = createTemporaryObject(cardComponent, testCase, {
+                                                  "kind": "landscape",
+                                                  "item": {
+                                                      "itemType": "Trailer",
+                                                      "title": "Coming Soon",
+                                                      "resumeTicks": 60 * ticksPerSecond,
+                                                      "runtimeTicks": 120 * ticksPerSecond
+                                                  }
+                                              })
+        verify(findByObjectName(trailer, "mediaCardProgressBar").visible, "a trailer keeps its progress bar")
+
         const liveCard = createTemporaryObject(cardComponent, testCase, {
                                                    "kind": "landscape",
                                                    "item": {
@@ -545,14 +556,52 @@ TestCase {
                 const sourceBadge = findByObjectName(card, "mediaCardSourceBadge")
                 const stateBadge = findByObjectName(card, "mediaCardStateBadge")
                 verify(sourceBadge !== null && stateBadge !== null)
-                compare(sourceBadge.visible, true, "source pill visible at " + scales[i] + "%")
+                // Large text leaves no room for a name beside the tick here.
+                compare(sourceBadge.visible, scales[i] === 100, "source pill at " + scales[i] + "%")
                 compare(stateBadge.visible, true, "state pill visible at " + scales[i] + "%")
-                verify(sourceBadge.x + sourceBadge.width < stateBadge.x, "source pill right (" + (sourceBadge.x
-                                                                                                  + sourceBadge.width)
-                       + ") must clear state pill left (" + stateBadge.x + ") at " + scales[i] + "%")
+                verify(!sourceBadge.visible || sourceBadge.x + sourceBadge.width < stateBadge.x, "source pill right ("
+                       + (sourceBadge.x + sourceBadge.width) + ") must clear state pill left (" + stateBadge.x
+                       + ") at " + scales[i] + "%")
             }
         } finally {
             Metrics.zoomPercent = savedZoom
+        }
+    }
+
+    function test_watchedWithUnknownLengthStillShowsTick() {
+        const item = {
+            "itemType": "Movie",
+            "title": "No Length",
+            "played": true,
+            "resumeTicks": 1800 * ticksPerSecond,
+            "runtimeTicks": 0
+        }
+        const card = createTemporaryObject(cardComponent, testCase, {
+                                               "item": item
+                                           })
+        compare(findByObjectName(card, "mediaCardProgressBar").visible, false)
+        compare(findByObjectName(card, "mediaCardStateBadge").visible, true)
+        const row = createTemporaryObject(rowComponent, testCase, {
+                                              "item": item
+                                          })
+        compare(findByObjectName(row, "mediaRowStateMark").visible, true)
+    }
+
+    function test_sourcePillIsNeverEmpty() {
+        for (const width of [60, 86, 120, 180]) {
+            const card = createTemporaryObject(cardComponent, testCase, {
+                                                   "width": width,
+                                                   "height": width * 2,
+                                                   "kind": "poster",
+                                                   "badgeText": "Living Room",
+                                                   "item": {
+                                                       "itemType": "Movie",
+                                                       "title": "Narrow Film",
+                                                       "played": true
+                                                   }
+                                               })
+            const badge = findByObjectName(card, "mediaCardSourceBadge")
+            compare(badge.visible, badge.labelFits, "no icon here, so a pill without a name is empty at " + width)
         }
     }
 
