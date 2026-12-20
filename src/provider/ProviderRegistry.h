@@ -252,6 +252,7 @@ signals:
     // A deliberate removal, once the new account list is on disk.
     void accountRemoved(const QString& accountId);
     void lastAccountRemoved();
+    void accountOriginsRemoved(const QList<QUrl>& removed, const QList<QUrl>& kept);
     // Setup admission precedes activation so its pending/failed tile stays actionable.
     void accountSetupStarted(const QString& accountId);
     // Selection has committed or settled without changing the viewer.
@@ -400,6 +401,7 @@ private:
     bool m_invalidAccountList = false;
     bool m_accountListSaved = false;
     QStringList m_removedAccounts;
+    QList<QUrl> m_removedOrigins;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
     // alone and removes none, so the credential store never runs ahead of

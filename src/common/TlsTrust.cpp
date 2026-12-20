@@ -263,6 +263,35 @@ void TlsTrustController::cancel()
     resolveCurrent(false, false);
 }
 
+void TlsTrustController::forgetUnusedOrigins(
+    const QList<QUrl>& removed, const QList<QUrl>& kept, const QString& bundleDirectory)
+{
+    QSet<QString> unused;
+    for (const auto& origin : removed)
+        unused.insert(endpointKey(origin));
+    for (const auto& origin : kept)
+        unused.remove(endpointKey(origin));
+    QSettings settings;
+    bool changed = false;
+    for (const auto& key : std::as_const(unused)) {
+        if (settings.contains(key + QStringLiteral("/fingerprint"))) {
+            settings.remove(key);
+            changed = true;
+        }
+    }
+    if (!changed)
+        return;
+    settings.sync();
+    reloadRemembered();
+    // Playback normally refreshes this file when it opens the next video.
+    // The device may change hands before then.
+    const auto path = QDir(bundleDirectory).filePath(QStringLiteral("ca-bundle.pem"));
+    if (!bundleDirectory.isEmpty() && QFileInfo::exists(path)
+        && writeTrustBundle(bundleDirectory, rememberedCertificatePems()).isEmpty())
+        QFile::remove(path);
+    emit rememberedCertificatesChanged();
+}
+
 void TlsTrustController::removeRemembered(const QString& key)
 {
     if (!key.startsWith(QStringLiteral("tls/trusted/")))

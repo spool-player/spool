@@ -193,6 +193,24 @@ SPOOL_TEST_MAIN("tls-trust")
     require(!restored.isTrusted(url, certificate) && restored.rememberedCertificates().isEmpty(),
         "forgetting a certificate should remove both trust and management metadata");
 
+    {
+        QTemporaryDir directory;
+        require(directory.isValid(), "a private playback bundle directory exists");
+        restored.rememberCertificate(url, certificate);
+        const auto path = Spool::writeTrustBundle(directory.path(), restored.rememberedCertificatePems());
+        QUrl shared = url;
+        shared.setScheme("wss");
+        shared.setPath("/socket");
+        restored.forgetUnusedOrigins({ url }, { shared }, directory.path());
+        require(restored.isTrusted(url, certificate), "a kept account still needs this server's certificate");
+        restored.forgetUnusedOrigins({ shared }, {}, directory.path());
+        QFile bundle(path);
+        require(restored.rememberedCertificates().isEmpty() && !TlsTrustController().isTrusted(url, certificate)
+                && (!bundle.exists()
+                    || (bundle.open(QIODevice::ReadOnly) && !bundle.readAll().contains(certificate.toPem()))),
+            "the last removal forgets the endpoint on disk and in playback's bundle");
+    }
+
     trust.removeRemembered(storedKey);
     require(request(manager, url, "after forgetting").error != QNetworkReply::NoError && trust.pending(),
         "a forgotten certificate should fail closed on the next request");

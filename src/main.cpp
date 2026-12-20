@@ -1109,6 +1109,11 @@ int main(int argc, char **argv)
     // own name later, on a luna thread, and again whenever it is renamed.
     QString deviceName = capabilities.deviceName;
     Spool::ProviderRegistry providers(&database);
+    QObject::connect(&providers, &Spool::ProviderRegistry::accountOriginsRemoved, &tlsTrust,
+        [&tlsTrust](const QList<QUrl>& removed, const QList<QUrl>& kept) {
+            tlsTrust.forgetUnusedOrigins(
+                removed, kept, QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+        });
 #if defined(SPOOL_WEBOS)
     Spool::requestWebOSDeviceName(
         [registry = QPointer<Spool::ProviderRegistry>(&providers), &deviceName](const QString& name) {
