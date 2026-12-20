@@ -2013,7 +2013,7 @@ void PlayerController::playSession(
     const bool carrySecondary = (restartingSession || session.switchingSource) && secondarySubtitleIndex() > 0;
     m_initialTrackSelectionPending = session.restoreStreamSelection || session.seriesTrackPreferences.audio
         || session.seriesTrackPreferences.subtitle || carrySecondary;
-    m_tracks.resetForPlayback(session.seriesTrackPreferences, carrySecondary);
+    m_tracks.resetForPlayback(session.seriesTrackPreferences, carrySecondary, restartingSession);
     m_savedSubtitleLayout.clear();
     m_backAllowed = false;
     m_backGuardTimer.start();
@@ -2033,6 +2033,8 @@ void PlayerController::playSession(
     notifyPositionChanged();
     emit playbackStateChanged();
     emit tracksChanged();
+    if (!restartingSession)
+        emit chaptersChanged();
     emit segmentsChanged();
     emit trickplayChanged();
     if (generation != m_playGeneration)
@@ -4659,9 +4661,18 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                         chapter = row;
                     }
                 }
+                if ((!m_fileLoaded && chapters.isEmpty()) || chapters == m_tracks.chapters())
+                    return;
                 m_tracks.setChapters(chapters);
                 qInfo() << "player: chapters" << chapters.size();
                 emit chaptersChanged();
+            });
+        } else if (strcmp(property->name, "chapter-list") == 0 && property->format == MPV_FORMAT_NONE) {
+            postMpvEvent(generation, [this]() {
+                // A replacement core initially reports the property as
+                // unavailable. Keep the same item's chapters during loading.
+                if (m_fileLoaded && m_tracks.clearChapters())
+                    emit chaptersChanged();
             });
         } else if (strcmp(property->name, "chapter") == 0 && property->format == MPV_FORMAT_INT64) {
             const int chapter = static_cast<int>(*static_cast<int64_t *>(property->data));

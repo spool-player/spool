@@ -223,6 +223,8 @@ FocusScope {
             z: 4
             sourceComponent: DiagnosticsOverlay {
                 route: "player"
+                anchorBottom: Player.debugOsdVisible
+                bottomInset: root.overlay && root.overlay.controlsVisible ? root.overlay.hudReservedHeight : 0
             }
         }
     }

@@ -171,12 +171,18 @@ Item {
                                         && root.overlay.actionIndex === globalIndex
         readonly property bool selected: action === "syncplay" && root.overlay.syncPlayMenuOpen
         readonly property bool emphasized: focused || selected || (hover.hovered && Metrics.pointerActive)
+        readonly property bool modalBlocked: Boolean(root.overlay.modalOpen || (root.overlay.isMenuOpen
+                                                                                && root.overlay.isMenuOpen())
+                                                     || root.overlay.audioSyncVisible
+                                                     || root.overlay.subtitleSettingsVisible
+                                                     || root.overlay.queuePanelVisible
+                                                     || root.overlay.browsePanelVisible
+                                                     || root.overlay.chaptersPanelVisible)
         readonly property string tooltip: Settings.playerControlTooltipsEnabled ? root.overlay.actionTooltip(action) :
                                                                                   ""
         readonly property bool waitingForSyncPlay: action === "pause" && root.overlay.syncPlayWaiting
-        readonly property string badge: action === "prevQueue" || action === "nextQueue" ? "EP" : action
-                                                                                           === "prevChapter" || action
-                                                                                           === "nextChapter" ? "CH" : ""
+        readonly property string badge: !root.overlay.audioOnly && (action === "prevQueue" || action === "nextQueue")
+                                        ? "EP" : action === "prevChapter" || action === "nextChapter" ? "CH" : ""
         Layout.minimumWidth: 0
         Layout.preferredWidth: targetSize
         Layout.preferredHeight: targetSize
@@ -220,7 +226,8 @@ Item {
         }
 
         Rectangle {
-            visible: targetRoot.tooltip.length > 0 && (targetRoot.focused || hover.hovered)
+            objectName: "actionTooltip"
+            visible: targetRoot.tooltip.length > 0 && !targetRoot.modalBlocked && (targetRoot.focused || hover.hovered)
             x: {
                 if (!visible)
                     return 0

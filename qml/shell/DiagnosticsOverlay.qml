@@ -8,6 +8,9 @@ Item {
     id: root
     property string route: ""
     property string focusedItemId: ""
+    property real topInset: 0
+    property real bottomInset: 0
+    property bool anchorBottom: false
     // Only read behind the capability: a source without SyncPlay has no such
     // singleton to report on.
     readonly property var syncPlay: ProviderCapabilities.groupPlayback ? Group : null
@@ -62,10 +65,13 @@ Item {
     }
 
     Rectangle {
-        anchors.top: parent.top
-        anchors.right: parent.right
-        anchors.margins: Metrics.scaled(18)
-        width: Math.min(Metrics.scaled(420), Math.max(1, root.width - 2 * anchors.margins))
+        id: panel
+        objectName: "diagnosticsPanel"
+        readonly property real edgeMargin: Metrics.scaled(18)
+        x: Math.max(edgeMargin, root.width - width - edgeMargin)
+        y: root.anchorBottom ? Math.max(edgeMargin, root.height - height - root.bottomInset - edgeMargin) :
+                               root.topInset + edgeMargin
+        width: Math.min(Metrics.scaled(420), Math.max(1, root.width - 2 * edgeMargin))
         height: diagColumn.implicitHeight + Metrics.scaled(24)
         color: "#E6161616"
         border.width: 1

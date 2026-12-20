@@ -32,7 +32,8 @@ public:
     bool hasChapters() const;
     int currentChapter() const;
 
-    void resetForPlayback(const SeriesTrackPreferences& preferences = {}, bool carrySecondary = false);
+    void resetForPlayback(
+        const SeriesTrackPreferences& preferences = {}, bool carrySecondary = false, bool restartingSession = false);
     int takeSecondarySubtitleTarget();
     std::optional<int> takeRememberedTrackTarget(TrackKind kind);
     std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
