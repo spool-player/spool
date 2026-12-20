@@ -457,8 +457,13 @@ ProviderRegistry::ProviderRegistry(DatabaseManager *database, QObject *parent)
 
 ProviderRegistry::~ProviderRegistry()
 {
-    if (m_networkSaveTimer.isActive() && m_database)
-        persist(false);
+    if (m_database && (m_saveAgain || m_networkSaveTimer.isActive())) {
+        // A pending removal can outlive the event loop. Its database future
+        // completes on the worker, so a final edit still follows its result.
+        const auto saving = std::exchange(m_removalSave, {});
+        const bool removed = saving.isValid() && saving.result();
+        persist(m_saveAgain, removed ? m_removingAccounts.values() : QStringList {});
+    }
     for (const QString& id : m_running.keys())
         stop(id);
     // Each account save hands its credentials to m_credentialPool from the
@@ -1382,11 +1387,10 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, const QStringList& rem
         return {};
     // An intervening save must see either the committed removal or the
     // restored account. Never queue a second, speculative account list.
-    if (m_savingRemoval) {
+    if (m_removalSave.isValid()) {
         m_saveAgain = true;
         return {};
     }
-    m_savingRemoval = !removed.isEmpty();
     auto startup = m_startupChoices;
     auto options = m_activationOptions;
     auto endpoints = m_networkEndpoints;
@@ -3098,7 +3102,8 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         emit accountRemovalStarted(id);
     }
     emit accountsChanged();
-    auto saved = persist(true, ids);
+    m_removalSave = persist(true, ids);
+    auto saved = m_removalSave;
     const bool committed = co_await qCoro(saved).result();
     if (!guard)
         co_return false;
@@ -3136,7 +3141,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
     }
     for (const auto& id : ids)
         m_removingAccounts.remove(id);
-    m_savingRemoval = false;
+    m_removalSave = {};
     emit accountsChanged();
     if (std::exchange(m_saveAgain, false))
         persist(true);

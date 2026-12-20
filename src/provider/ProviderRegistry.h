@@ -416,7 +416,7 @@ private:
     QSet<QString> m_backupAccounts;
     bool m_accountListSaved = false;
     QFuture<void> m_removalTail;
-    bool m_savingRemoval = false;
+    QFuture<bool> m_removalSave;
     bool m_saveAgain = false;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
