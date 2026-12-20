@@ -124,7 +124,7 @@ void CollectionEditingController::beginLoad(bool reset)
     emit changed();
     Async::runScoped(
         this, load(generation, reset, desired), [this, generation] { finish(generation); },
-        [this, generation](const std::exception_ptr&) { fail(generation); }, "collection entries");
+        [this, generation](const std::exception_ptr&) { fail(generation, false); }, "collection entries");
 }
 
 void CollectionEditingController::finish(quint64 generation)
@@ -135,15 +135,23 @@ void CollectionEditingController::finish(quint64 generation)
     emit changed();
 }
 
-void CollectionEditingController::fail(quint64 generation)
+void CollectionEditingController::fail(quint64 generation, bool mutation)
 {
     if (generation != m_generation)
         return;
-    // Never leave stale editable entries after an uncertain read or mutation.
-    clearEntries();
+    // A read leaves the last selection intact. After a mutation even the
+    // occurrence IDs may be stale, so discard them until the next refresh.
+    if (mutation) {
+        clearEntries();
+    } else {
+        m_removable = false;
+        m_movable = false;
+        m_exhausted = true;
+    }
     m_busy = false;
     m_problem = tr("Could not refresh the collection. Retry before making another change.");
-    emit entriesUpdated(true);
+    if (mutation)
+        emit entriesUpdated(true);
     emit changed();
 }
 
@@ -248,7 +256,7 @@ void CollectionEditingController::mutate(const QString& entryId, int direction)
     emit changed();
     Async::runScoped(
         this, mutation(generation, entryId, direction), [this, generation] { finish(generation); },
-        [this, generation](const std::exception_ptr&) { fail(generation); }, "collection mutation");
+        [this, generation](const std::exception_ptr&) { fail(generation, true); }, "collection mutation");
 }
 
 QCoro::Task<void> CollectionEditingController::mutation(quint64 generation, QString entryId, int direction)
