@@ -2228,6 +2228,9 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
             descriptor, sourceOffset, kLibraryPageSize, plan.providerQuery, cursor, BrowseScope);
         if (!guard || !guard->m_libraryLoadGeneration.isCurrent(generation))
             co_return BrowsePageResult {};
+        // Check the source page before local filtering discards its total.
+        if (!cursor && missingFirstPage(page))
+            throw std::runtime_error("invalid_pagination");
         sourceOffset += static_cast<int>(page.items.size());
         if (!page.exhausted) {
             if (!page.nextCursor || page.nextCursor->isEmpty() || seen.contains(*page.nextCursor))

@@ -83,14 +83,17 @@ export function createSource(configuration, sourceHost) {
     const remoteCommands = [];
     const played = [], reports = [], starts = [];
     let offline = false;
+    let missingPage = false;
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true}}; },
         libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
+        setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
             const all = Object.keys(items).map(id => items[id]);
+            if (missingPage) return {items: [], total: all.length, exhausted: true};
             const start = Number(args.startIndex || 0);
             const limit = Number(args.limit || 100);
             return {items: all.slice(start, start + limit), total: all.length, exhausted: start + limit >= all.length};
@@ -584,6 +587,21 @@ void signOutTakesOnlyItsOwnItems()
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
 }
 
+void filteredFirstPage()
+{
+    Fixture f;
+    f.openLibrary();
+    auto *browse = f.app->browse();
+    QCoro::waitFor(f.hub->call(f.account, "setMissingPage", { { "enabled", true } }));
+    browse->setQueryValue("watched", "watched");
+    waitUntil([&] { return !browse->loadingMore(); }, "locally filtered page settles");
+    require(browse->loadFailed(), "local filtering must not hide a missing first page with a positive total");
+    QCoro::waitFor(f.hub->call(f.account, "setMissingPage", { { "enabled", false } }));
+    browse->retry();
+    waitUntil([&] { return !browse->loadingMore(); }, "filtered page retry settles");
+    require(!browse->loadFailed() && browse->rowCount() == 0, "a valid page with no matching items is empty");
+}
+
 void failedFeedPreservesState()
 {
     Fixture f;
@@ -714,6 +732,7 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    filteredFirstPage();
     failedFeedPreservesState();
     sourceHiddenFromHomeStillReconciles();
     stopAndEdit();

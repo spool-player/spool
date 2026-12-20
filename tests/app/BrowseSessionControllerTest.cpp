@@ -294,6 +294,25 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(
         warm.applyCachedPage(QStringLiteral("cached")) == 1 && warm.nextCursor() == page.nextCursor && warm.hasMore(),
         "warm cache restores short-page continuation instead of inferring exhaustion from row count");
+    PagedMovieItems inconsistent;
+    inconsistent.totalRecordCount = 300;
+    warm.enterLibrary(library, account);
+    for (bool seekable : { false, true }) {
+        inconsistent.seekable = seekable;
+        cache.storePage("cached", inconsistent);
+        bool rejected = false;
+        try {
+            warm.setPage(inconsistent, "cached", false);
+        } catch (const std::exception& error) {
+            rejected = QByteArray(error.what()) == "invalid_pagination";
+        }
+        require(rejected && warm.rowCount() == 1 && cache.cachedPage("cached")->items.size() == 1,
+            "an empty first page contradicting its total fails without replacing visible or cached rows");
+    }
+    warm.setPage({}, "cached", false);
+    cache.storePage("cached", {});
+    require(warm.rowCount() == 0 && cache.cachedPage("cached")->items.empty(),
+        "a confirmed empty library clears both the grid and its cache");
 
     // One file split into two episode items, the second on the next page.
     // The rows join; offsets keep counting provider items, so a provider
