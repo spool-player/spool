@@ -32,6 +32,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -65,6 +66,7 @@ LibraryItem makeLibrary(const QString& id, const QString& name, const QString& c
 class TestCatalog final : public Catalog, public SearchSource {
 public:
     std::optional<std::vector<MovieItem>> episodeRows;
+    bool failContext = false;
     QString scopeKey = QStringLiteral("test-scope");
     std::vector<MovieItem> resumeRows;
     std::vector<MovieItem> nextUpRows;
@@ -142,6 +144,8 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString seriesId, QString) override
     {
         Q_UNUSED(seriesId);
+        if (failContext)
+            throw std::runtime_error("offline");
         MovieItem season;
         season.id = QStringLiteral("season-1");
         season.title = QStringLiteral("Season 2");
@@ -156,6 +160,8 @@ public:
     {
         Q_UNUSED(seriesId);
         Q_UNUSED(seasonId);
+        if (failContext)
+            throw std::runtime_error("offline");
         if (episodeRows)
             co_return std::vector<MovieItem>(*episodeRows);
         MovieItem episode;
@@ -829,6 +835,20 @@ SPOOL_TEST_MAIN("content-model-controller")
     loadEpisodeContext(QStringLiteral("season-1"), QStringLiteral("Season"));
     require(controller.detailContextInitialIndex() == 4,
         "season details should begin at resumable progress before an earlier unwatched gap");
+    QString error;
+    const auto connection = QObject::connect(
+        &controller, &ContentModelController::errorOccurred, [&](const QString& message) { error = message; });
+    catalog.failContext = true;
+    loadEpisodeContext("season-1", "Season");
+    require(!error.isEmpty() && episodes->rowCount() == 6 && controller.detailContextInitialIndex() == 4
+            && controller.detailSeasonOptions()->rowCount() == 1,
+        "a failed reload reports the problem and keeps the same season, selection and options");
+    loadEpisodeContext("season-2", "Season");
+    require(episodes->rowCount() == 0 && controller.detailSeasonOptions()->rowCount() == 0
+            && controller.detailContextInitialIndex() == 0,
+        "a different title never inherits rows from the last one");
+    QObject::disconnect(connection);
+    catalog.failContext = false;
     loadEpisodeContext(seasonEpisodes[1].id, QStringLiteral("Episode"));
     require(controller.detailContextInitialIndex() == 1,
         "episode details should begin at the current opaque episode id, even if it was watched");
