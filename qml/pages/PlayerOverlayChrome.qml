@@ -588,9 +588,12 @@ Item {
         readonly property real dropdownInset: hud.tightDropdown ? root.dp(4) : root.dp(16)
         readonly property real dropdownMaxHeight: Math.max(0, dropdownBottom - dropdownInset)
 
+        // Measure with the hinting AppText draws with: on Windows that makes
+        // the text wider.
         FontMetrics {
             id: dropdownLabelFont
             font.family: Typography.sans
+            font.hintingPreference: Typography.sansHinting
             font.pixelSize: Metrics.metaSizePx + 2
             font.weight: Font.DemiBold
         }
@@ -598,14 +601,9 @@ Item {
         FontMetrics {
             id: dropdownDetailFont
             font.family: Typography.sans
+            font.hintingPreference: Typography.sansHinting
             font.pixelSize: Metrics.metaSizePx + 1
             font.weight: Font.Normal
-        }
-
-        // Native text on Windows rounds every letter to a whole pixel, which
-        // can add half a pixel each to the width measured here.
-        function drawnWidth(metrics, text) {
-            return Math.ceil(metrics.advanceWidth(text) + text.length / 2)
         }
 
         readonly property real dropdownDesiredWidth: {
@@ -615,7 +613,7 @@ Item {
             const rowMargins = Metrics.scaled(20)
             const bodyMargins = root.dp(20)
             const checkWidth = Metrics.scaled(32)
-            const scrollAllowance = Metrics.scaled(16)
+            const scrollAllowance = menuScrollBar.implicitWidth
             const stepperW = Math.max(Metrics.touchTargetPx, Metrics.scaled(34)) * 2 + Math.max(Metrics.touchTargetPx,
                                                                                                 Metrics.scaled(54))
                   + Metrics.scaled(12)
@@ -623,7 +621,8 @@ Item {
             for (let i = 0; i < options.length; ++i) {
                 const label = String(root.overlay.menuLabel(options[i]) || "")
                 const detail = String(root.overlay.menuDetail(i) || "")
-                const textW = Math.max(drawnWidth(dropdownLabelFont, label), drawnWidth(dropdownDetailFont, detail))
+                const textW = Math.ceil(Math.max(dropdownLabelFont.advanceWidth(label), dropdownDetailFont.advanceWidth(
+                                                     detail)))
                 const hasStepper = root.overlay.debugAction(i) === "speed"
                 const needed = textW + rowMargins + bodyMargins + scrollAllowance + (hasStepper ? stepperW : checkWidth)
                       + root.dp(8)

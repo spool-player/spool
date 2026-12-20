@@ -511,6 +511,8 @@ TestCase {
                 if (kind === "debug" && vp.w === 1440) {
                     const speedLabel = Utils.find(menuPanel, it => it.visible && it.text === "Playback speed")
                     verify(speedLabel, "Playback speed label found")
+                    const speedRow = Utils.find(menuPanel, it => it.visible && it.stepperVisible === true)
+                    verify(speedRow && !speedRow.stepperStacked, "A wide window keeps the speed buttons on the line")
                     verify(!speedLabel.truncated, "Playback speed must not truncate in dropdown: " + speedLabel.width
                            + " of " + speedLabel.implicitWidth)
                 }
