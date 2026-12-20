@@ -628,6 +628,9 @@ private:
     MpvLifecycle m_mpvLifecycle;
     quint64 m_mpvTeardownGeneration = 0;
     quint64 m_mpvEventGeneration = 0;
+    // Owned by the mpv event thread, from START_FILE through the end hook.
+    bool m_filterFailureLogged = false;
+    bool m_deferPlaylistHook = false;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
     // Where a play being resolved will fetch from, held while its core is built.
@@ -790,6 +793,7 @@ private:
     QByteArray m_appliedAudioFilter;
     QByteArray m_rejectedAudioFilter;
     bool m_restoreAudioTrackAfterFilterFailure = false;
+    qint64 m_audioFilterRetryEntry = -1;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
     std::atomic<int> m_audioDelayMs = 0;
     std::atomic<int> m_fileAudioDelayMs = 0;

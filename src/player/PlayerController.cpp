@@ -729,6 +729,7 @@ void PlayerController::teardownMpv(bool async)
     m_appliedAudioFilter.clear();
     setRejectedAudioFilter({});
     m_restoreAudioTrackAfterFilterFailure = false;
+    m_audioFilterRetryEntry = -1;
     m_audioFilterOutputLayout.reset();
     if (std::exchange(m_audioPassthroughEnabled, false))
         emit audioPassthroughEnabledChanged();
@@ -2171,7 +2172,9 @@ void PlayerController::completePlaySessionLoad(
     }
 #endif
     if (m_localPlaylist) {
-        if (!loadLocalFiles(localFiles))
+        // Hold mpv before it advances to the next entry so a failed audio
+        // filter can restart this one without skipping or stopping its successor.
+        if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0 || !loadLocalFiles(localFiles))
             return failLoad(QStringLiteral("mpv could not open the local playlist or files."));
         int64_t playlistCount = 0;
         if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0)
@@ -2324,6 +2327,9 @@ void PlayerController::refreshLocalPlaylist()
 
 void PlayerController::beginLocalEntry(qint64 entryId)
 {
+    // Only an internal retry suppresses END_FILE and keeps the current id.
+    if (entryId != m_localEntryId)
+        m_audioFilterRetryEntry = -1;
     m_localEntryStarted = true;
     m_localEntryId = entryId;
     refreshLocalPlaylist();
@@ -4071,12 +4077,23 @@ void PlayerController::flushPendingSeek()
 
 void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle)
 {
-    Q_UNUSED(handle);
     if (!event)
         return;
 
+    const auto continuePlaylist = [this, generation, handle](quint64 id) {
+        // Never put the GUI event queue in the gap between healthy tracks.
+        if (!m_deferPlaylistHook) {
+            mpv_hook_continue(handle, id);
+            return;
+        }
+        postMpvEvent(generation, [handle, id] { mpv_hook_continue(handle, id); });
+    };
     switch (event->event_id) {
+    case MPV_EVENT_HOOK:
+        continuePlaylist(static_cast<mpv_event_hook *>(event->data)->id);
+        break;
     case MPV_EVENT_START_FILE: {
+        m_filterFailureLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -4670,11 +4687,35 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         const bool failed = endFile && endFile->error < 0;
         const int endFileReason = endFile ? endFile->reason : -1;
         const int endFileError = endFile ? endFile->error : 0;
-        // A fresh mpv core is created for every play request, so an END_FILE
-        // while loading belongs to this request. Clear the pending marker on
-        // both success and failure; otherwise a failed manifest stays stuck in
-        // the preparing state forever.
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError]() {
+        const qint64 entryId = endFile ? endFile->playlist_entry_id : -1;
+        std::optional<quint64> playlistHook;
+        if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && handle) {
+            // mpv gives END_FILE priority over buffered log messages. Drain
+            // the startup error before deciding whether this end is final.
+            // The next wait invalidates event and its data.
+            for (;;) {
+                auto *pending = mpv_wait_event(handle, 0);
+                if (pending->event_id == MPV_EVENT_NONE)
+                    break;
+                if (pending->event_id == MPV_EVENT_HOOK)
+                    playlistHook = static_cast<mpv_event_hook *>(pending->data)->id;
+                else
+                    handleMpvEvent(pending, generation, handle);
+            }
+        }
+        // The hook may have been drained above or may arrive on a later wait.
+        // Only a possible filter retry needs to run behind the queued END_FILE.
+        m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
+        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId]() {
+            const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
+            if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
+                // Reuse the entry and core, including the original start,
+                // transport and track options. Keep the load pending.
+                m_audioFilterRetryEntry = entryId;
+                const char *retry[] = { "playlist-play-index", m_localPlaylist ? "current" : "0", nullptr };
+                if (mpv_command(m_mpvLifecycle.handle(), retry) >= 0)
+                    return;
+            }
             m_mpvEndReason = endFileReason;
             m_mpvEndError = endFileError;
             if (m_localPlaylist) {
@@ -4749,6 +4790,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     audioStreamIndex, subtitleStreamIndex, retryMute);
             }
         });
+        if (playlistHook)
+            continuePlaylist(*playlistHook);
         break;
     }
     case MPV_EVENT_SHUTDOWN:
@@ -4770,6 +4813,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
         if (message->prefix && strcmp(message->prefix, "cplayer") == 0
             && text == QByteArrayLiteral("Audio filter initialized failed!")) {
+            m_filterFailureLogged = true;
             postMpvEvent(generation, [this] { recoverFailedAudioFilter(); });
         }
         break;
