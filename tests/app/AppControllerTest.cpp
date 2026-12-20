@@ -362,8 +362,16 @@ void shuffleStartsAnywhere()
     }
     require(std::any_of(remoteStarts.cbegin(), remoteStarts.cend(), [](const QString& id) { return id != "m0"; }),
         "eight remote shuffles of 20 items do not all start with the first item");
+}
 
-    // With remote control switched off, nothing another device sends gets through.
+// "Allow remote control" off: nothing another device sends gets through,
+// while this device's own control still works.
+void remoteControlSwitchRefusesOtherDevices()
+{
+    Fixture f;
+    QStringList ids;
+    for (int i = 0; i < 20; ++i)
+        ids.append(QStringLiteral("m%1").arg(i));
     const QString allowed = QStringLiteral("remote/acceptCommands");
     f.app->playQueue()->clear();
     f.app->settings()->setValue(allowed, false);
@@ -785,6 +793,7 @@ SPOOL_TEST_MAIN("app-controller")
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     shuffleStartsAnywhere();
+    remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();
     remoteAppendKeepsPendingPlays();
     failedResolveEndsLoading();

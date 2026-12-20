@@ -91,6 +91,8 @@ SettingsController::SettingsController(
     , m_database(database)
     , m_player(player)
     , m_artwork(artwork)
+    // A phone must not obey other devices even before its saved choice loads.
+    , m_remoteControlTargetEnabled(platformDefaultRemoteControlTargetEnabled())
     , m_uiScalePercent(platformDefaultUiScalePercent())
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
