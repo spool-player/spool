@@ -17,6 +17,8 @@ Item {
         property var accounts: []
         property var modules: []
         property bool startupChoicePending: false
+        property bool hasAccounts: false
+        property string keptAccountsNotice: ""
         signal accountSelectionFinished(string accountId, bool selected)
         function useAccount(id) {
             fixture.record("useAccount", id)
@@ -59,6 +61,12 @@ Item {
         property var community: []
         property var busy: ({})
         property bool storeAvailable: true
+        property bool linksAllowed: false
+        property bool loading: false
+        property string error: ""
+        signal installed(string id)
+        signal setupReady(string id)
+        signal problem(string message)
         function refresh(force) {
             fixture.record("refresh", force)
         }

@@ -566,6 +566,44 @@ QStringList ProviderRegistry::moduleIds() const
     return m_modules.keys();
 }
 
+QSet<QString> ProviderRegistry::keptAccountIds() const
+{
+    QSet<QString> ids;
+    for (const ProviderAccount& account : m_accounts)
+        ids.insert(account.id);
+    for (const QJsonObject& row : m_unloadedAccounts)
+        ids.insert(row.value(QStringLiteral("id")).toString());
+    return ids;
+}
+
+QStringList ProviderRegistry::expectedAccountIds() const
+{
+    QStringList ids;
+    for (const ProviderAccount& account : m_accounts) {
+        if (account.enabled)
+            ids.append(account.id);
+    }
+    for (const QJsonObject& row : m_unloadedAccounts) {
+        if (row.value(QStringLiteral("enabled")).toBool(true))
+            ids.append(row.value(QStringLiteral("id")).toString());
+    }
+    return ids;
+}
+
+QString ProviderRegistry::keptAccountsNotice() const
+{
+    if (m_restoreFailed)
+        return tr("Your saved accounts could not be read. They were left unchanged, and accounts added now are not "
+                  "kept. Restart Spool to try again.");
+    if (m_unloadedAccounts.empty())
+        return {};
+    return m_unloadedAccounts.size() == 1
+        ? tr("A saved account is waiting because its service did not load. Add the service again to get it back.")
+        : tr("%1 saved accounts are waiting because their service did not load. Add the service again to get them "
+             "back.")
+              .arg(m_unloadedAccounts.size());
+}
+
 ProviderAccount *ProviderRegistry::account(const QString& id)
 {
     const auto found = std::find_if(m_accounts.begin(), m_accounts.end(), [&](const auto& a) { return a.id == id; });
@@ -585,13 +623,58 @@ ScriptRuntime *ProviderRegistry::runtimeFor(ProviderModule& module)
     return module.runtime;
 }
 
+QCoro::Task<std::vector<ProviderAccount>> ProviderRegistry::withConfigurations(std::vector<ProviderAccount> accounts)
+{
+    const QPointer<ProviderRegistry> guard(this);
+    // Configuration holds credentials, so it lives in the platform's
+    // credential store; the keychain can block, so it is read off-thread.
+    struct Loaded {
+        std::vector<ProviderAccount> accounts;
+        QSet<QString> unavailable;
+    };
+    auto loaded = co_await Async::background(
+        [accounts = std::move(accounts)]() mutable {
+            Loaded result { std::move(accounts), {} };
+            for (ProviderAccount& account : result.accounts) {
+                const QJsonDocument configuration = QJsonDocument::fromJson(CredentialStore::load(account.id).toUtf8());
+                // An empty object is valid provider configuration; only missing,
+                // malformed, or non-object records are unavailable.
+                if (configuration.isObject())
+                    account.configuration = configuration.object().toVariantMap();
+                else
+                    result.unavailable.insert(account.id);
+            }
+            return result;
+        },
+        &m_credentialPool);
+    if (!guard)
+        co_return {};
+    for (const ProviderAccount& account : loaded.accounts) {
+        const ProviderModule *source = module(account.module);
+        if (loaded.unavailable.contains(account.id) && !(source && source->native)) {
+            qWarning("providers: %s account has no readable configuration", qPrintable(account.module));
+            m_unavailableConfigurations.insert(account.id);
+            m_failedAccounts.insert(account.id);
+        } else if (m_unavailableConfigurations.remove(account.id)) {
+            // Readable again, for example after an install that failed before.
+            m_failedAccounts.remove(account.id);
+        }
+    }
+    co_return std::move(loaded.accounts);
+}
+
 QCoro::Task<void> ProviderRegistry::restore()
 {
     QPointer<ProviderRegistry> guard(this);
-    const QString stored = co_await m_database->loadSettingAsync(kAccountsKey);
+    const QVariantMap read = co_await m_database->loadValuesAsync({ kAccountsKey });
     if (!guard)
         co_return;
+    m_restoreFailed = read.isEmpty();
+    if (m_restoreFailed)
+        reportProblem(keptAccountsNotice());
+    const QString stored = read.value(kAccountsKey).toString();
     const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
     m_activationOptions = root.value(QStringLiteral("activationOptions")).toObject().toVariantMap();
     m_startupChoices = root.value(QStringLiteral("startup")).toObject().toVariantMap();
     m_networkProfiles = root.value(QStringLiteral("networkProfiles")).toObject().toVariantMap();
@@ -616,43 +699,22 @@ QCoro::Task<void> ProviderRegistry::restore()
     for (const QJsonValue& row : root.value(QStringLiteral("accounts")).toArray()) {
         ProviderAccount account = fromJson(row.toObject());
         m_savedAccountIds.insert(account.id);
-        if (!QUuid(account.id).isNull() && m_modules.contains(account.module))
+        if (QUuid(account.id).isNull())
+            continue;
+        if (m_modules.contains(account.module)) {
             accounts.push_back(std::move(account));
-    }
-    // Configuration holds credentials, so it lives in the platform's
-    // credential store; the keychain can block, so it is read off-thread.
-    struct RestoredAccounts {
-        std::vector<ProviderAccount> accounts;
-        QSet<QString> unavailableConfigurations;
-    };
-    auto restored = co_await Async::background(
-        [accounts = std::move(accounts)]() mutable {
-            RestoredAccounts result { std::move(accounts), {} };
-            for (ProviderAccount& account : result.accounts) {
-                const QJsonDocument configuration = QJsonDocument::fromJson(CredentialStore::load(account.id).toUtf8());
-                // An empty object is valid provider configuration; only missing,
-                // malformed, or non-object records are unavailable.
-                if (configuration.isObject())
-                    account.configuration = configuration.object().toVariantMap();
-                else
-                    result.unavailableConfigurations.insert(account.id);
-            }
-            return result;
-        },
-        &m_credentialPool);
-    if (!guard)
-        co_return;
-    m_accounts = std::move(restored.accounts);
-    for (const ProviderAccount& account : m_accounts) {
-        if (restored.unavailableConfigurations.contains(account.id) && !module(account.module)->native) {
-            qWarning("providers: %s account has no readable configuration", qPrintable(account.module));
-            m_unavailableConfigurations.insert(account.id);
-            m_failedAccounts.insert(account.id);
+        } else {
+            qWarning("providers: keeping an account whose source did not load");
+            m_unloadedAccounts.push_back(row.toObject());
         }
     }
+    accounts = co_await withConfigurations(std::move(accounts));
+    if (!guard)
+        co_return;
+    std::ranges::move(accounts, std::back_inserter(m_accounts));
     // One-time: carry over the Jellyfin sign-ins the native client kept, so
     // an upgrade signs nobody out.
-    if (stored.isEmpty() && m_modules.contains(QStringLiteral("spool.jellyfin"))) {
+    if (!m_restoreFailed && stored.isEmpty() && m_modules.contains(QStringLiteral("spool.jellyfin"))) {
         const QVariantList legacy = co_await m_database->loadLegacyAccountsAsync();
         if (!guard)
             co_return;
@@ -778,6 +840,12 @@ void ProviderRegistry::applyStartupChoices()
         const ProviderAccount *pinned = account(choice.value(QStringLiteral("account")).toString());
         const bool members = std::any_of(m_accounts.cbegin(), m_accounts.cend(),
             [&](const ProviderAccount& entry) { return profileSet(entry) == it.key(); });
+        if (!members && std::ranges::any_of(m_unloadedAccounts, [&](const QJsonObject& row) {
+                return profileSet(fromJson(row)) == it.key();
+            })) {
+            ++it;
+            continue;
+        }
         if (!members || (mode != QStringLiteral("ask") && mode != QStringLiteral("always"))
             || (mode == QStringLiteral("always") && (!pinned || profileSet(*pinned) != it.key()))) {
             it = m_startupChoices.erase(it);
@@ -1247,6 +1315,9 @@ void ProviderRegistry::restartModule(const QString& moduleId)
 
 void ProviderRegistry::persist(bool credentials)
 {
+    // The saved list is unknown, so a save would drop the accounts in it.
+    if (m_restoreFailed)
+        return;
     QJsonArray rows;
     QSet<QString> ids;
     QHash<QString, QString> secrets;
@@ -1260,6 +1331,10 @@ void ProviderRegistry::persist(bool credentials)
         secrets.insert(account.id,
             QString::fromUtf8(
                 QJsonDocument(QJsonObject::fromVariantMap(account.configuration)).toJson(QJsonDocument::Compact)));
+    }
+    for (const QJsonObject& row : m_unloadedAccounts) {
+        rows.append(row);
+        ids.insert(row.value(QStringLiteral("id")).toString());
     }
     const QStringList removed = credentials ? std::exchange(m_removedAccounts, {}) : QStringList {};
     QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
@@ -1286,7 +1361,13 @@ void ProviderRegistry::persist(bool credentials)
         [this, guard, credentials, ids, secrets, removed, stored = m_savedAccountIds](QFuture<bool> result) {
             const bool committed = result.resultCount() > 0 && result.result();
             if (committed)
-                QMetaObject::invokeMethod(this, [this, ids] { m_savedAccountIds = ids; }, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, ids] {
+                        m_savedAccountIds = ids;
+                        m_accountListSaved = true;
+                    },
+                    Qt::QueuedConnection);
             if (!credentials)
                 return;
             QHash<QString, QString> saving = secrets;
@@ -1582,6 +1663,18 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
     auto staged = co_await Async::deferred(std::move(staging));
     if (!guard)
         throw std::runtime_error("install_cancelled");
+    // Read before the source is there, so nobody can sign in to a second copy
+    // of a kept account in between.
+    const auto isKept = [&id](const QJsonObject& row) { return row.value(QStringLiteral("module")).toString() == id; };
+    std::vector<ProviderAccount> returning;
+    for (const QJsonObject& row : m_unloadedAccounts) {
+        if (isKept(row))
+            returning.push_back(fromJson(row));
+    }
+    if (!returning.empty())
+        returning = co_await withConfigurations(std::move(returning));
+    if (!guard)
+        throw std::runtime_error("install_cancelled");
     if (m_installRevisions.value(id) != revision || m_installDirectory != root || (admission && !admission()))
         throw std::runtime_error("install_cancelled");
     QString error;
@@ -1590,7 +1683,15 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
         throw std::runtime_error(error.toStdString());
     const ScriptRuntime *before = m_modules.contains(id) ? m_modules[id].runtime : nullptr;
     registerPackage(package.manifest, QUrl::fromLocalFile(*directory + QLatin1Char('/')), false);
-    if (before || m_modules[id].runtime)
+    std::erase_if(m_unloadedAccounts, isKept);
+    for (ProviderAccount& account : returning) {
+        // Who is watching is asked at the next start, so nobody is chosen now.
+        if (m_startupChoices.value(profileSet(account)).toMap().value(QStringLiteral("mode")).toString()
+            == QStringLiteral("ask"))
+            account.enabled = false;
+        m_accounts.push_back(std::move(account));
+    }
+    if (before || m_modules[id].runtime || !returning.empty())
         restartModule(id);
     emit modulesChanged();
     emit accountsChanged();
@@ -2814,7 +2915,8 @@ void ProviderRegistry::removeAccount(const QString& accountId)
         if (const auto *entry = account(accountId)) {
             clearGrants(entry->module, entry->activationFamily);
             // Removal revokes every account, including native and already
-            // stopped sources, so their saved local queue cannot survive logout.
+            // stopped sources, so none of its items stay in the queue or in
+            // what is saved of it.
             emit accountIdentityRevoked(accountId);
         }
         stop(accountId);
