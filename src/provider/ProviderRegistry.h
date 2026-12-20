@@ -6,6 +6,7 @@
 #include "ScriptRuntime.h"
 
 #include <QCoroTask>
+#include <QFuture>
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
