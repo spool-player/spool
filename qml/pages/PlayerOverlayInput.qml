@@ -92,6 +92,13 @@ Item {
         }
         if (!repeat && !cycleKey)
             downRepeats = 0
+        // Controls normally appear on release. An Android TV whose quick
+        // presses are paired into a hold sends no release until they stop, so
+        // a repeated press has to raise them too.
+        if (repeat && !overlay.controlsVisible && action === Shortcuts.ShowControls) {
+            overlay.showControls(key === Qt.Key_Up && overlay.segmentPromptVisible ? "skip" : "timeline")
+            return true
+        }
         return false
     }
 
