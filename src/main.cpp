@@ -1255,6 +1255,16 @@ int main(int argc, char **argv)
             }
             history->setAccounts(retained, visible, providers.accountListSaved());
         });
+    QObject::connect(&providers, &Spool::ProviderRegistry::accountRemoved, controller->libraries(),
+        [libraries = controller->libraries()](const QString& id) {
+            QSettings().remove(Spool::libraryViewSettingsGroup(id));
+            libraries->forgetLibraries(
+                [&](const QString& library) { return Spool::SourceHub::belongsTo(library, id); });
+        });
+    // Earlier view keys hashed the pair, so only the last removal can
+    // identify all of them as belonging to former accounts.
+    QObject::connect(&providers, &Spool::ProviderRegistry::lastAccountRemoved, controller.get(),
+        [] { QSettings().remove(QStringLiteral("browse/libraryViews/v1")); });
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);

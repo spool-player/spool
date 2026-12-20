@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QVariantList>
 
+#include <functional>
 #include <vector>
 
 namespace Spool {
@@ -52,6 +53,7 @@ public:
 
     void setLibraries(const std::vector<LibraryItem>& libraries);
     void clear();
+    void forgetLibraries(const std::function<bool(const QString&)>& owned);
     LibraryItem libraryAt(int index) const;
     LibraryItem libraryById(const QString& libraryId) const;
     // Full catalog, including hidden and Home-only libraries: refreshes must

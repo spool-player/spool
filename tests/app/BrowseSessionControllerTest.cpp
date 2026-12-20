@@ -132,6 +132,14 @@ SPOOL_TEST_MAIN("browse-session-controller")
             && !restored.query().contains(QStringLiteral("yearFrom")),
         "persisted data is validated on read");
 
+    const auto otherView = Spool::libraryViewSettingsKey("test:account//opaque", opaque.id);
+    QSettings().setValue(otherView, savedView);
+    QSettings().remove(Spool::libraryViewSettingsGroup(account));
+    require(!QSettings().contains(Spool::libraryViewSettingsKey(account, opaque.id))
+            && !QSettings().contains(Spool::libraryViewSettingsKey(account, similar.id))
+            && QSettings().contains(otherView),
+        "all views of only the removed account are forgotten");
+
     const MovieItem series = item(QStringLiteral("series"), QStringLiteral("Show"), QStringLiteral("Series"));
     require(!session.enterItem(series), "series detail is not represented as a generic browse page");
 

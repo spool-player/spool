@@ -17,6 +17,7 @@ struct LibraryQueryPlan {
     friend bool operator==(const LibraryQueryPlan&, const LibraryQueryPlan&) = default;
 };
 
+QString libraryViewSettingsGroup(const QString& accountId);
 QString libraryViewSettingsKey(const QString& accountId, const QString& libraryId);
 QVariantMap normalizedLibraryQuery(const QVariantMap& query);
 LibraryQueryPlan planLibraryQuery(const QVariantMap& query, const QVariantMap& filterOptions);
