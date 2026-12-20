@@ -1,5 +1,6 @@
 import QtQuick
 import "../theme"
+import "ItemTypes.js" as ItemTypes
 
 Item {
     id: root
@@ -35,11 +36,11 @@ Item {
                                                                                            0
     readonly property real artHeight: width * (squareKind ? 1 : posterKind ? 1.5 : 9 / 16)
     readonly property real titleAvailableHeight: Math.max(0, height - art.height - Metrics.scaled(10) - metadataHeight)
-    readonly property real effectiveProgress: playbackProgress()
-    readonly property bool inProgress: hasMeaningfulProgress()
-    // Part B (unplayedCount) will set stateMarkIsIcon to false and
-    // stateMarkText to the count ("3", "99+") using the same Text item.
-    readonly property bool stateMarkIsIcon: supportsWatchState() && !inProgress && Boolean(item && item.played)
+    readonly property real effectiveProgress: !showWatchState ? 0 : progress >= 0 ? Math.min(1, progress) :
+                                                                                    ItemTypes.progress(item)
+    readonly property bool inProgress: progress >= 0 ? progress > 0 && progress < 1 : ItemTypes.isInProgress(item)
+    // A count of unwatched episodes can use the same label later.
+    readonly property bool stateMarkIsIcon: showWatchState && !inProgress && ItemTypes.isWatched(item)
     readonly property string stateMarkText: stateMarkIsIcon ? "check" : ""
     readonly property bool artworkReady: art.artworkReady
     readonly property real focusOutlineHeight: Math.min(height - Metrics.scaled(6), (metadataLabel.visible
@@ -100,44 +101,6 @@ Item {
             return subtitleText() || type
         const year = Number(item && item.year || 0)
         return year > 0 ? String(year) : (type || "Poster")
-    }
-
-    function supportsWatchState() {
-        if (!showWatchState || !item || item.tunable)
-            return false
-        const type = text("itemType")
-        return type === "Movie" || type === "Episode" || type === "Video" || type === "MusicVideo" || type === "Series"
-                || type === "Season" || type === "BoxSet"
-    }
-
-    function isMeaningfulResume(resumeTicks, runtimeTicks) {
-        if (resumeTicks < 50000000)
-            return false
-        if (runtimeTicks <= 0)
-            return true
-        return resumeTicks < runtimeTicks
-    }
-
-    function hasMeaningfulProgress() {
-        if (!supportsWatchState())
-            return false
-        if (progress >= 0)
-            return progress > 0 && progress < 1
-        const resumeTicks = Number(item && item.resumeTicks || 0)
-        const runtimeTicks = Number(item && item.runtimeTicks || 0)
-        return isMeaningfulResume(resumeTicks, runtimeTicks)
-    }
-
-    function playbackProgress() {
-        if (!supportsWatchState())
-            return 0
-        if (progress >= 0)
-            return Math.max(0, Math.min(1, progress))
-        const resumeTicks = Number(item && item.resumeTicks || 0)
-        const runtimeTicks = Number(item && item.runtimeTicks || 0)
-        if (!isMeaningfulResume(resumeTicks, runtimeTicks) || runtimeTicks <= 0)
-            return 0
-        return Math.max(0, Math.min(1, resumeTicks / runtimeTicks))
     }
 
     ImageCard {

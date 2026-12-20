@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../theme"
+import "ItemTypes.js" as ItemTypes
 
 // A media item as a single line: artwork, a title, a subtitle, and a few
 // trailing actions that appear when the row is reached.
@@ -41,11 +42,10 @@ Item {
     readonly property real artHeight: Metrics.scaled(44)
     readonly property real artWidth: square ? artHeight : poster ? Math.round(artHeight / 1.5) : Math.round(artHeight
                                                                                                             * 16 / 9)
-    readonly property real effectiveProgress: playbackProgress()
-    readonly property bool inProgress: hasMeaningfulProgress()
-    // Part B (unplayedCount) will set stateMarkIsIcon to false and
-    // stateMarkText to the count using the same Text item.
-    readonly property bool stateMarkIsIcon: supportsWatchState() && !inProgress && Boolean(item && item.played)
+    readonly property real effectiveProgress: progress >= 0 ? Math.min(1, progress) : ItemTypes.progress(item)
+    readonly property bool inProgress: progress >= 0 ? progress > 0 && progress < 1 : ItemTypes.isInProgress(item)
+    // A count of unwatched episodes can use the same label later.
+    readonly property bool stateMarkIsIcon: !inProgress && ItemTypes.isWatched(item)
     readonly property string stateMarkText: stateMarkIsIcon ? "check" : ""
 
     signal activated
@@ -55,44 +55,6 @@ Item {
 
     function value(field) {
         return item && item[field] !== undefined && item[field] !== null ? String(item[field]) : ""
-    }
-
-    function supportsWatchState() {
-        if (!item || item.tunable)
-            return false
-        const type = value("itemType")
-        return type === "Movie" || type === "Episode" || type === "Video" || type === "MusicVideo" || type === "Series"
-                || type === "Season" || type === "BoxSet"
-    }
-
-    function isMeaningfulResume(resumeTicks, runtimeTicks) {
-        if (resumeTicks < 50000000)
-            return false
-        if (runtimeTicks <= 0)
-            return true
-        return resumeTicks < runtimeTicks
-    }
-
-    function hasMeaningfulProgress() {
-        if (progress >= 0)
-            return progress > 0 && progress < 1
-        if (!supportsWatchState())
-            return false
-        const resumeTicks = Number(item && item.resumeTicks || 0)
-        const runtimeTicks = Number(item && item.runtimeTicks || 0)
-        return isMeaningfulResume(resumeTicks, runtimeTicks)
-    }
-
-    function playbackProgress() {
-        if (progress >= 0)
-            return Math.max(0, Math.min(1, progress))
-        if (!supportsWatchState())
-            return 0
-        const resumeTicks = Number(item && item.resumeTicks || 0)
-        const runtimeTicks = Number(item && item.runtimeTicks || 0)
-        if (!isMeaningfulResume(resumeTicks, runtimeTicks) || runtimeTicks <= 0)
-            return 0
-        return Math.max(0, Math.min(1, resumeTicks / runtimeTicks))
     }
 
     function titleText() {

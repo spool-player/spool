@@ -480,6 +480,19 @@ TestCase {
                     + " never shows bar")
         }
 
+        const audiobook = createTemporaryObject(cardComponent, testCase, {
+                                                    "kind": "square",
+                                                    "item": {
+                                                        "itemType": "AudioBook",
+                                                        "title": "Long Listen",
+                                                        "played": true,
+                                                        "resumeTicks": 1800 * ticksPerSecond,
+                                                        "runtimeTicks": hourTicks
+                                                    }
+                                                })
+        compare(findByObjectName(audiobook, "mediaCardStateBadge").visible, false)
+        verify(findByObjectName(audiobook, "mediaCardProgressBar").visible, "an audiobook keeps its progress bar")
+
         const liveCard = createTemporaryObject(cardComponent, testCase, {
                                                    "kind": "landscape",
                                                    "item": {
