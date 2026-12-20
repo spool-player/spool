@@ -1193,4 +1193,46 @@ TestCase {
             Platform.touchscreen = previousTouch
         }
     }
+
+    function test_speedToastFromMenuAndSeekBarSpeedIndicator() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay)
+        overlay.controlsVisible = true
+        waitForRendering(overlay)
+
+        const seekBar = Utils.find(overlay, it => it.objectName === "playerSeekBar")
+        const durationLabel = Utils.find(seekBar, it => it.objectName === "seekDurationLabel")
+        verify(seekBar && durationLabel)
+        // At 1x speed, duration label carries no speed indicator.
+        verify(durationLabel.text.indexOf("×") < 0, "1x playback must not show a speed badge in seek label")
+
+        // Open settings menu (which disables keyboard speed shortcuts) and step speed to 1.25x.
+        overlay.openMenu("debug")
+        tryVerify(() => overlay.menuKind === "debug")
+        verify(!overlay.playbackSpeedShortcutsEnabled, "shortcuts are disabled while menu is open")
+
+        overlay.adjustPlaybackSpeed(1)
+        compare(player.effectivePlaybackSpeed, 1.25)
+        waitForRendering(overlay)
+
+        const speedToast = Utils.find(overlay, it => it.objectName === "playerSpeedFeedback")
+        verify(speedToast && speedToast.visible, "speed toast must appear even when shortcuts are disabled")
+        verify(Utils.text(speedToast, "Playback speed 1.25×"), "speed toast reports 1.25×")
+        verify(durationLabel.text.indexOf("1.25×") >= 0, "seek bar time label must carry 1.25× while speed is not 1x: "
+               + durationLabel.text)
+
+        // Direct text entry in menu also updates toast and seek bar label.
+        verify(overlay.applyPlaybackSpeedText("1.5"))
+        compare(player.effectivePlaybackSpeed, 1.5)
+        verify(speedToast.visible)
+        verify(Utils.text(speedToast, "Playback speed 1.50×"))
+        verify(durationLabel.text.indexOf("1.5×") >= 0, "seek bar time label carries 1.5×: " + durationLabel.text)
+
+        // Returning to 1x removes speed from seek bar label, while still showing toast.
+        overlay.applyPlaybackSpeedText("1")
+        compare(player.effectivePlaybackSpeed, 1)
+        verify(speedToast.visible)
+        verify(Utils.text(speedToast, "Playback speed 1.00×"))
+        verify(durationLabel.text.indexOf("×") < 0, "returning to 1x removes speed indicator from seek label")
+    }
 }

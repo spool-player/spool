@@ -50,6 +50,7 @@ FocusScope {
     property bool canMinimize: false
 
     property bool tooltipSessionHadFile: false
+    property real lastObservedSpeed: 1
     property bool controlsVisible: false
     property double timelineSeconds: 0
     property string focusZone: "timeline"
@@ -1162,6 +1163,10 @@ FocusScope {
         return Number(value || 1).toFixed(2) + "×"
     }
 
+    function showSpeedFeedback(message) {
+        input.showSpeedFeedback(message)
+    }
+
     function applyPlaybackSpeedText(text) {
         const trimmed = String(text).trim()
         if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(trimmed))
@@ -1169,13 +1174,23 @@ FocusScope {
         const value = Number(trimmed)
         if (!Number.isFinite(value) || value < 0.25 || value > 4)
             return false
+        lastObservedSpeed = value
         player.setPlaybackSpeed(value)
+        showSpeedFeedback(qsTr("Playback speed %1").arg(formatPlaybackSpeed(value)))
         return true
     }
 
     function adjustPlaybackSpeed(direction) {
-        if (hasPlayer && !playbackSpeedLocked)
-            player.stepPlaybackSpeed(direction)
+        if (!hasPlayer)
+            return
+        if (playbackSpeedLocked) {
+            showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
+            return
+        }
+        const speed = player.stepPlaybackSpeed(direction)
+        const reported = Number.isFinite(Number(speed)) ? Number(speed) : Number(player.effectivePlaybackSpeed || 1)
+        lastObservedSpeed = reported
+        showSpeedFeedback(qsTr("Playback speed %1").arg(formatPlaybackSpeed(reported)))
     }
 
     function adjustAppVolume(direction) {
@@ -1691,15 +1706,29 @@ FocusScope {
 
         function onSessionActiveChanged() {
             if (player.sessionActive) {
+                overlay.lastObservedSpeed = Number(player.effectivePlaybackSpeed || 1)
                 // A now playing stage is only the chrome and the cover, so it
                 // opens with the controls already up rather than on a keypress.
                 if (overlay.audioOnly)
                     overlay.showControls("actions")
                 return
             }
+            overlay.lastObservedSpeed = 1
             if (overlay.tooltipSessionHadFile)
                 Settings.completePlayerControlTooltipSession()
             overlay.tooltipSessionHadFile = false
+        }
+
+        function onEffectivePlaybackSpeedChanged() {
+            const speed = Number(player.effectivePlaybackSpeed || 1)
+            if (!overlay.hasPlayer || !overlay.visible || !Number.isFinite(speed)) {
+                overlay.lastObservedSpeed = Number.isFinite(speed) ? speed : 1
+                return
+            }
+            if (Math.abs(speed - overlay.lastObservedSpeed) < 0.005)
+                return
+            overlay.lastObservedSpeed = speed
+            overlay.showSpeedFeedback(qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed)))
         }
     }
 
@@ -1715,6 +1744,7 @@ FocusScope {
     }
 
     Rectangle {
+        objectName: "playerSpeedFeedback"
         anchors.top: parent.top
         anchors.topMargin: overlay.dp(52)
         anchors.horizontalCenter: parent.horizontalCenter
@@ -1722,8 +1752,8 @@ FocusScope {
         height: Math.ceil(speedLabel.implicitHeight) + overlay.dp(20)
         radius: Theme.radiusMedium
         color: "#E0161616"
-        visible: overlay.playbackSpeedShortcutsEnabled && input.speedFeedback.length > 0
-        z: 30
+        visible: overlay.hasPlayer && input.speedFeedback.length > 0
+        z: 55
 
         AppText {
             id: speedLabel

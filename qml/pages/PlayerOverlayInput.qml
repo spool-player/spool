@@ -68,6 +68,11 @@ Item {
         onTriggered: root.speedFeedback = ""
     }
 
+    function showSpeedFeedback(message) {
+        speedFeedback = message
+        speedFeedbackTimer.restart()
+    }
+
     function pressed(key, repeat) {
         // These actions run on release, but their press belongs to Spool too.
         // Otherwise an unhandled press could also trigger the user's mpv binding.
@@ -338,14 +343,13 @@ Item {
         if (phase === "press" && speedAction !== Shortcuts.NoAction && overlay.playbackSpeedShortcutsEnabled) {
             if (!repeat) {
                 if (overlay.playbackSpeedLocked) {
-                    speedFeedback = qsTr("Playback speed is controlled by SyncPlay")
+                    showSpeedFeedback(qsTr("Playback speed is controlled by SyncPlay"))
                 } else {
                     const direction = speedAction === Shortcuts.DecreaseSpeed ? -1 : speedAction
                                                                                 === Shortcuts.IncreaseSpeed ? 1 : 0
                     const speed = overlay.player.stepPlaybackSpeed(direction)
-                    speedFeedback = qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed))
+                    showSpeedFeedback(qsTr("Playback speed %1").arg(overlay.formatPlaybackSpeed(speed)))
                 }
-                speedFeedbackTimer.restart()
             }
             return true
         }

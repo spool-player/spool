@@ -188,6 +188,14 @@
         <source>Guide</source>
         <translation>Guide</translation>
     </message>
+    <message>
+        <source>Playback speed %1</source>
+        <translation>Playback speed %1</translation>
+    </message>
+    <message>
+        <source>Playback speed is controlled by SyncPlay</source>
+        <translation>Playback speed is controlled by SyncPlay</translation>
+    </message>
 </context>
 <context>
     <name>PlayerQueuePanel</name>

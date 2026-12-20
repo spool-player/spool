@@ -41,6 +41,16 @@ Item {
         return overlay.dp(value)
     }
 
+    function speedBadgeText() {
+        if (!overlay.hasPlayer)
+            return ""
+        const speed = Number(overlay.player.effectivePlaybackSpeed || 1)
+        if (!Number.isFinite(speed) || Math.abs(speed - 1) < 0.005)
+            return ""
+        const rounded = Math.round(speed * 100) / 100
+        return String(rounded) + "×"
+    }
+
     function endsAtText() {
         // A track is over in minutes: the clock time it ends at is noise.
         if (liveMode || overlay.audioOnly || !overlay.hasPlayer || overlay.player.durationSeconds <= 0)
@@ -111,12 +121,23 @@ Item {
         maximumLineCount: 1
         elide: Text.ElideRight
         text: {
-            if (root.liveMode)
-                return root.overlay.liveUntil
+            const speedText = root.speedBadgeText()
+            if (root.liveMode) {
+                const liveParts = []
+                if (speedText.length > 0)
+                    liveParts.push(speedText)
+                if (root.overlay.liveUntil.length > 0)
+                    liveParts.push(root.overlay.liveUntil)
+                return liveParts.join("  ·  ")
+            }
             const duration = root.overlay.hasPlayer ? root.overlay.player.durationSeconds : 0
             const endsAt = root.endsAtText()
-            return endsAt.length > 0 ? root.overlay.formatClock(duration) + "  ·  " + endsAt : root.overlay.formatClock(
-                                           duration)
+            const parts = [root.overlay.formatClock(duration)]
+            if (speedText.length > 0)
+                parts.push(speedText)
+            if (endsAt.length > 0)
+                parts.push(endsAt)
+            return parts.join("  ·  ")
         }
         color: Theme.textSecondary
         font.pixelSize: root.dp(22)
