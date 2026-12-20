@@ -482,6 +482,7 @@ FocusScope {
             height: listView.height
             shell: libraryCard || personCard ? null : root.shell
             kind: libraryCard ? "landscape" : personCard ? "poster" : root.cardKind
+            showWatchState: !libraryCard && !personCard
             item: cardItem || ({})
             titleOverride: libraryCard || personCard ? String(role("name") || "") : ""
             subtitleOverride: libraryCard ? String(badge && badge.detail || role("collectionType") || "") : personCard
@@ -849,6 +850,7 @@ FocusScope {
                 readonly property var previewData: root.dragCardData
                 readonly property var badge: root.cardBadge ? root.cardBadge(previewData) : null
                 kind: libraryCard ? "landscape" : root.cardKind
+                showWatchState: !libraryCard
                 item: libraryCard ? previewData.item || ({}) : previewData
                 titleOverride: libraryCard ? String(previewData.name || "") : ""
                 subtitleOverride: libraryCard ? String(badge && badge.detail || "") : ""
