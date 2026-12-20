@@ -94,6 +94,9 @@ public:
     };
     using ItemResolver = std::function<QCoro::Task<ResolvedItems>(QStringList)>;
     static constexpr int kMaxDeferredRestoreRetries = 5;
+    // Stop showing an identity that needs authorization again, without
+    // treating the viewer's saved rows as deleted.
+    void suspendItems(const std::function<bool(const QString&)>& owned, ItemResolver resolve);
     QCoro::Task<void> restorePersistedQueue(ItemResolver resolve);
     QCoro::Task<void> retryDeferredRestore(QString accountId = {});
     bool hasDeferredRestore() const
@@ -236,6 +239,7 @@ private:
     bool m_localQueue = true;
     bool m_persistenceDirty = false;
     bool m_restoreInFlight = false;
+    bool m_retryAfterRestore = false;
     bool m_suppressPersistenceSave = false;
     // The saved queue while some of its rows are unavailable: rows[i] is the
     // saved row shown as row i. It outlives the retries of this session and
@@ -251,6 +255,7 @@ private:
     // Playing on into the next episodes keeps what waits; the viewer's own choice does not.
     bool replaceQueue(const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting);
     bool rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped = {});
+    QJsonObject queueState() const;
     QJsonObject savedRow(size_t index) const;
     void writeState(const QJsonObject& state);
     std::optional<WaitingQueue> m_waiting;

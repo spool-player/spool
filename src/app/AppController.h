@@ -95,7 +95,7 @@ public:
     {
         m_remoteTargets = targets;
     }
-    void revokeAccountIdentity(const QString& accountId);
+    void revokeAccountIdentity(const QString& accountId, bool restarting = false);
 
     WatchHistoryModel *watchHistory()
     {

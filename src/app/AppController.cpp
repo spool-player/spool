@@ -687,7 +687,7 @@ void AppController::resetVisibleModels()
     setErrorText({});
 }
 
-void AppController::revokeAccountIdentity(const QString& accountId)
+void AppController::revokeAccountIdentity(const QString& accountId, bool restarting)
 {
     if (m_shuttingDown)
         return;
@@ -703,9 +703,14 @@ void AppController::revokeAccountIdentity(const QString& accountId)
     if (ownsPending)
         m_activePlaybackItem = {};
     // Compared by the id itself: an account that did not start owns waiting rows.
-    m_playQueue->forgetItems(
-        [&](const QString& id) { return id == SourceHub::scoped(accountId, SourceHub::rawId(id)); });
-    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+    const auto owned = [&](const QString& id) { return id == SourceHub::scoped(accountId, SourceHub::rawId(id)); };
+    if (restarting) {
+        m_playQueue->suspendItems(
+            owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+    } else {
+        m_playQueue->forgetItems(owned);
+        m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+    }
     resetVisibleModels();
 }
 

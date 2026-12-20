@@ -940,10 +940,10 @@ void ProviderRegistry::commitSelection(const ProviderAccount& candidate)
         const bool conflict = family ? other.activationIdentity != candidate.activationIdentity
                                      : !candidate.group.isEmpty() && other.group == candidate.group;
         if (conflict) {
+            if (other.enabled)
+                revoked.append(other.id);
             other.enabled = false;
             retired.append(other.id);
-            if (family && m_running.value(other.id).provider)
-                revoked.append(other.id);
         }
     }
     for (const auto& id : revoked)
@@ -1301,7 +1301,7 @@ void ProviderRegistry::stop(const QString& sourceId, bool revokeIdentity)
     if (revokeIdentity && m_running.value(sourceId).provider) {
         const auto *entry = account(sourceId);
         if (entry && !entry->activationFamily.isEmpty())
-            emit accountIdentityRevoked(sourceId);
+            emit accountIdentityRevoked(sourceId, true);
     }
     stopPublished(sourceId);
 }
@@ -2927,9 +2927,9 @@ void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
         return;
     }
     if (ProviderAccount *entry = account(accountId)) {
-        entry->enabled = false;
+        const bool wasEnabled = std::exchange(entry->enabled, false);
         clearGrants(entry->module, entry->activationFamily);
-        if (!entry->activationFamily.isEmpty() && m_running.value(accountId).provider)
+        if (wasEnabled)
             emit accountIdentityRevoked(accountId);
         stop(accountId);
         persist();

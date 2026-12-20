@@ -245,7 +245,7 @@ signals:
     void sourceStarted(Spool::Provider *provider);
     void sourceStopped(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
-    void accountIdentityRevoked(const QString& accountId);
+    void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
     void accountAdded(const QString& accountId);
     // A deliberate removal, once the new account list is on disk.

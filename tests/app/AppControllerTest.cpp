@@ -587,11 +587,38 @@ void queueFollowsSource()
 void signOutTakesOnlyItsOwnItems()
 {
     Fixture f;
-    f.app->playQueue()->playNow(f.movies(3), 0);
-    f.app->revokeAccountIdentity(QStringLiteral("fedcba98-0000-4000-8000-000000000009"));
+    const QString other = "fedcba98-0000-4000-8000-000000000009";
+    auto items = f.movies(3);
+    auto last = items.back();
+    last.id = SourceHub::scoped(other, "keep");
+    items.push_back(last);
+    const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
+    f.app->playQueue()->playNow(items, 0);
+    f.app->playQueue()->flushPersistence();
+    f.app->revokeAccountIdentity(other);
+    require(!saved().contains(last.id) && saved().contains(f.scoped("m1")), "only that account leaves the saved queue");
     require(f.queue().size() == 3, "signing out of another account leaves the queue alone");
     f.app->revokeAccountIdentity(f.account);
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
+    require(saved().isEmpty(), "the last sign-out also clears the saved queue");
+}
+
+void restartingAccountWaitsForAuthorization()
+{
+    Fixture f;
+    auto *queue = f.app->playQueue();
+    queue->playNow(f.movies(3), 1);
+    queue->setRepeatMode("RepeatAll");
+    f.app->revokeAccountIdentity(f.account, true);
+    const auto stored = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
+    require(!queue->count() && queue->hasDeferredRestore() && stored().contains(f.scoped("m1")),
+        "a restart hides locked titles immediately and keeps their saved IDs");
+    emit f.hub->sourceAvailable(f.account);
+    waitUntil([&] { return queue->count() == 3; }, "an authorized source restores its queue");
+    require(queue->currentIndex() == 1 && queue->repeatMode() == "RepeatAll", "restart keeps the cursor and repeat");
+    f.app->revokeAccountIdentity(f.account, true);
+    f.registry->setAccountEnabled(f.account, false);
+    require(!queue->hasDeferredRestore() && stored().isEmpty(), "turning off an account ends its wait");
 }
 
 void uninstallForgetsQueue()
@@ -779,6 +806,7 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    restartingAccountWaitsForAuthorization();
     uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();

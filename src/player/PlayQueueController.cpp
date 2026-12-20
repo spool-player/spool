@@ -274,16 +274,20 @@ void PlayQueueController::flushPersistence()
         discardPersistedQueue();
         return;
     }
+    writeState(queueState());
+}
+
+QJsonObject PlayQueueController::queueState() const
+{
     QJsonArray items;
     QJsonArray order;
     for (size_t i = 0; i < m_entries.size(); ++i) {
         items.append(savedRow(i));
         order.append(m_order[i]);
     }
-    const QJsonObject root { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
+    return { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
         { QStringLiteral("currentIndex"), currentIndex() }, { QStringLiteral("order"), order },
         { QStringLiteral("shuffled"), m_shuffled }, { QStringLiteral("repeatMode"), m_repeatMode } };
-    writeState(root);
 }
 
 void PlayQueueController::keepWaitingQueue(const QString& payload, const std::vector<int>& remap)
@@ -435,6 +439,39 @@ void PlayQueueController::writeState(const QJsonObject& state)
             QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact)));
 }
 
+void PlayQueueController::suspendItems(const std::function<bool(const QString&)>& owned, ItemResolver resolve)
+{
+    // An answer from the retiring source must not republish a locked title.
+    const bool affected = std::ranges::any_of(m_entries, [&](const auto& item) { return owned(item.id); });
+    if (!affected && !m_restoreInFlight)
+        return;
+    ++m_persistenceGeneration;
+    cancelEpisodeSuccessors();
+    const bool local = m_localQueue && m_persistenceEnabled;
+    if (local && !m_waiting && !m_entries.empty()) {
+        std::vector<int> rows(m_entries.size());
+        std::iota(rows.begin(), rows.end(), 0);
+        m_waiting = WaitingQueue { queueState(), std::move(rows), currentIndex() };
+    }
+    // The model loses even its metadata immediately. Only the saved IDs
+    // wait for the source to be published again after authorization.
+    m_suppressPersistenceSave = true;
+    for (int row = count() - 1; row >= 0; --row) {
+        if (!owned(m_entries[static_cast<size_t>(row)].id))
+            continue;
+        if (m_waiting)
+            m_waiting->rows.erase(m_waiting->rows.begin() + row);
+        removeItem(row);
+    }
+    m_suppressPersistenceSave = false;
+    if (!local)
+        return;
+    if (m_waiting)
+        m_waiting->shownCurrent = currentIndex();
+    flushPersistence();
+    armDeferredRestore(std::move(resolve), {});
+}
+
 void PlayQueueController::forgetItems(const std::function<bool(const QString&)>& owned)
 {
     // A restore that read the queue before this must not bring the items back.
@@ -500,8 +537,12 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
 
 QCoro::Task<void> PlayQueueController::retryDeferredRestore(QString accountId)
 {
-    if (!m_deferredRestorePending || !m_deferredResolver || m_restoreInFlight)
+    if (!m_deferredRestorePending || !m_deferredResolver)
         co_return;
+    if (m_restoreInFlight) {
+        m_retryAfterRestore = true;
+        co_return;
+    }
     if (m_deferredRestoreGeneration != m_persistenceGeneration) {
         clearDeferredRestore();
         co_return;
@@ -528,8 +569,11 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
     const QPointer<PlayQueueController> guard(this);
     m_restoreInFlight = true;
     const auto finishInFlight = qScopeGuard([guard] {
-        if (guard)
-            guard->m_restoreInFlight = false;
+        if (!guard)
+            return;
+        guard->m_restoreInFlight = false;
+        if (std::exchange(guard->m_retryAfterRestore, false))
+            guard->retryDeferredRestore();
     });
     const quint64 generation = m_persistenceGeneration;
     const QString payload = co_await m_database->loadSettingAsync(QString::fromLatin1(kQueueStateKey));
