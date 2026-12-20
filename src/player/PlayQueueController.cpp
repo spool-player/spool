@@ -361,8 +361,11 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
     }
     std::vector<int> origin;
     QSet<int> remaining;
+    QSet<QString> held;
     for (const MovieItem& entry : m_entries) {
-        const auto rows = known.find(key(entry.id, entry.playlistItemId));
+        const auto identity = key(entry.id, entry.playlistItemId);
+        held.insert(identity);
+        const auto rows = known.find(identity);
         origin.push_back(rows == known.end() || rows->isEmpty() ? -1 : rows->takeFirst());
         remaining.insert(origin.back());
     }
@@ -372,8 +375,12 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
         if (shown[static_cast<size_t>(row)]) {
             if (remaining.contains(row))
                 previous = row;
-        } else if (!dropped || !dropped(before.at(row).toObject().value(QStringLiteral("id")).toString())) {
-            following[previous].append(row);
+        } else {
+            const auto item = before.at(row).toObject();
+            const auto id = item.value(QStringLiteral("id")).toString();
+            if (!held.contains(key(id, item.value(QStringLiteral("playlistItemId")).toString()))
+                && !(dropped && dropped(id)))
+                following[previous].append(row);
         }
     }
     if (following.isEmpty()) {

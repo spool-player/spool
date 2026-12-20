@@ -243,7 +243,8 @@ private:
     bool m_suppressPersistenceSave = false;
     // The saved queue while some of its rows are unavailable: rows[i] is the
     // saved row shown as row i. It outlives the retries of this session and
-    // follows the viewer's edits, until another queue replaces this one.
+    // follows edits and automatic successors. Only the viewer's own playNow()
+    // replaces the queue and ends the wait.
     struct WaitingQueue {
         QJsonObject saved;
         std::vector<int> rows;

@@ -284,6 +284,14 @@ void testPersistence()
     database.saveSetting(key, saved);
     const QStringList all = savedIds();
     {
+        PlayQueueController added;
+        bool recovered = false;
+        waitingQueue(added, recovered);
+        added.addToQueue(entries[1]);
+        require(savedIds().count(entries[1].playlistItemId) == 1 && savedIds().size() == 4,
+            "a waiting occurrence queued by the viewer is saved only once");
+    }
+    {
         PlayQueueController edited;
         bool recovered = false;
         waitingQueue(edited, recovered);
@@ -347,7 +355,7 @@ void testPersistence()
                 || state.value("items").toArray().at(state.value("currentIndex").toInt()).toObject().value("id")
                     == any.itemAt(any.currentIndex()).id;
             require(any.hasDeferredRestore() && size == any.count() + waits.size() && order.size() == size
-                    && !order.contains(size) && !order.contains(-1) && playingSaved
+                    && std::ranges::all_of(order, [size](int row) { return row >= 0 && row < size; }) && playingSaved
                     && std::ranges::all_of(waits, [&](const QString& id) { return ids.contains(id); }),
                 "no sequence of edits loses a waiting row or leaves an invalid queue");
         }
