@@ -24,7 +24,8 @@ bool isLow(const QString& path);
 qint64 removeRegenerable(const QStringList& directories, const QStringList& logs);
 
 // Deletes what earlier releases cached under cacheRoot and this one never
-// reads: the main network cache, and thumbnails kept in the artwork cache.
+// reads: the main network cache, and the artwork cache whose entries could
+// hold a sign-in token.
 void removeRetiredCaches(const QString& cacheRoot);
 
 // Free space for checks on write paths: re-read at most once a second.
@@ -40,10 +41,15 @@ private:
     bool m_low = false;
 };
 
-// A network disk cache that stores nothing while the volume is low on space.
+// A network disk cache that stores nothing while the volume is low on space,
+// and never writes a credential: Qt keeps each entry's whole address in its
+// file, and some servers take their sign-in token in the address.
 class GuardedDiskCache final : public QNetworkDiskCache {
 public:
     using QNetworkDiskCache::QNetworkDiskCache;
+    QNetworkCacheMetaData metaData(const QUrl& url) override;
+    QIODevice *data(const QUrl& url) override;
+    bool remove(const QUrl& url) override;
     QIODevice *prepare(const QNetworkCacheMetaData& metaData) override;
 
 private:

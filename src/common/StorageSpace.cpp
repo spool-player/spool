@@ -1,13 +1,87 @@
 #include "StorageSpace.h"
 
+#include "media/MediaTypes.h"
+
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QStorageInfo>
+#include <QUrlQuery>
 
+#include <algorithm>
+#include <array>
 #include <utility>
 
 namespace Spool::StorageSpace {
+
+namespace {
+
+    // The address an entry is stored under: each credential becomes its
+    // fingerprint, so two accounts on one server still keep separate entries.
+    // Qt hands back addresses that went through here already, so a
+    // fingerprint stays as it is.
+    QUrl storedUrl(const QUrl& url)
+    {
+        static const QString marker = QStringLiteral("spool-sha256-");
+        if (!url.hasQuery())
+            return url;
+        QUrlQuery query;
+        bool changed = false;
+        const auto items = QUrlQuery(url).queryItems(QUrl::FullyEncoded);
+        for (const auto& [name, value] : items) {
+            const QString plain = QUrl::fromPercentEncoding(value.toUtf8());
+            QString kept = plain;
+            if (isDiagnosticCredentialKey(QUrl::fromPercentEncoding(name.toUtf8()))) {
+                if (!plain.isEmpty() && !plain.startsWith(marker))
+                    kept = marker
+                        + QString::fromLatin1(
+                            QCryptographicHash::hash(plain.toUtf8(), QCryptographicHash::Sha256).toHex());
+            } else if (const QUrl nested(plain); nested.hasQuery()) {
+                // An address a server is asked to fetch can carry its own.
+                if (const QUrl stored = storedUrl(nested); stored != nested)
+                    kept = stored.toString(QUrl::FullyEncoded);
+            }
+            changed |= kept != plain;
+            query.addQueryItem(name, kept == plain ? value : QString::fromLatin1(QUrl::toPercentEncoding(kept)));
+        }
+        if (!changed)
+            return url;
+        QUrl stored = url;
+        stored.setQuery(query);
+        return stored;
+    }
+
+    // Servers repeat the address they were asked for in several headers, so
+    // only those that decide how long and how to read an entry are kept.
+    QNetworkCacheMetaData storedMetaData(QNetworkCacheMetaData metaData)
+    {
+        static constexpr std::array kept { "age", "cache-control", "content-encoding", "content-length", "content-type",
+            "date", "etag", "expires", "last-modified", "location", "pragma" };
+        metaData.setUrl(storedUrl(metaData.url()));
+        auto headers = metaData.rawHeaders();
+        headers.removeIf([](const QNetworkCacheMetaData::RawHeader& header) {
+            return std::ranges::none_of(
+                kept, [&](const char *name) { return header.first.compare(name, Qt::CaseInsensitive) == 0; });
+        });
+        metaData.setRawHeaders(headers);
+        auto attributes = metaData.attributes();
+        attributes.remove(QNetworkRequest::RedirectionTargetAttribute);
+        metaData.setAttributes(attributes);
+        return metaData;
+    }
+
+    // A redirect is useless without its target, so one that leads to an
+    // address with a credential is not stored at all.
+    bool redirectsToCredential(const QNetworkCacheMetaData& metaData)
+    {
+        return std::ranges::any_of(metaData.rawHeaders(), [](const QNetworkCacheMetaData::RawHeader& header) {
+            const QUrl target = QUrl::fromEncoded(header.second);
+            return header.first.compare("location", Qt::CaseInsensitive) == 0 && storedUrl(target) != target;
+        });
+    }
+
+} // namespace
 
 qint64 availableBytes(const QString& path)
 {
@@ -60,8 +134,7 @@ void removeRetiredCaches(const QString& cacheRoot)
 {
     if (cacheRoot.isEmpty())
         return;
-    for (const QString& retired :
-        { QStringLiteral("network-cache"), QStringLiteral("qml-image-cache/artwork/local-thumbnails-v1") })
+    for (const QString& retired : { QStringLiteral("network-cache"), QStringLiteral("qml-image-cache/artwork") })
         QDir(QDir(cacheRoot).filePath(retired)).removeRecursively();
 }
 
@@ -87,12 +160,29 @@ bool LowSpaceProbe::low()
     return m_low;
 }
 
+QNetworkCacheMetaData GuardedDiskCache::metaData(const QUrl& url)
+{
+    return QNetworkDiskCache::metaData(storedUrl(url));
+}
+
+QIODevice *GuardedDiskCache::data(const QUrl& url)
+{
+    return QNetworkDiskCache::data(storedUrl(url));
+}
+
+bool GuardedDiskCache::remove(const QUrl& url)
+{
+    return QNetworkDiskCache::remove(storedUrl(url));
+}
+
+// Every entry is written through here, also one Qt refreshes after a server
+// answered "not modified".
 QIODevice *GuardedDiskCache::prepare(const QNetworkCacheMetaData& metaData)
 {
     m_space.setPath(cacheDirectory());
-    if (m_space.low())
+    if (m_space.low() || redirectsToCredential(metaData))
         return nullptr;
-    return QNetworkDiskCache::prepare(metaData);
+    return QNetworkDiskCache::prepare(storedMetaData(metaData));
 }
 
 } // namespace Spool::StorageSpace
