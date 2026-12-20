@@ -317,6 +317,43 @@ void testMergeAndScope(const QString& path)
     require(!home.providerFilterActive() && home.hiddenProviderIds().isEmpty() && home.resumeItems()->count() == 6
             && home.latestLibraryRows().size() == 3,
         "All providers restores the complete merged home");
+
+    // Start each refresh cold, before a disk read could supply fallback cards.
+    HomeModelController writer(&database, &hub, &prefetch, libraryModel);
+    const auto savedCount = [&] {
+        HomeModelController reader(&database, &hub, &prefetch, libraryModel);
+        // An absent payload would leave this sentinel in place.
+        reader.applyCachedPayload(payload(libraries.front(), movie(hub.scoped(alpha, "sentinel"))));
+        reader.loadCachedPayload();
+        QCoro::waitFor(database.loadSettingAsync("cache-read-barrier"));
+        return reader.resumeItems()->count();
+    };
+    writer.refresh(libraries);
+    require(savedCount() == 6, "a merged Home is saved");
+    for (auto *source : sources) {
+        auto *catalog = static_cast<HomeCatalog *>(source);
+        catalog->resume.clear();
+        catalog->next.clear();
+        catalog->latest.clear();
+    }
+    writer.reset();
+    betaSource->failResume = true;
+    writer.refresh(libraries);
+    require(savedCount() == 6, "one failed account cannot replace the saved Home with empty shelves");
+    writer.refreshPlaybackRows();
+    require(savedCount() == 6, "a failed playback feed also preserves the saved Home");
+    betaSource->failResume = false;
+    betaSource->available = false;
+    writer.invalidate();
+    writer.refresh(libraries);
+    require(savedCount() == 6, "an account still starting cannot erase the saved Home");
+    betaSource->available = true;
+    writer.invalidate();
+    writer.publishLibraries(libraries, false);
+    require(savedCount() == 6, "empty shelves cannot erase Home while a library listing is missing");
+    writer.publishLibraries(libraries, true);
+    require(savedCount() == 0 && writer.latestLibraryRows().isEmpty(),
+        "once every account answers, an empty Home replaces the saved shelves");
 }
 
 void testCacheAndFailures()

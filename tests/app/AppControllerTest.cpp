@@ -83,12 +83,17 @@ export function createSource(configuration, sourceHost) {
     const remoteCommands = [];
     const played = [], reports = [], starts = [];
     let offline = false;
+    let listing = 'full';
     let missingPage = false;
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
         describe() { return {capabilities: {reporting: true, itemActions: true, remoteTargets: true, userState: true}}; },
-        libraries() { return {items: [{id: 'films', title: 'Films', collectionType: 'movies'}]}; },
+        setListing(args) { listing = args.state; return {}; },
+        libraries() {
+            if (listing === 'failed') throw new Error('offline');
+            return {items: listing === 'empty' ? [] : [{id: 'films', title: 'Films', collectionType: 'movies'}]};
+        },
         setMissingPage(args) { missingPage = args.enabled; return {}; },
         browse(args) {
             browses.push(String(args.parentId) + '@' + String(args.startIndex) + '+' + String(args.limit));
@@ -602,6 +607,33 @@ void filteredFirstPage()
     require(!browse->loadFailed() && browse->rowCount() == 0, "a valid page with no matching items is empty");
 }
 
+void confirmEmptyLibraries()
+{
+    Fixture f(true, true);
+    auto *libraries = f.app->libraries();
+    waitUntil([&] { return libraries->rowCount() == 2 && !f.app->home()->loading(); }, "both accounts have libraries");
+    const auto refresh = [&](const QString& state) {
+        QCoro::waitFor(f.hub->call(f.account, "setListing", { { "state", state } }));
+        emit f.hub->contentChanged({});
+        waitUntil([&] { return !f.app->home()->loading(); }, "library refresh settles");
+    };
+    refresh("empty");
+    require(libraries->rowCount() == 2 && f.app->libraryRetries() == 1,
+        "an unexpected empty listing keeps that account's libraries and starts a retry");
+    refresh("full");
+    require(
+        libraries->rowCount() == 2 && f.app->libraryRetries() == 0, "a recovered account cancels the pending removal");
+    refresh("failed");
+    require(
+        libraries->rowCount() == 2 && f.app->libraryRetries() == 1, "a failed request also keeps the last libraries");
+    refresh("empty");
+    require(libraries->rowCount() == 2 && f.app->libraryRetries() == 1,
+        "a failed listing does not count as an empty answer");
+    waitUntil([&] { return f.app->libraryRetries() == 0; }, "a second empty listing ends retries");
+    require(libraries->rowCount() == 1 && f.hub->accountOf(libraries->libraryAt(0).id) != f.account,
+        "confirmed removal clears only the empty account's libraries");
+}
+
 void failedFeedPreservesState()
 {
     Fixture f;
@@ -732,6 +764,7 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    confirmEmptyLibraries();
     filteredFirstPage();
     failedFeedPreservesState();
     sourceHiddenFromHomeStillReconciles();

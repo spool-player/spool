@@ -135,6 +135,7 @@ public:
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
     bool containsHomeItem(const HomeQuery& query, const QString& scopedId) const;
+    bool homeAccountsReady(const HomeQuery& query) const;
     QString homeScopeKey(const HomeQuery& query) const;
     QCoro::Task<std::vector<MovieItem>> fetchHomeResumeItems(HomeQuery query, int limit = 24);
     QCoro::Task<std::vector<MovieItem>> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
@@ -180,13 +181,19 @@ public:
     QVariantList accountStatus() const;
     int inFlightRequests() const;
 
-    // Every browsed account's libraries, and the accounts whose listing failed:
-    // their libraries are missing, not empty.
+    // Keep an account's last libraries until it answers, and confirm a
+    // transition to no libraries with a second successful reading.
     struct LibraryListing {
         std::vector<LibraryItem> libraries;
         QStringList unavailableAccounts;
+        QSet<QString> unconfirmedEmptyAccounts;
+        bool complete() const
+        {
+            return unavailableAccounts.isEmpty() && unconfirmedEmptyAccounts.isEmpty();
+        }
     };
-    QCoro::Task<LibraryListing> fetchLibraryListing();
+    QCoro::Task<LibraryListing> fetchLibraryListing(
+        std::vector<LibraryItem> previous = {}, QSet<QString> confirmEmpty = {});
 
     enum class ItemLookupFailure {
         Transient,

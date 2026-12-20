@@ -110,6 +110,7 @@ public:
     void loadCachedPayload();
     void refresh(const std::vector<LibraryItem>& libraries);
     void setLibrariesLoading(bool loading);
+    void publishLibraries(const std::vector<LibraryItem>& libraries, bool complete);
     void recordLibraryUse(const LibraryItem& library);
     void upsertResumeItem(MovieItem item, qint64 positionTicks);
     void updateResumeTicks(const QString& itemId, qint64 positionTicks);
@@ -146,15 +147,15 @@ private:
         const std::vector<MovieItem>& nextUpItems, const std::vector<PendingLatestLibrarySection>& sections) const;
     QCoro::Task<void> loadCachedPayloadAsync();
     QString payloadCacheKey() const;
-    void saveCachedPayload(const QJsonObject& payload);
+    void saveCachedPayload(const QJsonObject& payload, bool feedsComplete);
     QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation, Release release);
     void reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp);
 
     void updateProviderScope();
     void setHiddenProviderIds(QStringList moduleIds);
     void storeHiddenProviderIds(const QStringList& moduleIds);
-    QCoro::Task<std::vector<MovieItem>> fetchResumeItems(std::shared_ptr<QSet<QString>> failed = {});
-    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(std::shared_ptr<QSet<QString>> failed = {});
+    QCoro::Task<std::vector<MovieItem>> fetchResumeItems(std::shared_ptr<QSet<QString>> failed);
+    QCoro::Task<std::vector<MovieItem>> fetchNextUpEpisodes(std::shared_ptr<QSet<QString>> failed);
     DatabaseManager *m_database = nullptr;
     Catalog *m_api = nullptr;
     LibraryPrefetchController *m_prefetch = nullptr;
@@ -180,6 +181,8 @@ private:
     QHash<QString, MovieItem> m_optimisticNextUp;
     bool m_refreshInFlight = false;
     bool m_librariesLoading = false;
+    bool m_librariesComplete = true;
+    bool m_latestComplete = false;
     bool m_loaded = false;
     bool m_networkResultsPublished = false;
     QStringList m_recentLibraryIds;

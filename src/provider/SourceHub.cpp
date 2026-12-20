@@ -994,6 +994,21 @@ bool SourceHub::containsHomeItem(const HomeQuery& query, const QString& scopedId
         && !query.hiddenModuleIds.contains(m_homeAccountModules.value(entry->accountId));
 }
 
+bool SourceHub::homeAccountsReady(const HomeQuery& query) const
+{
+    if (!m_registry->restored() || m_registry->accountListUnreadable())
+        return false;
+    for (const auto& account : m_registry->expectedAccountIds()) {
+        if (query.hiddenModuleIds.contains(m_homeAccountModules.value(account)))
+            continue;
+        const auto *provider = source(account);
+        if (!provider || !provider->ready() || m_homeUnavailableAccounts.contains(account)
+            || m_accountConnectionStates.value(account) != QStringLiteral("active"))
+            return false;
+    }
+    return true;
+}
+
 QString SourceHub::homeScopeKey(const HomeQuery& query) const
 {
     QStringList keys;
@@ -1927,19 +1942,30 @@ QCoro::Task<std::vector<LibraryItem>> SourceHub::fetchLibraries()
     co_return (co_await fetchLibraryListing()).libraries;
 }
 
-QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing()
+QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing(
+    std::vector<LibraryItem> previous, QSet<QString> confirmEmpty)
 {
     const QPointer<SourceHub> guard(this);
     std::vector<std::pair<QString, QCoro::Task<std::vector<LibraryItem>>>> pending;
     for (Provider *provider : sources())
         pending.emplace_back(provider->id(), provider->catalog()->fetchLibraries());
     LibraryListing listing;
+    const auto retain = [&](const QString& accountId) {
+        const auto before = listing.libraries.size();
+        for (const auto& library : previous) {
+            if (accountOf(library.id) == accountId)
+                listing.libraries.push_back(library);
+        }
+        return listing.libraries.size() != before;
+    };
     QStringList recovered;
     for (auto& [accountId, task] : pending) {
         try {
             auto libraries = co_await std::move(task);
             if (!guard)
                 co_return listing;
+            if (libraries.empty() && !confirmEmpty.contains(accountId) && retain(accountId))
+                listing.unconfirmedEmptyAccounts.insert(accountId);
             for (LibraryItem& library : libraries) {
                 library.id = scoped(accountId, library.id);
                 listing.libraries.push_back(std::move(library));
@@ -1950,7 +1976,10 @@ QCoro::Task<SourceHub::LibraryListing> SourceHub::fetchLibraryListing()
             // One unreachable server must not hide the others' libraries.
             qWarning().noquote() << "hub: libraries unavailable from" << failureSource(guard, accountId, error);
             listing.unavailableAccounts.append(accountId);
-            if (guard && classifyItemLookupFailure(QString::fromUtf8(error.what())) == ItemLookupFailure::Transient)
+            if (!guard)
+                co_return listing;
+            retain(accountId);
+            if (classifyItemLookupFailure(QString::fromUtf8(error.what())) == ItemLookupFailure::Transient)
                 m_transientlyUnavailableAccounts.insert(accountId);
         }
     }
