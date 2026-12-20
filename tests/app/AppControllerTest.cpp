@@ -199,6 +199,8 @@ export function createSource(configuration, sourceHost) {
         window = std::make_unique<NativeAppWindow>(QStringLiteral("app-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        // Phones default to refusing other devices; these tests are about what they send.
+        app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
             if (isError)
                 ++errorToasts;
