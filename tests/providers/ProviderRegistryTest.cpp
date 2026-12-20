@@ -1299,10 +1299,15 @@ SPOOL_TEST_MAIN("provider-registry")
     require(registry.module(QStringLiteral("spool.jellyfin")), "a bundled provider cannot be removed");
     const auto removed = registry.keptAccountIds();
     QSet<QString> revoked;
+    QSet<QString> restarting;
+    const auto restart = QObject::connect(
+        &registry, &ProviderRegistry::sourceRestarting, [&](const QString& id) { restarting.insert(id); });
     const auto removal = QObject::connect(
         &registry, &ProviderRegistry::accountIdentityRevoked, [&](const QString& id) { revoked.insert(id); });
     QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.test")));
     QObject::disconnect(removal);
+    QObject::disconnect(restart);
+    require(restarting.isEmpty(), "uninstall never suspends watched writes for a removed identity");
     require(revoked == removed, "uninstall revokes every account, including the disabled viewer");
     require(!registry.module(QStringLiteral("fixture.test")) && registry.accountList().empty()
             && !QDir(installs).exists(QStringLiteral("fixture.test")),

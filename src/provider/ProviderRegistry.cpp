@@ -1348,10 +1348,9 @@ void ProviderRegistry::stop(const QString& sourceId, bool revokeIdentity)
     const QString prepared = m_preparing.value(sourceId);
     if (!prepared.isEmpty())
         stopPublished(prepared);
-    if (revokeIdentity && m_running.value(sourceId).provider) {
+    if (const auto *entry = account(sourceId); revokeIdentity && entry && m_running.value(sourceId).provider) {
         emit sourceRestarting(sourceId);
-        const auto *entry = account(sourceId);
-        if (entry && !entry->activationFamily.isEmpty())
+        if (!entry->activationFamily.isEmpty())
             emit accountIdentityRevoked(sourceId, true);
     }
     stopPublished(sourceId);
