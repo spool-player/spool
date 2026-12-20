@@ -1400,6 +1400,8 @@ void ProviderRegistry::persist(bool credentials)
                         m_invalidAccountList = false;
                         for (const auto& id : removed)
                             emit accountRemoved(id);
+                        if (!removed.isEmpty() && ids.isEmpty() && keptAccountIds().isEmpty())
+                            emit lastAccountRemoved();
                     },
                     Qt::QueuedConnection);
             if (!credentials)

@@ -5,6 +5,7 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QDirIterator>
 #include <QHash>
 #include <QHttp1Configuration>
 #include <QImage>
@@ -386,6 +387,24 @@ void settle(ArtworkService& service, const ImageServer& server)
     }
 }
 
+void clearPictures()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "picture cache has an isolated directory");
+    ImageServer server(true);
+    ArtworkService service(directory.path(), 8 * 1024 * 1024, 4 * 1024 * 1024, 1, nullptr);
+    const auto url = server.url("remembered");
+    const auto cached = [&] {
+        QDirIterator files(directory.path(), QDir::Files, QDirIterator::Subdirectories);
+        return files.hasNext();
+    };
+    require(finish(request(service, { url })).first().isEmpty() && cached(), "the picture reaches disk");
+    service.clearCache();
+    SpoolTests::waitUntil([&] { return !cached(); }, "the last viewer's picture is gone");
+    require(finish(request(service, { url })).first().isEmpty() && server.total() == 2,
+        "the next viewer must fetch the picture again");
+}
+
 // A page load: the controller prefetches the first screen, and its delegates
 // ask for the same posters while those prefetches are on their way.
 void pageLoadFetchesOnce(bool diskCache)
@@ -515,6 +534,7 @@ SPOOL_TEST_MAIN("artwork-service")
     prefetchWindow();
     deliveryTicks();
     credentialPolicy();
+    clearPictures();
     pageLoadFetchesOnce(false);
     pageLoadFetchesOnce(true);
     twinsShareOneFetch();

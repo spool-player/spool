@@ -251,6 +251,7 @@ signals:
     void accountAdded(const QString& accountId);
     // A deliberate removal, once the new account list is on disk.
     void accountRemoved(const QString& accountId);
+    void lastAccountRemoved();
     // Setup admission precedes activation so its pending/failed tile stays actionable.
     void accountSetupStarted(const QString& accountId);
     // Selection has committed or settled without changing the viewer.

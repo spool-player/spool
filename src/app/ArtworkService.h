@@ -73,6 +73,7 @@ public:
     void prefetch(const QStringList& urls, bool retarget = false) override;
     void cancelPrefetches() override;
     void cancelRequests();
+    void clearCache();
     void releaseMemory(bool aggressive);
     // Artwork downloads open at once per server: zero adapts to the server's
     // latency and load, a positive number is fixed.

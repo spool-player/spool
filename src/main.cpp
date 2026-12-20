@@ -1193,6 +1193,8 @@ int main(int argc, char **argv)
     auto player = std::make_unique<Spool::PlayerController>(
         &window, hub.playback(), &tlsTrust, Spool::bundledFontsPath(appRootPath));
     player->setTrickplayService(&trickplay);
+    QObject::connect(&providers, &Spool::ProviderRegistry::lastAccountRemoved, artworkService.get(),
+        &Spool::ArtworkService::clearCache);
     QObject::connect(artworkService.get(), &Spool::ArtworkService::fetchingChanged, player.get(),
         &Spool::PlayerController::setBackgroundNetwork);
     player->setBackgroundNetwork(artworkService->fetching());

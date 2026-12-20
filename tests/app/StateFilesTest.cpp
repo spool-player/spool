@@ -343,10 +343,13 @@ void removeWaitingAccount(const QString& directory, bool uninstall = false)
             "a waiting account is named without exposing its configuration");
         QString revoked;
         QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const auto& id) { revoked = id; });
+        bool cleared = false;
+        QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
         if (uninstall)
             QCoro::waitFor(registry.uninstall("fixture.absent"));
         else
             registry.removeAccount(account);
+        SpoolTests::waitUntil([&] { return cleared; }, "the last saved removal clears the shared pictures");
         require(registry.keptAccountIds().isEmpty() && revoked == account,
             "even a disabled waiting account can be removed");
     }
@@ -410,8 +413,11 @@ void missingSource(const QString& directory)
         SettingsController settings(&database, nullptr, nullptr);
         SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
         QCoro::waitFor(sync.loadLocalAsync());
+        bool cleared = false;
+        QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
         registry.removeAccount(account);
-        SpoolTests::waitUntil([&] { return registry.accounts().isEmpty(); }, "another account is removed");
+        SpoolTests::waitUntil([&] { return !registry.accountSaved(account); }, "another account is removed");
+        require(!cleared && registry.accounts().isEmpty(), "a waiting account keeps the shared picture cache");
         QCoreApplication::processEvents();
         require(sync.accountId() == other && sync.status() == u"unloaded"_s,
             "settings sync waits for the kept account, and does not call it removed");
