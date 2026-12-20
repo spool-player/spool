@@ -199,6 +199,7 @@ public:
 
     // Lists the groups of every account that can host one.
     Q_INVOKABLE void refreshGroups();
+    void forgetAccount(const QString& accountId);
     Q_INVOKABLE void createGroup(const QString& accountId, const QString& name);
     // `groupId` is scoped to its account, as refreshGroups() lists it.
     Q_INVOKABLE void joinGroup(const QString& groupId) override;

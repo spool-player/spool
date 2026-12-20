@@ -813,6 +813,17 @@ void stopAcceptance(bool reporting)
     }
 }
 
+void removalStopsOwnedPlayback()
+{
+    Fixture f;
+    f.play();
+    f.app->setSleepTimerMinutes(5);
+    f.app->revokeAccountIdentity("another-account");
+    require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed", "unrelated playback keeps its timer");
+    QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
+    require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "uninstall stops playback and its timer");
+}
+
 void lifecycle(QGuiApplication& application)
 {
     Fixture f;
@@ -863,6 +874,7 @@ SPOOL_TEST_MAIN("app-controller")
     editAfterFailedStop();
     stopAcceptance(true);
     stopAcceptance(false);
+    removalStopsOwnedPlayback();
     lifecycle(application);
     std::cout << "app-controller: shuffle, remote queueing, failed plays and browse refresh passed\n";
     return 0;

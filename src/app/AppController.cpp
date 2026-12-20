@@ -705,8 +705,10 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
         m_playbackLoadGeneration.invalidate();
         setPlaybackTransition(false);
     }
-    if (m_playingAccountId == accountId)
+    if (m_playingAccountId == accountId || SourceHub::belongsTo(m_player->playbackItemId(), accountId)) {
+        cancelSleepTimer();
         m_player->stopWithReason(QStringLiteral("account-identity-changed"));
+    }
     if (ownsPending)
         m_activePlaybackItem = {};
     // Compared by the id itself: an account that did not start owns waiting rows.
@@ -719,6 +721,7 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
         m_playQueue->forgetItems(owned);
         m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     }
+    m_group->forgetAccount(accountId);
     resetVisibleModels();
 }
 

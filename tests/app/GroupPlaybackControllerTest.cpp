@@ -477,6 +477,25 @@ void groupRestartOfThePlayingItem()
     waitUntil([&] { return requests == 2; }, "the group starting the playing item again restarts it here too");
 }
 
+void removedGroupAccount()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    auto *group = app.group();
+    group->refreshGroups();
+    waitUntil([&] { return !group->loadingGroups() && !group->groups().isEmpty(); }, "group names loaded");
+    group->joinGroup(f.hub->scoped(f.account, "room"));
+    waitUntil([&] { return group->enabled(); }, "group joins before account removal");
+    app.revokeAccountIdentity("another-account");
+    require(group->enabled(), "removing another account leaves the group alone");
+    app.revokeAccountIdentity(f.account);
+    group->handleEvent(f.account, { { "type", "joined" }, { "groupId", "room" } });
+    require(!group->enabled() && group->currentGroupName().isEmpty() && group->participants().isEmpty()
+            && group->groups().isEmpty() && Access::timersStopped(*group),
+        "no group membership, list or late join survives removal");
+}
+
 void appRoutesRepeatAndSuppressesSleep()
 {
     Fixture f;
@@ -572,6 +591,7 @@ SPOOL_TEST_MAIN("group-playback-controller")
     queueBroadcastAndHandoff();
     clockDriftAndDisconnect();
     groupPolicyAndEndOfItem();
+    removedGroupAccount();
     appRoutesRepeatAndSuppressesSleep();
     groupRestartOfThePlayingItem();
     appRemoteAppendGoesToGroup();
