@@ -105,6 +105,7 @@ SettingsSyncController::SettingsSyncController(SettingsController *settings, Dat
             --m_pendingLocalCommits;
     });
     connect(registry, &ProviderRegistry::accountsChanged, this, &SettingsSyncController::reconcileAccounts);
+    connect(registry, &ProviderRegistry::accountRemoved, this, &SettingsSyncController::reconcileAccounts);
     connect(registry, &ProviderRegistry::restoredChanged, this, &SettingsSyncController::reconcileAccounts);
     connect(registry, &ProviderRegistry::capabilitiesChanged, this, [this](const QString& account) {
         if (account == m_accountId) {
@@ -351,7 +352,8 @@ QVariantMap SettingsSyncController::states() const
 
 bool SettingsSyncController::accountKept() const
 {
-    return m_registry->accountListUnreadable() || m_registry->keptAccountIds().contains(m_accountId);
+    return !m_registry->accountListSaved() || m_registry->accountSaved(m_accountId)
+        || m_registry->keptAccountIds().contains(m_accountId);
 }
 
 QString SettingsSyncController::status() const
@@ -795,6 +797,19 @@ void SettingsSyncController::reconcileAccounts()
 {
     if (!m_loaded)
         return;
+    // Controls outlive a switch of sync account. Retire them only after a
+    // saved removal, including one that finished while sync was loading.
+    QVariantMap cleared;
+    if (m_registry->restored() && m_registry->accountListSaved()) {
+        const auto kept = m_registry->keptAccountIds();
+        for (const auto& id : m_overrides.keys() + m_audioFilterRecovery.keys()) {
+            if (kept.contains(id) || m_registry->accountSaved(id))
+                continue;
+            m_overrides.remove(id);
+            m_audioFilterRecovery.remove(id);
+            cleared.insert(stateKey(id), QString());
+        }
+    }
     if (m_accountId.isEmpty()) {
         // Prefer accounts that can store a complete document. Preserve
         // connection order among accounts offering the same channels.
@@ -869,9 +884,11 @@ void SettingsSyncController::reconcileAccounts()
             // Keep a selected-account tombstone so removal cannot silently
             // import a different person's settings on this or the next launch.
             m_problem = tr("The settings sync account was removed. Choose a new sync account.");
-            persistControls({ { stateKey(m_accountId), QString() } });
+            cleared.insert(stateKey(m_accountId), QString());
         }
     }
+    if (!cleared.isEmpty())
+        persistControls(cleared);
     emit changed();
 }
 

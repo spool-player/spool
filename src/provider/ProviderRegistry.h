@@ -119,6 +119,10 @@ public:
     {
         return m_accountListSaved;
     }
+    bool accountSaved(const QString& id) const
+    {
+        return m_savedAccountIds.contains(id);
+    }
     // The saved accounts could not be read. This session has none of them, saves
     // none, and cannot tell which were removed.
     bool accountListUnreadable() const

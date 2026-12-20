@@ -406,6 +406,39 @@ void optOutSourceAndRestart()
         "removing the selected source retains an explicit selection prompt instead of importing B");
 }
 
+void removedAccountControls()
+{
+    Server server;
+    const auto a = server.add("a");
+    const auto b = server.add("b");
+    Replica replica(server, "removal");
+    const auto controls
+        = { QStringLiteral("settingsSync/overrides"), QStringLiteral("settingsSync/audioFilterRecovery") };
+    replica.database.saveSetting("settingsSync/accountId", a);
+    replica.database.saveSetting("settingsSync/enabled", "false");
+    const QJsonObject recovery { { "key", "saved-key" }, { "outputSecret", "saved-secret" } };
+    const QJsonObject exclusions { { "theme/reducedMotion", false } };
+    for (const auto& key : controls) {
+        const auto row = key.endsWith("overrides") ? exclusions : recovery;
+        replica.database.saveSetting(
+            key, QString::fromUtf8(QJsonDocument(QJsonObject { { a, row }, { b, row } }).toJson()));
+    }
+    replica.load();
+    for (const auto& id : { b, a }) {
+        server.registry->removeAccount(id);
+        waitUntil([&] { return !server.registry->keptAccountIds().contains(id) && !server.registry->accountSaved(id); },
+            "the account removal was saved");
+        for (const auto& key : controls) {
+            const auto rows
+                = QJsonDocument::fromJson(QCoro::waitFor(replica.database.loadSettingAsync(key)).toUtf8()).object();
+            require(!rows.contains(id) && rows.contains(a) == (id == b),
+                "only the removed account loses its exclusions and recovery secrets");
+        }
+    }
+    require(QCoro::waitFor(replica.database.loadSettingAsync("settingsSync/accountId")) == a,
+        "the selected-account tombstone prevents automatic import");
+}
+
 void editDeferralMalformedAndPolicy()
 {
     Server server;
@@ -1235,6 +1268,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
     optOutSourceAndRestart();
+    removedAccountControls();
     editDeferralMalformedAndPolicy();
     persistentSelectionOrder();
     interruptedBootstrapAndSourceCancellation();
