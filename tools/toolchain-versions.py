@@ -125,7 +125,9 @@ def outputs(root, mpv_revision):
         "key_android_qt": android_qt_key,
         "key_android_deps": android_deps,
         "key_webos_deps": webos_deps,
-        "key_webos_build": fingerprint(root, mpv, files=("build-ipk.sh", "tools/lib/build-common.sh")),
+        "key_webos_build": fingerprint(root, mpv, files=(
+            "build-ipk.sh", "tools/lib/build-common.sh", "src/platform/webos/WebOSMpvRuntime.cpp",
+        )),
         "key_windows_qt": fingerprint(root, qt["version"], qt["windowsKit"], qcoro, files=(
             f"{MANIFESTS}/qt-windows.json", "tools/windows/install-qt.ps1", "tools/windows/install-qcoro.ps1",
         )),
