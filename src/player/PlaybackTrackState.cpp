@@ -65,6 +65,7 @@ void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferen
     m_audioTracks.clear();
     m_audioIds.clear();
     m_selectedAudioIndex = -1;
+    clearChapters();
 }
 
 int PlaybackTrackState::takeSecondarySubtitleTarget()

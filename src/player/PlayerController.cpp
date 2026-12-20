@@ -2031,6 +2031,7 @@ void PlayerController::playSession(
     notifyPositionChanged();
     emit playbackStateChanged();
     emit tracksChanged();
+    emit chaptersChanged();
     emit segmentsChanged();
     emit trickplayChanged();
     if (generation != m_playGeneration)
@@ -4644,6 +4645,11 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 m_tracks.setChapters(chapters);
                 qInfo() << "player: chapters" << chapters.size();
                 emit chaptersChanged();
+            });
+        } else if (strcmp(property->name, "chapter-list") == 0 && property->format == MPV_FORMAT_NONE) {
+            postMpvEvent(generation, [this]() {
+                if (m_tracks.clearChapters())
+                    emit chaptersChanged();
             });
         } else if (strcmp(property->name, "chapter") == 0 && property->format == MPV_FORMAT_INT64) {
             const int chapter = static_cast<int>(*static_cast<int64_t *>(property->data));
