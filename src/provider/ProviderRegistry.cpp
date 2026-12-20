@@ -608,6 +608,8 @@ QString ProviderRegistry::keptAccountsNotice() const
     if (m_restoreFailed)
         return tr("Your saved accounts could not be read. They were left unchanged, and accounts added now are not "
                   "kept. Restart Spool to try again.");
+    if (m_invalidAccountList)
+        return tr("Your saved account list was damaged. Spool kept a copy. You can sign in again.");
     if (m_unloadedAccounts.empty())
         return {};
     return m_unloadedAccounts.size() == 1
@@ -682,11 +684,26 @@ QCoro::Task<void> ProviderRegistry::restore()
     const QVariantMap read = co_await m_database->loadValuesAsync({ kAccountsKey });
     if (!guard)
         co_return;
-    m_restoreFailed = read.isEmpty();
-    if (m_restoreFailed)
-        reportProblem(keptAccountsNotice());
     const QString stored = read.value(kAccountsKey).toString();
-    const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    auto root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    m_restoreFailed = read.isEmpty() || root.value(QStringLiteral("format")).toInt(2) != 2;
+    if (m_restoreFailed) {
+        root = {};
+    } else if (!stored.isEmpty() && !root.value(QStringLiteral("accounts")).isArray()) {
+        // The same damage on a second launch needs no second copy. Never
+        // replace the original if the copy could not be committed.
+        const auto digest = QCryptographicHash::hash(stored.toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto backup = kAccountsKey + QStringLiteral("/invalid/") + QString::fromLatin1(digest);
+        auto saved = m_database->commitSetting(backup, stored);
+        const bool copied = co_await qCoro(saved).result();
+        if (!guard)
+            co_return;
+        m_restoreFailed = !copied;
+        m_invalidAccountList = copied;
+        root = {};
+    }
+    if (accountListUnreadable())
+        reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
     m_activationOptions = root.value(QStringLiteral("activationOptions")).toObject().toVariantMap();
     m_startupChoices = root.value(QStringLiteral("startup")).toObject().toVariantMap();
@@ -1380,6 +1397,7 @@ void ProviderRegistry::persist(bool credentials)
                     [this, ids, removed] {
                         m_savedAccountIds = ids;
                         m_accountListSaved = true;
+                        m_invalidAccountList = false;
                         for (const auto& id : removed)
                             emit accountRemoved(id);
                     },

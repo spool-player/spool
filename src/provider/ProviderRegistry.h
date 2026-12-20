@@ -124,11 +124,11 @@ public:
     {
         return m_savedAccountIds.contains(id);
     }
-    // The saved accounts could not be read. This session has none of them, saves
-    // none, and cannot tell which were removed.
+    // The saved accounts could not be read, so their absence is not proof
+    // of removal. A damaged list must be set aside before saving new ones.
     bool accountListUnreadable() const
     {
-        return m_restoreFailed;
+        return m_restoreFailed || m_invalidAccountList;
     }
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
@@ -396,6 +396,7 @@ private:
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
     bool m_restoreFailed = false;
+    bool m_invalidAccountList = false;
     bool m_accountListSaved = false;
     QStringList m_removedAccounts;
     // Accounts durable state holds: as restored, then as each account save

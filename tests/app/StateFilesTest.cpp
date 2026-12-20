@@ -20,6 +20,7 @@
 #include "providers/local/LocalProvider.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -503,6 +504,31 @@ void missingDatabase(const QString& directory)
     require(read(file) != before, "history of an account the viewer removed still goes");
 }
 
+void damagedAccountList(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
+    const QString key(ProviderAccountsKey);
+    const QString damaged = u"{not a list"_s;
+    database.saveSetting(key, damaged);
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    QCoro::waitFor(registry.restore());
+    require(
+        registry.accountListUnreadable() && !registry.accountListSaved() && !registry.keptAccountsNotice().isEmpty(),
+        "a damaged list is reported and cannot prove an account is gone");
+    const auto id = registry.finishSetup({},
+        { { "module", "fixture.native" }, { "account", "new" }, { "label", "New" },
+            { "configuration", QVariantMap {} } });
+    SpoolTests::waitUntil([&] { return registry.accountSaved(id); }, "a new sign-in can be saved after making a copy");
+    const auto digest = QCryptographicHash::hash(damaged.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const auto backup = key + u"/invalid/"_s + QString::fromLatin1(digest);
+    require(QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
+            && QCoro::waitFor(database.loadSettingAsync(key)).contains(id),
+        "the new list and the unparseable text both survive");
+}
+
 // A read that fails says nothing about what was saved.
 void unreadableDatabase(const QString& directory)
 {
@@ -570,6 +596,7 @@ SPOOL_TEST_MAIN("state-files")
     removeWaitingAccount(directory(u"remove-waiting"_s));
     removeWaitingAccount(directory(u"uninstall-waiting"_s), true);
     missingDatabase(directory(u"missing-database"_s));
+    damagedAccountList(directory(u"damaged-account-list"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
 
     DatabaseManager database;
