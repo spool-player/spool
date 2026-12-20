@@ -471,11 +471,22 @@ QString HomeModelController::payloadCacheKey() const
     return m_sources ? m_sources->homeScopeKey(m_homeQuery) : m_api ? m_api->libraryScopeKey() : QString();
 }
 
-void HomeModelController::saveCachedPayload(const QJsonObject& payload)
+bool HomeModelController::saveCachedPayload(const QJsonObject& payload, bool feedsComplete)
 {
+    if (!m_database)
+        return true;
+    // A cold refresh has no fallback cards yet. Only an answer from every
+    // shelf and account can establish that the saved Home really is empty.
+    const bool empty = payload.value("resumeItems").toArray().isEmpty()
+        && payload.value("nextUpItems").toArray().isEmpty() && payload.value("latestRows").toArray().isEmpty();
+    if (empty
+        && (!feedsComplete || !m_latestComplete || !m_unansweredLibraryAccounts
+            || (m_sources && !m_sources->homeAccountsReady(m_homeQuery, *m_unansweredLibraryAccounts))))
+        return false;
     const QString key = payloadCacheKey();
-    if (m_database && !payload.isEmpty() && !key.isEmpty())
+    if (!key.isEmpty())
         m_database->saveHomePayload(key, kHomePayloadSchemaVersion, payload);
+    return true;
 }
 
 void HomeModelController::setLibrariesLoading(bool loading)
@@ -483,7 +494,19 @@ void HomeModelController::setLibrariesLoading(bool loading)
     if (m_librariesLoading == loading)
         return;
     m_librariesLoading = loading;
+    if (loading)
+        m_unansweredLibraryAccounts.reset();
     emit loadingChanged();
+}
+
+void HomeModelController::publishLibraries(
+    const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts)
+{
+    // A retry can finish with the very same libraries. Keep Home loading
+    // until its row requests have started, even if the listing is partial.
+    m_unansweredLibraryAccounts = unansweredAccounts;
+    refresh(libraries);
+    setLibrariesLoading(false);
 }
 
 void HomeModelController::refresh(const std::vector<LibraryItem>& allLibraries)
@@ -515,6 +538,7 @@ void HomeModelController::refresh(const std::vector<LibraryItem>& allLibraries)
 
     const RequestGeneration::Token generation = m_generation.next();
     m_refreshInFlight = true;
+    m_latestComplete = false;
     if (m_latestLibrarySections.empty()) {
         std::vector<PendingLatestLibrarySection> sections;
         for (const LibraryItem& library : selectedLibraries) {
@@ -551,8 +575,9 @@ QCoro::Task<void> HomeModelController::refreshAsync(
             latestLibraries.push_back(library);
     }
 
-    auto resumeTask = fetchResumeItems();
-    auto nextUpTask = fetchNextUpEpisodes();
+    auto failed = std::make_shared<QSet<QString>>();
+    auto resumeTask = fetchResumeItems(failed);
+    auto nextUpTask = fetchNextUpEpisodes(failed);
     std::vector<QCoro::Task<std::vector<MovieItem>>> latestTasks;
     latestTasks.reserve(latestLibraries.size());
     for (const LibraryItem& library : latestLibraries)
@@ -642,9 +667,12 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     m_refreshInFlight = false;
     // A failed shelf must remain retryable and must not persist a partial
     // result as durable truth.
-    m_loaded = complete;
-    if (complete)
-        saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), latestSections));
+    m_latestComplete = failedLatestOrders.empty();
+    // An empty Home that could not be confirmed is asked for again; one
+    // offline account must not reload shelves that have cards.
+    m_loaded = complete
+        && saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), latestSections),
+            failed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
     const bool latestRowsChanged = updateLatestLibraryRows(std::move(latestSections));
     emit loadingChanged();
 
@@ -904,7 +932,7 @@ QCoro::Task<void> HomeModelController::refreshPlaybackRowsAsync(RequestGeneratio
     sections.reserve(m_latestLibrarySections.size());
     for (const auto& section : m_latestLibrarySections)
         sections.push_back({ section.order, section.library, section.model->movies() });
-    saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), sections));
+    saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), sections), failed->isEmpty());
     m_prefetch->prefetchPosters(m_nextUpItems.movies(), 0, 12, LibraryPrefetchController::ImageKind::Landscape);
 }
 
@@ -913,6 +941,7 @@ void HomeModelController::invalidate(const std::function<bool(const QString&)>& 
     m_generation.invalidate();
     m_playbackRowsGeneration.invalidate();
     m_refreshInFlight = false;
+    m_latestComplete = false;
     m_loaded = false;
     m_networkResultsPublished = false;
     m_cacheGeneration.invalidate();
@@ -960,6 +989,8 @@ void HomeModelController::reset()
     m_optimisticNextUp.clear();
     m_refreshInFlight = false;
     m_librariesLoading = false;
+    m_unansweredLibraryAccounts.emplace();
+    m_latestComplete = false;
     m_loaded = false;
     m_networkResultsPublished = false;
     m_cacheGeneration.invalidate();

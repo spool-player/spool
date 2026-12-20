@@ -491,6 +491,11 @@ TestCase {
                      "h": 900
                  },
                  {
+                     // Short and wide: the overlay's scale is at its smallest here.
+                     w: 1280,
+                     h: 600
+                 },
+                 {
                      "w": 915,
                      "h": 412
                  },
@@ -562,13 +567,13 @@ TestCase {
                     list.currentIndex = list.count - 1
                     tryVerify(() => list.contentY > 0)
                 }
-                if (kind === "debug" && vp.w === 1440) {
+                if (kind === "debug" && vp.w >= 1280) {
                     const speedLabel = Utils.find(menuPanel, it => it.visible && it.text === "Playback speed")
                     verify(speedLabel, "Playback speed label found")
                     const speedRow = Utils.find(menuPanel, it => it.visible && it.stepperVisible === true)
                     verify(speedRow && !speedRow.stepperStacked, "A wide window keeps the speed buttons on the line")
-                    verify(!speedLabel.truncated, "Playback speed must not truncate in dropdown: " + speedLabel.width
-                           + " of " + speedLabel.implicitWidth)
+                    verify(!speedLabel.truncated, "Playback speed must not truncate at " + vp.w + ": "
+                           + speedLabel.width + " of " + speedLabel.implicitWidth)
                 }
             }
             overlay.destroy()

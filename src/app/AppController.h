@@ -323,16 +323,12 @@ private:
     QCoro::Task<void> initializeAsync();
     void resetApplicationState();
     void resetVisibleModels();
-    // A retry reloads quietly and leaves Home alone unless the list changed.
+    // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
     void loadMoreCurrentItems();
     void loadBrowseBlock(int start);
     void loadBrowseIndex();
-    void refreshHomeRows()
-    {
-        m_home->refresh(m_libraries.libraries());
-    }
     void showCurrentItemsPage(const PagedMovieItems& page, const QString& cacheKey, bool append);
     void loadLibraryFilterOptions(const LibraryItem& library, bool deferBrowse);
     enum class BrowseLoad { Reset, UseCache, Refresh };
@@ -450,6 +446,7 @@ private:
     // until every browsed account has answered.
     QTimer m_libraryRetry;
     int m_libraryRetries = 0;
+    QSet<QString> m_unconfirmedEmptyAccounts;
     WatchHistoryModel m_watchHistory;
     // A new lookup may replace m_activePlaybackItem before the old player
     // session emits its final checkpoint, including when the IDs are equal.

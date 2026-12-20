@@ -708,6 +708,7 @@ void AppController::resetVisibleModels()
     m_librariesLoading = false;
     m_libraryRetry.stop();
     m_libraryRetries = 0;
+    m_unconfirmedEmptyAccounts.clear();
     m_browse->clear();
     m_home->reset();
     m_content->reset();
@@ -759,7 +760,7 @@ void AppController::goHome()
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
     else
-        refreshHomeRows();
+        m_home->refresh(m_libraries.libraries());
 }
 
 void AppController::openLibrary(int index)
@@ -2217,19 +2218,19 @@ void AppController::loadLibraries(bool retry)
     }
     const RequestGeneration::Token generation = m_libraryListGeneration.next();
     Async::runLatest(
-        this, m_provider->fetchLibraryListing(), m_libraryListGeneration, generation,
+        this, m_provider->fetchLibraryListing(m_libraries.libraries(), m_unconfirmedEmptyAccounts),
+        m_libraryListGeneration, generation,
         [this, retry](const SourceHub::LibraryListing& listing) {
+            m_unconfirmedEmptyAccounts = listing.unconfirmedEmptyAccounts;
             const std::vector<LibraryItem> previous = m_libraries.libraries();
             m_libraries.setLibraries(listing.libraries);
             if (!retry) {
                 setBusy(false);
-                refreshHomeRows();
                 m_librariesLoading = false;
-                m_home->setLibrariesLoading(false);
-            } else if (m_libraries.libraries() != previous) {
-                refreshHomeRows();
             }
-            if (listing.unavailableAccounts.isEmpty()) {
+            if (!retry || listing.complete() || m_libraries.libraries() != previous)
+                m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts());
+            if (listing.complete()) {
                 m_libraryRetries = 0;
                 return;
             }
@@ -2291,6 +2292,9 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
             descriptor, sourceOffset, kLibraryPageSize, plan.providerQuery, cursor, BrowseScope);
         if (!guard || !guard->m_libraryLoadGeneration.isCurrent(generation))
             co_return BrowsePageResult {};
+        // Check the source page before local filtering discards its total.
+        if (!cursor && missingFirstPage(page))
+            throw std::runtime_error("invalid_pagination");
         sourceOffset += static_cast<int>(page.items.size());
         if (!page.exhausted) {
             if (!page.nextCursor || page.nextCursor->isEmpty() || seen.contains(*page.nextCursor))

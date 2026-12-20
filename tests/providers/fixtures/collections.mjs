@@ -38,7 +38,7 @@ export function createSource(config, sourceHost) {
     return {
         describe() { return {capabilities}; },
         setup(args) {
-            entries = original();
+            entries = args.mode === 'empty' ? [] : original();
             mode = args.mode || '';
             denied = false;
             reads = [];

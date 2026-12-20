@@ -213,6 +213,21 @@ TestCase {
         compare(input.downRepeats, 0)
     }
 
+    function test_repeatedUpRaisesHiddenControls() {
+        overlayStub.controlsVisible = false
+        verify(!input.pressed(Qt.Key_Up, false))
+        compare(controlsShown, 0)
+        verify(input.pressed(Qt.Key_Up, true))
+        compare(controlsShown, 1)
+        compare(overlayStub.focusZone, "timeline")
+    }
+
+    function test_heldDownStillCyclesSubtitlesWhileControlsAreHidden() {
+        overlayStub.controlsVisible = false
+        verify(input.pressed(Qt.Key_Down, true))
+        compare(subtitleCycles, 1)
+    }
+
     function test_reservedKeyPressCannotReachMpv() {
         verify(input.pressed(Qt.Key_F, false))
         compare(fullscreenToggles, 0)

@@ -308,6 +308,8 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
 {
     QElapsedTimer applyTimer;
     applyTimer.start();
+    if (!append && missingFirstPage(page))
+        throw std::runtime_error("invalid_pagination");
     if (!page.exhausted
         && (!page.nextCursor || page.nextCursor->isEmpty() || (append && m_seenCursors.contains(*page.nextCursor)))) {
         m_loadingMore = false;

@@ -667,7 +667,9 @@ Item {
                 if (needed > widest)
                     widest = needed
             }
-            return Math.min(root.dp(440), widest)
+            // In the text's own unit: dp shrinks with the window and the labels do
+            // not, so a dp limit could be narrower than the speed row.
+            return Math.min(Metrics.scaled(440), widest)
         }
 
         Surface {
