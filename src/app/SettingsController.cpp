@@ -291,8 +291,13 @@ QVariant SettingsController::value(const QString& key) const
         return subtitleAppearancePreset();
     if (m_values.contains(key))
         return m_values.value(key);
-    if (const SettingSpec *spec = findSettingSpec(key))
+    if (const SettingSpec *spec = findSettingSpec(key)) {
+        // Before saved values load, report what the switch really does:
+        // phones start with remote control off although the schema says on.
+        if (spec->target == SettingTarget::RemoteControlTargetEnabled)
+            return platformDefaultRemoteControlTargetEnabled();
         return settingDefaultValue(*spec);
+    }
     return {};
 }
 
