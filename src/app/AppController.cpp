@@ -2166,7 +2166,7 @@ void AppController::loadLibraries(bool retry)
                 m_librariesLoading = false;
             }
             if (!retry || listing.complete() || m_libraries.libraries() != previous)
-                m_home->publishLibraries(m_libraries.libraries(), listing.complete());
+                m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts());
             if (listing.complete()) {
                 m_libraryRetries = 0;
                 return;

@@ -135,7 +135,9 @@ public:
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
     bool containsHomeItem(const HomeQuery& query, const QString& scopedId) const;
-    bool homeAccountsReady(const HomeQuery& query) const;
+    // Whether every account behind homeScopeKey() answers. Accounts Home does
+    // not ask (signed out, locked, source missing) have no part in that key.
+    bool homeAccountsReady(const HomeQuery& query, const QSet<QString>& unanswered) const;
     QString homeScopeKey(const HomeQuery& query) const;
     QCoro::Task<std::vector<MovieItem>> fetchHomeResumeItems(HomeQuery query, int limit = 24);
     QCoro::Task<std::vector<MovieItem>> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
@@ -187,6 +189,10 @@ public:
         std::vector<LibraryItem> libraries;
         QStringList unavailableAccounts;
         QSet<QString> unconfirmedEmptyAccounts;
+        QSet<QString> unansweredAccounts() const
+        {
+            return unconfirmedEmptyAccounts + QSet<QString>(unavailableAccounts.cbegin(), unavailableAccounts.cend());
+        }
         bool complete() const
         {
             return unavailableAccounts.isEmpty() && unconfirmedEmptyAccounts.isEmpty();

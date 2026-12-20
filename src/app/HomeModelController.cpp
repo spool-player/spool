@@ -471,21 +471,22 @@ QString HomeModelController::payloadCacheKey() const
     return m_sources ? m_sources->homeScopeKey(m_homeQuery) : m_api ? m_api->libraryScopeKey() : QString();
 }
 
-void HomeModelController::saveCachedPayload(const QJsonObject& payload, bool feedsComplete)
+bool HomeModelController::saveCachedPayload(const QJsonObject& payload, bool feedsComplete)
 {
     if (!m_database)
-        return;
+        return true;
     // A cold refresh has no fallback cards yet. Only an answer from every
     // shelf and account can establish that the saved Home really is empty.
     const bool empty = payload.value("resumeItems").toArray().isEmpty()
         && payload.value("nextUpItems").toArray().isEmpty() && payload.value("latestRows").toArray().isEmpty();
     if (empty
-        && (!feedsComplete || !m_latestComplete || !m_librariesComplete
-            || (m_sources && !m_sources->homeAccountsReady(m_homeQuery))))
-        return;
+        && (!feedsComplete || !m_latestComplete || !m_unansweredLibraryAccounts
+            || (m_sources && !m_sources->homeAccountsReady(m_homeQuery, *m_unansweredLibraryAccounts))))
+        return false;
     const QString key = payloadCacheKey();
     if (!key.isEmpty())
         m_database->saveHomePayload(key, kHomePayloadSchemaVersion, payload);
+    return true;
 }
 
 void HomeModelController::setLibrariesLoading(bool loading)
@@ -494,15 +495,16 @@ void HomeModelController::setLibrariesLoading(bool loading)
         return;
     m_librariesLoading = loading;
     if (loading)
-        m_librariesComplete = false;
+        m_unansweredLibraryAccounts.reset();
     emit loadingChanged();
 }
 
-void HomeModelController::publishLibraries(const std::vector<LibraryItem>& libraries, bool complete)
+void HomeModelController::publishLibraries(
+    const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts)
 {
     // A retry can finish with the very same libraries. Keep Home loading
     // until its row requests have started, even if the listing is partial.
-    m_librariesComplete = complete;
+    m_unansweredLibraryAccounts = unansweredAccounts;
     refresh(libraries);
     setLibrariesLoading(false);
 }
@@ -666,9 +668,10 @@ QCoro::Task<void> HomeModelController::refreshAsync(
     // A failed shelf must remain retryable and must not persist a partial
     // result as durable truth.
     m_latestComplete = failedLatestOrders.empty();
-    m_loaded = complete && failed->isEmpty() && m_librariesComplete;
-    if (complete)
-        saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), latestSections),
+    // An empty Home that could not be confirmed is asked for again; one
+    // offline account must not reload shelves that have cards.
+    m_loaded = complete
+        && saveCachedPayload(payloadFromSections(m_resumeItems.movies(), m_nextUpItems.movies(), latestSections),
             failed->isEmpty() && m_playbackRowsGeneration.isCurrent(playbackGeneration));
     const bool latestRowsChanged = updateLatestLibraryRows(std::move(latestSections));
     emit loadingChanged();
@@ -986,7 +989,7 @@ void HomeModelController::reset()
     m_optimisticNextUp.clear();
     m_refreshInFlight = false;
     m_librariesLoading = false;
-    m_librariesComplete = true;
+    m_unansweredLibraryAccounts.emplace();
     m_latestComplete = false;
     m_loaded = false;
     m_networkResultsPublished = false;

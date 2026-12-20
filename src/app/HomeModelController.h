@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace Spool {
@@ -110,7 +111,7 @@ public:
     void loadCachedPayload();
     void refresh(const std::vector<LibraryItem>& libraries);
     void setLibrariesLoading(bool loading);
-    void publishLibraries(const std::vector<LibraryItem>& libraries, bool complete);
+    void publishLibraries(const std::vector<LibraryItem>& libraries, const QSet<QString>& unansweredAccounts);
     void recordLibraryUse(const LibraryItem& library);
     void upsertResumeItem(MovieItem item, qint64 positionTicks);
     void updateResumeTicks(const QString& itemId, qint64 positionTicks);
@@ -147,7 +148,8 @@ private:
         const std::vector<MovieItem>& nextUpItems, const std::vector<PendingLatestLibrarySection>& sections) const;
     QCoro::Task<void> loadCachedPayloadAsync();
     QString payloadCacheKey() const;
-    void saveCachedPayload(const QJsonObject& payload, bool feedsComplete);
+    // False when an empty Home was not saved because something did not answer.
+    bool saveCachedPayload(const QJsonObject& payload, bool feedsComplete);
     QCoro::Task<void> refreshPlaybackRowsAsync(RequestGeneration::Token generation, Release release);
     void reconcilePlaybackRows(std::vector<MovieItem>& resume, std::vector<MovieItem>& nextUp);
 
@@ -181,7 +183,8 @@ private:
     QHash<QString, MovieItem> m_optimisticNextUp;
     bool m_refreshInFlight = false;
     bool m_librariesLoading = false;
-    bool m_librariesComplete = true;
+    // Accounts missing from the last library listing; unset while one runs.
+    std::optional<QSet<QString>> m_unansweredLibraryAccounts = QSet<QString> {};
     bool m_latestComplete = false;
     bool m_loaded = false;
     bool m_networkResultsPublished = false;

@@ -270,7 +270,12 @@ void testMergeAndScope(const QString& path)
     }
     SourceHub hub(&registry);
     hub.setPlaybackActive(true); // Prevent unrelated background speed probes.
+    // Home never asks an account whose source is missing, so it must not
+    // decide whether an empty Home can be saved.
+    database.saveSetting("providers/accounts/2",
+        R"({"format":2,"accounts":[{"id":"01234567-89ab-4cde-8fab-0123456789ab","module":"home.gone","enabled":true}]})");
     QCoro::waitFor(registry.restore());
+    require(registry.expectedAccountIds().size() == 1 && registry.accounts().isEmpty(), "one account has no source");
     const auto add = [&](const QString& module, const QString& key) {
         const QString id = registry.finishSetup({}, { { "module", module }, { "account", key }, { "label", key } });
         registry.useAccount(id);
@@ -349,11 +354,19 @@ void testMergeAndScope(const QString& path)
     require(savedCount() == 6, "an account still starting cannot erase the saved Home");
     betaSource->available = true;
     writer.invalidate();
-    writer.publishLibraries(libraries, false);
+    writer.publishLibraries(libraries, { beta });
     require(savedCount() == 6, "empty shelves cannot erase Home while a library listing is missing");
-    writer.publishLibraries(libraries, true);
+    writer.publishLibraries(libraries, { QStringLiteral("signed-out") });
     require(savedCount() == 0 && writer.latestLibraryRows().isEmpty(),
-        "once every account answers, an empty Home replaces the saved shelves");
+        "an empty Home is saved once every account it asks answers, whatever the others do");
+
+    betaSource->failResume = true;
+    betaSource->latest.insert(QStringLiteral("lib"), { movie(QStringLiteral("latest")) });
+    writer.invalidate();
+    writer.refresh(libraries);
+    const int requests = betaSource->resumeRequests;
+    writer.refresh(libraries);
+    require(betaSource->resumeRequests == requests, "one failing account does not reload a Home that has cards");
 }
 
 void testCacheAndFailures()

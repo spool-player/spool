@@ -629,7 +629,10 @@ void confirmEmptyLibraries()
     refresh("empty");
     require(libraries->rowCount() == 2 && f.app->libraryRetries() == 1,
         "a failed listing does not count as an empty answer");
-    waitUntil([&] { return f.app->libraryRetries() == 0; }, "a second empty listing ends retries");
+    refresh("failed");
+    require(libraries->rowCount() == 2, "a failure never confirms an empty answer");
+    refresh("empty");
+    require(f.app->libraryRetries() == 0, "a failure in between does not forget the first empty answer");
     require(libraries->rowCount() == 1 && f.hub->accountOf(libraries->libraryAt(0).id) != f.account,
         "confirmed removal clears only the empty account's libraries");
 }

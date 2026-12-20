@@ -309,6 +309,11 @@ SPOOL_TEST_MAIN("browse-session-controller")
         require(rejected && warm.rowCount() == 1 && cache.cachedPage("cached")->items.size() == 1,
             "an empty first page contradicting its total fails without replacing visible or cached rows");
     }
+    inconsistent.seekable = false;
+    inconsistent.exhausted = false;
+    inconsistent.nextCursor = "later";
+    warm.setPage(inconsistent, "elsewhere", false);
+    require(warm.rowCount() == 0 && warm.hasMore(), "an empty first page may continue on its cursor");
     warm.setPage({}, "cached", false);
     cache.storePage("cached", {});
     require(warm.rowCount() == 0 && cache.cachedPage("cached")->items.empty(),

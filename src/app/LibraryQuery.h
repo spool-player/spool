@@ -22,9 +22,11 @@ QVariantMap normalizedLibraryQuery(const QVariantMap& query);
 LibraryQueryPlan planLibraryQuery(const QVariantMap& query, const QVariantMap& filterOptions);
 bool matchesLibraryFilters(const MovieItem& item, const QVariantMap& filters);
 
+// A finished listing that counts rows but sent none is a failed read. An empty
+// page with a cursor is not: the rows may start on the next one.
 inline bool missingFirstPage(const PagedMovieItems& page)
 {
-    return page.startIndex == 0 && page.items.empty() && page.totalRecordCount > 0;
+    return page.exhausted && page.startIndex == 0 && page.items.empty() && page.totalRecordCount > 0;
 }
 
 bool supportsLatestLibraryRow(const LibraryItem& library);
