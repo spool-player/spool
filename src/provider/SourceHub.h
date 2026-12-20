@@ -119,7 +119,7 @@ public:
     // Unlike accountOf(), works even while the source is stopped.
     static bool belongsTo(const QString& id, const QString& accountId)
     {
-        return id == scoped(accountId, rawId(id));
+        return !id.isEmpty() && id == scoped(accountId, rawId(id));
     }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);

@@ -284,6 +284,24 @@ void testPersistence()
     database.saveSetting(key, saved);
     const QStringList all = savedIds();
     {
+        PlayQueueController mixed;
+        mixed.setPersistenceDatabase(&database);
+        QCoro::waitFor(mixed.restorePersistedQueue(resolve));
+        const auto ownsB = [&](const QString& id) { return id == entries[1].id; };
+        mixed.suspendItems(ownsB, [](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            co_return PlayQueueController::ResolvedItems { {}, true, {} };
+        });
+        require(mixed.count() == 3 && mixed.itemAt(1).playlistItemId == "duplicate-a" && stored() == saved,
+            "locking one account keeps another account's queue visible and the original order saved");
+        QCoro::waitFor(mixed.retryDeferredRestore());
+        mixed.suspendItems([&](const QString& id) { return id == entries[0].id; }, resolve);
+        require(mixed.count() == 1 && mixed.itemAt(0).id == entries[3].id && stored() == saved,
+            "a second lock after a failed retry hides only its own rows");
+        QCoro::waitFor(mixed.retryDeferredRestore());
+        require(mixed.count() == 4 && mixed.currentIndex() == savedIndex && stored() == saved,
+            "both accounts return around the original cursor");
+    }
+    {
         PlayQueueController continued;
         bool recovered = false;
         waitingQueue(continued, recovered);

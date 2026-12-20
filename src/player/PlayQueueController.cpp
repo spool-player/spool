@@ -633,7 +633,10 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
     if (entries.empty()) {
         if (resolved.hadTransientFailures) {
             qWarning() << "play queue: keeping saved queue snapshot after transient lookup failure";
-            keepWaitingQueue(payload, remap);
+            // A failed retry leaves the previous rows visible. Keep their
+            // indices as well, so a subsequent lock hides the right rows.
+            if (!m_waiting)
+                keepWaitingQueue(payload, remap);
             armDeferredRestore(std::move(resolve), resolved.deferredAccounts);
             co_return;
         }
