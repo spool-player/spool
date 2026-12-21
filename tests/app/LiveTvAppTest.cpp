@@ -144,6 +144,8 @@ export function createSource(configuration, host) {
         window = std::make_unique<NativeAppWindow>(QStringLiteral("live-tv-app-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        // Phones default to refusing other devices; channel keys arrive as remote commands here.
+        app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
     }
 
     MovieItem item(const QString& account, const char *id)

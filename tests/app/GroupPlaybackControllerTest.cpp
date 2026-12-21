@@ -518,6 +518,7 @@ void appRemoteAppendGoesToGroup()
     Fixture f;
     f.group.reset();
     AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.settings()->setValue(QStringLiteral("remote/acceptCommands"), true); // phones default to off
     app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
     waitUntil([&] { return app.group()->enabled(); }, "app group joins");
     emit f.hub->accountEvent(f.account, QStringLiteral("remote"),
