@@ -3106,7 +3106,11 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
     emit accountsChanged();
     m_removalSave = persist(true, ids);
     auto saved = *m_removalSave;
-    const bool committed = co_await qCoro(saved).result();
+    // The worker can answer a rejected write before this resumes, and QCoro
+    // then never suspends: the whole commit or rollback would land inside the
+    // caller's removeAccount(). Resume through the event loop so a staged
+    // removal is always its own turn, as an install activation already is.
+    const bool committed = co_await Async::deferred(saved);
     if (!guard)
         co_return false;
     if (committed) {
