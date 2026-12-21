@@ -237,6 +237,9 @@ jobs:
       - name: Check release artifacts stay separable from build inputs
         run: bash tools/check-release-artifacts.sh
 
+      - name: Test Windows dependency retries
+        run: pwsh -NoProfile -File tests/tools/DependencyDownloadTest.ps1
+
       - name: Check the toolchain pin is the only Qt and FFmpeg version
         run: bash tools/toolchain-versions.sh --check
 
@@ -1730,6 +1733,8 @@ jobs:
       SPOOL_QCORO_ROOT: C:\Qt\${{ needs.toolchain.outputs.qcoro_windows_prefix }}
       SCCACHE_DIR: ${{ github.workspace }}\.sccache
       SCCACHE_CACHE_SIZE: 1G
+      GIT_HTTP_LOW_SPEED_LIMIT: 1024
+      GIT_HTTP_LOW_SPEED_TIME: 120
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
@@ -1830,21 +1835,24 @@ jobs:
           version: v0.18.0
 
       - name: Restore Windows compiler cache
+        if: ${{ !inputs.release }}
         id: sccache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: windows-sccache-${{ steps.windows-tools.outputs.msvc }}-${{ github.sha }}
-          restore-keys: windows-sccache-${{ steps.windows-tools.outputs.msvc }}-
+          key: windows-sccache-v2-${{ steps.windows-tools.outputs.msvc }}-${{ needs.toolchain.outputs.compiler_week }}
+          restore-keys: windows-sccache-v2-${{ steps.windows-tools.outputs.msvc }}-
 
       - name: Build application
         shell: pwsh
         env:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
-        run: tools\windows\build.ps1 -Clean -UseSccache -CMakeArguments '-DSPOOL_TEST_RENDER_BACKEND=opengl'
+        run: |
+          tools\windows\build.ps1 -Clean -UseSccache -CMakeArguments '-DSPOOL_TEST_RENDER_BACKEND=opengl'
+          sccache --show-stats
 
       - name: Save Windows compiler cache
-        if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && steps.sccache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && !inputs.cache_only && steps.sccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
           path: ${{ env.SCCACHE_DIR }}
