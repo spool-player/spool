@@ -44,7 +44,8 @@ int PlaybackTrackState::currentChapter() const
     return m_currentChapter;
 }
 
-void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferences, bool carrySecondary)
+void PlaybackTrackState::resetForPlayback(
+    const SeriesTrackPreferences& preferences, bool carrySecondary, bool restartingSession)
 {
     m_pendingSecondary.reset();
     if (carrySecondary) {
@@ -65,6 +66,10 @@ void PlaybackTrackState::resetForPlayback(const SeriesTrackPreferences& preferen
     m_audioTracks.clear();
     m_audioIds.clear();
     m_selectedAudioIndex = -1;
+    // Chapters belong to the item, even when a retry or quality change
+    // replaces the underlying streams and their track IDs.
+    if (!restartingSession)
+        clearChapters();
 }
 
 int PlaybackTrackState::takeSecondarySubtitleTarget()

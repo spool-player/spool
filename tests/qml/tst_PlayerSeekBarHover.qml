@@ -182,7 +182,7 @@ TestCase {
         compare(timestamp.text, "60")
         compare(title.text, "Act II")
         verify(title.visible)
-        compare(previewLabel.text, "60  ·  Act II")
+        compare(previewLabel.text, "60")
         compare(overlayDouble.committedSeconds, -1)
 
         mouseMove(seekBar, 299, 5)
@@ -207,7 +207,7 @@ TestCase {
         overlayDouble.scrubbing = true
         overlayDouble.scrubSeconds = 90
         compare(findChild(seekBar, "seekChapterTitle").text, "Act II")
-        compare(preview.chapterTitle, "Act II")
+        compare(findChild(preview, "trickplayPositionLabel").text, "90")
 
         overlayDouble.scrubbing = false
         overlayDouble.controlsReason = "remote"

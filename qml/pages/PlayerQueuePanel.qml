@@ -48,6 +48,7 @@ FocusScope {
             return available
         return Math.min(Math.round(available * 0.42), Metrics.scaled(430))
     }
+    readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     function focusSourceRow(sourceRow) {
         const target = root.outline.rowForSourceRow(sourceRow)
@@ -89,16 +90,19 @@ FocusScope {
         return true
     }
 
-    function cancelReorder() {
+    function cancelReorder(closing = false) {
         if (grabbedRow < 0)
             return false
-        if (grabbedRow !== grabbedOrigin)
-            App.previewQueueMoveRange(grabbedRow, grabbedCount, grabbedOrigin)
+        const undone = grabbedRow !== grabbedOrigin && App.previewQueueMoveRange(grabbedRow, grabbedCount,
+                                                                                 grabbedOrigin)
         const origin = grabbedOrigin
         endGrab()
         pointerDragging = false
         list.interactive = true
-        focusSourceRow(origin)
+        if (!closing)
+            focusSourceRow(origin)
+        else if (undone)
+            App.toastMessage(qsTr("Queue move undone"), false)
         return true
     }
 
@@ -240,12 +244,14 @@ FocusScope {
     }
 
     Surface {
+        id: panelSurface
+        objectName: "queuePanelSurface"
         anchors.left: list.left
         anchors.right: list.right
         anchors.top: heading.top
         anchors.bottom: addButton.bottom
         anchors.margins: -overlay.dp(14)
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
         elevated: true
     }
 
@@ -256,7 +262,7 @@ FocusScope {
         anchors.left: list.left
         anchors.right: list.right
         anchors.topMargin: list.inset
-        height: Math.max(closeButton.height, headingText.implicitHeight + hint.height)
+        height: Math.max(closeButton.height, headingText.implicitHeight + (hint.visible ? hint.implicitHeight : 0))
 
         AppText {
             id: headingText
@@ -264,7 +270,7 @@ FocusScope {
             anchors.right: closeButton.visible ? closeButton.left : parent.right
             anchors.rightMargin: Metrics.scaled(12)
             anchors.top: parent.top
-            text: "Queue"
+            text: qsTr("Queue")
             font.pixelSize: Metrics.titleSizePx
             font.weight: Font.DemiBold
             maximumLineCount: 1
@@ -278,7 +284,6 @@ FocusScope {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: headingText.bottom
-            height: visible ? implicitHeight : 0
             visible: root.reordering || (root.overlay.syncPlayActive && list.count > 0)
             text: root.reordering ? "Moving — Up/Down to place, OK to drop, Back to cancel" :
                                     "Changes apply to everyone in the group"
@@ -298,7 +303,7 @@ FocusScope {
             focusPolicy: Qt.NoFocus
             chromeless: true
             iconName: "close"
-            accessibleName: "Close queue"
+            accessibleName: qsTr("Close queue")
             onClicked: root.dismissed()
         }
     }
@@ -308,7 +313,7 @@ FocusScope {
 
         readonly property real inset: Metrics.pageMarginPx
 
-        width: root.panelWidth
+        width: Math.max(0, Math.min(root.panelWidth, root.width - inset * 2))
         anchors.top: heading.bottom
         anchors.bottom: addButton.top
         anchors.right: parent.right
@@ -405,9 +410,9 @@ FocusScope {
         anchors.right: list.right
         anchors.bottom: parent.bottom
         anchors.bottomMargin: list.inset
-        kind: "primary"
+        kind: "secondary"
         iconName: "add"
-        text: "Add to queue"
+        text: qsTr("Add to queue")
         onClicked: root.addRequested()
 
         Keys.onUpPressed: event => {

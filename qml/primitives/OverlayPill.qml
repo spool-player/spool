@@ -9,8 +9,8 @@ Rectangle {
     property bool overlay: false
 
     radius: height / 2
-    color: overlay ? "#C8101010" : Theme.bgPanel
+    color: overlay ? Theme.overlayPill : Theme.bgPanel
     border.width: 1
-    border.color: overlay ? "#33FFFFFF" : Theme.border
+    border.color: overlay ? Theme.overlayPillBorder : Theme.border
     antialiasing: true
 }

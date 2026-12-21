@@ -35,6 +35,7 @@ TestCase {
     QtObject {
         id: overlayStub
         property bool hasPlayer: true
+        property bool canSeek: true
         property bool controlsVisible: true
         property bool segmentPromptVisible: false
         property bool playbackSpeedShortcutsEnabled: true
@@ -210,6 +211,21 @@ TestCase {
         compare(controlsShown, 2)
         verify(input.released(Qt.Key_Down, false))
         compare(input.downRepeats, 0)
+    }
+
+    function test_repeatedUpRaisesHiddenControls() {
+        overlayStub.controlsVisible = false
+        verify(!input.pressed(Qt.Key_Up, false))
+        compare(controlsShown, 0)
+        verify(input.pressed(Qt.Key_Up, true))
+        compare(controlsShown, 1)
+        compare(overlayStub.focusZone, "timeline")
+    }
+
+    function test_heldDownStillCyclesSubtitlesWhileControlsAreHidden() {
+        overlayStub.controlsVisible = false
+        verify(input.pressed(Qt.Key_Down, true))
+        compare(subtitleCycles, 1)
     }
 
     function test_reservedKeyPressCannotReachMpv() {
