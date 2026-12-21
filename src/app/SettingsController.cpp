@@ -91,6 +91,8 @@ SettingsController::SettingsController(
     , m_database(database)
     , m_player(player)
     , m_artwork(artwork)
+    // A phone must not obey other devices even before its saved choice loads.
+    , m_remoteControlTargetEnabled(platformDefaultRemoteControlTargetEnabled())
     , m_uiScalePercent(platformDefaultUiScalePercent())
 {
     connect(this, &SettingsController::audioFiltersChanged, this, &SettingsController::audioFilterCatalogChanged);
@@ -289,8 +291,13 @@ QVariant SettingsController::value(const QString& key) const
         return subtitleAppearancePreset();
     if (m_values.contains(key))
         return m_values.value(key);
-    if (const SettingSpec *spec = findSettingSpec(key))
+    if (const SettingSpec *spec = findSettingSpec(key)) {
+        // Before saved values load, report what the switch really does:
+        // phones start with remote control off although the schema says on.
+        if (spec->target == SettingTarget::RemoteControlTargetEnabled)
+            return platformDefaultRemoteControlTargetEnabled();
         return settingDefaultValue(*spec);
+    }
     return {};
 }
 
@@ -1562,8 +1569,6 @@ void SettingsController::applySchemaValue(const SettingSpec& spec, const QVarian
     }
     case SettingTarget::RemoteControlTargetEnabled:
         m_remoteControlTargetEnabled = value.toBool();
-        if (apply || !m_localSettingsLoaded)
-            emit remoteControlTargetEnabledChanged(m_remoteControlTargetEnabled);
         break;
     case SettingTarget::ToneMappingVisualization:
         m_toneMappingVisualizationEnabled = value.toBool();

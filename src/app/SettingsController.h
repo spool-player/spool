@@ -227,7 +227,6 @@ signals:
     // Pushes toward the media source.
     void playbackPreferencesChanged(
         qint64 manualMaxStreamingBitrate, bool unlimitedLocalNetwork, bool preferRemux, int maxStreamingHeight);
-    void remoteControlTargetEnabledChanged(bool enabled);
     // Pulls from it.
 
     void audioFiltersChanged();

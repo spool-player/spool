@@ -207,6 +207,8 @@ export function createSource(configuration, sourceHost) {
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
         QObject::connect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(),
             &AppController::revokeAccountIdentity);
+        // Phones default to refusing other devices; these tests are about what they send.
+        app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
             if (isError)
                 ++errorToasts;
@@ -370,6 +372,41 @@ void shuffleStartsAnywhere()
     }
     require(std::any_of(remoteStarts.cbegin(), remoteStarts.cend(), [](const QString& id) { return id != "m0"; }),
         "eight remote shuffles of 20 items do not all start with the first item");
+}
+
+// "Allow remote control" off: nothing another device sends gets through,
+// while this device's own control still works.
+void remoteControlSwitchRefusesOtherDevices()
+{
+    Fixture f;
+    QStringList ids;
+    for (int i = 0; i < 20; ++i)
+        ids.append(QStringLiteral("m%1").arg(i));
+    const QString allowed = QStringLiteral("remote/acceptCommands");
+    f.app->playQueue()->clear();
+    f.app->settings()->setValue(allowed, false);
+    int navigation = 0;
+    int messages = 0;
+    QObject::connect(f.app.get(), &AppController::remoteUiActionRequested, f.app.get(), [&] { ++navigation; });
+    QObject::connect(f.app.get(), &AppController::remoteMessageRequested, f.app.get(), [&] { ++messages; });
+    const auto sendAll = [&] {
+        f.remotePlay(ids, QStringLiteral("shuffle"));
+        emit f.hub->accountEvent(f.account, QStringLiteral("remote"),
+            { { QStringLiteral("command"), QStringLiteral("navigate") }, { QStringLiteral("to"), "home" } });
+        emit f.hub->accountEvent(f.account, QStringLiteral("remote"),
+            { { QStringLiteral("command"), QStringLiteral("message") }, { QStringLiteral("text"), "hello" } });
+    };
+    sendAll();
+    require(!f.busy() && f.app->playQueue()->count() == 0 && navigation == 0 && messages == 0,
+        "a device that does not allow remote control ignores every command");
+    require(f.app->handleLocalControl(
+                { { QStringLiteral("command"), QStringLiteral("navigate") }, { QStringLiteral("to"), "home" } })
+            && navigation == 1,
+        "this device's own control is not a remote one");
+    f.app->settings()->setValue(allowed, true);
+    sendAll();
+    require(navigation == 2 && messages == 1, "allowing it again works at once");
+    waitUntil([&] { return f.app->playQueue()->count() == 20 && !f.busy(); }, "and plays");
 }
 
 // A shuffled play sent to a remote target leaves this device's queue as it
@@ -958,6 +995,7 @@ SPOOL_TEST_MAIN("app-controller")
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
     shuffleStartsAnywhere();
+    remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();
     remoteAppendKeepsPendingPlays();
     failedResolveEndsLoading();

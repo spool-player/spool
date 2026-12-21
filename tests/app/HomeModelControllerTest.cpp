@@ -22,6 +22,16 @@
 #include <stdexcept>
 #include <utility>
 
+namespace Spool {
+// Wait for the disk read itself rather than for an unrelated query after it.
+struct HomeModelControllerTestAccess {
+    static void loadCachedPayload(HomeModelController& home)
+    {
+        QCoro::waitFor(home.loadCachedPayloadAsync());
+    }
+};
+}
+
 using namespace Spool;
 using SpoolTests::require;
 
@@ -330,8 +340,7 @@ void testMergeAndScope(const QString& path)
         HomeModelController reader(&database, &hub, &prefetch, libraryModel);
         // An absent payload would leave this sentinel in place.
         reader.applyCachedPayload(payload(libraries.front(), movie(hub.scoped(alpha, "sentinel"))));
-        reader.loadCachedPayload();
-        QCoro::waitFor(database.loadSettingAsync("cache-read-barrier"));
+        HomeModelControllerTestAccess::loadCachedPayload(reader);
         return reader.resumeItems()->count();
     };
     writer.refresh(libraries);
