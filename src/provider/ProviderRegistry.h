@@ -6,6 +6,7 @@
 #include "ScriptRuntime.h"
 
 #include <QCoroTask>
+#include <QFuture>
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
@@ -78,6 +79,7 @@ class ProviderRegistry final : public QObject {
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(bool restored READ restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
+    Q_PROPERTY(QVariantList waitingAccounts READ waitingAccounts NOTIFY accountsChanged)
     Q_PROPERTY(QString keptAccountsNotice READ keptAccountsNotice NOTIFY accountsChanged)
     Q_PROPERTY(QVariantMap networkConsent READ networkConsent NOTIFY networkConsentChanged)
     // Some server's viewers wait for an explicit choice at startup.
@@ -119,11 +121,19 @@ public:
     {
         return m_accountListSaved;
     }
-    // The saved accounts could not be read. This session has none of them, saves
-    // none, and cannot tell which were removed.
+    bool accountSaved(const QString& id) const
+    {
+        return m_savedAccountIds.contains(id);
+    }
+    // The saved accounts could not be read, so their absence is not proof
+    // of removal. A damaged list must be set aside before saving new ones.
     bool accountListUnreadable() const
     {
-        return m_restoreFailed;
+        return m_restoreFailed || m_invalidAccountList;
+    }
+    bool keepSyncState(const QString& id) const
+    {
+        return accountListUnreadable() || !m_backupsReadable || m_backupAccounts.contains(id) || accountSaved(id);
     }
     // Accounts whose source is meant to run: while it does not, what belongs to
     // them is unavailable, not gone.
@@ -141,6 +151,7 @@ public:
     QSet<QString> keptAccountIds() const;
     // Says that saved accounts wait for their source; empty when none do.
     QString keptAccountsNotice() const;
+    QVariantList waitingAccounts() const;
 
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
@@ -161,6 +172,10 @@ public:
     void cancelSourceScope(const QString& sourceId, const QString& scope);
     void cancelSourceReadScope(const QString& sourceId, const QString& scope);
     bool sourceRunning(const QString& sourceId) const;
+    bool removingAccount(const QString& id) const
+    {
+        return m_removingAccounts.contains(id);
+    }
     int inFlightOperations() const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
@@ -238,10 +253,16 @@ signals:
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);
     void sourceStopped(const QString& accountId);
+    void sourceRestarting(const QString& accountId);
+    void accountRemovalStarted(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
-    void accountIdentityRevoked(const QString& accountId);
+    void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
     void accountAdded(const QString& accountId);
+    // A deliberate removal, once the new account list is on disk.
+    void accountRemoved(const QString& accountId);
+    void lastAccountRemoved();
+    void accountOriginsRemoved(const QList<QUrl>& removed, const QList<QUrl>& kept);
     // Setup admission precedes activation so its pending/failed tile stays actionable.
     void accountSetupStarted(const QString& accountId);
     // Selection has committed or settled without changing the viewer.
@@ -285,8 +306,12 @@ private:
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
+    QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
+    void forgetAccount(const QString& accountId, bool signOut);
+    void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
+        QVariantMap& options, QVariantMap& endpoints) const;
     void stop(const QString& sourceId, bool revokeIdentity = false);
-    void stopPublished(const QString& accountId);
+    void stopPublished(const QString& accountId, bool signOut = false);
     QString runtimeSourceId(const QString& sourceId) const;
     bool lastUsedIdentity(const ProviderAccount& candidate) const;
     void commitSelection(const ProviderAccount& candidate);
@@ -316,7 +341,7 @@ private:
     void restartModule(const QString& moduleId);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
-    void persist(bool credentials = false);
+    QFuture<bool> persist(bool credentials = false, const QStringList& removed = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);
@@ -386,8 +411,13 @@ private:
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
     bool m_restoreFailed = false;
+    bool m_invalidAccountList = false;
+    bool m_backupsReadable = false;
+    QSet<QString> m_backupAccounts;
     bool m_accountListSaved = false;
-    QStringList m_removedAccounts;
+    QFuture<void> m_removalTail;
+    std::optional<QFuture<bool>> m_removalSave;
+    bool m_saveAgain = false;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
     // alone and removes none, so the credential store never runs ahead of

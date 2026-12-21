@@ -223,6 +223,7 @@ private:
     bool m_enabled = true;
     bool m_loaded = false;
     // What was saved could not be read: it is neither used nor replaced.
+    bool m_loading = false;
     bool m_loadFailed = false;
     bool m_foreground = true;
     bool m_busy = false;

@@ -313,6 +313,10 @@ SPOOL_TEST_MAIN("settings-controller")
     const auto posterUrl = [&] { return artwork.url(posterValue, QStringLiteral("poster")); };
 
     SettingsController settings(&database, nullptr, &artwork);
+    // Before saved values load, the switch and the value shown agree, so
+    // turning it on is never mistaken for "no change" on a phone.
+    require(settings.value(QStringLiteral("remote/acceptCommands")).toBool() == settings.remoteControlTargetEnabled(),
+        "remote control reads the same before settings load");
     QCoro::waitFor(settings.loadLocalAsync());
     {
         auto discarded = std::make_unique<SettingsController>(&database, nullptr, nullptr);

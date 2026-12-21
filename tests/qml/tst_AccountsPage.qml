@@ -246,10 +246,32 @@ TestCase {
         verify(!control("keptAccountsNotice").visible, "nothing is said when no account waits")
         const notice
               = "A saved account is waiting because its service did not load. Add the service again to get it back."
+        fixture.providers.waitingAccounts = [
+                    {
+                        id: "waiting",
+                        label: "Robin on Media"
+                    }
+                ]
         fixture.providers.keptAccountsNotice = notice
         tryVerify(() => control("keptAccountsNotice").visible)
         verify(inView(control("addAccountButton")))
         screenshot.save(testCase, host, "kept-accounts-" + data.tag)
+        verify(control("removeWaiting:waiting").text.includes("Robin on Media"))
+        keyClick(Qt.Key_Up)
+        compare(focusedKey(), "person:waiting")
+        keyClick(Qt.Key_Return)
+        tryVerify(confirmationOpen)
+        verify(control("removeConfirmation").message.includes("Robin on Media"))
+        keyClick(Qt.Key_Escape)
+        compare(fixture.called("removeAccount"), [])
+        tryCompare(page, "modalVisible", false)
+        compare(focusedKey(), "person:waiting")
+        keyClick(Qt.Key_Return)
+        tryVerify(confirmationOpen)
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !page.modalVisible)
+        compare(fixture.called("removeAccount"), ["waiting"])
         page.destroy()
 
         page = createTemporaryObject(addComponent, host)

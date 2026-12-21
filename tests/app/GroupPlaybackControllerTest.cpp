@@ -477,6 +477,50 @@ void groupRestartOfThePlayingItem()
     waitUntil([&] { return requests == 2; }, "the group starting the playing item again restarts it here too");
 }
 
+void survivingGroupReply()
+{
+    Fixture f;
+    const auto second = f.registry->finishSetup({},
+        { { "module", "fixture.group-controller" }, { "account", "second" }, { "label", "Second" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.hub->sources().size() == 2; }, "two group sources are available");
+    QCoro::waitFor(f.hub->call(f.account, "holdGroups", { { "value", true } }));
+    f.group->refreshGroups();
+    waitUntil([&] { return f.group->groups().size() == 1; }, "the second account replies first");
+    f.group->forgetAccount(second);
+    require(f.group->groups().isEmpty() && f.group->loadingGroups(),
+        "removing one account still waits for the other account's group reply");
+    QCoro::waitFor(f.hub->call(f.account, "releaseGroups"));
+    waitUntil([&] { return !f.group->loadingGroups(); }, "the surviving group request settles");
+    require(f.group->groups().size() == 1 && f.group->groups().first().toMap().value("accountId") == f.account,
+        "the other account's group reply arrives");
+    f.group->refreshGroups();
+    f.group->forgetAccount(f.account);
+    QCoro::waitFor(f.hub->call(f.account, "releaseGroups"));
+    waitUntil([&] { return !f.group->loadingGroups(); }, "a retired request no longer blocks the list");
+    require(f.group->groups().size() == 1 && f.group->groups().first().toMap().value("accountId") == second,
+        "a late reply from the removed account cannot republish its groups");
+}
+
+void removedGroupAccount()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    auto *group = app.group();
+    group->refreshGroups();
+    waitUntil([&] { return !group->loadingGroups() && !group->groups().isEmpty(); }, "group names loaded");
+    group->joinGroup(f.hub->scoped(f.account, "room"));
+    waitUntil([&] { return group->enabled(); }, "group joins before account removal");
+    app.revokeAccountIdentity("another-account");
+    require(group->enabled(), "removing another account leaves the group alone");
+    app.revokeAccountIdentity(f.account);
+    group->handleEvent(f.account, { { "type", "joined" }, { "groupId", "room" } });
+    require(!group->enabled() && group->currentGroupName().isEmpty() && group->participants().isEmpty()
+            && group->groups().isEmpty() && Access::timersStopped(*group),
+        "no group membership, list or late join survives removal");
+}
+
 void appRoutesRepeatAndSuppressesSleep()
 {
     Fixture f;
@@ -518,6 +562,7 @@ void appRemoteAppendGoesToGroup()
     Fixture f;
     f.group.reset();
     AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.settings()->setValue(QStringLiteral("remote/acceptCommands"), true); // phones default to off
     app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
     waitUntil([&] { return app.group()->enabled(); }, "app group joins");
     emit f.hub->accountEvent(f.account, QStringLiteral("remote"),
@@ -572,6 +617,8 @@ SPOOL_TEST_MAIN("group-playback-controller")
     queueBroadcastAndHandoff();
     clockDriftAndDisconnect();
     groupPolicyAndEndOfItem();
+    survivingGroupReply();
+    removedGroupAccount();
     appRoutesRepeatAndSuppressesSleep();
     groupRestartOfThePlayingItem();
     appRemoteAppendGoesToGroup();

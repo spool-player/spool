@@ -116,9 +116,15 @@ public:
 
     // Scoping. `accountOf` answers for any scoped ID, empty when unscoped.
     static QString scoped(const QString& accountId, const QString& rawId);
+    // Unlike accountOf(), works even while the source is stopped.
+    static bool belongsTo(const QString& id, const QString& accountId)
+    {
+        return !id.isEmpty() && id == scoped(accountId, rawId(id));
+    }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
+    bool accountEnabled(const QString& accountId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
@@ -306,8 +312,11 @@ public:
 signals:
     void startupSourcesReady();
     void sourceAvailable(const QString& accountId);
+    void sourceRestarting(const QString& accountId);
+    void accountRemovalStarted(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    void homeAccountRemoved(const QString& prefix);
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
     void streamingQualityChanged();
     void itemActionsReady(int requestId, const QVariantList& actions, const QString& problem);
@@ -340,7 +349,6 @@ private:
     void cancelSpeedTest();
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
-    bool accountEnabled(const QString& accountId) const;
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
     bool accountReachable(const QString& accountId) const;
     // A built-in source with no saved account: the downloads on this device.

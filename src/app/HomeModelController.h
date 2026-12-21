@@ -146,6 +146,7 @@ private:
     bool updateLatestLibraryRows(std::vector<PendingLatestLibrarySection> sections);
     QJsonObject payloadFromSections(const std::vector<MovieItem>& resumeItems,
         const std::vector<MovieItem>& nextUpItems, const std::vector<PendingLatestLibrarySection>& sections) const;
+    friend struct HomeModelControllerTestAccess;
     QCoro::Task<void> loadCachedPayloadAsync();
     QString payloadCacheKey() const;
     // False when an empty Home was not saved because something did not answer.

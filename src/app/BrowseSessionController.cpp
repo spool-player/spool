@@ -3,8 +3,10 @@
 #include "LibraryPrefetchController.h"
 #include "LibraryQuery.h"
 
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QJsonDocument>
 #include <QSettings>
 #include <algorithm>
 #include <cmath>
@@ -812,7 +814,19 @@ void BrowseSessionController::enterLibrary(
     m_seriesId.clear();
     m_seasonId.clear();
     m_descriptor = BrowseDescriptor::library(library.id, library.collectionType, library.name);
-    m_query = normalizedLibraryQuery(QSettings().value(m_libraryViewKey, defaultQuery).toMap());
+    QSettings settings;
+    if (!settings.contains(m_libraryViewKey)) {
+        // The original view key hashed the pair together. Move the viewer's
+        // choices once, when both opaque IDs are available again.
+        const auto pair = QJsonDocument::fromVariant(QVariantList { accountId, library.id });
+        const auto digest = QCryptographicHash::hash(pair.toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+        const auto previous = QStringLiteral("browse/libraryViews/v1/") + QString::fromLatin1(digest.toHex());
+        if (settings.contains(previous)) {
+            settings.setValue(m_libraryViewKey, settings.value(previous));
+            settings.remove(previous);
+        }
+    }
+    m_query = normalizedLibraryQuery(settings.value(m_libraryViewKey, defaultQuery).toMap());
     m_observedGenres.clear();
     m_observedYears.clear();
     m_filterOptions.clear();

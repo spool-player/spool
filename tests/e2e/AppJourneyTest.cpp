@@ -2649,6 +2649,9 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         // the playback session. Set this before sign-in to avoid settings sync.
         require(journey.command({ "settings", "set", "playback/renderQuality", "\"fast\"" })["value"] == "fast",
             "journey renderer profile was not applied");
+        // The journey sends real remote commands; phones refuse them until allowed.
+        require(journey.command({ "settings", "set", "remote/acceptCommands", "true" })["value"].toBool(),
+            "remote control could not be allowed");
         const bool television
             = deviceKind == "tvos" || (deviceKind == "android" && qEnvironmentVariable("SPOOL_E2E_ANDROID_TV") == "1");
         journey.activate(byLabel(emby ? "Emby" : "Jellyfin"), true);

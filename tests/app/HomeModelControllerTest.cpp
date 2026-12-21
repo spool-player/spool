@@ -1,6 +1,7 @@
 #include "app/HomeModelController.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/LibraryPrefetchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/MetaJson.h"
@@ -20,6 +21,16 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+
+namespace Spool {
+// Wait for the disk read itself rather than for an unrelated query after it.
+struct HomeModelControllerTestAccess {
+    static void loadCachedPayload(HomeModelController& home)
+    {
+        QCoro::waitFor(home.loadCachedPayloadAsync());
+    }
+};
+}
 
 using namespace Spool;
 using SpoolTests::require;
@@ -329,8 +340,7 @@ void testMergeAndScope(const QString& path)
         HomeModelController reader(&database, &hub, &prefetch, libraryModel);
         // An absent payload would leave this sentinel in place.
         reader.applyCachedPayload(payload(libraries.front(), movie(hub.scoped(alpha, "sentinel"))));
-        reader.loadCachedPayload();
-        QCoro::waitFor(database.loadSettingAsync("cache-read-barrier"));
+        HomeModelControllerTestAccess::loadCachedPayload(reader);
         return reader.resumeItems()->count();
     };
     writer.refresh(libraries);
@@ -367,6 +377,20 @@ void testMergeAndScope(const QString& path)
     const int requests = betaSource->resumeRequests;
     writer.refresh(libraries);
     require(betaSource->resumeRequests == requests, "one failing account does not reload a Home that has cards");
+
+    const auto merged = hub.homeScopeKey({});
+    const auto single = beta.left(8);
+    const auto kept = alpha.left(8);
+    for (const auto& key : { single, merged, kept })
+        database.saveHomePayload(key, 1, { { "title", "Cached title" } });
+    registry.setAccountEnabled(beta, false);
+    require(!QCoro::waitFor(database.loadHomePayloadAsync(merged, 1)).isEmpty(), "disabled accounts keep Home");
+    registry.removeAccount(beta);
+    SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadHomePayloadAsync(single, 1)).isEmpty(); },
+        "removal clears the saved Home even for a disabled account");
+    require(QCoro::waitFor(database.loadHomePayloadAsync(merged, 1)).isEmpty()
+            && !QCoro::waitFor(database.loadHomePayloadAsync(kept, 1)).isEmpty(),
+        "mixed scopes lose the removed viewer's titles and unrelated scopes survive");
 }
 
 void testCacheAndFailures()

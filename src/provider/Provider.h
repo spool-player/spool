@@ -91,7 +91,6 @@ public:
 signals:
     void capabilitiesChanged();
     void sessionStarted();
-    void sessionEnded();
     void errorOccurred(const QString& message);
     void toastRequested(const QString& message, bool isError);
     // Something changed the library; an empty id means "whatever is shown".

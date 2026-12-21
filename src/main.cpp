@@ -1,3 +1,4 @@
+#include "app/AccountCleanup.h"
 #include "app/AppController.h"
 #include "app/ArtworkImageProvider.h"
 #include "app/ArtworkService.h"
@@ -57,7 +58,6 @@
 #endif
 
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -1140,11 +1140,9 @@ int main(int argc, char **argv)
         providers.addNativeModule(
             folder,
             [](const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
-                const QString key = QString::fromLatin1(
-                    QCryptographicHash::hash(accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
                 return new Spool::LocalProvider(accountId,
                     configuration.value(QStringLiteral("folders")).toStringList(), parent, {},
-                    QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("local-state/") + key));
+                    Spool::localStateDirectory(Spool::persistentDataRoot(), accountId));
             },
             QUrl(QStringLiteral("qrc:/qt/qml/Spool/qml/pages/")));
     }
@@ -1248,6 +1246,8 @@ int main(int argc, char **argv)
             }
             history->setAccounts(retained, visible, providers.accountListSaved());
         });
+    Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
+        Spool::persistentDataRoot(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1486,10 +1486,7 @@ int main(int argc, char **argv)
                 active |= account.value(QStringLiteral("enabled")).toBool()
                     && account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
             }
-            // Profiles & servers shows no media, and may be asking about the
-            // person who just took over; every other page is dropped.
-            if (router->route() != QStringLiteral("accounts"))
-                router->reset(active ? QStringLiteral("home") : QStringLiteral("accounts"));
+            router->resetForViewerChange(active);
             identityRoutePending = !active;
         });
     Spool::ApplicationHooks applicationHooks;

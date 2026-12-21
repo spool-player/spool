@@ -82,6 +82,55 @@ namespace {
         return snapshot;
     }
 
+    std::pair<std::vector<int>, int> survivingOrder(const QueueSnapshot& snapshot, const std::vector<int>& remap)
+    {
+        std::vector<int> order;
+        int currentOrder = -1;
+        bool passedCurrent = false;
+        for (const int previous : snapshot.order) {
+            passedCurrent = passedCurrent || previous == snapshot.currentIndex;
+            const int next = remap[static_cast<size_t>(previous)];
+            if (next < 0)
+                continue;
+            // If current was pruned, select its next surviving playback successor.
+            if (currentOrder < 0 && passedCurrent)
+                currentOrder = static_cast<int>(order.size());
+            order.push_back(next);
+        }
+        if (currentOrder < 0)
+            currentOrder = static_cast<int>(order.size()) - 1;
+        return { std::move(order), currentOrder };
+    }
+
+    QString pruneSavedQueue(const QString& payload, const std::function<bool(const QString&)>& owned)
+    {
+        const auto snapshot = decodeQueue(payload);
+        if (!snapshot)
+            return payload;
+        auto root = QJsonDocument::fromJson(payload.toUtf8()).object();
+        const auto before = root.value(QStringLiteral("items")).toArray();
+        QJsonArray items;
+        std::vector<int> remap;
+        for (qsizetype row = 0; row < before.size(); ++row) {
+            const bool remove = owned(snapshot->ids.at(row));
+            remap.push_back(remove ? -1 : static_cast<int>(items.size()));
+            if (!remove)
+                items.append(before.at(row));
+        }
+        if (items.size() == before.size())
+            return payload;
+        if (items.isEmpty())
+            return {};
+        const auto [order, current] = survivingOrder(*snapshot, remap);
+        QJsonArray positions;
+        for (const int row : order)
+            positions.append(row);
+        root.insert(QStringLiteral("items"), items);
+        root.insert(QStringLiteral("order"), positions);
+        root.insert(QStringLiteral("currentIndex"), order[static_cast<size_t>(current)]);
+        return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+
     QString displayTitle(const MovieItem& item)
     {
         return item.title.isEmpty() ? item.seriesName : item.title;
@@ -229,9 +278,10 @@ PlayQueueController::PlayQueueController(PlaybackSource *api, QObject *parent)
     });
 }
 
-void PlayQueueController::setPersistenceDatabase(DatabaseManager *database)
+void PlayQueueController::setPersistenceDatabase(DatabaseManager *database, std::function<bool(const QString&)> hidden)
 {
     m_database = database;
+    m_hidden = std::move(hidden);
 }
 
 void PlayQueueController::setPersistenceEnabled(bool enabled)
@@ -274,16 +324,20 @@ void PlayQueueController::flushPersistence()
         discardPersistedQueue();
         return;
     }
+    writeState(queueState());
+}
+
+QJsonObject PlayQueueController::queueState() const
+{
     QJsonArray items;
     QJsonArray order;
     for (size_t i = 0; i < m_entries.size(); ++i) {
         items.append(savedRow(i));
         order.append(m_order[i]);
     }
-    const QJsonObject root { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
+    return { { QStringLiteral("version"), kQueueStateVersion }, { QStringLiteral("items"), items },
         { QStringLiteral("currentIndex"), currentIndex() }, { QStringLiteral("order"), order },
         { QStringLiteral("shuffled"), m_shuffled }, { QStringLiteral("repeatMode"), m_repeatMode } };
-    writeState(root);
 }
 
 void PlayQueueController::keepWaitingQueue(const QString& payload, const std::vector<int>& remap)
@@ -357,19 +411,31 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
     }
     std::vector<int> origin;
     QSet<int> remaining;
+    QSet<QString> held;
     for (const MovieItem& entry : m_entries) {
-        const auto rows = known.find(key(entry.id, entry.playlistItemId));
+        const auto identity = key(entry.id, entry.playlistItemId);
+        held.insert(identity);
+        const auto rows = known.find(identity);
         origin.push_back(rows == known.end() || rows->isEmpty() ? -1 : rows->takeFirst());
         remaining.insert(origin.back());
     }
     QHash<int, QList<int>> following;
+    // A row that was always first stays first. If every earlier shown row
+    // has gone, keep its followers within reach of the play cursor.
+    constexpr int afterCurrent = -2;
     int previous = -1;
     for (int row = 0; row < before.size(); ++row) {
         if (shown[static_cast<size_t>(row)]) {
             if (remaining.contains(row))
                 previous = row;
-        } else if (!dropped || !dropped(before.at(row).toObject().value(QStringLiteral("id")).toString())) {
-            following[previous].append(row);
+            else if (previous == -1)
+                previous = afterCurrent;
+        } else {
+            const auto item = before.at(row).toObject();
+            const auto id = item.value(QStringLiteral("id")).toString();
+            if (!held.contains(key(id, item.value(QStringLiteral("playlistItemId")).toString()))
+                && !(dropped && dropped(id)))
+                following[previous].append(row);
         }
     }
     if (following.isEmpty()) {
@@ -393,11 +459,15 @@ bool PlayQueueController::rebuildWaitingQueue(const std::function<bool(const QSt
     for (size_t i = 0; i < m_entries.size(); ++i) {
         rows.push_back(static_cast<int>(items.size()));
         items.append(savedRow(i));
+        if (continued && static_cast<int>(i) == currentIndex())
+            placeFollowing(afterCurrent);
         if (origin[i] >= 0)
             placeFollowing(origin[i]);
     }
     if (!continued)
         placeFollowing(-1);
+    if (!continued || m_entries.empty())
+        placeFollowing(afterCurrent);
     QJsonArray order;
     if (m_shuffled) {
         for (const int row : m_order)
@@ -435,16 +505,50 @@ void PlayQueueController::writeState(const QJsonObject& state)
             QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact)));
 }
 
+void PlayQueueController::suspendItems(const std::function<bool(const QString&)>& owned, ItemResolver resolve)
+{
+    // An answer from the retiring source must not republish a locked title.
+    const bool affected = std::ranges::any_of(m_entries, [&](const auto& item) { return owned(item.id); });
+    if (!affected && !m_restoreInFlight)
+        return;
+    ++m_persistenceGeneration;
+    cancelEpisodeSuccessors();
+    const bool local = m_localQueue && m_persistenceEnabled;
+    if (local && !m_waiting && !m_entries.empty()) {
+        std::vector<int> rows(m_entries.size());
+        std::iota(rows.begin(), rows.end(), 0);
+        m_waiting = WaitingQueue { queueState(), std::move(rows), currentIndex() };
+    }
+    // The model loses even its metadata immediately. Only the saved IDs
+    // wait for the source to be published again after authorization.
+    m_suppressPersistenceSave = true;
+    for (int row = count() - 1; row >= 0; --row) {
+        if (!owned(m_entries[static_cast<size_t>(row)].id))
+            continue;
+        if (m_waiting)
+            m_waiting->rows.erase(m_waiting->rows.begin() + row);
+        removeItem(row);
+    }
+    m_suppressPersistenceSave = false;
+    if (!local)
+        return;
+    if (m_waiting)
+        m_waiting->shownCurrent = currentIndex();
+    flushPersistence();
+    armDeferredRestore(std::move(resolve), {});
+}
+
 void PlayQueueController::forgetItems(const std::function<bool(const QString&)>& owned)
 {
     // A restore that read the queue before this must not bring the items back.
     ++m_persistenceGeneration;
     if (m_deferredRestorePending)
         m_deferredRestoreGeneration = m_persistenceGeneration;
-    // What is saved but not in this model, as during a group, cannot be told apart.
+    // A group or native playlist can own the model while the saved queue lives only on disk.
     const bool known = m_localQueue && m_persistenceEnabled && (m_waiting || !m_entries.empty());
-    if (!known)
-        discardPersistedQueue();
+    if (!known && m_database)
+        m_database->updateSetting(QString::fromLatin1(kQueueStateKey),
+            [owned](const QString& payload) { return pruneSavedQueue(payload, owned); });
     for (int row = count() - 1; row >= 0; --row) {
         if (owned(m_entries[static_cast<size_t>(row)].id))
             removeItem(row);
@@ -461,18 +565,13 @@ void PlayQueueController::clearDeferredRestore()
 {
     m_deferredRestorePending = false;
     m_deferredRestoreGeneration = 0;
-    m_deferredRetryAttempts = 0;
     m_deferredResolver = {};
     m_deferredAccounts.clear();
 }
 
 void PlayQueueController::armDeferredRestore(ItemResolver resolve, const QStringList& deferredAccounts)
 {
-    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
-        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
-        clearDeferredRestore();
-        return;
-    }
+    // Retries come from availability events. A late authorization still counts.
     m_deferredResolver = std::move(resolve);
     m_deferredAccounts = QSet<QString>(deferredAccounts.cbegin(), deferredAccounts.cend());
     m_deferredRestorePending = true;
@@ -500,21 +599,19 @@ QCoro::Task<void> PlayQueueController::restorePersistedQueue(ItemResolver resolv
 
 QCoro::Task<void> PlayQueueController::retryDeferredRestore(QString accountId)
 {
-    if (!m_deferredRestorePending || !m_deferredResolver || m_restoreInFlight)
+    if (!m_deferredRestorePending || !m_deferredResolver)
         co_return;
+    if (m_restoreInFlight) {
+        m_retryAfterRestore = true;
+        co_return;
+    }
     if (m_deferredRestoreGeneration != m_persistenceGeneration) {
         clearDeferredRestore();
         co_return;
     }
     if (!accountId.isEmpty() && !m_deferredAccounts.isEmpty() && !m_deferredAccounts.contains(accountId))
         co_return;
-    if (m_deferredRetryAttempts >= kMaxDeferredRestoreRetries) {
-        qWarning() << "play queue: deferred restore retry limit reached; keeping saved snapshot for next launch";
-        clearDeferredRestore();
-        co_return;
-    }
     flushPersistence(); // The retry reads what is saved.
-    ++m_deferredRetryAttempts;
     ItemResolver resolver = m_deferredResolver;
     co_await runRestore(std::move(resolver), true);
 }
@@ -528,8 +625,11 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
     const QPointer<PlayQueueController> guard(this);
     m_restoreInFlight = true;
     const auto finishInFlight = qScopeGuard([guard] {
-        if (guard)
-            guard->m_restoreInFlight = false;
+        if (!guard)
+            return;
+        guard->m_restoreInFlight = false;
+        if (std::exchange(guard->m_retryAfterRestore, false))
+            guard->retryDeferredRestore();
     });
     const quint64 generation = m_persistenceGeneration;
     const QString payload = co_await m_database->loadSettingAsync(QString::fromLatin1(kQueueStateKey));
@@ -573,7 +673,10 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
     if (entries.empty()) {
         if (resolved.hadTransientFailures) {
             qWarning() << "play queue: keeping saved queue snapshot after transient lookup failure";
-            keepWaitingQueue(payload, remap);
+            // A failed retry leaves the previous rows visible. Keep their
+            // indices as well, so a subsequent lock hides the right rows.
+            if (!m_waiting)
+                keepWaitingQueue(payload, remap);
             armDeferredRestore(std::move(resolve), resolved.deferredAccounts);
             co_return;
         }
@@ -594,21 +697,7 @@ QCoro::Task<void> PlayQueueController::runRestore(ItemResolver resolve, bool isR
         }
         co_return;
     }
-    std::vector<int> order;
-    int currentOrder = -1;
-    bool passedCurrent = false;
-    for (const int previous : snapshot->order) {
-        passedCurrent = passedCurrent || previous == snapshot->currentIndex;
-        const int next = remap[static_cast<size_t>(previous)];
-        if (next < 0)
-            continue;
-        // If current was pruned, select its next surviving playback successor.
-        if (currentOrder < 0 && passedCurrent)
-            currentOrder = static_cast<int>(order.size());
-        order.push_back(next);
-    }
-    if (currentOrder < 0)
-        currentOrder = static_cast<int>(order.size()) - 1;
+    auto [order, currentOrder] = survivingOrder(*snapshot, remap);
     if (resolved.hadTransientFailures) {
         quint64 expectedGeneration = generation;
         if (!matchesRestoredState(entries, userQueued, order, currentOrder, snapshot->shuffled, snapshot->repeat)) {
@@ -973,16 +1062,24 @@ bool PlayQueueController::removeItem(int index)
     return true;
 }
 
+void PlayQueueController::replaceVisibleRows()
+{
+    if (m_waiting && m_hidden)
+        rebuildWaitingQueue([this](const auto& id) { return !m_hidden(id); });
+    else
+        m_waiting.reset();
+}
+
 void PlayQueueController::clear()
 {
     cancelEpisodeSuccessors();
     setRepeatMode(QStringLiteral("RepeatNone"));
+    replaceVisibleRows();
     if (m_entries.empty()) {
-        if (m_persistenceEnabled)
+        if (m_persistenceEnabled && !m_waiting)
             discardPersistedQueue();
         return;
     }
-    m_waiting.reset();
     m_localQueue = m_persistenceEnabled;
     const int previousCurrent = currentIndex();
     beginResetModel();
@@ -1033,7 +1130,7 @@ bool PlayQueueController::replaceQueue(
     cancelEpisodeSuccessors();
     const int previousCurrent = currentIndex();
     if (!keepWaiting)
-        m_waiting.reset();
+        replaceVisibleRows();
     beginResetModel();
     m_entries = std::move(nextEntries);
     m_localQueue = m_persistenceEnabled;

@@ -97,7 +97,7 @@ public:
     {
         m_remoteTargets = targets;
     }
-    void revokeAccountIdentity(const QString& accountId);
+    void revokeAccountIdentity(const QString& accountId, bool restarting = false);
 
     WatchHistoryModel *watchHistory()
     {
@@ -330,7 +330,6 @@ private:
     void rememberLocalQueue();
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
-    void resetApplicationState();
     void resetVisibleModels();
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
@@ -472,6 +471,7 @@ private:
     int m_activeSourceWidth = 0;
     QString m_activePlayMethod;
     QString m_playingAccountId;
+    bool m_retryQueueWhenStopped = false;
     int m_activeAudioStreamIndex = -1;
     int m_activeSubtitleStreamIndex = -1;
     RebufferMonitor m_rebuffer;

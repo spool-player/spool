@@ -491,8 +491,10 @@ const QVector<SettingSpec>& settingSpecs()
                 "arriving faster",
                 "auto", kArtworkDownloadChoices, SettingTarget::ArtworkDownloads)
                 .advanced(),
-            toggleSpec("remote/acceptCommands", "Remote Control", "Allow remote control", "", true,
-                SettingTarget::RemoteControlTargetEnabled),
+            toggleSpec("remote/acceptCommands", "Remote Control", "Allow remote control",
+                "Other devices signed in to the same server can play, pause, change volume and tracks, navigate and "
+                "type here",
+                true, SettingTarget::RemoteControlTargetEnabled),
             selectSpec("audio/language", "Playback", "Preferred audio language", "", "", nullptr, 0,
                 SettingTarget::AudioLanguage),
             selectSpec("audio/trackMode", "Playback", "Audio track", "", "Default", kAudioTrackModeChoices,

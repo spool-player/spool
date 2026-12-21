@@ -81,7 +81,7 @@ public:
 
     // Durable local state only. External queues may use the model, but never
     // replace the saved local queue, even after external control ends.
-    void setPersistenceDatabase(DatabaseManager *database);
+    void setPersistenceDatabase(DatabaseManager *database, std::function<bool(const QString&)> hidden = {});
     void setPersistenceEnabled(bool enabled);
     void flushPersistence();
     void discardPersistedQueue();
@@ -93,7 +93,9 @@ public:
         QStringList deferredAccounts;
     };
     using ItemResolver = std::function<QCoro::Task<ResolvedItems>(QStringList)>;
-    static constexpr int kMaxDeferredRestoreRetries = 5;
+    // Stop showing an identity that needs authorization again, without
+    // treating the viewer's saved rows as deleted.
+    void suspendItems(const std::function<bool(const QString&)>& owned, ItemResolver resolve);
     QCoro::Task<void> restorePersistedQueue(ItemResolver resolve);
     QCoro::Task<void> retryDeferredRestore(QString accountId = {});
     bool hasDeferredRestore() const
@@ -230,16 +232,20 @@ private:
     quint64 m_successorGeneration = 0;
     QString m_successorItemId;
     QPointer<DatabaseManager> m_database;
+    std::function<bool(const QString&)> m_hidden;
+    void replaceVisibleRows();
     QTimer m_saveTimer;
     quint64 m_persistenceGeneration = 0;
     bool m_persistenceEnabled = true;
     bool m_localQueue = true;
     bool m_persistenceDirty = false;
     bool m_restoreInFlight = false;
+    bool m_retryAfterRestore = false;
     bool m_suppressPersistenceSave = false;
     // The saved queue while some of its rows are unavailable: rows[i] is the
     // saved row shown as row i. It outlives the retries of this session and
-    // follows the viewer's edits, until another queue replaces this one.
+    // follows edits and automatic successors. An explicit replacement ends the wait
+    // for this viewer only. Other profiles keep their hidden rows.
     struct WaitingQueue {
         QJsonObject saved;
         std::vector<int> rows;
@@ -251,12 +257,12 @@ private:
     // Playing on into the next episodes keeps what waits; the viewer's own choice does not.
     bool replaceQueue(const std::vector<MovieItem>& items, int startIndex, bool userQueued, bool keepWaiting);
     bool rebuildWaitingQueue(const std::function<bool(const QString&)>& dropped = {});
+    QJsonObject queueState() const;
     QJsonObject savedRow(size_t index) const;
     void writeState(const QJsonObject& state);
     std::optional<WaitingQueue> m_waiting;
     bool m_deferredRestorePending = false;
     quint64 m_deferredRestoreGeneration = 0;
-    int m_deferredRetryAttempts = 0;
     ItemResolver m_deferredResolver;
     QSet<QString> m_deferredAccounts;
 };

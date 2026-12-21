@@ -78,7 +78,11 @@ namespace {
         if (!provider)
             co_return PlayQueueController::ResolvedItems { {}, true, {} };
         auto lookup = co_await provider->fetchItemLookup(std::move(ids));
-        co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+        // A rejected sign-in says nothing about whether the saved items
+        // still exist. Only queue restoration waits for that account.
+        lookup.transientFailedAccounts.append(lookup.accountFailedAccounts);
+        co_return PlayQueueController::ResolvedItems { std::move(lookup.items),
+            lookup.hadTransientFailures || !lookup.accountFailedAccounts.isEmpty(),
             std::move(lookup.transientFailedAccounts) };
     }
 
@@ -97,7 +101,11 @@ AppController::AppController(
     , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
     m_playQueue = new PlayQueueController(m_playback, this);
-    m_playQueue->setPersistenceDatabase(database);
+    m_playQueue->setPersistenceDatabase(database, [provider](const QString& id) {
+        // A different viewer may replace or clear their own queue.
+        const auto owner = provider->accountOf(id);
+        return owner.isEmpty() || !provider->accountEnabled(owner);
+    });
     if (m_database) {
         if (!m_database->initializationError().isEmpty())
             m_startupError = m_database->initializationError();
@@ -110,13 +118,17 @@ AppController::AppController(
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
     });
-    connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& accountId) {
-        if (!m_playQueue->hasDeferredRestore() || m_player->sessionActive())
+    const auto retryQueue = [this](const QString& accountId) {
+        if (m_shuttingDown || !m_playQueue->hasDeferredRestore())
             return;
+        if (m_player->sessionActive()) {
+            m_retryQueueWhenStopped = true;
+            return;
+        }
         Async::runScoped(
             this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
             "retry local queue restore");
-    });
+    };
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
             return;
@@ -213,6 +225,16 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_prefetch, this);
     m_itemState = new UserItemStateController(
         provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
+    connect(provider, &SourceHub::accountRemovalStarted, this,
+        [this](const QString& id) { revokeAccountIdentity(id, true); });
+    connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
+    connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
+        // A request from the previous viewer can finish after the switch.
+        if (!m_provider->accountEnabled(id) || !m_provider->source(id))
+            return;
+        retryQueue(id);
+        m_itemState->resumeAccount(id);
+    });
     m_libraryRetry.setSingleShot(true);
     connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
         if (!m_shuttingDown)
@@ -247,6 +269,8 @@ AppController::AppController(
         connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             if (state != Qt::ApplicationActive) {
+                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                    m_playQueue->flushPersistence();
                 if (m_awaySinceMs == 0)
                     m_awaySinceMs = now;
                 return;
@@ -278,9 +302,13 @@ AppController::AppController(
     connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
     connect(provider, &SourceHub::accountEvent, this,
         [this](const QString& accountId, const QString& type, const QVariantMap& payload) {
-            if (type == QStringLiteral("remote"))
-                handleRemoteCommand(accountId, payload);
-            else if (type == QStringLiteral("playbackQueueStatus")
+            if (type == QStringLiteral("remote")) {
+                // The viewer's switch decides here, whatever a provider announced.
+                if (m_settings->remoteControlTargetEnabled())
+                    handleRemoteCommand(accountId, payload);
+                else
+                    qInfo() << "remote: refused, remote control is off";
+            } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(
                     QStringLiteral("This provider could not synchronize the playback queue. Playback continues."));
@@ -297,13 +325,15 @@ AppController::AppController(
     connect(this, &AppController::busyChanged, this, updateProbeActivity);
     connect(this, &AppController::playbackTransitionChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updateProbeActivity);
-    connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
+    connect(m_player, &PlayerController::sessionActiveChanged, this, [this, retryQueue] {
         if (m_player->sessionActive()) {
             clearPlaybackRetry();
             m_browse->cancelPendingRetries();
         } else {
             setPlaybackRetrying(false);
             m_playingAccountId.clear();
+            if (std::exchange(m_retryQueueWhenStopped, false))
+                retryQueue({});
         }
     });
     connect(m_browse, &BrowseSessionController::pagingChanged, this, updateProbeActivity);
@@ -421,7 +451,6 @@ AppController::AppController(
         m_home->loadCachedPayload();
         loadLibraries();
     });
-    connect(m_provider, &Provider::sessionEnded, this, &AppController::resetApplicationState);
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
@@ -694,25 +723,6 @@ QCoro::Task<void> AppController::initializeAsync()
     emit initializedChanged();
 }
 
-void AppController::resetApplicationState()
-{
-    if (m_shuttingDown)
-        return;
-    m_playQueue->discardPersistedQueue();
-    cancelSleepTimer();
-    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
-    m_remoteQueueGeneration.invalidate();
-    cancelPendingPlaybackRequests(true);
-    resetVisibleModels();
-    m_playQueue->clear();
-    m_lastLocalFiles.clear();
-    m_activePlaybackItem = {};
-    m_activeAudioStreamIndex = -1;
-    m_activeSubtitleStreamIndex = -1;
-    m_qualityFallbackBitrate = -1;
-    m_qualityFallbackHeight = 0;
-}
-
 void AppController::resetVisibleModels()
 {
     m_prefetch->stop();
@@ -728,7 +738,6 @@ void AppController::resetVisibleModels()
     m_content->reset();
     m_search->reset();
     m_staleQueueItems.clear();
-    m_itemState->reset();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
     m_catalog->cancelRequests(BrowseScope);
@@ -738,7 +747,7 @@ void AppController::resetVisibleModels()
     setErrorText({});
 }
 
-void AppController::revokeAccountIdentity(const QString& accountId)
+void AppController::revokeAccountIdentity(const QString& accountId, bool restarting)
 {
     if (m_shuttingDown)
         return;
@@ -747,14 +756,27 @@ void AppController::revokeAccountIdentity(const QString& accountId)
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
     if (ownsPending)
         cancelPendingPlaybackRequests();
-    if (m_playingAccountId == accountId)
+    if (m_playingAccountId == accountId || SourceHub::belongsTo(m_player->playbackItemId(), accountId)) {
+        cancelSleepTimer();
         m_player->stopWithReason(QStringLiteral("account-identity-changed"));
-    if (ownsPending)
+    }
+    if (ownsPending) {
         m_activePlaybackItem = {};
+        // Nothing is left to retry once its account is gone.
+        clearPlaybackRetry();
+    }
     // Compared by the id itself: an account that did not start owns waiting rows.
-    m_playQueue->forgetItems(
-        [&](const QString& id) { return id == SourceHub::scoped(accountId, SourceHub::rawId(id)); });
-    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+    const auto owned = [accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); };
+    if (restarting) {
+        m_itemState->suspendAccount(accountId);
+        m_playQueue->suspendItems(
+            owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+    } else {
+        m_itemState->forgetAccount(accountId);
+        m_playQueue->forgetItems(owned);
+        m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
+    }
+    m_group->forgetAccount(accountId);
     resetVisibleModels();
 }
 
