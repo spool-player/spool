@@ -11,6 +11,10 @@ Item {
     property var pending: []
     property string actionText: ""
     property var actionCallback: null
+    property bool playbackNotice: false
+    property bool retryInPlayer: false
+    property bool actionFocused: retryActionVisible
+    readonly property bool retryActionVisible: playbackNotice && actionText.length > 0
     property var app: typeof App !== "undefined" ? App : null
     property var router: typeof Router !== "undefined" ? Router : null
     property var browse: typeof Browse !== "undefined" ? Browse : null
@@ -26,6 +30,7 @@ Item {
     }
 
     function clearAction() {
+        playbackNotice = false
         actionText = ""
         actionCallback = null
     }
@@ -74,24 +79,57 @@ Item {
 
     // An undo is urgent and brief by default; news that happened on its own
     // (an update installed) passes a longer duration and is announced politely.
-    function showAction(text, label, callback, durationMs, polite) {
+    function showAction(text, label, callback, durationMs, polite, error) {
         const normalized = String(text || "")
         if (normalized.length === 0)
             return
+        playbackNotice = false
         actionText = String(label || "")
         actionCallback = callback
         pending = []
-        display(normalized, durationMs > 0 ? durationMs : defaultDurationMs, !polite)
+        display(normalized, durationMs > 0 ? durationMs : defaultDurationMs, !polite, error)
     }
 
     function triggerAction() {
         const callback = actionCallback
-        message = ""
-        clearAction()
         timer.stop()
+        // A callback can synchronously publish the next playback notice.
+        showNext()
         if (callback)
             callback()
-        showNext()
+    }
+
+    function updatePlaybackNotice() {
+        if (app.playbackRetryMessage) {
+            showAction(app.playbackRetryMessage, qsTr("Try again"), () => app.retryPlayback(), actionDurationMs, false,
+            true)
+            playbackNotice = true
+        } else if (app.playbackRetrying && !retryInPlayer) {
+            clearAction()
+            playbackNotice = true
+            display(qsTr("Trying again..."), actionDurationMs, false, false, false)
+            timer.stop()
+        } else if (playbackNotice) {
+            timer.stop()
+            showNext()
+        }
+    }
+
+    // KeyRouter gives the visible retry first refusal. Leave the page focus
+    // in place so Back, a direction or expiry returns the remote to that page.
+    function activate() {
+        if (retryActionVisible)
+            triggerAction()
+    }
+
+    function routeKey(key, phase, repeat) {
+        if (!retryActionVisible || (key !== Qt.Key_Back && !InputKeys.isDirection(key)))
+            return false
+        if (!repeat && (phase === "press" || key === Qt.Key_Back)) {
+            timer.stop()
+            showNext()
+        }
+        return true
     }
 
     function showNext() {
@@ -123,6 +161,12 @@ Item {
         target: root.app
         enabled: root.app !== null && root.app !== undefined
         ignoreUnknownSignals: true
+        function onPlaybackRetryMessageChanged() {
+            root.updatePlaybackNotice()
+        }
+        function onPlaybackRetryingChanged() {
+            root.updatePlaybackNotice()
+        }
         function onPageErrorToast(message) {
             root.show(message, 0, true, true)
         }
@@ -201,6 +245,8 @@ Item {
             }
 
             ActionButton {
+                objectName: "toastAction"
+                focused: root.actionFocused
                 visible: root.actionText.length > 0
                 minimumWidth: 0
                 Layout.alignment: toastContent.columns === 1 ? Qt.AlignRight : Qt.AlignVCenter

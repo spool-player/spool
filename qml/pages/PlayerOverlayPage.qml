@@ -13,7 +13,7 @@ FocusScope {
     readonly property bool hasPlayer: player.sessionActive
     readonly property bool hasError: hasPlayer && player.errorText.length > 0
     readonly property bool retryingPlayback: Boolean(App.playbackRetrying)
-    readonly property bool retryButtonVisible: hasError && !retryingPlayback
+    readonly property bool retryButtonVisible: hasError && !retryingPlayback && !syncPlayActive
     readonly property bool liveStream: hasPlayer && player.live
     readonly property bool canSeek: !liveStream || player.seekable
     readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
@@ -1619,20 +1619,18 @@ FocusScope {
         if (hasError) {
             controlsVisible = true
             autohide.stop()
-            if (!retryingPlayback)
-                focusZone = "errorRetry"
         } else {
             if (focusZone === "errorRetry")
                 focusZone = defaultZone
             maybeRestartAutohide()
         }
     }
-    onRetryingPlaybackChanged: {
-        if (hasError && !retryingPlayback) {
+    onRetryButtonVisibleChanged: {
+        if (retryButtonVisible) {
             controlsVisible = true
             autohide.stop()
             focusZone = "errorRetry"
-        } else if (retryingPlayback && focusZone === "errorRetry") {
+        } else if (focusZone === "errorRetry") {
             focusZone = defaultZone
         }
     }

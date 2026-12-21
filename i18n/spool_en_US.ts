@@ -140,6 +140,17 @@
     </message>
 </context>
 <context>
+    <name>ToastLayer</name>
+    <message>
+        <source>Try again</source>
+        <translation>Try again</translation>
+    </message>
+    <message>
+        <source>Trying again...</source>
+        <translation>Trying again...</translation>
+    </message>
+</context>
+<context>
     <name>PlayerOverlayChrome</name>
     <message>
         <source>Try again</source>
@@ -340,6 +351,10 @@
 </context>
 <context>
     <name>Spool::AppController</name>
+    <message>
+        <source>Playback was interrupted.</source>
+        <translation>Playback was interrupted.</translation>
+    </message>
     <message>
         <source>The channel stopped broadcasting. Try again in a moment.</source>
         <translation>The channel stopped broadcasting. Try again in a moment.</translation>

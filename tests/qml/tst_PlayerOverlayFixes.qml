@@ -1155,7 +1155,7 @@ TestCase {
         settings.redButtonAction = ""
     }
 
-    function test_errorPinsControlsFocusesRetryAndShowsAutoRetry() {
+    function test_renderErrorPinsControlsAndFocusesRetry() {
         const previousTv = Platform.isTV
         const previousTouch = Platform.touchscreen
         Platform.isTV = true
@@ -1167,7 +1167,7 @@ TestCase {
             waitForRendering(overlay)
 
             // Setting an error pins controls, focuses "Try again", and prevents fade-out.
-            player.errorText = "Stream failed to open."
+            player.errorText = "Video output failed."
             waitForRendering(overlay)
             verify(overlay.isPinned(), "error state must pin controls")
             verify(overlay.controlsVisible, "error state must reveal controls")
@@ -1177,7 +1177,7 @@ TestCase {
             const errText = Utils.find(overlay, it => it.objectName === "playerErrorText")
             const retryBtn = Utils.find(overlay, it => it.objectName === "playerRetryButton")
             const retryingLbl = Utils.find(overlay, it => it.objectName === "playerRetryingLabel")
-            verify(errText && errText.visible && errText.text === "Stream failed to open.")
+            verify(errText && errText.visible && errText.text === "Video output failed.")
             verify(retryBtn && retryBtn.visible, "Try again button must be visible on error")
             compare(retryBtn.text, "Try again")
             verify(retryBtn.focused, "Try again button must be focused when error appears")
@@ -1191,7 +1191,7 @@ TestCase {
             mouseClick(retryBtn, retryBtn.width / 2, retryBtn.height / 2)
             compare(app.retryCalls, 2)
 
-            // While Spool retries on its own, show "Trying again..." and hide the button.
+            // A render error can keep the player open during a manual retry.
             app.playbackRetrying = true
             waitForRendering(overlay)
             verify(!retryBtn.visible, "Try again button must hide during automatic retry")
@@ -1200,7 +1200,7 @@ TestCase {
             overlay.activate()
             compare(app.retryCalls, 2, "activating while auto-retrying must not double-retry")
 
-            // When automatic retry gives up, Try again reappears and regains focus.
+            // A retry that fails before replacing the surface restores focus.
             app.playbackRetrying = false
             waitForRendering(overlay)
             verify(retryBtn.visible && retryBtn.focused)
@@ -1213,6 +1213,18 @@ TestCase {
             Platform.isTV = previousTv
             Platform.touchscreen = previousTouch
         }
+    }
+
+    function test_renderErrorHasNoSoloRetryInGroup() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        player.errorText = "Video output failed."
+        verify(overlay.hasError && overlay.isPinned())
+        verify(!overlay.retryButtonVisible)
+        verify(overlay.focusZone !== "errorRetry")
+        overlay.retryPlayback()
+        compare(app.retryCalls, 0)
     }
 
     function test_speedToastFromMenuAndSeekBarSpeedIndicator() {
@@ -1343,23 +1355,23 @@ TestCase {
             player.seekable = true
             capture("error-retry-412x915", 412, 915, 100, false, true, function (ov) {
                 app.playbackRetrying = false
-                player.errorText = "Playback failed: connection reset by server."
+                player.errorText = "Video output failed."
             })
             capture("error-retry-1440x900", 1440, 900, 100, false, false, function (ov) {
                 app.playbackRetrying = false
-                player.errorText = "Playback failed: connection reset by server."
+                player.errorText = "Video output failed."
             })
             capture("error-retry-1440x900-150", 1440, 900, 150, false, false, function (ov) {
                 app.playbackRetrying = false
-                player.errorText = "Playback failed: connection reset by server."
+                player.errorText = "Video output failed."
             })
             capture("error-retry-1920x1080", 1920, 1080, 100, true, false, function (ov) {
                 app.playbackRetrying = false
-                player.errorText = "Playback failed: connection reset by server."
+                player.errorText = "Video output failed."
             })
             capture("error-retrying-1440x900", 1440, 900, 100, false, false, function (ov) {
                 app.playbackRetrying = true
-                player.errorText = "Playback failed: connection reset by server."
+                player.errorText = "Video output failed."
             })
 
             // Item 6: Speed toast + seek bar speed badge

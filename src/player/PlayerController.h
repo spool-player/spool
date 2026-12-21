@@ -472,7 +472,7 @@ private:
     void completePlaySessionLoad(const PlaybackSession& session, const QList<QUrl>& localFiles, quint64 generation);
     void refreshLocalPlaylist();
     void beginLocalEntry(qint64 entryId);
-    bool loadLocalFiles(const QList<QUrl>& urls);
+    bool loadLocalFiles(const QList<QUrl>& urls, double startSeconds = 0);
     bool m_localPlaylist = false;
     bool m_liveStreamReleased = false;
     bool m_localEntryStarted = false;

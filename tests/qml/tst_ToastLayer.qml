@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Spool
+import "../../qml/shell" as Shell
 import "ScreenshotUtils.js" as Screenshots
 
 TestCase {
@@ -12,6 +13,11 @@ TestCase {
     height: 600
 
     property Item toast
+
+    Shell.KeyRouter {
+        id: keys
+        activeTarget: toast && toast.retryActionVisible ? toast : null
+    }
 
     Component {
         id: toastComponent
@@ -147,6 +153,56 @@ TestCase {
     QtObject {
         id: fakeApp
         signal pageErrorToast(string message)
+        property string playbackRetryMessage: ""
+        property bool playbackRetrying: false
+        property int attempts: 0
+        function retryPlayback() {
+            ++attempts
+            playbackRetryMessage = ""
+            playbackRetrying = true
+        }
+    }
+
+    function test_playbackFailureTakesOneRemotePress() {
+        toast.app = fakeApp
+        fakeApp.attempts = 0
+        keys.forceActiveFocus()
+        fakeApp.playbackRetryMessage = "The channel stopped broadcasting. Try again in a moment."
+        compare(toast.message, fakeApp.playbackRetryMessage)
+        compare(toast.actionText, "Try again")
+        verify(toast.isError && toast.displayedDurationMs >= toast.actionDurationMs)
+        checkAnnouncement(0, toast.message, Accessible.Assertive)
+        const button = findChild(toast, "toastAction")
+        verify(button && button.visible && button.focused)
+        Screenshots.save(testCase, toast, "toast-retry")
+        keyClick(Qt.Key_Select)
+        compare(fakeApp.attempts, 1)
+        compare(toast.message, "Trying again...")
+        compare(toast.actionText, "")
+        keyClick(Qt.Key_Select)
+        compare(fakeApp.attempts, 1)
+        fakeApp.playbackRetrying = false
+        compare(toast.message, "")
+        fakeApp.playbackRetryMessage = "Playback was interrupted."
+        keyClick(Qt.Key_Back)
+        compare(toast.message, "")
+        compare(fakeApp.attempts, 1)
+        fakeApp.playbackRetryMessage = ""
+    }
+
+    function test_playbackDismissalPreservesUnrelatedMessages() {
+        toast.app = fakeApp
+        fakeApp.playbackRetryMessage = "Playback failed"
+        compare(toast.actionText, "Try again")
+        toast.show("Saved")
+        fakeApp.playbackRetryMessage = ""
+        compare(toast.message, "Saved")
+        verify(!toast.isError && !toast.actionText)
+        fakeApp.playbackRetryMessage = "Stream failed"
+        toast.showAction("Updated", "Details", function () {})
+        fakeApp.playbackRetryMessage = ""
+        compare(toast.actionText, "Details")
+        verify(!toast.isError)
     }
 
     function test_pageScopedErrorsDismissWhileUnscopedErrorsSurvive() {

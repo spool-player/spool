@@ -233,6 +233,8 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
+    readonly property var playbackTarget: toast.retryActionVisible && !textInputActive && !providerReviewLoader.item
+                                          ? toast : playerExpanded ? videoSurface : null
     activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
                                                                                           tlsTrustPending
                                                                                           ? tlsTrustDialog :
@@ -253,8 +255,8 @@ KeyRouter {
                                                                                                         ? itemContextMenuLoader.item :
                                                                                                           mediaInfoVisible
                                                                                                           ? mediaInfoOverlayLoader.item :
-                                                                                                            playerExpanded
-                                                                                                            ? videoSurface :
+                                                                                                            playbackTarget
+                                                                                                            ? playbackTarget :
                                                                                                               providerReviewLoader.item
                                                                                                               ? providerReviewLoader.item :
                                                                                                                 navigationTarget
@@ -1705,6 +1707,9 @@ KeyRouter {
 
         ToastLayer {
             id: toast
+            app: App
+            retryInPlayer: root.playerExpanded && root.player.errorText.length > 0
+            actionFocused: root.inputTarget === toast
             anchors.fill: parent
             // Toasts sit above the gesture bar, bottom navigation bar / mini
             // player, and Home's update prompt so they never overlap them.

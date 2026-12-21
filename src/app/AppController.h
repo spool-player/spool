@@ -63,6 +63,7 @@ class AppController final : public QObject {
     // shell can hold the player surface up instead of dropping to the page
     // behind it for the length of a negotiate.
     Q_PROPERTY(bool playbackTransition MEMBER m_playbackTransition NOTIFY playbackTransitionChanged)
+    Q_PROPERTY(QString playbackRetryMessage READ playbackRetryMessage NOTIFY playbackRetryMessageChanged)
     Q_PROPERTY(bool playbackRetrying READ playbackRetrying NOTIFY playbackRetryingChanged)
     Q_PROPERTY(QString busyText MEMBER m_busyText NOTIFY busyChanged)
     Q_PROPERTY(QString errorText MEMBER m_errorText NOTIFY errorTextChanged)
@@ -181,12 +182,16 @@ public:
     // `positionTicks` into a cut `runtimeTicks` long.
     Q_INVOKABLE void playItemIdFrom(const QString& itemId, qint64 positionTicks, qint64 runtimeTicks);
     Q_INVOKABLE void playLocalFiles(const QList<QUrl>& urls, bool append = false);
-    bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted);
+    bool playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted, bool retrying = false);
     // Validated same-user automation; shares group/local semantics with inbound controls.
     bool handleLocalControl(const QVariantMap& command);
     Q_INVOKABLE void transferPlaybackToRemote();
     void stopPlayback();
     Q_INVOKABLE void retryPlayback();
+    QString playbackRetryMessage() const
+    {
+        return m_playbackRetryMessage;
+    }
     bool playbackRetrying() const
     {
         return m_playbackRetrying;
@@ -294,6 +299,7 @@ public:
 signals:
     void busyChanged();
     void playbackTransitionChanged();
+    void playbackRetryMessageChanged();
     void playbackRetryingChanged();
     void sleepTimerChanged();
     void upNextItemChanged();
@@ -319,6 +325,9 @@ private:
     int claimInstanceSlot();
     void setBusy(bool busy, const QString& busyText = {});
     void setPlaybackRetrying(bool retrying);
+    void offerPlaybackRetry(const QString& message);
+    void clearPlaybackRetry();
+    void rememberLocalQueue();
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetApplicationState();
@@ -474,10 +483,10 @@ private:
     QSet<QString> m_dismissedSourcePrompts; // by the title's first copy
     bool m_busy = false;
     bool m_playbackTransition = false;
+    QString m_playbackRetryMessage;
     bool m_playbackRetrying = false;
     qint64 m_retryPositionTicks = 0;
     QList<QUrl> m_lastLocalFiles;
-    qint64 m_lastLocalPositionTicks = 0;
     bool m_lastLocalMuted = false;
     quint64 m_playbackTransitionGeneration = 0;
     // A lookup accepted on the user's behalf is still the current intent;

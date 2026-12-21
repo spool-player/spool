@@ -28,6 +28,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QDir>
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QPixmapCache>
@@ -182,13 +183,11 @@ AppController::AppController(
         else
             m_playQueue->clear();
     });
-    connect(m_player, &PlayerController::localEntryEnded, this,
-        [this](const QString&, qint64 positionTicks, bool completed) {
-            if (!completed && positionTicks > 0)
-                m_lastLocalPositionTicks = positionTicks;
-            if (!m_player->errorText().isEmpty())
-                showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
-        });
+    connect(m_player, &PlayerController::localEntryEnded, this, [this] {
+        // mpv clears the playlist before the failure notification arrives.
+        if (!m_player->errorText().isEmpty())
+            rememberLocalQueue();
+    });
     m_settings = new SettingsController(database, player, artwork, this);
     const auto applyWatchedThreshold = [this] {
         m_player->setWatchedThresholdPercent(
@@ -299,10 +298,13 @@ AppController::AppController(
     connect(this, &AppController::playbackTransitionChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
-        if (m_player->sessionActive())
+        if (m_player->sessionActive()) {
+            clearPlaybackRetry();
             m_browse->cancelPendingRetries();
-        else
+        } else {
+            setPlaybackRetrying(false);
             m_playingAccountId.clear();
+        }
     });
     connect(m_browse, &BrowseSessionController::pagingChanged, this, updateProbeActivity);
     connect(m_search, &SearchController::busyChanged, this, updateProbeActivity);
@@ -328,6 +330,9 @@ AppController::AppController(
         m_player->setGroupPlaybackActive(inGroup());
         // The server owns group repetition; local modes must not leak out of it.
         if (inGroup()) {
+            clearPlaybackRetry();
+            if (m_playbackRetrying)
+                cancelPendingPlaybackRequests();
             cancelSleepTimer();
             m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
         }
@@ -467,16 +472,14 @@ AppController::AppController(
                 m_liveReconnects = resumable ? 0 : m_liveReconnects + 1;
                 if (m_liveReconnects > kLiveReconnectAttempts) {
                     m_liveReconnects = 0;
-                    setPlaybackRetrying(false);
-                    showErrorToast(tr("The channel stopped broadcasting. Try again in a moment."));
+                    offerPlaybackRetry(tr("The channel stopped broadcasting. Try again in a moment."));
                     return;
                 }
                 delayMs = m_liveReconnects * 2000;
                 resumable = true;
             }
             if (!resumable || inGroup()) {
-                setPlaybackRetrying(false);
-                showErrorToast(QStringLiteral("Playback was interrupted."));
+                offerPlaybackRetry(tr("Playback was interrupted."));
                 return;
             }
             const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
@@ -498,8 +501,9 @@ AppController::AppController(
             // Stop, Back or another play while it waits retires the attempt.
             const RequestGeneration::Token current = m_playbackLoadGeneration.current();
             QTimer::singleShot(delayMs, this, [this, itemId, reconnect, current] {
-                if (!m_playbackLoadGeneration.isCurrent(current) || m_activePlaybackItem.id != itemId
-                    || m_player->sessionActive()) {
+                if (!m_playbackLoadGeneration.isCurrent(current))
+                    return;
+                if (m_activePlaybackItem.id != itemId || m_player->sessionActive() || inGroup()) {
                     setPlaybackRetrying(false);
                     return;
                 }
@@ -529,10 +533,14 @@ AppController::AppController(
             "render quality fallback");
     });
     connect(m_player, &PlayerController::playbackStateChanged, this, [this]() {
-        if (m_player->fileLoaded()) {
+        // The old renderer can still report state while a replacement is
+        // negotiating. A new render failure must re-enable its own button.
+        if (m_playbackRetrying && m_busy)
+            return;
+        if (m_player->fileLoaded() && m_player->errorText().isEmpty())
             m_qualityFallbackBitrate = -1;
+        if (m_player->fileLoaded() || !m_player->errorText().isEmpty())
             setPlaybackRetrying(false);
-        }
     });
     connectSourceSwitching();
     connect(m_player, &PlayerController::visibleChanged, this, [this]() {
@@ -553,8 +561,13 @@ AppController::AppController(
             m_database->saveSeriesTrackPreference(scope, kind, preference);
         });
     connect(m_player, &PlayerController::playbackLoadFailed, this,
-        [this](const QString& itemId, qint64 positionTicks, const QString&, bool retryableCodecFailure,
+        [this](const QString& itemId, qint64 positionTicks, const QString& message, bool retryableCodecFailure,
             int audioStreamIndex, int subtitleStreamIndex, std::optional<bool> retryMute) {
+            if (!m_lastLocalFiles.isEmpty()) {
+                m_retryPositionTicks = positionTicks;
+                offerPlaybackRetry(Diagnostics::userError(message, UserErrorFormatter::Context::Playback));
+                return;
+            }
             const bool syncPlayActive = inGroup();
             if (itemId.isEmpty() || itemId != m_activePlaybackItem.id || m_playbackLookupPending)
                 return;
@@ -562,7 +575,7 @@ AppController::AppController(
                 m_retryPositionTicks = positionTicks;
             // A quality the server cannot deliver should cost the viewer the
             // quality, not the thing they were watching.
-            if (m_qualityFallbackBitrate >= 0) {
+            if (!syncPlayActive && m_qualityFallbackBitrate >= 0) {
                 const qint64 restoredBitrate = m_qualityFallbackBitrate;
                 const int restoredHeight = m_qualityFallbackHeight;
                 m_qualityFallbackBitrate = -1;
@@ -595,7 +608,7 @@ AppController::AppController(
             }
             if (!PlaybackFailurePolicy::shouldStartCodecFallback(
                     retryableCodecFailure, m_codecFallbackAttempted, syncPlayActive)) {
-                setPlaybackRetrying(false);
+                offerPlaybackRetry(Diagnostics::userError(message, UserErrorFormatter::Context::Playback));
                 return;
             }
             m_codecFallbackAttempted = true;
@@ -692,6 +705,7 @@ void AppController::resetApplicationState()
     cancelPendingPlaybackRequests(true);
     resetVisibleModels();
     m_playQueue->clear();
+    m_lastLocalFiles.clear();
     m_activePlaybackItem = {};
     m_activeAudioStreamIndex = -1;
     m_activeSubtitleStreamIndex = -1;
@@ -731,10 +745,8 @@ void AppController::revokeAccountIdentity(const QString& accountId)
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
-    if (ownsPending) {
-        m_playbackLoadGeneration.invalidate();
-        setPlaybackTransition(false);
-    }
+    if (ownsPending)
+        cancelPendingPlaybackRequests();
     if (m_playingAccountId == accountId)
         m_player->stopWithReason(QStringLiteral("account-identity-changed"));
     if (ownsPending)
@@ -1018,6 +1030,7 @@ RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cance
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return generation;
     setPlaybackTransition(false);
+    clearPlaybackRetry();
     setPlaybackRetrying(false);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         return generation;
@@ -1031,31 +1044,43 @@ void AppController::stopPlayback()
     m_player->stop();
 }
 
+void AppController::rememberLocalQueue()
+{
+    // mpv owns entry order and can expand a playlist or move/remove its rows.
+    // Read the current occurrence, including when a path occurs more than once.
+    QList<QUrl> remaining;
+    for (const auto& value : m_player->localPlaylistEntries()) {
+        const auto row = value.toMap();
+        if (remaining.isEmpty() && !row.value("current").toBool())
+            continue;
+        const QString path = row.value("filename").toString();
+        remaining.append(QDir::isAbsolutePath(path) ? QUrl::fromLocalFile(path) : QUrl::fromEncoded(path.toUtf8()));
+    }
+    if (!remaining.isEmpty())
+        m_lastLocalFiles = std::move(remaining);
+}
+
 void AppController::retryPlayback()
 {
-    if (m_playbackRetrying)
+    const bool renderError = m_player->sessionActive() && !m_player->errorText().isEmpty();
+    if (inGroup() || m_playbackRetrying || (!renderError && m_playbackRetryMessage.isEmpty()))
         return;
+    const qint64 positionTicks
+        = renderError ? playbackPositionTicks(m_player->positionSeconds()) : m_retryPositionTicks;
     if (!m_lastLocalFiles.isEmpty()) {
-        const qint64 liveTicks = m_player->sessionActive() && m_player->positionSeconds() > 0
-            ? playbackPositionTicks(m_player->positionSeconds())
-            : 0;
-        const qint64 positionTicks = liveTicks > 0 ? liveTicks : m_lastLocalPositionTicks;
-        const QList<QUrl> files = m_lastLocalFiles;
-        const bool muted = m_lastLocalMuted;
-        playExternalFiles(files, false, positionTicks, muted);
+        if (renderError)
+            rememberLocalQueue();
+        const auto files = m_lastLocalFiles;
+        playExternalFiles(files, false, positionTicks, m_lastLocalMuted, true);
         return;
     }
     if (m_activePlaybackItem.id.isEmpty())
         return;
-    const bool live = m_activePlaybackLive || m_activePlaybackItem.itemType == QStringLiteral("TvChannel");
-    if (live)
-        m_liveReconnects = 0;
-    const qint64 liveTicks = !live && m_player->sessionActive() && m_player->positionSeconds() > 0
-        ? playbackPositionTicks(m_player->positionSeconds())
-        : 0;
-    const qint64 positionTicks = live ? 0 : (liveTicks > 0 ? liveTicks : m_retryPositionTicks);
-    const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
+    const bool live = renderError ? m_player->live() : m_activePlaybackItem.itemType == QStringLiteral("TvChannel");
+    m_liveReconnects = 0;
+    const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, live ? 0 : positionTicks);
     cancelPendingPlaybackRequests();
+    setPlaybackRetrying(true);
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
         this, startPlayback(retryItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, false),
@@ -1067,7 +1092,8 @@ void AppController::playLocalFiles(const QList<QUrl>& urls, bool append)
     playExternalFiles(urls, append, 0, false);
 }
 
-bool AppController::playExternalFiles(const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted)
+bool AppController::playExternalFiles(
+    const QList<QUrl>& urls, bool append, qint64 startTicks, bool muted, bool retrying)
 {
     if (urls.isEmpty())
         return false;
@@ -1103,9 +1129,9 @@ bool AppController::playExternalFiles(const QList<QUrl>& urls, bool append, qint
         m_player->stopWithReason(QStringLiteral("local-file-switch"));
     m_activePlaybackItem = {};
     m_activePlaybackLive = false;
-    m_retryPositionTicks = 0;
+    setPlaybackRetrying(retrying);
+    m_retryPositionTicks = std::max<qint64>(0, startTicks);
     m_lastLocalFiles = urls;
-    m_lastLocalPositionTicks = std::max<qint64>(0, startTicks);
     m_lastLocalMuted = muted;
     m_playingAccountId.clear();
     m_playQueue->setPersistenceEnabled(false);
@@ -1115,7 +1141,7 @@ bool AppController::playExternalFiles(const QList<QUrl>& urls, bool append, qint
     if (!m_player->localPlaylist())
         m_playQueue->setPersistenceEnabled(!inGroup());
     if (!m_player->sessionActive() && !m_player->errorText().isEmpty())
-        showFailure(m_player->errorText(), UserErrorFormatter::Context::Playback);
+        offerPlaybackRetry(Diagnostics::userError(m_player->errorText(), UserErrorFormatter::Context::Playback));
     return m_player->sessionActive();
 }
 
@@ -1883,8 +1909,8 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
 
     if (!forceTranscode)
         m_codecFallbackAttempted = false;
+    clearPlaybackRetry();
     m_lastLocalFiles.clear();
-    m_lastLocalPositionTicks = 0;
     m_lastLocalMuted = false;
     PlaybackSession session;
     const bool liveChannel = playItem.itemType == QStringLiteral("TvChannel");
@@ -1913,6 +1939,7 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 const auto fresh = collapseMultiEpisodeItems(std::move(rows)).front();
                 playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
                 m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
+                m_retryPositionTicks = playItem.resumeTicks;
                 m_staleQueueItems.remove(playItem.id);
                 m_playQueue->updateResumeTicks(playItem.id, playItem.resumeTicks);
             }
@@ -1997,16 +2024,24 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         co_return;
     if (session.seriesTrackScope.isValid()
         && (!source || m_provider->source(session.seriesTrackScope.accountId) != source
-            || m_provider->accountOf(session.itemId) != session.seriesTrackScope.accountId))
+            || m_provider->accountOf(session.itemId) != session.seriesTrackScope.accountId)) {
+        setPlaybackRetrying(false);
         co_return;
+    }
     m_settings->preparePlayback(m_provider->accountOf(session.itemId));
     session.initialMute = initialMute;
     m_activePlaybackLive = session.live;
+    if (session.live)
+        m_retryPositionTicks = 0;
     m_liveTv->notePlaying(playItem);
     liveClaim.handOff();
     m_player->play(session, startPaused, restartActive);
     if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
         co_return;
+    if (!m_player->sessionActive() && !m_player->errorText().isEmpty()) {
+        offerPlaybackRetry(Diagnostics::userError(m_player->errorText(), UserErrorFormatter::Context::Playback));
+        co_return;
+    }
     m_playingAccountId = m_provider->accountOf(session.itemId);
     emit playbackSourcesChanged();
     m_historyPlaybackAccount = m_playingAccountId;
@@ -2181,9 +2216,11 @@ void AppController::playbackStartFailed(const std::exception_ptr& error)
     setPlaybackTransition(false);
     setPlaybackRetrying(false);
     setBusy(false);
-    const QString message = Diagnostics::userError(exceptionMessage(error));
+    const QString message = Diagnostics::userError(exceptionMessage(error), UserErrorFormatter::Context::Playback);
+    if (m_player->sessionActive() && !m_player->errorText().isEmpty())
+        return; // The failed renderer still owns the message and retry button.
     m_player->reportStartFailure(message);
-    showErrorToast(message);
+    offerPlaybackRetry(message);
 }
 
 void AppController::showProblem(const QString& message, bool background)
@@ -2608,8 +2645,31 @@ void AppController::setPlaybackTransition(bool transition)
     });
 }
 
+void AppController::offerPlaybackRetry(const QString& message)
+{
+    setPlaybackRetrying(false);
+    if (inGroup() || (m_activePlaybackItem.id.isEmpty() && m_lastLocalFiles.isEmpty())) {
+        showErrorToast(message);
+        return;
+    }
+    if (m_playbackRetryMessage == message)
+        return;
+    m_playbackRetryMessage = message;
+    emit playbackRetryMessageChanged();
+}
+
+void AppController::clearPlaybackRetry()
+{
+    if (m_playbackRetryMessage.isEmpty())
+        return;
+    m_playbackRetryMessage.clear();
+    emit playbackRetryMessageChanged();
+}
+
 void AppController::setPlaybackRetrying(bool retrying)
 {
+    if (retrying)
+        clearPlaybackRetry();
     if (m_playbackRetrying == retrying)
         return;
     m_playbackRetrying = retrying;
