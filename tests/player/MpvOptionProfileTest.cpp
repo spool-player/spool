@@ -632,7 +632,28 @@ SPOOL_TEST_MAIN("mpv-option-profile")
     changedSubtitles.language = QStringLiteral("fra");
     require(changedSubtitles != subtitles, "changed subtitle preferences must invalidate prepared playback state");
 
+    const auto fit = MpvOptionProfile::pictureOptions(QStringLiteral("fit"));
+    require(valueFor(fit, "panscan") == "0" && valueFor(fit, "keepaspect") == "yes"
+            && valueFor(fit, "video-aspect-override") == "no",
+        "fit must reset every override");
+    require(valueFor(MpvOptionProfile::pictureOptions(QStringLiteral("fill")), "panscan") == "1", "fill crops");
+    require(valueFor(MpvOptionProfile::pictureOptions(QStringLiteral("stretch")), "keepaspect") == "no", "stretch");
+    for (const auto& ratio : { QStringLiteral("4:3"), QStringLiteral("16:9"), QStringLiteral("2.35:1") }) {
+        const auto forced = MpvOptionProfile::pictureOptions(ratio);
+        require(valueFor(forced, "video-aspect-override") == ratio.toLatin1() && valueFor(forced, "keepaspect") == "yes"
+                && valueFor(forced, "panscan") == "0",
+            "forced aspect resets fill and stretch");
+    }
+    require(MpvOptionProfile::pictureOptions(QStringLiteral("bad")).empty(), "unknown picture mode");
+
+    const auto dual = MpvOptionProfile::subtitleOptions(subtitles, true, false, true);
+    require(valueFor(dual, "sub-image-position") == "all" && valueFor(dual, "sub-pos") == "75"
+            && valueFor(dual, "secondary-sub-pos") == "15" && valueFor(dual, "sub-ass-override") == "strip"
+            && valueFor(dual, "secondary-sub-scale") == valueFor(dual, "sub-scale"),
+        "dual subtitles reserve separate edges for text and bitmap tracks");
+
     const auto subtitleOptions = MpvOptionProfile::subtitleOptions(subtitles, true);
+    require(valueFor(subtitleOptions, "secondary-sub-scale").isEmpty(), "single subtitles leave secondary scale alone");
     require(valueFor(subtitleOptions, "sid") == "auto", "enabled subtitles should select automatic subtitle tracks");
     require(valueFor(subtitleOptions, "slang") == "eng", "subtitle language was not propagated");
     require(valueFor(subtitleOptions, "alang") == "jpn",

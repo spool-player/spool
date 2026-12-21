@@ -119,13 +119,16 @@ QStringList libraryQueryStringList(const QVariantMap& query, const QString& key)
     return stringListFromVariantMap(query, key);
 }
 
+QString libraryViewSettingsGroup(const QString& accountId)
+{
+    // Hash each opaque ID separately. The whole account can be forgotten
+    // even if some of its libraries have been offline for months.
+    return QStringLiteral("browse/libraryViews/v2/") + keyDigest(accountId.toUtf8());
+}
+
 QString libraryViewSettingsKey(const QString& accountId, const QString& libraryId)
 {
-    // Use both opaque IDs as-is, including SourceHub's full library ID.
-    // Hash a structured pair so delimiter and QSettings path aliases cannot
-    // collapse distinct identities and nothing parses a scoped ID here.
-    return QStringLiteral("browse/libraryViews/v1/")
-        + keyDigest(QJsonDocument::fromVariant(QVariantList { accountId, libraryId }).toJson(QJsonDocument::Compact));
+    return libraryViewSettingsGroup(accountId) + QLatin1Char('/') + keyDigest(libraryId.toUtf8());
 }
 
 QVariantMap normalizedLibraryQuery(const QVariantMap& query)
@@ -181,11 +184,16 @@ int activeLibraryFilterCount(const QVariantMap& query)
     for (const QString& key : listKeys)
         count += libraryQueryStringList(query, key).size();
     for (const QString& key : boolKeys)
-        count += query.contains(key);
-    count += query.contains(QStringLiteral("alphabet"));
-    count += query.contains(QStringLiteral("watched"));
-    count += query.contains(QStringLiteral("yearFrom")) || query.contains(QStringLiteral("yearTo"));
-    count += query.contains(QStringLiteral("minRating"));
+        count += query.value(key).typeId() == QMetaType::Bool;
+    count += !query.value(QStringLiteral("alphabet")).toString().trimmed().isEmpty();
+    const QString watched = query.value(QStringLiteral("watched")).toString();
+    count += watched == QLatin1String("unwatched") || watched == QLatin1String("inProgress")
+        || watched == QLatin1String("watched");
+    count += yearValue(query.value(QStringLiteral("yearFrom"))) > 0
+        || yearValue(query.value(QStringLiteral("yearTo"))) > 0;
+    bool ratingOk = false;
+    const double rating = query.value(QStringLiteral("minRating")).toString().toDouble(&ratingOk);
+    count += ratingOk && std::isfinite(rating) && rating > 0;
     return count;
 }
 

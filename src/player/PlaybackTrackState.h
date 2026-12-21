@@ -17,13 +17,24 @@ public:
     QStringList subtitleTracks() const;
     bool subtitlesEnabled() const;
     int selectedSubtitleIndex() const;
+    int secondarySubtitleIndex() const
+    {
+        return m_secondarySubtitleIndex;
+    }
+    std::optional<QByteArrayList> secondarySubtitleCommand(int index) const;
+    void applySecondarySubtitleSelection(int index)
+    {
+        m_secondarySubtitleIndex = index;
+    }
     QStringList audioTracks() const;
     int selectedAudioIndex() const;
     QVariantList chapters() const;
     bool hasChapters() const;
     int currentChapter() const;
 
-    void resetForPlayback(const SeriesTrackPreferences& preferences = {});
+    void resetForPlayback(
+        const SeriesTrackPreferences& preferences = {}, bool carrySecondary = false, bool restartingSession = false);
+    int takeSecondarySubtitleTarget();
     std::optional<int> takeRememberedTrackTarget(TrackKind kind);
     std::optional<SeriesTrackPreference> explicitTrackPreference(TrackKind kind, int index);
     // The playing tracks by language rather than index, to carry them to
@@ -50,6 +61,7 @@ private:
     std::optional<SeriesTrackPreference>& pendingPreference(TrackKind kind);
 
     SeriesTrackPreferences m_pendingPreferences;
+    std::optional<SeriesTrackPreference> m_pendingSecondary;
     bool m_explicitAudio = false;
     bool m_explicitSubtitle = false;
     QList<SeriesTrackPreference> m_audioPreferences;
@@ -57,6 +69,7 @@ private:
     QStringList m_subtitleTracks { QStringLiteral("Off") };
     QList<int> m_subtitleIds { -1 };
     int m_selectedSubtitleIndex = 0;
+    int m_secondarySubtitleIndex = 0;
     bool m_subtitlesEnabled = true;
     QStringList m_audioTracks;
     QList<int> m_audioIds;

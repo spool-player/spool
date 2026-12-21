@@ -5,7 +5,9 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 
+#include <QCryptographicHash>
 #include <QDebug>
+#include <QJsonDocument>
 #include <QSettings>
 #include <QTemporaryDir>
 
@@ -131,6 +133,27 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(restored.query().value(QStringLiteral("minRating")).toDouble() == 10.0
             && !restored.query().contains(QStringLiteral("yearFrom")),
         "persisted data is validated on read");
+
+    const auto otherView = Spool::libraryViewSettingsKey("test:account//opaque", opaque.id);
+    QSettings().setValue(otherView, savedView);
+    QSettings().remove(Spool::libraryViewSettingsGroup(account));
+    require(!QSettings().contains(Spool::libraryViewSettingsKey(account, opaque.id))
+            && !QSettings().contains(Spool::libraryViewSettingsKey(account, similar.id))
+            && QSettings().contains(otherView),
+        "all views of only the removed account are forgotten");
+
+    const auto pair = QJsonDocument::fromVariant(QVariantList { account, opaque.id }).toJson(QJsonDocument::Compact);
+    const auto previous = QStringLiteral("browse/libraryViews/v1/")
+        + QString::fromLatin1(QCryptographicHash::hash(pair, QCryptographicHash::Sha256).toHex());
+    const auto current = Spool::libraryViewSettingsKey(account, opaque.id);
+    QSettings().setValue(previous, savedView);
+    restored.enterLibrary(opaque, account);
+    require(restored.query() == savedView && QSettings().value(current).toMap() == savedView
+            && !QSettings().contains(previous),
+        "opening an existing library moves its complete sort and filter choices to the account key");
+    QSettings().setValue(previous, Spool::defaultLibraryQuery(opaque));
+    restored.enterLibrary(opaque, account);
+    require(restored.query() == savedView, "a previous view never overrides a current one");
 
     const MovieItem series = item(QStringLiteral("series"), QStringLiteral("Show"), QStringLiteral("Series"));
     require(!session.enterItem(series), "series detail is not represented as a generic browse page");
@@ -294,6 +317,30 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(
         warm.applyCachedPage(QStringLiteral("cached")) == 1 && warm.nextCursor() == page.nextCursor && warm.hasMore(),
         "warm cache restores short-page continuation instead of inferring exhaustion from row count");
+    PagedMovieItems inconsistent;
+    inconsistent.totalRecordCount = 300;
+    warm.enterLibrary(library, account);
+    for (bool seekable : { false, true }) {
+        inconsistent.seekable = seekable;
+        cache.storePage("cached", inconsistent);
+        bool rejected = false;
+        try {
+            warm.setPage(inconsistent, "cached", false);
+        } catch (const std::exception& error) {
+            rejected = QByteArray(error.what()) == "invalid_pagination";
+        }
+        require(rejected && warm.rowCount() == 1 && cache.cachedPage("cached")->items.size() == 1,
+            "an empty first page contradicting its total fails without replacing visible or cached rows");
+    }
+    inconsistent.seekable = false;
+    inconsistent.exhausted = false;
+    inconsistent.nextCursor = "later";
+    warm.setPage(inconsistent, "elsewhere", false);
+    require(warm.rowCount() == 0 && warm.hasMore(), "an empty first page may continue on its cursor");
+    warm.setPage({}, "cached", false);
+    cache.storePage("cached", {});
+    require(warm.rowCount() == 0 && cache.cachedPage("cached")->items.empty(),
+        "a confirmed empty library clears both the grid and its cache");
 
     // One file split into two episode items, the second on the next page.
     // The rows join; offsets keep counting provider items, so a provider
@@ -332,6 +379,45 @@ SPOOL_TEST_MAIN("browse-session-controller")
     session.reset();
     require(!session.descriptor().isValid(), "reset clears descriptor");
     require(session.items()->count() == 0, "reset clears items");
+
+    // First-page load failure vs retry vs failed refresh over cached items.
+    session.enterLibrary(library, account);
+    session.clear();
+    int errorSignals = 0;
+    QObject::connect(&session, &BrowseSessionController::loadErrorChanged, [&errorSignals]() { ++errorSignals; });
+    session.setLoadingMore(true);
+    require(session.failLoad(QStringLiteral("Spool could not complete this action. Try again.")),
+        "first-page failure with empty model enters failed state");
+    require(session.loadFailed() && !session.loadingMore()
+            && session.loadError() == QStringLiteral("Spool could not complete this action. Try again.")
+            && errorSignals == 1,
+        "loadFailed and loadError reflect the user-facing failure message");
+    const int reloadsBeforeRetry = reloads;
+    session.retry();
+    require(!session.loadFailed() && session.loadError().isEmpty() && reloads == reloadsBeforeRetry + 1
+            && errorSignals == 2,
+        "retry clears the failed state and requests a reload");
+    require(session.failLoad(QStringLiteral("The server took too long to respond.")),
+        "a subsequent empty failure sets the failed state again");
+    require(session.loadFailed(), "failed state set before recovery");
+    session.setPage(page, QStringLiteral("recovered"), false);
+    require(!session.loadFailed() && session.loadError().isEmpty() && session.items()->count() == 1,
+        "a successful page clears the failed state");
+
+    // Failed refresh over cached items keeps items and does not enter failed state.
+    session.beginRefresh();
+    require(!session.failLoad(QStringLiteral("Spool could not complete this action. Try again.")),
+        "failed refresh over cached items does not enter inline failed state");
+    require(!session.loadFailed() && session.loadError().isEmpty() && !session.loadingMore()
+            && session.items()->count() == 1,
+        "cached items remain visible and loadFailed stays false after failed refresh");
+
+    // Unnormalized default filter values do not count as active filters.
+    require(Spool::activeLibraryFilterCount(QVariantMap { { QStringLiteral("watched"), QStringLiteral("") },
+                { QStringLiteral("yearFrom"), 0 }, { QStringLiteral("yearTo"), 0 },
+                { QStringLiteral("minRating"), 0.0 }, { QStringLiteral("alphabet"), QStringLiteral("") } })
+            == 0,
+        "default/empty filter entries count as zero active filters");
 
     return EXIT_SUCCESS;
 }

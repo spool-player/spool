@@ -1,4 +1,5 @@
 #include "app/SettingsSyncController.h"
+#include "../cache/DatabaseManagerTestAccess.h"
 #include "../providers/ProviderFixture.h"
 #include "TestMain.h"
 #include "TestRequire.h"
@@ -17,6 +18,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUuid>
@@ -404,6 +406,97 @@ void optOutSourceAndRestart()
     waitUntil([&] { return !replica->sync->busy(); }, "removed source pauses");
     require(replica->sync->accountId() == a && !replica->sync->summary().isEmpty(),
         "removing the selected source retains an explicit selection prompt instead of importing B");
+}
+
+void invalidLocalState()
+{
+    Server server;
+    const auto id = server.add("retry");
+    Replica replica(server, "invalid");
+    const QString ledger = "settingsSync/state/" + id;
+    const QVariantMap saved { { "settingsSync/accountId", id }, { "settingsSync/enabled", "false" },
+        { "settingsSync/overrides", "{invalid" },
+        { "settingsSync/audioFilterRecovery", QStringLiteral(R"({"%1":{"key":"private"}})").arg(id) },
+        { ledger, R"({"format":1,"counter":"42","keys":{},"replica":{"format":1,"entries":{}}})" } };
+    QCoro::waitFor(replica.database.saveSettings(saved));
+    replica.load();
+    require(replica.sync->status() == "saveFailed", "invalid controls pause sync");
+    bool retried = false;
+    QObject::connect(replica.sync.get(), &SettingsSyncController::changed, [&] { retried = true; });
+    replica.sync->retry();
+    replica.sync->retry();
+    waitUntil([&] { return retried; }, "retry reads the controls again");
+    replica.edit("theme/reducedMotion", true);
+    require(replica.sync->status() == "saveFailed"
+            && QCoro::waitFor(replica.database.loadValuesAsync(saved.keys())) == saved,
+        "retry and local edits cannot replace unread sync controls or ledger with defaults");
+    replica.database.saveSetting("settingsSync/overrides", "{}");
+    replica.sync->retry();
+    waitUntil([&] { return replica.sync->status() == "off"; }, "retry recovers a repaired setting");
+    replica.edit("theme/reducedMotion", false);
+    require(replica.ledger().value("counter") == "42", "the original ledger was read");
+}
+
+void removalDuringLoad()
+{
+    Server server;
+    const auto id = server.add("loading");
+    waitUntil([&] { return server.registry->accountSaved(id); }, "the loading account is saved");
+    Replica replica(server, "loading-state");
+    replica.database.saveSetting("settingsSync/enabled", "false");
+    const auto controls = QStringList { "settingsSync/overrides", "settingsSync/audioFilterRecovery" };
+    for (const auto& key : controls)
+        replica.database.saveSetting(key, QStringLiteral(R"({"%1":{"key":"private"}})").arg(id));
+
+    // Hold the replica's read until the independent registry has committed.
+    // No subsequent account event can rescue a missed reconciliation.
+    QSemaphore resume;
+    DatabaseManagerTestAccess::inspect(replica.database, [&] {
+        QMetaObject::invokeMethod(
+            QAbstractEventDispatcher::instance(), [&] { resume.acquire(); }, Qt::QueuedConnection);
+    });
+    auto loading = replica.sync->loadLocalAsync();
+    server.registry->removeAccount(id);
+    waitUntil([&] { return !server.registry->keptAccountIds().contains(id) && !server.registry->accountSaved(id); },
+        "the removal commits while the replica is still loading");
+    resume.release();
+    QCoro::waitFor(std::move(loading));
+    for (const auto& key : controls)
+        require(!QCoro::waitFor(replica.database.loadSettingAsync(key)).contains(id),
+            "load completion retires sync data removed during the read");
+}
+
+void removedAccountControls()
+{
+    Server server;
+    const auto a = server.add("a");
+    const auto b = server.add("b");
+    Replica replica(server, "removal");
+    const auto controls
+        = { QStringLiteral("settingsSync/overrides"), QStringLiteral("settingsSync/audioFilterRecovery") };
+    replica.database.saveSetting("settingsSync/accountId", a);
+    replica.database.saveSetting("settingsSync/enabled", "false");
+    const QJsonObject recovery { { "key", "saved-key" }, { "outputSecret", "saved-secret" } };
+    const QJsonObject exclusions { { "theme/reducedMotion", false } };
+    for (const auto& key : controls) {
+        const auto row = key.endsWith("overrides") ? exclusions : recovery;
+        replica.database.saveSetting(
+            key, QString::fromUtf8(QJsonDocument(QJsonObject { { a, row }, { b, row } }).toJson()));
+    }
+    replica.load();
+    for (const auto& id : { b, a }) {
+        server.registry->removeAccount(id);
+        waitUntil([&] { return !server.registry->keptAccountIds().contains(id) && !server.registry->accountSaved(id); },
+            "the account removal was saved");
+        for (const auto& key : controls) {
+            const auto rows
+                = QJsonDocument::fromJson(QCoro::waitFor(replica.database.loadSettingAsync(key)).toUtf8()).object();
+            require(!rows.contains(id) && rows.contains(a) == (id == b),
+                "only the removed account loses its exclusions and recovery secrets");
+        }
+    }
+    require(QCoro::waitFor(replica.database.loadSettingAsync("settingsSync/accountId")) == a,
+        "the selected-account tombstone prevents automatic import");
 }
 
 void editDeferralMalformedAndPolicy()
@@ -1235,6 +1328,9 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
     optOutSourceAndRestart();
+    invalidLocalState();
+    removalDuringLoad();
+    removedAccountControls();
     editDeferralMalformedAndPolicy();
     persistentSelectionOrder();
     interruptedBootstrapAndSourceCancellation();

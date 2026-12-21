@@ -78,6 +78,10 @@ class PlayerController final : public QObject {
     Q_PROPERTY(bool subtitlesEnabled READ subtitlesEnabled NOTIFY tracksChanged)
     Q_PROPERTY(QStringList subtitleTracks READ subtitleTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedSubtitleIndex READ selectedSubtitleIndex NOTIFY tracksChanged)
+    Q_PROPERTY(int secondarySubtitleIndex READ secondarySubtitleIndex NOTIFY tracksChanged)
+    Q_PROPERTY(QString pictureMode READ pictureMode NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool pictureModeAvailable READ pictureModeAvailable NOTIFY playbackStateChanged)
+    Q_PROPERTY(QString playbackMethod READ playbackMethod NOTIFY playbackStateChanged)
     Q_PROPERTY(QStringList audioTracks READ audioTracks NOTIFY tracksChanged)
     Q_PROPERTY(int selectedAudioIndex READ selectedAudioIndex NOTIFY tracksChanged)
     Q_PROPERTY(bool backAllowed READ backAllowed NOTIFY playbackStateChanged)
@@ -286,11 +290,30 @@ public:
     void prepareForBackground();
     void teardownForBackground();
     void resyncForForeground();
+    // Call after anything that pauses on the way out: the platform may cut the
+    // network or kill the app soon, so the position goes out now.
+    void reportForBackground();
+    PlaybackReporter *reporter()
+    {
+        return &m_reporter;
+    }
     Q_INVOKABLE void toggleDebugOsd();
     Q_INVOKABLE void toggleSubtitles();
     Q_INVOKABLE void cycleSubtitles();
     Q_INVOKABLE void enableSubtitles();
     Q_INVOKABLE void selectSubtitle(int index);
+    int secondarySubtitleIndex() const
+    {
+        return m_tracks.secondarySubtitleIndex();
+    }
+    Q_INVOKABLE void selectSecondarySubtitle(int index);
+    QString pictureMode() const
+    {
+        return m_pictureMode;
+    }
+    bool pictureModeAvailable() const;
+    Q_INVOKABLE void setPictureMode(const QString& mode);
+    QString playbackMethod() const;
     Q_INVOKABLE void selectSubtitleStreamIndex(int streamIndex);
     Q_INVOKABLE void cycleAudio();
     Q_INVOKABLE void selectAudio(int index);
@@ -298,6 +321,9 @@ public:
     Q_INVOKABLE void nextChapter();
     Q_INVOKABLE void previousChapter();
     Q_INVOKABLE void stop();
+    // A play that ended before it reached the player, such as a refused or
+    // failed resolve. A session still playing is left alone.
+    void reportStartFailure(const QString& message);
     Q_INVOKABLE void stopWithReason(const QString& reason, bool explicitStop = false);
     // Changing channel: reports the live session stopped, so its provider
     // closes the stream, and drops it, keeping the player up for the next
@@ -397,6 +423,7 @@ signals:
         bool autoAdvanceAllowed);
     void watchedPersistenceRequested(const QString& itemId, quint64 reportId);
     void playbackStopSettled(quint64 reportId);
+    void playbackStopAccepted(quint64 reportId);
     // The stream ended before the item did. Emitted after playbackStopped,
     // which has already recorded the position as a resume point.
     void playbackInterrupted(
@@ -460,6 +487,7 @@ private:
     void selectTrack(TrackKind kind, int index, bool remember = true);
     bool applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults);
     void requestInitialTrackList();
+    void applyParsedTracks(const ParsedPlaybackTracks& tracks);
     void restoreInitialTrackSelection();
     enum class MpvOptionApplyMode {
         Initial,
@@ -537,6 +565,10 @@ private:
         });
     }
     void startProgressReporting();
+    void sendProgressReport(bool paused);
+    void reportProgressNow(bool paused, bool checkpoint);
+    // Reads mpv's position first: the last observation can trail it.
+    void refreshPositionThenReport(const char *reason);
     void emitPlaybackCheckpoint(qint64 positionTicks, bool watched);
     void stopProgressReporting(bool failed = false, bool reachedEnd = false, bool explicitStop = false);
     bool sampleSettledPlaybackPosition();
@@ -553,7 +585,7 @@ private:
     void updateMediaSegment();
     void setSegmentPrompt(std::optional<MediaSegmentTracker::Action> prompt);
     void updateUiPositionTimer();
-    void requestMpvPositionRefresh(const char *reason);
+    bool requestMpvPositionRefresh(const char *reason);
     double clampedPosition(double seconds) const;
     double seekAnchorPosition();
     void resetPlaybackUiState();
@@ -596,6 +628,9 @@ private:
     MpvLifecycle m_mpvLifecycle;
     quint64 m_mpvTeardownGeneration = 0;
     quint64 m_mpvEventGeneration = 0;
+    // Owned by the mpv event thread, from START_FILE through the end hook.
+    bool m_filterFailureLogged = false;
+    bool m_deferPlaylistHook = false;
     quint64 m_playGeneration = 0;
     mpv_handle *m_idleMpvHandle = nullptr;
     // Where a play being resolved will fetch from, held while its core is built.
@@ -614,6 +649,11 @@ private:
     std::shared_future<void> m_retiringMpv;
     std::function<void()> m_mpvPreparationContinuation;
     QTimer m_progressTimer;
+    quint64 m_positionRefreshSerial = 0;
+    std::optional<double> m_checkpointSeconds;
+    bool m_reportAfterPositionRefresh = false;
+    // Where the last report said playback is paused.
+    std::optional<double> m_pausedReportSeconds;
     QTimer m_playerStatsTimer;
     QTimer m_networkTimer;
     QTimer m_idleStreamingMemoryTimer;
@@ -689,6 +729,7 @@ private:
     QByteArray m_softwareRenderer;
     QByteArray m_audioSpdifCodecs;
     QByteArray m_mpvLogLevel;
+    std::atomic<int> m_mpvLogLevelRank { 30 };
     bool m_logPlayerStats = false;
     bool m_logStreamingPerformance = false;
     MpvOptionProfile::StreamingOptions m_streamingOptions;
@@ -726,6 +767,8 @@ private:
     bool m_renderStrainReported = false;
     bool m_embeddedVideoOutput = false;
     PlaybackTrackState m_tracks;
+    std::vector<MpvOption> m_savedSubtitleLayout;
+    QString m_pictureMode = QStringLiteral("fit");
     QPointer<PlaybackSource> m_seriesTrackSource;
     bool m_initialTrackSelectionPending = false;
     int m_initialSubtitleAdds = 0;
@@ -750,6 +793,7 @@ private:
     QByteArray m_appliedAudioFilter;
     QByteArray m_rejectedAudioFilter;
     bool m_restoreAudioTrackAfterFilterFailure = false;
+    qint64 m_audioFilterRetryEntry = -1;
     std::atomic_bool m_toneMappingVisualizationEnabled = false;
     std::atomic<int> m_audioDelayMs = 0;
     std::atomic<int> m_fileAudioDelayMs = 0;

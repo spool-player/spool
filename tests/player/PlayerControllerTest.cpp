@@ -1,4 +1,5 @@
 #include "player/PlayerController.h"
+#include "AudioSession.h"
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
@@ -116,9 +117,39 @@ struct PlayerControllerTestAccess {
     static void runFailedAudioFilterFallbackContract(NativeAppWindow& window, const QString& mediaPath);
     static void runAudioFilterTrialContract(NativeAppWindow& window);
     static void runRuntimeOptionsKeepPreparedCoreContract(NativeAppWindow& window, const QString& configDirectory);
+    static void runPlayerOptionsContract(NativeAppWindow& window, const QString& directory);
     static void runRestartDelaysContract(NativeAppWindow& window, const QString& directory);
     static void runAudioOutputObservationContract(NativeAppWindow& window, const QString& mediaPath);
     static void runFailedTrustWriteContract(NativeAppWindow& window, const QString& directory);
+
+    static bool retriedCurrentEntry(const PlayerController& player)
+    {
+        return player.m_audioFilterRetryEntry == player.m_localEntryId;
+    }
+
+    static void installBrokenFilter(PlayerController& player)
+    {
+        player.m_mpvOptionPlatform = MpvOptionProfile::Platform::WebOS;
+        player.setAudioFilterChain({ QStringLiteral("no_such_filter=1"), {} });
+    }
+
+    static QTimer& progressTimer(PlayerController& player)
+    {
+        return player.m_progressTimer;
+    }
+
+    static void coalesceSeek(PlayerController& player)
+    {
+        // Count a second seek, but let mpv deliver a single restart.
+        player.m_positionTracker.beginBlindSeek();
+        player.m_seekWatchdogTimer.setInterval(200);
+    }
+
+    static void changeStream(PlayerController& player)
+    {
+        player.m_reporter.setStreamIndexes(99, 99);
+        player.updateReportedStreamSelection(true);
+    }
 
     static bool holdsCore(const PlayerController& player)
     {
@@ -668,35 +699,7 @@ void processFor(int milliseconds)
     }
 }
 
-PlaybackSession audioSession(const QString& directory, const QString& id, int seconds, quint16 channels = 1)
-{
-    const QString path = directory + QLatin1Char('/') + id + QStringLiteral(".wav");
-    QFile file(path);
-    require(file.open(QIODevice::WriteOnly), "audio fixture opens");
-    QDataStream stream(&file);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    constexpr quint32 sampleRate = 8000;
-    const quint16 frameBytes = channels * 2;
-    const quint32 bytes = sampleRate * seconds * frameBytes;
-    stream.writeRawData("RIFF", 4);
-    stream << quint32(36 + bytes);
-    stream.writeRawData("WAVEfmt ", 8);
-    stream << quint32(16) << quint16(1) << channels << sampleRate << quint32(sampleRate * frameBytes) << frameBytes
-           << quint16(16);
-    stream.writeRawData("data", 4);
-    stream << bytes;
-    const QByteArray silence(bytes, '\0');
-    require(stream.writeRawData(silence.constData(), silence.size()) == silence.size(), "audio fixture writes");
-    file.close();
-    PlaybackSession session;
-    session.itemId = id;
-    session.title = id;
-    session.itemType = QStringLiteral("Audio");
-    session.url = QUrl::fromLocalFile(path).toString();
-    session.runtimeTicks = qint64(seconds) * 10'000'000;
-    session.playMethod = QStringLiteral("DirectPlay");
-    return session;
-}
+using SpoolTests::audioSession;
 
 void mediaSegmentsFollowSettledPlayback(const QString& directory, NativeAppWindow& window)
 {
@@ -839,6 +842,162 @@ private:
     bool m_firstStopOnly;
 };
 
+class RecordingSource final : public PlaybackSource {
+public:
+    struct Report {
+        double seconds;
+        bool paused;
+    };
+    std::vector<Report> progress;
+    double stopped = -1;
+
+    QByteArray mediaRequestHeaders() const override
+    {
+        return {};
+    }
+    QUrl mediaOrigin() const override
+    {
+        return {};
+    }
+    bool signedIn() const override
+    {
+        return true;
+    }
+    QCoro::Task<PlaybackSession> resolvePlayback(MovieItem, bool) override
+    {
+        co_return {};
+    }
+    QCoro::Task<std::vector<MediaSegment>> fetchMediaSegments(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<std::vector<MovieItem>> fetchSeriesEpisodes(QString) override
+    {
+        co_return {};
+    }
+    QCoro::Task<void> reportPlaybackStart(PlaybackSession, double, int, bool) override
+    {
+        co_return;
+    }
+    QCoro::Task<void> reportPlaybackProgress(PlaybackSession, qint64 ticks, bool paused, double, int, bool) override
+    {
+        progress.push_back({ ticks / 10'000'000.0, paused });
+        co_return;
+    }
+    QCoro::Task<void> reportPlaybackStopped(PlaybackSession, qint64 ticks, bool, double) override
+    {
+        stopped = ticks / 10'000'000.0;
+        co_return;
+    }
+};
+
+// Pause, unpause, seek and leaving the app each report at once. The periodic
+// tick is put off for ten minutes before each step, so it cannot be the one
+// that reports.
+void progressReportsDoNotWaitForTheTick(const QString& directory, NativeAppWindow& window)
+{
+    RecordingSource source;
+    PlayerController player(&window, &source, nullptr, {});
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const PlaybackSession media = audioSession(directory, QStringLiteral("progress-reports"), 60);
+    QList<double> checkpoints;
+    QObject::connect(&player, &PlayerController::playbackCheckpoint, &player,
+        [&](const QString&, qint64 ticks, qint64, bool) { checkpoints.append(ticks / 10'000'000.0); });
+    QTimer& tick = PlayerControllerTestAccess::progressTimer(player);
+    const auto begin = [&] {
+        tick.start(600'000);
+        source.progress.clear();
+        checkpoints.clear();
+    };
+    const auto reported = [&] { return !source.progress.empty(); };
+
+    player.play(media, true);
+    waitUntil([&] { return player.fileLoaded() && tick.isActive() && reported(); }, "a paused start is reported");
+    require(source.progress.front().paused && tick.interval() == 10'000,
+        "a paused start says it is paused and keeps the slower paused cadence");
+    waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "the paused start settles");
+
+    begin();
+    player.setPaused(false);
+    waitUntil(reported, "an unpause is reported at once");
+    require(!source.progress.front().paused && tick.interval() == 5'000 && checkpoints.isEmpty(),
+        "an unpause says it is playing and returns to the playing cadence");
+    waitUntil([&] { return player.positionSeconds() > 0.3; }, "playback advances");
+
+    begin();
+    bool ticked = false;
+    auto connection = QObject::connect(&player, &PlayerController::playbackStateChanged, &player, [&] {
+        if (player.paused() && !std::exchange(ticked, true))
+            QMetaObject::invokeMethod(&tick, "timeout", Qt::DirectConnection);
+    });
+    player.setPaused(true);
+    waitUntil(reported, "a pause is reported at once");
+    QObject::disconnect(connection);
+    require(ticked, "the periodic tick intervened before the pause readback");
+    processFor(400);
+    require(source.progress.size() == 1 && source.progress.front().paused
+            && std::abs(source.progress.front().seconds - player.positionSeconds()) < 0.05,
+        "one pause makes one report, at the place playback stopped");
+    require(checkpoints == QList<double> { source.progress.front().seconds } && tick.interval() == 10'000,
+        "a pause also saves its place on this device");
+    player.reportForBackground();
+    require(source.progress.size() == 1 && checkpoints.size() == 1, "leaving the app repeats no reported pause");
+
+    begin();
+    player.seek(30.0);
+    waitUntil(reported, "a seek is reported once it lands");
+    processFor(300);
+    // mpv answers with the seek target until its audio clock runs again, then
+    // with that minus the output delay. Either is where the seek landed.
+    require(source.progress.size() == 1 && source.progress.front().paused
+            && std::abs(source.progress.front().seconds - 30.0) < 0.5
+            && std::abs(player.positionSeconds() - 30.0) < 0.5,
+        "a paused seek makes one report, where it landed");
+
+    player.setPaused(false);
+    waitUntil([&] { return !player.paused() && player.positionSeconds() > 30.5; }, "playback advances after the seek");
+    begin();
+    player.setPaused(true);
+    player.reportForBackground();
+    require(
+        !player.paused() && source.progress.size() == 1 && source.progress.front().paused && checkpoints.size() == 1,
+        "leaving the app reports its pause before mpv has confirmed it");
+    waitUntil([&] { return player.paused(); }, "the pause lands");
+    processFor(400);
+    // A slow machine can play on for a while before the pause lands; only
+    // then is there a new place to report.
+    require(source.progress.size() == 1 || std::abs(source.progress[1].seconds - source.progress[0].seconds) >= 0.5,
+        "the confirmed pause is not reported twice");
+    begin();
+    player.seek(40.0);
+    PlayerControllerTestAccess::coalesceSeek(player);
+    waitUntil([&] { return player.sampledPositionSeconds().value_or(0) > 39; }, "watchdog samples the landed seek");
+    processFor(200);
+    require(source.progress.size() == 1 && checkpoints.size() == 1 && checkpoints.front() > 39,
+        "a coalesced paused seek reports and saves its confirmed position");
+    const double landed = *player.sampledPositionSeconds();
+    player.stop();
+    require(std::abs(source.stopped - landed) < 0.1, "stop keeps a landed seek");
+    player.teardownMpv();
+
+    player.play(media, true);
+    waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "second start settles");
+    begin();
+    const double confirmed = *player.sampledPositionSeconds();
+    player.seek(59);
+    player.reportForBackground();
+    QMetaObject::invokeMethod(&tick, "timeout", Qt::DirectConnection);
+    player.setVolume(player.volume() == 50 ? 51 : 50);
+    PlayerControllerTestAccess::changeStream(player);
+    player.stop();
+    require(source.progress.size() >= 3
+            && std::all_of(source.progress.begin(), source.progress.end(),
+                [&](const auto& report) { return std::abs(report.seconds - confirmed) < 0.1; }),
+        "no report publishes a seek target before restart");
+    require(std::abs(source.stopped - confirmed) < 0.1, "an immediate stop sends the last confirmed position");
+    player.teardownMpv();
+}
+
 void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
 {
     QTemporaryDir stateDirectory;
@@ -942,7 +1101,8 @@ void watchedStopPolicy(const QString& directory, NativeAppWindow& window)
     startAt(player, 0.0);
     player.seek(18.0);
     player.stop();
-    require(!watched && !reachedEnd && !details().played, "an unconfirmed seek target cannot mark playback watched");
+    require(!watched && !reachedEnd && !details().played && stoppedTicks < 10'000'000 && details().resumeTicks == 0,
+        "an unconfirmed seek target cannot change the stopped position or mark playback watched");
     player.teardownMpv();
     PlaybackSession missing = QCoro::waitFor(provider.playback()->resolvePlayback(item, false));
     missing.url = QUrl::fromLocalFile(directory + QStringLiteral("/missing.wav")).toString();
@@ -1181,12 +1341,49 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
         });
     int providerStops = 0;
     QObject::connect(&player, &PlayerController::playbackStopped, &player, [&] { ++providerStops; });
+    PlayerControllerTestAccess::installBrokenFilter(player);
+    bool bypassed = false;
+    QObject::connect(&player, &PlayerController::audioFilterBypassedChanged, &player,
+        [&] { bypassed |= player.audioFilterBypassed(); });
     player.playLocalFiles({ QUrl::fromLocalFile(playlist.fileName()), QUrl(tail.url) });
     waitUntil([&] { return endedIds.size() == 2 && !player.sessionActive(); },
         "mpv redirect expands and plays the following file before final idle teardown");
+    require(bypassed, "the local playlist recovered from its broken startup filter");
     require(endedIds[0] != endedIds[1] && providerStops == 0,
         "native entries retain distinct mpv identities and do not trigger provider queue/autoplay");
     player.teardownMpv();
+
+    // Leave Qt's event queue untouched across a normal track boundary.
+    // Read mpv directly so processing the hook on the GUI thread cannot pass.
+    PlayerController gapless(&window, nullptr, nullptr, {});
+    gapless.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    PlayerControllerTestAccess::installBrokenFilter(gapless);
+    const auto next = audioSession(directory, QStringLiteral("native-next"), 10);
+    gapless.playLocalFiles({ QUrl(first.url), QUrl(next.url) });
+    waitUntil([&] { return gapless.fileLoaded() && gapless.audioFilterBypassed(); },
+        "the first local entry starts on its retry");
+    require(PlayerControllerTestAccess::retriedCurrentEntry(gapless), "the automatic restart retains its retry guard");
+    const QString firstItem = gapless.playbackItemId();
+    const QString firstId = gapless.localPlaylistEntries().first().toMap().value(QStringLiteral("id")).toString();
+    QElapsedTimer blocked;
+    blocked.start();
+    const auto tailPlaying = [&] {
+        // Not the path: mpv rewrites it with backslashes on Windows.
+        return PlayerControllerTestAccess::mpvProperty(gapless, "playlist-playing-pos") == "1"
+            && !PlayerControllerTestAccess::mpvProperty(gapless, "time-pos").isEmpty();
+    };
+    while (!tailPlaying() && blocked.elapsed() < 3000)
+        QThread::msleep(5);
+    require(tailPlaying(), "mpv starts the next track while the main thread is blocked");
+    waitUntil([&] { return gapless.fileLoaded() && gapless.playbackItemId() != firstItem; },
+        "the controller observes the second track after the main thread resumes");
+    gapless.selectLocalPlaylistEntry(firstId);
+    waitUntil([&] { return gapless.fileLoaded() && gapless.playbackItemId() == firstItem; },
+        "the viewer can select the first track again");
+    require(!PlayerControllerTestAccess::retriedCurrentEntry(gapless), "a new selection gets its own retry");
+    gapless.stop();
+    gapless.teardownMpv();
+
     QFile empty(directory + QStringLiteral("/native-empty.m3u"));
     require(empty.open(QIODevice::WriteOnly), "empty native playlist fixture opens");
     require(empty.write("#EXTM3U\n") == 8, "empty native playlist fixture writes");
@@ -1460,7 +1657,6 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     waitUntil([&] { return mpvProperty(player, "audio-out-params/hr-channels") == "stereo"; },
         "audio negotiates stereo before live filter fallback check");
 #endif
-    Q_UNUSED(mediaPath);
 
     // Verify live runtime rejection while playing also falls back to unfiltered audio.
     player.setAudioFilterChain({ QStringLiteral("volume=0.5"), {} });
@@ -1478,6 +1674,102 @@ void Spool::PlayerControllerTestAccess::runFailedAudioFilterFallbackContract(
     require(player.m_appliedAudioFilter.contains("volume=0.25") && !player.audioFilterBypassed()
             && mpvProperty(player, "af").contains("volume=0.25"),
         "changing to a valid filter graph clears the rejection state");
+    player.teardownMpv();
+
+    // With no video keeping the file open, a broken graph ends the
+    // track before FILE_LOADED. Exercise that path even on phones.
+    struct FilterCase {
+        const char *level;
+        QString path;
+    };
+    const FilterCase cases[] {
+        { "warn", mediaPath },
+        { "no", mediaPath },
+        { "fatal", mediaPath },
+#ifdef TEST_SOURCE_DIR
+        { "no", QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4") },
+        { "fatal", QStringLiteral(TEST_SOURCE_DIR "/tests/media/fixtures/remux-h264.mp4") },
+#endif
+    };
+    static std::atomic<int> quietMpvLogs { 0 };
+    static std::atomic<int> nonFatalMpvLogs { 0 };
+    static QtMessageHandler forwardQuietLogs = nullptr;
+    const auto countQuietMpvLogs = [](QtMsgType type, const QMessageLogContext& context, const QString& message) {
+        if (message.startsWith(QLatin1String("mpv/"))) {
+            ++quietMpvLogs;
+            if (!message.contains(QLatin1String("[fatal]")))
+                ++nonFatalMpvLogs;
+        }
+        if (forwardQuietLogs)
+            forwardQuietLogs(type, context, message);
+    };
+    const char *printProbe[] { "print-text", "spool-silent-log-probe", nullptr };
+    for (const auto& [level, fixture] : cases) {
+        PlayerController quietPlayer(&window, nullptr, nullptr, {});
+        const bool audioOnly = fixture == mediaPath;
+        auto *quietHandle = mpv_create();
+        require(quietHandle && mpv_set_option_string(quietHandle, "config", "no") >= 0
+                && mpv_set_option_string(quietHandle, "vo", "null") >= 0
+                && mpv_set_option_string(quietHandle, "ao", "null") >= 0
+                && mpv_set_option_string(quietHandle, "audio-channels", "stereo") >= 0
+                && mpv_set_option_string(quietHandle, "loop-file", "inf") >= 0 && mpv_initialize(quietHandle) >= 0,
+            "initialize a quiet-log mpv handle for audio filter fallback test");
+        quietPlayer.observeMpvProperties(quietHandle);
+        const quint64 quietGeneration = quietPlayer.m_mpvEventGeneration;
+        std::atomic<int> starts { 0 };
+        require(quietPlayer.m_mpvLifecycle.adopt(quietHandle,
+                    [&quietPlayer, quietGeneration, quietHandle, &starts](mpv_event *event) {
+                        if (event->event_id == MPV_EVENT_START_FILE)
+                            ++starts;
+                        quietPlayer.handleMpvEvent(event, quietGeneration, quietHandle);
+                    }),
+            "adopt quiet-log mpv handle");
+        quietPlayer.m_sessionActive = true;
+        quietPlayer.setMpvLogLevel(QStringLiteral("info"));
+        quietPlayer.setMpvLogLevel(QString::fromLatin1(level));
+        processFor(50);
+
+        quietMpvLogs = 0;
+        nonFatalMpvLogs = 0;
+        forwardQuietLogs = qInstallMessageHandler(countQuietMpvLogs);
+        require(mpv_command(quietHandle, printProbe) >= 0, "mpv accepts a print probe at quiet log levels");
+        installBrokenFilter(quietPlayer);
+        if (audioOnly)
+            require(mpv_set_property_string(quietHandle, "start", "1") >= 0, "resume the WAV one second in");
+        require(!quietPlayer.m_appliedAudioFilter.isEmpty(),
+            "idle af add succeeds before audio stream initialization at quiet log levels");
+        int stops = 0;
+        QObject::connect(&quietPlayer, &PlayerController::playbackStopped, [&] { ++stops; });
+        const QByteArray quietPath = QFile::encodeName(fixture);
+        const char *loadQuiet[] { "loadfile", quietPath.constData(), nullptr };
+        require(mpv_command(quietHandle, loadQuiet) >= 0, "load fixture with pre-installed broken audio filter");
+        QElapsedTimer deadline;
+        deadline.start();
+        while (deadline.elapsed() < 3000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (quietPlayer.fileLoaded() && quietPlayer.audioFilterBypassed()
+                && quietPlayer.m_appliedAudioFilter.isEmpty()
+                && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo"
+                && (!audioOnly || !mpvProperty(quietPlayer, "playback-time").isEmpty()))
+                break;
+            QThread::msleep(10);
+        }
+        qInstallMessageHandler(forwardQuietLogs);
+        require(starts == (audioOnly ? 2 : 1), "only the audio-only track restarts and only once");
+        if (audioOnly)
+            require(mpvProperty(quietPlayer, "playback-time").toDouble() >= 0.99, "retry keeps the resume point");
+        require(stops == 0 && quietPlayer.m_sessionActive, "filter rejection must not stop the queued track");
+        require(quietPlayer.m_appliedAudioFilter.isEmpty() && quietPlayer.audioFilterBypassed()
+                && !mpvProperty(quietPlayer, "af").contains("spool-audio")
+                && mpvProperty(quietPlayer, "audio-out-params/hr-channels") == "stereo",
+            "pre-installed broken audio filter must recover at normal and quiet log levels");
+        if (qstrcmp(level, "warn") != 0)
+            require(nonFatalMpvLogs.load() == 0,
+                "mpv log level 'no' or 'fatal' emits no info, warn or error mpv log lines");
+        if (qstrcmp(level, "no") == 0)
+            require(quietMpvLogs.load() == 0, "mpv log level 'no' emits zero mpv log lines");
+        quietPlayer.teardownMpv();
+    }
 }
 
 // Adoption re-applies tone mapping, both delays, speed and the subtitle
@@ -1523,6 +1815,185 @@ void Spool::PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContrac
         }
         player.destroyIdleMpv("test");
     }
+}
+
+void Spool::PlayerControllerTestAccess::runPlayerOptionsContract(NativeAppWindow& window, const QString& directory)
+{
+    PlayerController player(&window, nullptr, nullptr, {});
+    player.m_idleMpvPreparationEnabled = false;
+    player.m_audioOutputMode = QStringLiteral("null");
+    QTemporaryDir sidecars;
+    QFile config(sidecars.filePath(QStringLiteral("mpv.conf")));
+    require(config.open(QIODevice::WriteOnly)
+            && config.write("ao=null\nsub-pos=62\nsub-ass-override=force\nsub-image-position=none\n") > 0,
+        "personal subtitle layout writes");
+    config.close();
+    player.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, sidecars.path() });
+    player.play(audioSession(directory, QStringLiteral("options"), 30), true);
+    waitUntil([&] { return player.fileLoaded(); }, "the silent options fixture loads");
+    require(!player.pictureModeAvailable() && player.playbackMethod() == QStringLiteral("Direct play"),
+        "direct audio has no picture controls");
+    player.m_session.playMethod = QStringLiteral("DirectStream");
+    require(player.playbackMethod() == QStringLiteral("Remux"), "direct stream label");
+    player.m_session.playMethod = QStringLiteral("Transcode");
+    require(player.playbackMethod() == QStringLiteral("Transcode"), "transcode without a known reason");
+    player.m_session.codecFallback = true;
+    require(player.playbackMethod() == QStringLiteral("Transcode (codec fallback)"), "known transcode reason");
+
+    // Exercise libmpv's option parser without opening a video window or hardware plane.
+    player.m_mediaKind = QStringLiteral("video");
+    require(!player.pictureModeAvailable(), "a direct Surface cannot apply mpv geometry");
+    player.m_starfishVideoOutput = true;
+    require(player.pictureModeAvailable(), "Starfish exports mpv crop regions");
+    player.setPictureMode(QStringLiteral("fill"));
+    waitUntil([&] { return mpvProperty(player, "panscan").toDouble() == 1; }, "fill crops in mpv");
+    player.setPictureMode(QStringLiteral("stretch"));
+    waitUntil([&] { return mpvProperty(player, "keepaspect") == "no"; }, "stretch ignores aspect");
+    player.setPictureMode(QStringLiteral("2.35:1"));
+    waitUntil([&] { return qAbs(mpvProperty(player, "video-aspect-override").toDouble() - 2.35) < 0.001; },
+        "mpv accepted the cinema ratio");
+    player.setPictureMode(QStringLiteral("fit"));
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "keepaspect") == "yes" && mpvProperty(player, "panscan").toDouble() == 0
+                && mpvProperty(player, "video-aspect-override").toDouble() < 0;
+        },
+        "fit restores original geometry");
+    player.m_starfishVideoOutput = false;
+    player.m_mediaKind = QStringLiteral("audio");
+
+    auto restart = player.m_session;
+    for (const auto& name : { QStringLiteral("first"), QStringLiteral("second") }) {
+        QFile file(sidecars.filePath(name + QStringLiteral(".srt")));
+        require(file.open(QIODevice::WriteOnly) && file.write("1\n00:00:00,000 --> 00:00:05,000\nHello\n\n") > 0,
+            "subtitle fixture writes");
+        file.close();
+        MediaStreamInfo stream;
+        stream.type = QStringLiteral("Subtitle");
+        stream.index = 10 + restart.mediaStreams.size();
+        stream.isExternal = true;
+        stream.deliveryUrl = file.fileName();
+        stream.title = name;
+        restart.mediaStreams.prepend(stream);
+        require(
+            player.mpvCommand({ "sub-add", QFile::encodeName(file.fileName()), "auto", name.toUtf8() }), "add sidecar");
+        waitUntil([&] { return player.subtitleTracks().size() == restart.mediaStreams.size() + 1; },
+            "sidecars load in the requested order");
+    }
+    player.selectSubtitle(1);
+    player.setSubtitleDelayMs(-250);
+    player.selectSecondarySubtitle(2);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "secondary-sid") == "2"
+                && mpvProperty(player, "secondary-sub-delay").toDouble() == -0.25;
+        },
+        "second track inherits sync");
+    // A track list mpv sent before the selection can arrive after it.
+    player.m_tracks.applySecondarySubtitleSelection(0);
+    player.setSubtitleDelayMs(500);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "secondary-sub-delay").toDouble() == 0.5
+                && mpvProperty(player, "sub-delay").toDouble() == 0.5;
+        },
+        "sync changes affect both tracks");
+    player.m_tracks.applySecondarySubtitleSelection(2);
+    player.selectSubtitle(2);
+    waitUntil(
+        [&] {
+            return player.selectedSubtitleIndex() == 2 && player.secondarySubtitleIndex() == 0
+                && mpvProperty(player, "secondary-sid") == "no" && mpvProperty(player, "sid") == "2";
+        },
+        "promoting the second track frees it before selecting it");
+
+    // Phones and TVs never read a personal mpv.conf.
+    const bool personalConfig = player.usesUserMpvConfig();
+    if (personalConfig) {
+        waitUntil(
+            [&] {
+                return mpvProperty(player, "sub-pos").toDouble() == 62
+                    && mpvProperty(player, "sub-ass-override") == "force"
+                    && mpvProperty(player, "sub-image-position") == "none";
+            },
+            "turning off the translation restores the personal layout");
+    }
+    player.selectSecondarySubtitle(1);
+    waitUntil([&] { return player.secondarySubtitleIndex() == 1 && mpvProperty(player, "secondary-sid") == "1"; },
+        "translation selected");
+    auto prefs = player.m_subtitlePreferences;
+    prefs.mode = QStringLiteral("None");
+    player.setSubtitlePreferences(prefs);
+    waitUntil(
+        [&] {
+            return player.selectedSubtitleIndex() == 0 && mpvProperty(player, "sid") == "no"
+                && mpvProperty(player, "secondary-sid") == "no";
+        },
+        "settings Off clears both subtitles");
+
+    prefs.mode = QStringLiteral("Default");
+    player.setSubtitlePreferences(prefs);
+    player.selectSubtitle(2);
+    player.selectSecondarySubtitle(1);
+    waitUntil([&] { return mpvProperty(player, "secondary-sid") == "1" && player.secondarySubtitleIndex() == 1; },
+        "translation reselected");
+    // The restarts below fix the track order through that file.
+    if (!personalConfig) {
+        player.teardownMpv();
+        return;
+    }
+    // sub-add runs on mpv worker threads. Load one track before FILE_LOADED
+    // so that the other cannot race it and change the test's stream order.
+    auto& primary = restart.mediaStreams.first();
+    primary.isExternal = false;
+    require(config.open(QIODevice::Append)
+            && config.write("sub-files-append=\"" + primary.deliveryUrl.toUtf8() + "\"\n") > 0,
+        "load the primary before adding the translation");
+    config.close();
+    restart.restoreStreamSelection = true;
+    restart.subtitleStreamIndex = primary.index;
+    player.play(restart, true, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
+                && mpvProperty(player, "secondary-sid") == "2" && player.secondarySubtitleIndex() == 2;
+        },
+        "same-title restart matches the translation by title after reordering");
+    restart.itemId = QStringLiteral("alternate");
+    restart.restoreStreamSelection = false;
+    restart.switchingSource = true;
+    restart.seriesTrackPreferences = player.selectedTrackPreferences();
+    player.play(restart, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1"
+                && mpvProperty(player, "secondary-sid") == "2" && player.secondarySubtitleIndex() == 2;
+        },
+        "switching sources carries both tracks without a series context");
+    player.m_subtitlePreferences.mode = QStringLiteral("OnlyForced");
+    player.selectSecondarySubtitle(0);
+    waitUntil(
+        [&] {
+            return mpvProperty(player, "sub-forced-events-only") == "yes"
+                && mpvProperty(player, "secondary-sid") == "no" && player.secondarySubtitleIndex() == 0;
+        },
+        "Only forced applies while one subtitle is on");
+    player.selectSecondarySubtitle(2);
+    waitUntil([&] { return mpvProperty(player, "sub-forced-events-only") == "no"; },
+        "a chosen translation shows its ordinary lines under Only forced");
+    player.m_subtitlePreferences.mode = QStringLiteral("Default");
+    restart.mediaStreams.removeLast();
+    restart.switchingSource = false;
+    restart.restoreStreamSelection = true;
+    player.play(restart, true, true);
+    waitUntil(
+        [&] {
+            return player.fileLoaded() && !player.m_initialTrackSelectionPending && mpvProperty(player, "sid") == "1";
+        },
+        "restart without translation restores primary");
+    require(mpvProperty(player, "secondary-sid") == "no", "missing translation stays off");
+    player.stop();
+    player.teardownMpv();
 }
 
 // A quality or track change restarts the item, and the app restores the
@@ -1884,6 +2355,7 @@ SPOOL_TEST_MAIN("player-controller")
     PlayerControllerTestAccess::runCacheContract(window);
     PlayerControllerTestAccess::runMemorySampleContract(window);
     PlayerControllerTestAccess::runRuntimeOptionsKeepPreparedCoreContract(window, directory.path());
+    PlayerControllerTestAccess::runPlayerOptionsContract(window, directory.path());
     PlayerControllerTestAccess::runRestartDelaysContract(window, directory.path());
 #if !defined(Q_OS_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
     offlineVideoPlayDoesNotBlockGuiThread(directory.path());
@@ -1950,6 +2422,7 @@ SPOOL_TEST_MAIN("player-controller")
     player.stop();
     player.teardownMpv();
     mediaSegmentsFollowSettledPlayback(directory.path(), window);
+    progressReportsDoNotWaitForTheTick(directory.path(), window);
     watchedStopPolicy(directory.path(), window);
     transportLoadLifecycle(directory.path(), window);
     durationIsAnnouncedOnChangeOnly(directory.path(), window);

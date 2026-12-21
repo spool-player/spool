@@ -158,19 +158,38 @@ The preference applies to the viewer actually selected, including a previously
 saved viewer chosen instead of the newly added account; finishing clears the
 new account's onboarding marker.
 
-Installed providers are reachable from **Profiles & servers** and each profile set's
-**Provider settings** button. The provider detail page shows the installed package
-version (not a server version), recorded installation provenance and update status,
-then saved accounts identified by account ID. Account settings mount the provider's
-existing settings surface; opening this page never activates a locked viewer.
-Reconnect, profile activation and PIN approval remain explicit provider-owned flows.
+**Accounts** lists every profile set as one card: server-type when the account
+has an address (titled by the server), account-type otherwise (titled by the
+provider, with the account's identity under it). A card has one labelled action,
+chosen by `qml/pages/SourceActions.js`, and a More menu; a set with two or more
+people shows a strip of them. Its source page (`providerDetails` with
+`{moduleId, set}`) holds status, people, settings, the provider group
+(`ProviderUpdateSection.qml`: installed package version, provenance, updates)
+and removal, last. Without `set` it is the provider's own page. Account settings
+mount the provider's existing settings surface; opening the page never activates
+a locked viewer. Reconnect, profile activation and PIN approval remain explicit
+provider-owned flows.
 Watching-profile tiles and linked login choices carry the installed provider logo
 at bottom-left and version at bottom-right, with complete provider/version text for
 assistive technology. Compact login tiles retain their lock badge above the stamps.
 
-**Profiles & servers** shows each set with its server(s), its startup choice and
-Add profile, then one tile per person. Tiles carry one short state (Watching,
-Opening…, PIN required, Connection issue, Sign in again, Removing…). Activation
+Account health reaches the page as `Providers.accounts[].issues`, each
+`{code, severity, summary, details, action, actionLabel}` with severity `info`,
+`warning` or `error` and action `settings`, `signIn`, `retry` or none. The host's
+own come first: `sign_in_required`, `provider_stopped`, `connection_failed`, and
+`libraries_failing` while any of `libraries`, `latest`, `resume`, `nextUp` or
+`browse` keeps failing for a reason other than sign-in or connection (each named
+in plain words; forgotten on that operation's next success, on restart and on
+**Try again**, `retryAccount`). Then the provider's, from its `status` event:
+no capability needed, accepted while the account starts, at most 4 issues with
+a `^[a-z][a-z0-9_]{0,47}$` code, a single-line summary of at most 120
+characters and up to 8 detail lines of at most 80 (text containing `://` is
+dropped), cleared when the account stops. An `info` issue never asks for
+anything; `error` and `warning` issues with an action become the card's action
+and light the Accounts dot in the nav bar.
+
+A card's status names one short state (Watching as …, Opening…, PIN needed,
+Can't connect, Sign in needed, Removing…), and so does each person's tile. Activation
 failures appear beside their profile as an accessible alert. A failed operation
 on a running account also warns on Home and emits a notification: a live provider
 runtime does not establish server reachability or valid credentials. A successful
@@ -324,38 +343,59 @@ does not have.
 
 `ProviderStore` checks every installed provider against where it came from
 (`ProviderUpdateSchedule`): 8 s after launch; 5 s after a return to the foreground when the last
-finished check is more than an hour old; every 6 h ± 30 min while open, re-armed after each check.
-A check in which any catalogue or feed did not answer is tried again after 1, 5, 15 and then every
-60 minutes until one fully succeeds, and a return to the foreground at least a minute after it
-checks in 5 s. Under
+finished check is more than an hour old; every 6 h ± 30 min while open, re-armed after each check;
+and at once from `Store.checkNow()`, which joins a check already running. A check in which any
+catalogue or feed did not answer is tried again after 1, 5, 15 and then every 60 minutes until one
+fully succeeds, and a return to the foreground at least a minute after it checks in 5 s. Under
 "Only when I check" (`providers/updates` = `manual`) nothing is checked in the background; leaving
-it checks like a return to the foreground, and also when no check has run yet. Catalogue and feed
-requests send `If-None-Match` with the `ETag` of this process's last answer; a `304` reuses that
-answer. A bundled build schedules and requests nothing.
+it checks like a return to the foreground, and also when no check has run yet. A request that dies
+in transport without a status (a keep-alive connection the system closed while the app was away)
+is tried again like any transient failure. Catalogue and feed requests send `If-None-Match` with
+the `ETag` of this process's last answer; a `304` reuses that answer. A bundled build schedules and
+requests nothing.
 
 `official.json` and `index.json` answer for their own providers and a feed for its provider
 alone: one that does not answer leaves the others' offers alone and keeps what it offered before
 on offer, without installing it until a check in which it answers.
 A catalogue a page fetches with `Store.refresh()` rebuilds the offers that come from it exactly as
-a scheduled check does, installing them under "Automatic". Automatic installs wait while anything
-is playing, since installing restarts the provider's accounts, and run once playback stops.
+a scheduled check does, installing them under "Automatic". Installs wait while anything is
+playing, since installing restarts the provider's accounts, and run once playback stops; one the
+viewer asked for emits `updateWaiting(id, name)` once.
 
 A bundled provider, or a store release replacing one, updates from the official catalogue when it
 lists the id and from the community catalogue only when the official one does not and the index
 row is not `official`; never from a link or a file. A package that replaced a bundled provider
 any other way keeps its own origin and is not updated from a catalogue.
 
+An update from the community store or a link whose manifest adds capabilities or origins waits
+for the viewer in every policy (`review`), naming what it adds in plain sentences;
+`Store.approveUpdate(id)` installs that exact release, and `Store.update(id)` on it emits
+`reviewRequested` instead. Official and bundled providers never wait. A catalogue entry or a
+chosen `releases[]` element may carry `notes`: one plain line of at most 300 characters without
+links (`spool-provider.py feed --notes`); anything else is dropped.
+
+`Store.updateInfo` maps each installed provider to `{ state, installedVersion, version, notes,
+changes, installedAt, previousVersion, checkedAt, checkError }` with `state` one of `current`,
+`available`, `review`, `waiting`, `installing`, `failed`. A source that does not answer fails only
+the providers that update from it: their `checkError` says so and `checkedAt` keeps the last time
+it answered. `Store.dismissUpdate(id)` remembers "Not now" for the offered version; the update
+stays in `Store.updates` with `dismissed` set. When the provider was installed, what it replaced
+and the dismissed version live beside its origin in `providers/origins/1`.
+`updated(id, name, version, background)` follows every replaced release.
+
 Every check logs one `providers: update check (<trigger>), policy <policy>, official <result>,
 community <result>` line, with trigger `launch`, `foreground`, `timer`, `retry`, `policy`, `manual`
 or `catalogue refresh` and result `ok`, `unchanged`, `failed (<code>)` or `not needed`. It then
 logs `providers: <id> <installed version>: <outcome>` for each installed provider it considered:
-`up to date`, `offered <version>`, `installing <version>`, `waiting for playback`, `busy`, or the
-reason it was refused (`source not permitted`, `revision changed`, `not listed`, `id mismatch`,
-`not newer`, `invalid entry`, `incompatible format`, `catalogue failed (<code>)`,
-`feed failed (<code>)`), or `offered <version> (source did not answer)`. A background install that is refused logs its code, and a download that gives up logs `providers:
-download failed: <why>, error <QNetworkReply error>, status <HTTP status>, <n> attempts` with why
-one of `deadline`, `no reply`, `redirect refused`, `too large`, `network` or `invalid address`. The lines carry ids,
-versions and codes only, never an address.
+`up to date`, `offered <version>`, `installing <version>`, `waiting for playback`, `waiting for
+review`, `busy`, `offered <version> (source did not answer)`, or the reason it was refused
+(`source not permitted`, `revision changed`, `not listed`, `id mismatch`, `not newer`, `invalid
+entry`, `incompatible format`, `catalogue failed (<code>)`, `feed failed (<code>)`). A background
+install that is refused logs its code, and a download that gives up logs `providers: download
+failed: <why>, error <QNetworkReply error>, status <HTTP status>, <n> attempts` with why one of
+`deadline`, `no reply`, `redirect refused`, `too large`, `network` or `invalid address`. The lines
+carry ids, versions and codes only, never an address.
+
 
 `Store.inspectFile(fileUrl)` returns a request ID and asynchronously reports
 `fileInspectionFinished(requestId, preview, error)`, also publishing `inspectedPackage`.

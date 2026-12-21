@@ -25,6 +25,7 @@ FocusScope {
     property string problemText: ""
 
     readonly property bool firstAccount: !Providers.hasAccounts
+    readonly property string keptNotice: Providers.keptAccountsNotice || ""
     readonly property var entries: {
         const out = Store.official.map(entry => Object.assign({}, entry, {
                                                                   "community": false
@@ -270,8 +271,9 @@ FocusScope {
                 }
 
                 AppText {
+                    objectName: "addProviderTitle"
                     Layout.fillWidth: true
-                    text: root.firstAccount ? "Welcome to Spool" : "Add an account"
+                    text: root.firstAccount && !root.keptNotice ? "Welcome to Spool" : "Add an account"
                     font.pixelSize: Metrics.scaled(44)
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
@@ -286,8 +288,10 @@ FocusScope {
             }
 
             AppText {
+                objectName: "addProviderSubtitle"
                 Layout.fillWidth: true
-                text: root.firstAccount ? "Where's your media? Choose the service it's on and sign in." :
+                text: root.keptNotice ? root.keptNotice : root.firstAccount
+                                        ? "Where's your media? Choose the service it's on and sign in." :
                                           "Choose a service and sign in. You can add as many as you like."
                 color: Theme.textSecondary
                 font.pixelSize: Metrics.scaled(20)

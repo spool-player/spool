@@ -1,3 +1,4 @@
+#include "app/AccountCleanup.h"
 #include "app/AppController.h"
 #include "app/ArtworkImageProvider.h"
 #include "app/ArtworkService.h"
@@ -57,7 +58,6 @@
 #endif
 
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -1072,10 +1072,17 @@ int main(int argc, char **argv)
 #endif
 
     Spool::DatabaseManager database;
-    QObject::connect(&database, &Spool::DatabaseManager::initializationFailed, &app, [&app](const QString& message) {
-        logLine("database initialization failed: %s", qPrintable(message));
-        app.exit(1);
-    });
+    bool databaseInitFailed = false;
+    QString databaseInitError;
+    QPointer<Spool::AppController> appController;
+    QObject::connect(&database, &Spool::DatabaseManager::initializationFailed, &app,
+        [&databaseInitFailed, &databaseInitError, &appController](const QString& message) {
+            logLine("database initialization failed: %s", qPrintable(message));
+            databaseInitFailed = true;
+            databaseInitError = message;
+            if (appController)
+                appController->setStartupError(message);
+        });
     Spool::SystemPerformanceMonitor systemPerformanceMonitor;
     systemPerformanceMonitor.setAudioDecodeCpuTimeProvider([] { return Spool::platformAudioDecodeCpuTimeNs(); });
     // Start the SQLite worker before constructing the controllers. Device
@@ -1083,8 +1090,10 @@ int main(int argc, char **argv)
     {
         Spool::Diagnostics::Phase phase(QStringLiteral("startup"), QStringLiteral("database_initialize"));
         const QString databasePath = Spool::persistentDataRoot() + QStringLiteral("/cache.sqlite");
-        if (!database.initialize(databasePath))
-            return 1;
+        if (!database.initialize(databasePath)) {
+            databaseInitFailed = true;
+            databaseInitError = QStringLiteral("Could not open the application database");
+        }
     }
 
     Spool::TlsTrustController tlsTrust;
@@ -1131,11 +1140,9 @@ int main(int argc, char **argv)
         providers.addNativeModule(
             folder,
             [](const QString& accountId, const QVariantMap& configuration, QObject *parent) -> Spool::Provider * {
-                const QString key = QString::fromLatin1(
-                    QCryptographicHash::hash(accountId.toUtf8(), QCryptographicHash::Sha256).toHex());
                 return new Spool::LocalProvider(accountId,
                     configuration.value(QStringLiteral("folders")).toStringList(), parent, {},
-                    QDir(Spool::persistentDataRoot()).filePath(QStringLiteral("local-state/") + key));
+                    Spool::localStateDirectory(Spool::persistentDataRoot(), accountId));
             },
             QUrl(QStringLiteral("qrc:/qt/qml/Spool/qml/pages/")));
     }
@@ -1209,6 +1216,9 @@ int main(int argc, char **argv)
     updateApplicationIcon();
 #endif
     auto controller = std::make_unique<Spool::AppController>(&database, &hub, artworkService.get(), player.get());
+    appController = controller.get();
+    if (!databaseInitError.isEmpty())
+        controller->setStartupError(databaseInitError);
     // The support report's provider sections, read when the viewer opens the
     // export; cleared before the registry, store and settings go away.
     Spool::Diagnostics::Report::setSection(QStringLiteral("providers"), [&providers, &store] {
@@ -1227,15 +1237,17 @@ int main(int argc, char **argv)
             if (!providers.restored())
                 return;
             // Downloads are a built-in account outside the registry.
-            QSet<QString> retained { offlineAccountId };
+            QSet<QString> retained = providers.keptAccountIds();
+            retained.insert(offlineAccountId);
             QSet<QString> visible { offlineAccountId };
             for (const auto& account : providers.accountList()) {
-                retained.insert(account.id);
                 if (account.enabled && providers.sourceRunning(account.id))
                     visible.insert(account.id);
             }
-            history->setAccounts(retained, visible);
+            history->setAccounts(retained, visible, providers.accountListSaved());
         });
+    Spool::connectAccountCleanup(providers, *controller->libraries(), tlsTrust, *artworkService,
+        Spool::persistentDataRoot(), QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     Spool::SettingsSyncController settingsSync(controller->settings(), &database, &providers);
     Spool::RemoteTargetsController remoteTargets(&hub, &providers, controller->group());
     remoteTargets.setTrickplayService(&remoteTrickplay);
@@ -1284,10 +1296,8 @@ int main(int argc, char **argv)
         &Spool::SourceHub::refreshPlaybackPreferences);
     QObject::connect(&providers, &Spool::ProviderRegistry::accountsChanged, controller->settings(),
         [&providers, settings = controller->settings()] {
-            QStringList ids;
-            for (const auto& account : providers.accountList())
-                ids.append(account.id);
-            settings->retainServerOverrides(ids);
+            if (providers.restored() && !providers.accountListUnreadable())
+                settings->retainServerOverrides(providers.keptAccountIds().values());
         });
     QObject::connect(
         &providers, &Spool::ProviderRegistry::problem, controller.get(), &Spool::AppController::showProblem);
@@ -1476,10 +1486,7 @@ int main(int argc, char **argv)
                 active |= account.value(QStringLiteral("enabled")).toBool()
                     && account.value(QStringLiteral("connectionState")).toString() == QStringLiteral("active");
             }
-            // Profiles & servers shows no media, and may be asking about the
-            // person who just took over; every other page is dropped.
-            if (router->route() != QStringLiteral("accounts"))
-                router->reset(active ? QStringLiteral("home") : QStringLiteral("accounts"));
+            router->resetForViewerChange(active);
             identityRoutePending = !active;
         });
     Spool::ApplicationHooks applicationHooks;
@@ -1669,12 +1676,18 @@ int main(int argc, char **argv)
     if (launchTest) {
         QObject::connect(
             &window, &QQuickWindow::frameSwapped, &app,
-            [&app, &window, cachePath, launchTestNonce] {
+            [&app, &window, &databaseInitFailed, appController, cachePath, launchTestNonce] {
                 // frameSwapped may be emitted by the render thread. Return to
                 // the GUI thread before inspecting QML or beginning shutdown.
                 QMetaObject::invokeMethod(
                     &app,
-                    [&app, &window, cachePath, launchTestNonce] {
+                    [&app, &window, &databaseInitFailed, appController, cachePath, launchTestNonce] {
+                        if (databaseInitFailed || (appController && !appController->startupError().isEmpty())) {
+                            writeLaunchTestMarker(cachePath, launchTestNonce, "database_failed", false);
+                            Spool::Diagnostics::setInstanceState(QStringLiteral("launch_test_database_failed"));
+                            app.exit(1);
+                            return;
+                        }
                         QObject *rootObject = window.rootObject();
                         QObject *contentLayer = rootObject
                             ? rootObject->findChild<QObject *>(QStringLiteral("shellContentLayer"))
@@ -1733,7 +1746,10 @@ int main(int argc, char **argv)
             });
     }
 
-    QTimer::singleShot(1000, router.get(), [router = router.get()] { router->beginSession(false); });
+    QTimer::singleShot(1000, router.get(), [router = router.get(), &databaseInitFailed, appController] {
+        if (!databaseInitFailed && (!appController || appController->startupError().isEmpty()))
+            router->beginSession(false);
+    });
     // Caches earlier releases kept go once the window is up (at once on a
     // nearly full volume, above).
     QTimer::singleShot(15'000, &app, [cachePath] {
@@ -1777,9 +1793,10 @@ int main(int argc, char **argv)
 
     logLine("startup: entering event loop at %lld ms", static_cast<long long>(startupTimer.elapsed()));
     const int exitCode = app.exec();
+    const bool failedAtStartup = databaseInitFailed || (appController && !appController->startupError().isEmpty());
     logLine("app.exec returned: %d", exitCode);
     Spool::Diagnostics::setInstanceState(
         QStringLiteral("app_exec_returned"), { { QStringLiteral("exitCode"), exitCode } });
     Spool::Diagnostics::shutdown();
-    return exitCode;
+    return failedAtStartup ? 1 : exitCode;
 }

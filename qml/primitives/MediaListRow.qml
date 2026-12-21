@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../theme"
+import "ItemTypes.js" as ItemTypes
 
 // A media item as a single line: artwork, a title, a subtitle, and a few
 // trailing actions that appear when the row is reached.
@@ -17,6 +18,10 @@ Item {
     property string kind: "landscape"
     property string titleOverride: ""
     property string subtitleOverride: ""
+    property string leadingText: ""
+    property real leadingWidth: Metrics.scaled(26)
+    property string trailingText: ""
+    property bool suppressDefaultSubtitle: false
     property string fallbackIcon: ""
     property bool highlighted: false
     property bool current: false
@@ -37,6 +42,7 @@ Item {
     readonly property real artHeight: Metrics.scaled(44)
     readonly property real artWidth: square ? artHeight : poster ? Math.round(artHeight / 1.5) : Math.round(artHeight
                                                                                                             * 16 / 9)
+    readonly property real effectiveProgress: progress >= 0 ? Math.min(1, progress) : ItemTypes.progress(item)
 
     signal activated
     signal actionTriggered(string action)
@@ -60,17 +66,25 @@ Item {
     function subtitleText() {
         if (subtitleOverride.length > 0)
             return subtitleOverride
+        if (suppressDefaultSubtitle)
+            return ""
         const type = value("itemType")
         if (type === "Episode") {
             const code = value("episodeCode")
             const series = value("seriesName")
             return [series, code].filter(part => part.length > 0).join(" · ")
         }
-        if (type === "Season" || type === "Series") {
+        const year = Number(item && item.year ? item.year : 0)
+        const yearText = year > 0 ? String(year) : ""
+        if (type === "Season") {
             const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
-            return count > 0 ? (count === 1 ? "1 item" : count + " items") : value("year")
+            return count > 0 ? (count === 1 ? "1 episode" : count + " episodes") : yearText
         }
-        return value("year")
+        if (type === "Series") {
+            const count = Number(item && item.recursiveItemCount ? item.recursiveItemCount : 0)
+            return count > 0 ? (count === 1 ? "1 item" : count + " items") : yearText
+        }
+        return yearText
     }
 
     // Move within this row's trailing actions. Returns false when the move
@@ -98,7 +112,7 @@ Item {
         radius: Theme.radiusSmall
         color: row.highlighted ? Theme.bgHover : hover.hovered ? Qt.alpha(Theme.bgHover, 0.5) : "transparent"
         border.width: row.highlighted && row.actionIndex < 0 ? Theme.focusBorderWidth : 0
-        border.color: Qt.alpha(Theme.accent, 0.55)
+        border.color: Theme.accent
     }
 
     HoverHandler {
@@ -109,29 +123,49 @@ Item {
         anchors.fill: parent
         spacing: Metrics.scaled(10)
 
+        SecondaryText {
+            visible: row.leadingText.length > 0
+            Layout.minimumWidth: row.leadingWidth
+            Layout.preferredWidth: Math.max(row.leadingWidth, implicitWidth)
+            Layout.alignment: Qt.AlignVCenter
+            horizontalAlignment: Text.AlignRight
+            text: row.leadingText
+            color: row.highlighted ? Theme.textPrimary : Theme.textMuted
+            font.pixelSize: Metrics.metaSizePx
+            maximumLineCount: 1
+        }
+
         ImageCard {
             Layout.preferredWidth: row.artWidth
             Layout.preferredHeight: row.artHeight
             Layout.alignment: Qt.AlignVCenter
             imageUrl: Art.url(row.item, row.kind, Math.round(row.artWidth * 2))
-            fallbackIcon: row.fallbackIcon.length > 0 ? row.fallbackIcon : row.value("itemType") === "Episode" ? "tv" :
-                                                                                                                 "movie"
+            fallbackIcon: row.fallbackIcon.length > 0 ? row.fallbackIcon : row.value("itemType") === "Episode" ? "tv" : (
+                                                                                                                     row.value(
+                                                                                                                         "itemType")
+                                                                                                                     === "Audio"
+                                                                                                                     || row.value(
+                                                                                                                         "itemType")
+                                                                                                                     === "MusicAlbum")
+                                                                                                                 ? "music_note" :
+                                                                                                                   "movie"
 
             fallbackTint: Theme.bgHover
 
             Rectangle {
+                objectName: "mediaRowProgressBar"
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: Metrics.scaled(3)
-                visible: row.progress > 0
+                visible: row.effectiveProgress > 0
                 color: Qt.alpha("#000000", 0.55)
 
                 Rectangle {
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    width: Math.round(parent.width * Math.min(1, Math.max(0, row.progress)))
+                    width: Math.round(parent.width * row.effectiveProgress)
                     color: Theme.accent
                 }
             }
@@ -160,6 +194,24 @@ Item {
                 maximumLineCount: 1
                 elide: Text.ElideRight
             }
+        }
+
+        SecondaryText {
+            visible: row.trailingText.length > 0
+            Layout.alignment: Qt.AlignVCenter
+            text: row.trailingText
+            color: Theme.textMuted
+            font.pixelSize: Metrics.metaSizePx
+            maximumLineCount: 1
+        }
+
+        MaterialIcon {
+            objectName: "mediaRowStateMark"
+            visible: row.effectiveProgress <= 0 && ItemTypes.isWatched(row.item)
+            Layout.alignment: Qt.AlignVCenter
+            name: "check"
+            iconSize: Metrics.iconSizePx
+            iconColor: Theme.textMuted
         }
 
         // Trailing actions. They only appear on the row being looked at, so a

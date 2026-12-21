@@ -168,7 +168,7 @@ FocusScope {
         width: Math.min(parent.width - Metrics.scaled(40), Metrics.scaled(680))
         height: Math.min(parent.height - Metrics.scaled(40), content.implicitHeight + Metrics.scaled(48))
         elevated: true
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
 
         ColumnLayout {
             id: content
@@ -211,7 +211,6 @@ FocusScope {
                     id: changelogButton
                     visible: root.stage === "available" && !!root.updater && String(root.updater.releaseUrl).length > 0
                     text: "Changelog"
-                    kind: "flat"
                     iconName: "open_in_new"
                     onActiveFocusChanged: if (activeFocus)
                                               root.actionIndex = 0

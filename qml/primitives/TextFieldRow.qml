@@ -11,6 +11,10 @@ T.Control {
     property alias text: field.text
     property alias readOnly: field.readOnly
     property alias placeholderText: field.placeholderText
+    // What the field shows, the input method's unfinished word included. An
+    // on-screen keyboard can hold a whole word there, outside `text`, until
+    // it is finished.
+    readonly property alias displayText: field.displayText
     property int inputMethodHints: Qt.ImhNone
     property int echoMode: TextInput.Normal
     property bool secretVisible: false
@@ -101,14 +105,18 @@ T.Control {
 
         SecondaryText {
             anchors.left: parent.left
+            anchors.right: parent.right
             anchors.top: parent.top
             anchors.leftMargin: row.textInset + Metrics.scaled(1)
+            anchors.rightMargin: Metrics.scaled(15)
             anchors.topMargin: Metrics.scaled(7)
             visible: row.label.length > 0
             text: row.label
             color: Theme.textSecondary
             font.pixelSize: Metrics.metaSizePx + Metrics.scaled(2)
             font.weight: Font.Medium
+            maximumLineCount: 1
+            elide: Text.ElideRight
         }
     }
 

@@ -1,6 +1,7 @@
 #include "app/HomeModelController.h"
 #include "TestMain.h"
 #include "TestRequire.h"
+#include "TestWait.h"
 #include "app/LibraryPrefetchController.h"
 #include "cache/DatabaseManager.h"
 #include "common/MetaJson.h"
@@ -20,6 +21,16 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+
+namespace Spool {
+// Wait for the disk read itself rather than for an unrelated query after it.
+struct HomeModelControllerTestAccess {
+    static void loadCachedPayload(HomeModelController& home)
+    {
+        QCoro::waitFor(home.loadCachedPayloadAsync());
+    }
+};
+}
 
 using namespace Spool;
 using SpoolTests::require;
@@ -270,7 +281,12 @@ void testMergeAndScope(const QString& path)
     }
     SourceHub hub(&registry);
     hub.setPlaybackActive(true); // Prevent unrelated background speed probes.
+    // Home never asks an account whose source is missing, so it must not
+    // decide whether an empty Home can be saved.
+    database.saveSetting("providers/accounts/2",
+        R"({"format":2,"accounts":[{"id":"01234567-89ab-4cde-8fab-0123456789ab","module":"home.gone","enabled":true}]})");
     QCoro::waitFor(registry.restore());
+    require(registry.expectedAccountIds().size() == 1 && registry.accounts().isEmpty(), "one account has no source");
     const auto add = [&](const QString& module, const QString& key) {
         const QString id = registry.finishSetup({}, { { "module", module }, { "account", key }, { "label", key } });
         registry.useAccount(id);
@@ -317,6 +333,64 @@ void testMergeAndScope(const QString& path)
     require(!home.providerFilterActive() && home.hiddenProviderIds().isEmpty() && home.resumeItems()->count() == 6
             && home.latestLibraryRows().size() == 3,
         "All providers restores the complete merged home");
+
+    // Start each refresh cold, before a disk read could supply fallback cards.
+    HomeModelController writer(&database, &hub, &prefetch, libraryModel);
+    const auto savedCount = [&] {
+        HomeModelController reader(&database, &hub, &prefetch, libraryModel);
+        // An absent payload would leave this sentinel in place.
+        reader.applyCachedPayload(payload(libraries.front(), movie(hub.scoped(alpha, "sentinel"))));
+        HomeModelControllerTestAccess::loadCachedPayload(reader);
+        return reader.resumeItems()->count();
+    };
+    writer.refresh(libraries);
+    require(savedCount() == 6, "a merged Home is saved");
+    for (auto *source : sources) {
+        auto *catalog = static_cast<HomeCatalog *>(source);
+        catalog->resume.clear();
+        catalog->next.clear();
+        catalog->latest.clear();
+    }
+    writer.reset();
+    betaSource->failResume = true;
+    writer.refresh(libraries);
+    require(savedCount() == 6, "one failed account cannot replace the saved Home with empty shelves");
+    writer.refreshPlaybackRows();
+    require(savedCount() == 6, "a failed playback feed also preserves the saved Home");
+    betaSource->failResume = false;
+    betaSource->available = false;
+    writer.invalidate();
+    writer.refresh(libraries);
+    require(savedCount() == 6, "an account still starting cannot erase the saved Home");
+    betaSource->available = true;
+    writer.invalidate();
+    writer.publishLibraries(libraries, { beta });
+    require(savedCount() == 6, "empty shelves cannot erase Home while a library listing is missing");
+    writer.publishLibraries(libraries, { QStringLiteral("signed-out") });
+    require(savedCount() == 0 && writer.latestLibraryRows().isEmpty(),
+        "an empty Home is saved once every account it asks answers, whatever the others do");
+
+    betaSource->failResume = true;
+    betaSource->latest.insert(QStringLiteral("lib"), { movie(QStringLiteral("latest")) });
+    writer.invalidate();
+    writer.refresh(libraries);
+    const int requests = betaSource->resumeRequests;
+    writer.refresh(libraries);
+    require(betaSource->resumeRequests == requests, "one failing account does not reload a Home that has cards");
+
+    const auto merged = hub.homeScopeKey({});
+    const auto single = beta.left(8);
+    const auto kept = alpha.left(8);
+    for (const auto& key : { single, merged, kept })
+        database.saveHomePayload(key, 1, { { "title", "Cached title" } });
+    registry.setAccountEnabled(beta, false);
+    require(!QCoro::waitFor(database.loadHomePayloadAsync(merged, 1)).isEmpty(), "disabled accounts keep Home");
+    registry.removeAccount(beta);
+    SpoolTests::waitUntil([&] { return QCoro::waitFor(database.loadHomePayloadAsync(single, 1)).isEmpty(); },
+        "removal clears the saved Home even for a disabled account");
+    require(QCoro::waitFor(database.loadHomePayloadAsync(merged, 1)).isEmpty()
+            && !QCoro::waitFor(database.loadHomePayloadAsync(kept, 1)).isEmpty(),
+        "mixed scopes lose the removed viewer's titles and unrelated scopes survive");
 }
 
 void testCacheAndFailures()

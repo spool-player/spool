@@ -6,14 +6,18 @@
 #include <QHash>
 #include <QObject>
 #include <QQueue>
+#include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
 #include <exception>
+#include <functional>
 
 namespace Spool {
 
 class Catalog;
+class PlaybackReporter;
 class ContentModelController;
 class BrowseSessionController;
 class HomeModelController;
@@ -27,7 +31,7 @@ public:
     // `episodes` finds the other items of a played file that arrived alone.
     UserItemStateController(UserItemStateSink *sink, BrowseSessionController *currentItems, HomeModelController *home,
         ContentModelController *content, SearchController *search, Catalog *episodes = nullptr,
-        QObject *parent = nullptr);
+        QObject *parent = nullptr, PlaybackReporter *reporter = nullptr);
 
     void applyResumeTicks(const QString& itemId, qint64 positionTicks);
     void applyFavorite(const QString& itemId, bool favorite);
@@ -36,7 +40,18 @@ public:
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
     void persistPlaybackWatched(const QString& itemId, quint64 reportId);
-    void reset();
+    void suspendAccount(const QString& accountId);
+    void resumeAccount(const QString& accountId);
+    void forgetAccount(const QString& accountId);
+    // The source changed this item, from here or from another device. What
+    // this session recorded for it gives way once our own writes have landed.
+    void noteSourceChange(const QString& itemId);
+    // The app was away for a while, so any item may have changed.
+    void refreshFromSource();
+    // The player covers the pages: fetch what changed when it is gone.
+    void setRefreshHeld(bool held);
+    void playbackStopAccepted(quint64 reportId);
+    bool writesPending() const;
     Q_INVOKABLE void setFavorite(const QString& itemId, bool favorite);
     Q_INVOKABLE void setPlayed(const QString& itemId, bool played, const QStringList& coveredItemIds = {});
     Q_INVOKABLE void clearProgress(const QString& itemId, const QStringList& coveredItemIds = {});
@@ -57,14 +72,22 @@ private:
     struct ItemWrites {
         QQueue<PendingWrite> requests;
         RequestGeneration playbackRevision;
+        quint64 attempt = 0;
     };
 
+    bool suspended(const QString& itemId) const;
     void enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish = true);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
     void resolveCoveredIds(const MovieItem& item, quint64 reportId);
+    bool unsaved(const QString& itemId) const;
+    void release(const std::function<bool(const QString&)>& released);
+    void scheduleRefresh();
+    void settle(const QStringList& ids);
+    void refreshChanged();
 
+    PlaybackReporter *m_reporter = nullptr;
     UserItemStateSink *m_api = nullptr;
     BrowseSessionController *m_browse = nullptr;
     HomeModelController *m_home = nullptr;
@@ -84,7 +107,19 @@ private:
     QHash<QString, PendingPlaybackWatched> m_pendingPlaybackWatched;
     // Manual writes serialize per item and publish only after server success.
     QHash<QString, ItemWrites> m_pendingWrites;
-    RequestGeneration m_writeGeneration;
+    QSet<QString> m_restarting;
+    quint64 m_attempt = 0;
+    RequestGeneration m_refreshGeneration;
+    // Only the latest unsaved stop can still protect an item's position.
+    QHash<QString, quint64> m_unacceptedStops;
+    // Written a moment ago, by the write that will stop protecting them.
+    QHash<QString, quint64> m_settling;
+    quint64 m_settleToken = 0;
+    // Changed at the source, waiting for our own writes of the same item.
+    QSet<QString> m_waitingChanges;
+    bool m_allChanged = false;
+    bool m_refreshHeld = false;
+    QTimer m_refreshTimer;
 };
 
 } // namespace Spool

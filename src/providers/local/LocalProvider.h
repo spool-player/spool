@@ -105,6 +105,9 @@ public:
     QCoro::Task<void> setItemPlayed(QString itemId, bool played) override;
     QCoro::Task<void> setItemPlaybackPosition(QString itemId, qint64 positionTicks) override;
     QString imageUrl(const ImageRequest& request) const override;
+    bool allowsLocalArtwork(const QUrl& url) const override;
+    static bool isLocalArtworkAllowedForRoots(
+        const QUrl& url, const QStringList& roots, const QStringList& downloadedFiles = {});
 
     // What the player asks for. Sessions come from the scan; reports persist
     // position without undoing played state. Watched uses the item-state sink.

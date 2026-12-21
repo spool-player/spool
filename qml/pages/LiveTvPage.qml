@@ -13,19 +13,42 @@ FocusScope {
 
     property var shell
     readonly property bool contentReady: !LiveTv.loading || LiveTv.channels.count > 0
+    readonly property bool showingLoadError: LiveTv.channels.count === 0 && !LiveTv.loading && Boolean(
+                                                 LiveTv.loadFailed)
     property string tab: shell && shell.routeArgs && shell.routeArgs.tab === "channels" ? "channels" : "guide"
     readonly property var accountChoices: LiveTv.accounts || []
     readonly property int accountIndex: accountChoices.findIndex(account => account.id === LiveTv.accountId)
     readonly property var headerButtons: [guideTab, channelsTab, favoritesButton].concat(accountChoices.length > 1
                                                                                          ? [sourceButton] : [])
+    readonly property bool compactLane: Metrics.lane(root.width) === "compact"
+    // One row needs the title and up to four buttons side by side; a long
+    // source name can outgrow a medium window, so measure instead of guessing.
+    readonly property real headerRowWidth: {
+        const buttons = [guideTab, channelsTab, favoritesButton].concat(accountChoices.length > 1 ? [sourceButton] : [])
+        return buttons.reduce((sum, button) => sum + Math.max(Metrics.scaled(132), button.implicitWidth)
+                                               + Metrics.scaled(8), headerTitle.implicitWidth + Metrics.scaled(24))
+    }
+    readonly property bool compactHeader: compactLane || headerRowWidth > root.width - Metrics.pageMarginPx * 2
+    readonly property bool compactButtonsSingleLine: guideTab.implicitWidth + channelsTab.implicitWidth
+                                                     + favoritesButton.implicitWidth + Metrics.scaled(8) * 2 <= Math.max(
+                                                         0, root.width - Metrics.pageMarginPx * 2)
 
     function focusEntry() {
-        if (LiveTv.channels.count === 0)
+        if (showingLoadError)
+            InputKeys.focus(liveTvErrorPlaceholder.actionButton)
+        else if (LiveTv.channels.count === 0)
             InputKeys.focus(tab === "guide" ? guideTab : channelsTab)
         else if (tab === "guide")
             guide.focusGrid()
         else
             InputKeys.focus(channelList)
+    }
+
+    onShowingLoadErrorChanged: {
+        if (showingLoadError && activeFocus)
+            InputKeys.focus(liveTvErrorPlaceholder.actionButton)
+        else if (!showingLoadError && liveTvErrorPlaceholder.actionButton.activeFocus)
+            focusEntry()
     }
 
     function headerIndex() {
@@ -43,6 +66,10 @@ FocusScope {
         const header = headerIndex()
         if (header >= 0) {
             headerButtons[header].clicked()
+            return
+        }
+        if (liveTvErrorPlaceholder.visible && liveTvErrorPlaceholder.actionButton.activeFocus) {
+            LiveTv.refresh()
             return
         }
         if (tab === "guide")
@@ -70,6 +97,13 @@ FocusScope {
                 shell.focusNavBar()
             else if (key === Qt.Key_Down)
                 focusEntry()
+            return true
+        }
+        if (liveTvErrorPlaceholder.visible && liveTvErrorPlaceholder.actionButton.activeFocus) {
+            if (!InputKeys.isDirection(key))
+                return false
+            if (phase === "press" && key === Qt.Key_Up)
+                InputKeys.focus(tab === "guide" ? guideTab : channelsTab)
             return true
         }
         if (tab === "guide")
@@ -109,20 +143,39 @@ FocusScope {
         anchors.bottomMargin: Metrics.scaled(12)
         spacing: Metrics.scaled(12)
 
-        RowLayout {
+        GridLayout {
+            id: headerLayout
             Layout.fillWidth: true
-            spacing: Metrics.scaled(8)
+            Layout.minimumWidth: 0
+            columns: root.compactHeader ? (root.compactButtonsSingleLine ? 3 : 2) : 6
+            columnSpacing: Metrics.scaled(8)
+            rowSpacing: Metrics.scaled(8)
 
             AppText {
+                id: headerTitle
                 text: qsTr("Live TV")
                 font.pixelSize: Metrics.titleSizePx
                 font.weight: Font.DemiBold
                 Accessible.role: Accessible.Heading
-                Layout.rightMargin: Metrics.scaled(16)
+                Layout.row: 0
+                Layout.column: 0
+                Layout.columnSpan: root.compactHeader ? (sourceButton.visible && root.compactButtonsSingleLine
+                                                         ? Math.max(1, headerLayout.columns - 1) :
+                                                           headerLayout.columns) : 1
+                Layout.fillWidth: root.compactHeader
+                Layout.minimumWidth: 0
+                Layout.rightMargin: root.compactHeader ? 0 : Metrics.scaled(16)
+                elide: Text.ElideRight
             }
             ActionButton {
                 id: guideTab
                 objectName: "liveTvGuideTab"
+                minimumWidth: 0
+                Layout.row: root.compactHeader ? 1 : 0
+                Layout.column: root.compactHeader ? 0 : 1
+                Layout.fillWidth: root.compactHeader
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: root.compactHeader ? implicitWidth : Math.max(Metrics.scaled(132), implicitWidth)
                 kind: root.tab === "guide" ? "primary" : "secondary"
                 text: qsTr("Guide")
                 Accessible.checkable: true
@@ -132,6 +185,12 @@ FocusScope {
             ActionButton {
                 id: channelsTab
                 objectName: "liveTvChannelsTab"
+                minimumWidth: 0
+                Layout.row: root.compactHeader ? 1 : 0
+                Layout.column: root.compactHeader ? 1 : 2
+                Layout.fillWidth: root.compactHeader
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: root.compactHeader ? implicitWidth : Math.max(Metrics.scaled(132), implicitWidth)
                 kind: root.tab === "channels" ? "primary" : "secondary"
                 text: qsTr("Channels")
                 Accessible.checkable: true
@@ -141,6 +200,13 @@ FocusScope {
             ActionButton {
                 id: favoritesButton
                 objectName: "liveTvFavorites"
+                minimumWidth: 0
+                Layout.row: root.compactHeader ? (root.compactButtonsSingleLine ? 1 : 2) : 0
+                Layout.column: root.compactHeader ? (root.compactButtonsSingleLine ? 2 : 0) : 3
+                Layout.columnSpan: root.compactHeader && !root.compactButtonsSingleLine ? 2 : 1
+                Layout.fillWidth: root.compactHeader
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: root.compactHeader ? implicitWidth : Math.max(Metrics.scaled(132), implicitWidth)
                 kind: LiveTv.favoritesOnly ? "primary" : "secondary"
                 iconName: "favorite"
                 text: qsTr("Favourites")
@@ -149,12 +215,30 @@ FocusScope {
                 onClicked: LiveTv.favoritesOnly = !LiveTv.favoritesOnly
             }
             Item {
+                visible: !root.compactHeader
+                Layout.row: 0
+                Layout.column: 4
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
             }
             ActionButton {
                 id: sourceButton
                 objectName: "liveTvSource"
                 visible: root.accountChoices.length > 1
+                minimumWidth: 0
+                Layout.row: root.compactHeader ? (root.compactButtonsSingleLine ? 0 : 3) : 0
+                Layout.column: root.compactHeader ? (root.compactButtonsSingleLine ? Math.max(0, headerLayout.columns
+                                                                                              - 1) : 0) : 5
+                Layout.columnSpan: root.compactHeader && !root.compactButtonsSingleLine ? 2 : 1
+                Layout.fillWidth: root.compactHeader && !root.compactButtonsSingleLine
+                Layout.alignment: root.compactHeader && !root.compactButtonsSingleLine ? Qt.AlignVCenter : (
+                                                                                             Qt.AlignRight
+                                                                                             | Qt.AlignVCenter)
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: root.compactHeader ? implicitWidth : Math.max(Metrics.scaled(132), implicitWidth)
+                Layout.maximumWidth: root.compactHeader && root.compactButtonsSingleLine ? Math.round(
+                                                                                               headerLayout.width
+                                                                                               * 0.52) : -1
                 iconName: "dns"
                 text: root.accountIndex >= 0 ? String(root.accountChoices[root.accountIndex].server
                                                       || root.accountChoices[root.accountIndex].name) : ""
@@ -166,10 +250,27 @@ FocusScope {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            Layout.minimumHeight: 0
+            Layout.preferredHeight: 0
+
+            EmptyPlaceholder {
+                id: liveTvErrorPlaceholder
+                objectName: "liveTvErrorPlaceholder"
+                visible: root.showingLoadError
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 2 * Metrics.pageMarginPx, Metrics.scaled(480))
+                error: true
+                title: qsTr("Couldn't load Live TV")
+                detail: String(LiveTv.loadError || "")
+                actionText: qsTr("Try again")
+                actionObjectName: "liveTvRetryButton"
+                onActionTriggered: LiveTv.refresh()
+            }
 
             SecondaryText {
                 objectName: "liveTvEmpty"
-                visible: LiveTv.channels.count === 0 && !LiveTv.loading
+                visible: LiveTv.channels.count === 0 && !LiveTv.loading && !LiveTv.loadFailed
                 anchors.centerIn: parent
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
@@ -238,20 +339,22 @@ FocusScope {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: Metrics.scaled(16)
-                        anchors.rightMargin: Metrics.scaled(16)
-                        spacing: Metrics.scaled(16)
+                        anchors.leftMargin: root.compactLane ? Metrics.scaled(10) : Metrics.scaled(16)
+                        anchors.rightMargin: root.compactLane ? Metrics.scaled(10) : Metrics.scaled(16)
+                        spacing: root.compactLane ? Metrics.scaled(10) : Metrics.scaled(16)
 
                         AppText {
-                            Layout.preferredWidth: Metrics.scaled(64)
+                            Layout.preferredWidth: root.compactLane ? Metrics.scaled(42) : Metrics.scaled(64)
+                            Layout.minimumWidth: 0
                             text: String(channelRow.item.channelNumber || "")
                             font.pixelSize: Metrics.scaled(20)
                             font.weight: Font.DemiBold
                             horizontalAlignment: Text.AlignRight
+                            elide: Text.ElideRight
                         }
                         ImageCard {
-                            Layout.preferredWidth: Metrics.scaled(56)
-                            Layout.preferredHeight: Metrics.scaled(56)
+                            Layout.preferredWidth: root.compactLane ? Metrics.scaled(44) : Metrics.scaled(56)
+                            Layout.preferredHeight: root.compactLane ? Metrics.scaled(44) : Metrics.scaled(56)
                             imageUrl: Art.url(channelRow.item, "square", Metrics.scaled(112))
                             fallbackIcon: "tv"
                             fillMode: Image.PreserveAspectFit
@@ -259,21 +362,27 @@ FocusScope {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: Metrics.scaled(2)
                             AppText {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: String(channelRow.item.title || "")
                                 font.pixelSize: Metrics.bodySizePx
+                                maximumLineCount: 1
                                 elide: Text.ElideRight
                             }
                             SecondaryText {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: String(channelRow.item.airingTitle || "")
                                 visible: text.length > 0
                                 font.pixelSize: Metrics.metaSizePx
+                                maximumLineCount: 1
                                 elide: Text.ElideRight
                             }
                             Rectangle {
+                                objectName: "liveTvChannelProgress"
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Metrics.scaled(3)
                                 visible: channelRow.progress > 0
@@ -285,11 +394,16 @@ FocusScope {
                                 }
                             }
                         }
-                        MaterialIcon {
-                            visible: Boolean(channelRow.item.favorite)
-                            name: "favorite"
-                            iconColor: Theme.textMuted
-                            iconSize: Metrics.iconSizePx
+                        Item {
+                            Layout.preferredWidth: Metrics.iconSizePx
+                            Layout.preferredHeight: Metrics.iconSizePx
+                            MaterialIcon {
+                                anchors.centerIn: parent
+                                visible: Boolean(channelRow.item.favorite)
+                                name: "favorite"
+                                iconColor: Theme.textMuted
+                                iconSize: Metrics.iconSizePx
+                            }
                         }
                     }
                 }

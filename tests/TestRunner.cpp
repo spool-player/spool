@@ -1,5 +1,8 @@
 #include "CrashReport.h"
 #include "TestMain.h"
+#if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
+#include "common/OpenSslProviderPin.h"
+#endif
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -907,6 +910,10 @@ int supervise(QCoreApplication& app)
 int main(int argc, char **argv)
 {
 #if !defined(SPOOL_DEVICE_JOURNEY_ONLY)
+    // As in the app's main(): without it a hash on one thread frees what a
+    // certificate parse on another is reading. See OpenSslProviderPin.h.
+    if (!Spool::pinOpenSslDefaultProvider())
+        std::cerr << "OpenSSL refused to load its default provider\n";
     // Retain the shipped catalogs when the core is linked into a static test bundle.
     Q_INIT_RESOURCE(spool_core_translations);
 #endif

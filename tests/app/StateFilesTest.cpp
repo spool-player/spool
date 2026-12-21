@@ -1,0 +1,734 @@
+// What Spool saved before, it still reads: tests/fixtures/state holds one
+// sample of every saved format. Changing a format adds a sample, it never edits
+// one. Newer and damaged files are never overwritten.
+#include "../providers/ProviderFixture.h"
+#include "TestMain.h"
+#include "TestRequire.h"
+#include "TestWait.h"
+#include "app/AccountCleanup.h"
+#include "app/DownloadManager.h"
+#include "app/SettingsController.h"
+#include "app/SettingsSyncController.h"
+#include "cache/DatabaseManager.h"
+#include "common/StateFile.h"
+#include "media/MediaTypes.h"
+#include "models/WatchHistoryModel.h"
+#include "platform/CredentialStore.h"
+#include "player/PlayQueueController.h"
+#include "provider/ProviderRegistry.h"
+#include "provider/ProviderStore.h"
+#include "provider/SourceHub.h"
+#include "providers/local/LocalProvider.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QTimeZone>
+
+#include <algorithm>
+#include <optional>
+#include <qcoro/qcorotask.h>
+
+using namespace Qt::StringLiterals;
+using namespace Spool;
+
+namespace {
+using SpoolTests::require;
+
+const QString account = u"0123abcd-0000-4000-8000-000000000001"_s;
+
+QByteArray read(const QString& path)
+{
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "read a saved file");
+    return file.readAll();
+}
+
+void write(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "write a saved file");
+}
+
+QByteArray sample(const char *name)
+{
+    return read(SpoolTests::fixturePath("tests/fixtures/state/") + QString::fromLatin1(name));
+}
+
+QStringList setAside(const QString& directory, const QString& name)
+{
+    return QDir(directory).entryList({ name + u".unreadable-*"_s }, QDir::Files, QDir::Name);
+}
+
+MovieItem film()
+{
+    MovieItem item;
+    item.id = u"0123abcd:film"_s;
+    item.title = u"Example Film"_s;
+    return item;
+}
+
+QVariant field(const WatchHistoryModel& history, int row, WatchHistoryModel::Role role)
+{
+    return history.data(history.index(row), role);
+}
+
+void historyRules(const QString& directory)
+{
+    const QString name = u"watch-history.json"_s;
+    const QString path = QDir(directory).filePath(name);
+    const auto play = [](WatchHistoryModel& history) {
+        history.setAccounts({ account }, { account });
+        history.record(account, film(), 100, 200, false);
+        history.record(account, film(), 200, 200, true);
+    };
+
+    const QByteArray newer = R"({"version":99,"entries":{"shape":"unknown"}})";
+    write(path, newer);
+    {
+        WatchHistoryModel history(path);
+        QStringList notices;
+        int failures = 0;
+        QObject::connect(&history, &WatchHistoryModel::savedHistoryLocked, &history,
+            [&](const QString& notice) { notices.append(notice); });
+        QObject::connect(&history, &WatchHistoryModel::saveFailed, &history, [&] { ++failures; });
+        require(!history.hasHistory(), "a newer watch history starts empty");
+        play(history);
+        require(history.resumePosition(account, film().id) == 0, "this session still remembers what it played");
+        history.setAccounts({}, {});
+        history.clearAll();
+        require(notices.size() == 1 && notices.front().contains(u"newer version"_s) && failures == 0,
+            "the viewer is told once that the history was left unchanged");
+    }
+    require(read(path) == newer && setAside(directory, name).isEmpty(), "a newer watch history is left untouched");
+
+    QFile::remove(path);
+    {
+        WatchHistoryModel history(path);
+        play(history);
+        write(path, newer);
+        MovieItem another = film();
+        another.id = u"0123abcd:another"_s;
+        history.record(account, another, 9'000'000'000, 36'000'000'000, false);
+        require(history.resumePosition(account, another.id) == 9'000'000'000, "playing on still works");
+    }
+    require(read(path) == newer, "what a newer Spool saves while this one runs is left untouched");
+
+    // A folder in its place stands for a file that cannot be read for a moment.
+    QFile::remove(path);
+    {
+        WatchHistoryModel history(path);
+        int failures = 0;
+        QObject::connect(&history, &WatchHistoryModel::saveFailed, &history, [&] { ++failures; });
+        history.setAccounts({ account }, { account });
+        require(QDir().mkpath(path), "block the watch history");
+        history.record(account, film(), 100, 200, false);
+        require(failures == 1 && QDir().rmdir(path), "a save that cannot read the file fails");
+        play(history);
+        require(failures == 1 && QFile::exists(path), "the next save works again");
+    }
+
+    // A copy from a clock that was ahead must not push out the one just made.
+    write(path + u".unreadable-29990101T000000000Z"_s, "ahead");
+    for (const QByteArray& damaged : { QByteArray("{\"version\":1,"), QByteArray(), QByteArray("{\"entries\":[]}"),
+             QByteArray("{\"version\":\"1\"}"), QByteArray("[1]") }) {
+        write(path, damaged);
+        {
+            WatchHistoryModel history(path);
+            play(history);
+        }
+        const QStringList copies = setAside(directory, name);
+        require(!copies.isEmpty() && copies.size() <= StateFile::MaxSetAside
+                && std::ranges::any_of(
+                    copies, [&](const QString& copy) { return read(QDir(directory).filePath(copy)) == damaged; }),
+            "a damaged watch history is set aside, and three copies are kept");
+        WatchHistoryModel reloaded(path);
+        reloaded.setAccounts({ account }, { account });
+        require(reloaded.rowCount() == 1, "a new watch history is written after the damaged one");
+    }
+    require(setAside(directory, name).size() == StateFile::MaxSetAside, "older damaged copies are removed");
+}
+
+void downloadRules(SourceHub& hub, const QString& directory)
+{
+    const QString name = u"downloads.json"_s;
+    const QString path = QDir(directory).filePath(name);
+    const QByteArray newer = R"({"version":99,"jobs":{"shape":"unknown"}})";
+    write(path, newer);
+    {
+        DownloadManager downloads(&hub, directory);
+        require(downloads.problem().contains(u"newer version"_s), "a newer download list is reported");
+        const QString destination = downloads.destination();
+        downloads.setEnabled(false);
+        downloads.setEnabled(true);
+        require(downloads.problem().contains(u"newer version"_s), "turning downloads on keeps the report");
+        QStringList toasts;
+        QObject::connect(&downloads, &DownloadManager::toastRequested, &downloads,
+            [&](const QString& message, bool) { toasts.append(message); });
+        downloads.start(film().id, { { u"id"_s, u"original"_s } });
+        if (DownloadManager::supported())
+            require(toasts == QStringList { downloads.problem() } && downloads.problem().contains(u"newer version"_s),
+                "a download is refused with the reason");
+        require(downloads.jobs().isEmpty(), "no download starts that could not be remembered");
+        downloads.setDestination(QUrl::fromLocalFile(QDir(directory).filePath(u"elsewhere"_s)));
+        downloads.resetDestination();
+        downloads.clearFinished();
+        require(downloads.destination() == destination, "the download folder cannot change while the list is locked");
+    }
+    require(read(path) == newer && setAside(directory, name).isEmpty(), "a newer download list is left untouched");
+
+    QFile::remove(path);
+    {
+        DownloadManager downloads(&hub, directory);
+        write(path, newer);
+        downloads.clearFinished();
+    }
+    require(read(path) == newer, "a list a newer Spool saves while this one runs is left untouched");
+
+    const QByteArray damaged = "{\"version\":2,\"jobs\":[";
+    write(path, damaged);
+    {
+        DownloadManager downloads(&hub, directory);
+        require(downloads.problem().isEmpty(), "a damaged download list does not block downloads");
+    }
+    const QStringList copies = setAside(directory, name);
+    require(copies.size() == 1 && read(QDir(directory).filePath(copies.front())) == damaged,
+        "a damaged download list is set aside");
+    require(QJsonDocument::fromJson(read(path)).object().value("version").toInt() == 2,
+        "a new download list is written after the damaged one");
+}
+
+void jsonSamples(SourceHub& hub, const QString& directory)
+{
+    const QString list = QDir(directory).filePath(u"downloads.json"_s);
+    write(list, sample("downloads-1.json"));
+    {
+        DownloadManager downloads(&hub, directory);
+        const QVariantMap job = downloads.statusFor(u"0123abcd:film"_s);
+        require(downloads.jobs().size() == 1 && job.value(u"title"_s) == u"Example Film"_s
+                && job.value(u"state"_s) == u"paused"_s && job.value(u"total"_s).toLongLong() == 2048,
+            "download list version 1 loads");
+#ifdef Q_OS_UNIX
+        require(downloads.destination() == u"/example/downloads"_s, "version 1 keeps the download folder");
+#endif
+    }
+    write(list, sample("downloads-2.json"));
+    {
+        DownloadManager downloads(&hub, directory);
+        const QVariantMap episode = downloads.statusFor(u"0123abcd:episode-1"_s);
+        const QVariantMap gone = downloads.statusFor(u"0123abcd:gone"_s);
+        require(downloads.jobs().size() == 2 && episode.value(u"state"_s) == u"paused"_s
+                && episode.value(u"total"_s).toLongLong() == 2048,
+            "download list version 2 loads, and an interrupted download is paused");
+        require(downloads.statusFor(u"0123abcd:episode-2"_s).value(u"id"_s) == episode.value(u"id"_s),
+            "a download still covers every episode in its file");
+        require(gone.value(u"state"_s) == u"failed"_s, "a download whose file is gone says so");
+    }
+
+    const QString path = QDir(directory).filePath(u"watch-history.json"_s);
+    write(path, sample("watch-history-1.json"));
+    WatchHistoryModel history(path);
+    history.setAccounts({ account }, { account });
+    require(history.rowCount() == 2 && field(history, 0, WatchHistoryModel::TitleRole) == u"Pilot"_s
+            && field(history, 0, WatchHistoryModel::SeriesRole) == u"Example Show"_s
+            && field(history, 0, WatchHistoryModel::EpisodeRole) == u"S1 E1"_s
+            && field(history, 0, WatchHistoryModel::LastWatchedRole).toDateTime()
+                == QDateTime::fromMSecsSinceEpoch(1'700'000'000'000, QTimeZone::UTC)
+            && field(history, 1, WatchHistoryModel::CompletedRole).toBool()
+            && history.resumePosition(account, u"0123abcd:episode-1"_s) == 6'000'000'000,
+        "watch history version 1 loads");
+}
+
+void databaseSample(const QString& directory)
+{
+    {
+        auto raw = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"state-sample"_s);
+        raw.setDatabaseName(QDir(directory).filePath(u"state.sqlite"_s));
+        require(raw.open(), "sample database opens");
+        for (const QString& line : QString::fromUtf8(sample("state-3.sql")).split(u'\n', Qt::SkipEmptyParts)) {
+            QSqlQuery query(raw);
+            if (!line.startsWith(u"--"_s))
+                require(query.exec(line), "sample statement runs");
+        }
+        raw.close();
+    }
+    QSqlDatabase::removeDatabase(u"state-sample"_s);
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "state schema 3 opens");
+    const auto tracks = QCoro::waitFor(database.loadSeriesTrackPreferences({ account, u"0123abcd:show"_s }));
+    require(tracks.audio && tracks.audio->key == u"jpn"_s && tracks.audio->occurrence == 1 && !tracks.subtitle,
+        "saved track choices load");
+
+    const QString installs = QDir(directory).filePath(u"providers"_s);
+    require(ProviderPackage::install(ProviderFixture::package(u"fixture.store"_s), installs).has_value(),
+        "sample source installs");
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    ProviderManifest native;
+    native.id = u"fixture.native"_s;
+    native.name = u"Example"_s;
+    native.version = u"1.0.0"_s;
+    registry.addNativeModule(native, [directory](const QString& id, const QVariantMap&, QObject *parent) {
+        return new LocalProvider(id, { directory }, parent);
+    });
+    registry.loadModules();
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    const QVariantList accounts = registry.accounts();
+    require(accounts.size() == 1 && accounts.front().toMap().value(u"id"_s) == account
+            && accounts.front().toMap().value(u"label"_s) == u"Viewer"_s,
+        "saved accounts load");
+
+    QNetworkAccessManager network;
+    ProviderStore store(&registry, &database, &network, QUrl(u"https://store.example/"_s));
+    const auto origin = [&store] {
+        for (const QVariant& row : store.installedProviders())
+            if (row.toMap().value(u"id"_s) == u"fixture.store"_s)
+                return row.toMap().value(u"provenance"_s).toString();
+        return QString();
+    };
+    SpoolTests::waitUntil([&] { return origin() == u"url"_s; }, "where a source came from loads");
+
+    PlayQueueController queue;
+    queue.setPersistenceDatabase(&database);
+    QCoro::waitFor(queue.restorePersistedQueue([](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        std::vector<MovieItem> items;
+        for (const QString& id : ids) {
+            MovieItem item;
+            item.id = id;
+            item.title = id;
+            item.itemType = u"Movie"_s;
+            item.playable = true;
+            items.push_back(item);
+        }
+        co_return PlayQueueController::ResolvedItems { std::move(items), false };
+    }));
+    require(queue.count() == 3 && queue.currentIndex() == 1 && queue.shuffled() && queue.repeatMode() == u"RepeatAll"_s
+            && queue.itemAt(0).playlistItemId == u"entry-a"_s && queue.isUserQueued(0) && !queue.isUserQueued(1),
+        "the saved play queue loads");
+
+    SettingsController settings(&database, nullptr, nullptr);
+    SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
+    QCoro::waitFor(sync.loadLocalAsync());
+    require(!sync.enabled() && sync.accountId() == account, "settings sync choices load");
+}
+
+void removeWaitingAccount(const QString& directory, bool uninstall = false)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "waiting account database opens");
+    const QString key = QString(ProviderAccountsKey);
+    const QJsonObject waiting { { "id", account }, { "module", "fixture.absent" }, { "label", "Robin" },
+        { "detail", "Media" }, { "enabled", false } };
+    database.saveSetting(key,
+        QString::fromUtf8(
+            QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { waiting } } }).toJson()));
+    require(CredentialStore::save(account, u"{}"_s), "waiting account credential saved");
+    {
+        ProviderRegistry registry(&database);
+        QCoro::waitFor(registry.restore());
+        const auto rows = registry.waitingAccounts();
+        require(rows.size() == 1 && rows.first().toMap().value("label") == "Robin on Media",
+            "a waiting account is named without exposing its configuration");
+        QString revoked;
+        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const auto& id) { revoked = id; });
+        bool cleared = false;
+        QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
+        if (uninstall)
+            QCoro::waitFor(registry.uninstall("fixture.absent"));
+        else
+            registry.removeAccount(account);
+        SpoolTests::waitUntil([&] { return cleared; }, "the last saved removal clears the shared pictures");
+        require(registry.keptAccountIds().isEmpty() && revoked == account,
+            "even a disabled waiting account can be removed");
+    }
+    require(CredentialStore::load(account).isEmpty(), "the removed waiting account loses its credential");
+    const auto saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8()).object();
+    require(saved.value("accounts") == QJsonArray {}, "the waiting account does not return at the next start");
+}
+
+void removalClearsStores(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "local state database opens");
+    const QUrl origin("https://test.invalid");
+    const QJsonObject row { { "id", account }, { "module", "spool.local" }, { "label", "Local" },
+        { "origins", QJsonArray { origin.toString() } } };
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { row } } }).toJson()));
+    ProviderRegistry registry(&database);
+    const auto library = SourceHub::scoped(account, "library");
+    const auto view = libraryViewSettingsKey(account, library);
+    const auto legacy = u"browse/libraryViews/v1/legacy"_s;
+    QSettings settings;
+    settings.setValue(view, "saved");
+    settings.setValue(legacy, "old");
+    settings.setValue("home/libraryOrder", QStringList { library });
+    settings.setValue("home/hiddenLibraries", QStringList { library });
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    const QSslCertificate cert(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem")));
+    trust.rememberCertificate(origin, cert);
+    const auto bundle = writeTrustBundle(directory, trust.rememberedCertificatePems());
+    require(trust.isTrusted(origin, cert) && read(bundle).contains(cert.toPem()), "playback trusts the saved endpoint");
+    ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    const auto picture = QDir(directory).filePath("pictures/title");
+    require(QDir(directory).mkpath("pictures"), "a picture folder exists");
+    write(picture, "art");
+    connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+    QCoro::waitFor(registry.restore());
+    const auto owned = localStateDirectory(directory, account);
+    const auto sibling = localStateDirectory(directory, "second");
+    const auto offline = QDir(directory).filePath("offline-state");
+    for (const auto& path : { owned, sibling, offline }) {
+        require(QDir().mkpath(path), "a local progress folder exists");
+        write(QDir(path).filePath("position.json"), "{}");
+    }
+    registry.removeAccount(account);
+    require(QDir(owned).exists(), "local progress remains until the removal commits");
+    SpoolTests::waitUntil([&] { return registry.keptAccountIds().isEmpty(); }, "removed local folder account");
+    require(!settings.contains(view) && !settings.contains(legacy), "one removal clears both generations of views");
+    require(libraries.hiddenLibraryIds().isEmpty() && settings.value("home/libraryOrder").toStringList().isEmpty()
+            && settings.value("home/hiddenLibraries").toStringList().isEmpty(),
+        "the removed library loses its order and hidden slots");
+    require(!trust.isTrusted(origin, cert) && (!QFile::exists(bundle) || !read(bundle).contains(cert.toPem())),
+        "removal forgets both the endpoint and its playback trust");
+    SpoolTests::waitUntil([&] { return !QFile::exists(picture); }, "the last saved removal clears the artwork cache");
+    require(!QDir(owned).exists() && QDir(sibling).exists("position.json") && QDir(offline).exists("position.json"),
+        "a saved removal erases only its local folder progress");
+}
+
+void sharedServerRemovals(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "shared server database opens");
+    const auto second = u"89abcdef-0000-4000-8000-000000000002"_s;
+    const QUrl server("https://media.invalid");
+    QJsonObject row { { "id", account }, { "module", "fixture.absent" },
+        { "origins", QJsonArray { server.toString() } } };
+    QJsonArray accounts { row };
+    row.insert("id", second);
+    accounts.append(row);
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", accounts } }).toJson()));
+    ProviderRegistry registry(&database);
+    QCoro::waitFor(registry.restore());
+    QList<bool> shared;
+    QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoved, [&](const auto& removed, const auto& kept) {
+        require(removed.contains(server), "the removed server is identified");
+        shared.append(kept.contains(server));
+    });
+    registry.removeAccount(account);
+    registry.removeAccount(second);
+    SpoolTests::waitUntil([&] { return shared.size() == 2; }, "both account lists committed");
+    require(shared == QList<bool> { true, false }, "only the second committed removal can forget the shared server");
+}
+
+// A source that is missing for one start must not cost its accounts.
+void missingSource(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    const QString other = u"4567cdef-0000-4000-8000-000000000002"_s;
+    const QString group = u"[\"fixture.gone\",\"group\",\"server-2\"]"_s;
+    const QJsonObject here { { "id", account }, { "module", "fixture.native" }, { "key", "user-1" },
+        { "group", "server-1" }, { "label", "Viewer" }, { "enabled", true } };
+    const QJsonObject gone { { "id", other }, { "module", "fixture.gone" }, { "key", "user-2" },
+        { "group", "server-2" }, { "label", "Second viewer" }, { "enabled", true }, { "fromLater", "kept" } };
+    const QString key = QString(ProviderAccountsKey);
+
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
+    database.commitSetting(key,
+        QString::fromUtf8(
+            QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { here, gone } },
+                              { "startup", QJsonObject { { group, QJsonObject { { "mode", "ask" } } } } } })
+                .toJson(QJsonDocument::Compact)));
+    require(CredentialStore::save(other, u"{\"user\":\"second\"}"_s), "sample sign-in is stored");
+    const QString syncKey = u"settingsSync/state/"_s + other;
+    database.commitSetting(u"settingsSync/accountId"_s, other);
+    database.commitSetting(u"settingsSync/enabled"_s, u"true"_s);
+    const QString syncState = uR"({"counter":"7","format":1,"keys":{},"replica":{"entries":{},"format":1}})"_s;
+    database.commitSetting(syncKey, syncState);
+    const auto add = [&directory](ProviderRegistry& registry, const QString& id) {
+        ProviderManifest manifest;
+        manifest.id = id;
+        manifest.name = u"Example"_s;
+        manifest.version = u"1.0.0"_s;
+        registry.addNativeModule(manifest, [directory](const QString& source, const QVariantMap&, QObject *parent) {
+            return new LocalProvider(source, { directory }, parent);
+        });
+    };
+    {
+        ProviderRegistry registry(&database);
+        add(registry, u"fixture.native"_s);
+        SourceHub hub(&registry);
+        const QStringList queued { SourceHub::scoped(account, u"film"_s), SourceHub::scoped(u"gone"_s, u"film"_s) };
+        std::optional<SourceHub::ItemLookup> early;
+        QObject::connect(&registry, &ProviderRegistry::restoredChanged, &hub,
+            [&] { early = QCoro::waitFor(hub.fetchItemLookup(queued)); });
+        QCoro::waitFor(registry.restore());
+        require(early && early->transientFailedAccounts == QStringList { account } && early->hadTransientFailures,
+            "items of an account wait until its source has started, those of an unknown account do not");
+        require(!QCoro::waitFor(hub.fetchItemLookup(queued)).hadTransientFailures, "a started source answers for them");
+        require(registry.accounts().size() == 1 && registry.keptAccountIds() == QSet<QString> { account, other },
+            "an account without its source is not shown, but kept");
+        require(!registry.keptAccountsNotice().isEmpty(), "the viewer is told that an account is waiting");
+        const auto lookup = QCoro::waitFor(hub.fetchItemLookup({ SourceHub::scoped(other, u"film"_s) }));
+        require(lookup.transientFailedAccounts == QStringList { other } && lookup.hadTransientFailures,
+            "its items wait for it too, so the saved play queue keeps them");
+        SettingsController settings(&database, nullptr, nullptr);
+        SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
+        QCoro::waitFor(sync.loadLocalAsync());
+        bool cleared = false;
+        QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
+        registry.removeAccount(account);
+        SpoolTests::waitUntil([&] { return !registry.accountSaved(account); }, "another account is removed");
+        require(!cleared && registry.accounts().isEmpty(), "a waiting account keeps the shared picture cache");
+        QCoreApplication::processEvents();
+        require(sync.accountId() == other && sync.status() == u"unloaded"_s,
+            "settings sync waits for the kept account, and does not call it removed");
+    }
+    database.flush();
+    const QJsonObject saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8()).object();
+    require(saved.value("accounts").toArray() == QJsonArray { gone }, "the kept account is saved back unchanged");
+    require(saved.value("startup").toObject().contains(group), "its startup choice is kept");
+    require(CredentialStore::load(other).contains(u"second"_s), "its sign-in is kept");
+    require(QCoro::waitFor(database.loadSettingAsync(syncKey)) == syncState, "its settings sync state is kept");
+
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(QDir(directory).filePath(u"providers"_s));
+    SourceHub hub(&registry);
+    QCoro::waitFor(registry.restore());
+    require(registry.accounts().isEmpty(), "the source is still missing");
+
+    // An install given up after the sign-in could not be read changes nothing.
+    const QString secret = CredentialStore::load(other);
+    CredentialStore::remove(other);
+    int asked = 0;
+    bool refused = false;
+    try {
+        QCoro::waitFor(
+            registry.install(ProviderFixture::package(u"fixture.gone"_s), [&asked] { return ++asked == 1; }));
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    require(
+        refused && asked == 2 && registry.accountList().empty() && registry.keptAccountIds() == QSet<QString> { other },
+        "an install that is given up leaves the account kept");
+    require(CredentialStore::save(other, secret), "the sign-in can be read again");
+    QCoro::waitFor(registry.install(ProviderFixture::package(u"fixture.gone"_s)));
+    const std::vector<ProviderAccount>& accounts = registry.accountList();
+    require(accounts.size() == 1 && accounts.front().id == other && accounts.front().label == u"Second viewer"_s
+            && accounts.front().configuration.value(u"user"_s) == u"second"_s,
+        "the same account returns, signed in, when its source is installed");
+    require(!accounts.front().enabled, "a profile that is asked for at startup is not chosen by an install");
+    require(registry.keptAccountIds() == QSet<QString> { other } && registry.keptAccountsNotice().isEmpty(),
+        "the returned account is there once");
+    require(
+        accounts.front().id == other && registry.accounts().front().toMap().value(u"connectionState"_s) != u"failed"_s,
+        "an earlier unreadable sign-in does not block the account");
+}
+
+// Runs sql beside the app's own connection, as damage or another program would.
+void alter(const QString& path, const QString& sql)
+{
+    {
+        auto other = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"alter"_s);
+        other.setDatabaseName(path);
+        require(other.open(), "the saved database opens a second time");
+        QSqlQuery query(other);
+        require(query.exec(sql), "the saved database is altered");
+        other.close();
+    }
+    QSqlDatabase::removeDatabase(u"alter"_s);
+}
+
+void addNativeSource(ProviderRegistry& registry, const QString& directory)
+{
+    ProviderManifest manifest;
+    manifest.id = u"fixture.native"_s;
+    manifest.name = u"Example"_s;
+    manifest.version = u"1.0.0"_s;
+    registry.addNativeModule(manifest, [directory](const QString& source, const QVariantMap&, QObject *parent) {
+        return new LocalProvider(source, { directory }, parent);
+    });
+}
+
+// Storage that cannot be opened looks like a device without accounts. The
+// history beside it belongs to accounts that will be back.
+void missingDatabase(const QString& directory)
+{
+    const QString file = QDir(directory).filePath(u"watch-history.json"_s);
+    write(file, sample("watch-history-1.json"));
+    const QByteArray before = read(file);
+    require(QDir(directory).mkpath(u"state.sqlite"_s), "the saved database is unavailable");
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "the session starts without it");
+    ProviderRegistry registry(&database);
+    QCoro::waitFor(registry.restore());
+    require(registry.restored() && registry.accounts().isEmpty() && !registry.accountListSaved(),
+        "a session without saved accounts knows that it has no list");
+    WatchHistoryModel history(file);
+    history.setAccounts(registry.keptAccountIds(), {}, registry.accountListSaved());
+    require(read(file) == before, "history survives a session that could not read the accounts");
+    require(!history.hasHistory(), "and is not shown to anyone meanwhile");
+    history.setAccounts({}, {});
+    require(read(file) != before, "history of an account the viewer removed still goes");
+}
+
+void damagedAccountList(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
+    const QString key(ProviderAccountsKey);
+    const QString damaged = uR"({"accounts":[{"id":"%1"},{"id":"truncated)"_s.arg(account);
+    const auto keys = QStringList { u"settingsSync/overrides"_s, u"settingsSync/audioFilterRecovery"_s };
+    const auto controls = uR"({"%1":{"key":"private","outputSecret":"secret"},"gone":{"key":"other"}})"_s.arg(account);
+    for (const auto& control : keys)
+        database.saveSetting(control, controls);
+    database.saveSetting(u"settingsSync/enabled"_s, u"false"_s);
+    database.saveSetting(key, damaged);
+    SettingsController settings(&database, nullptr, nullptr);
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    QCoro::waitFor(registry.restore());
+    require(
+        registry.accountListUnreadable() && !registry.accountListSaved() && !registry.keptAccountsNotice().isEmpty(),
+        "a damaged list is reported and cannot prove an account is gone");
+    SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("damaged-list"));
+    QCoro::waitFor(sync.loadLocalAsync());
+    for (const auto& control : keys)
+        require(QCoro::waitFor(database.loadSettingAsync(control)) == controls, "unreadable accounts keep sync state");
+    const auto id = registry.finishSetup({},
+        { { "module", "fixture.native" }, { "account", "new" }, { "label", "New" },
+            { "configuration", QVariantMap {} } });
+    SpoolTests::waitUntil([&] { return registry.accountSaved(id); }, "a new sign-in can be saved after making a copy");
+    const auto digest = QCryptographicHash::hash(damaged.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const auto backup = key + u"/invalid/"_s + QString::fromLatin1(digest);
+    require(QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
+            && QCoro::waitFor(database.loadSettingAsync(key)).contains(id),
+        "the new list and the unparseable text both survive");
+    const auto checkControls = [&] {
+        for (const auto& control : keys) {
+            const auto saved = QCoro::waitFor(database.loadSettingAsync(control));
+            require(saved.contains(account) && saved.contains("secret") && !saved.contains("gone"),
+                "only profiles named in the set-aside copy retain their sync exclusions and recovery secrets");
+        }
+    };
+    emit registry.accountsChanged();
+    checkControls();
+    ProviderRegistry reopened(&database);
+    addNativeSource(reopened, directory);
+    QCoro::waitFor(reopened.restore());
+    SettingsSyncController next(&settings, &database, &reopened, nullptr, QByteArray("next-session"));
+    QCoro::waitFor(next.loadLocalAsync());
+    checkControls();
+    reopened.removeAccount(id);
+    SpoolTests::waitUntil([&] { return reopened.keptAccountIds().isEmpty(); }, "last removal committed");
+    require(QCoro::waitFor(database.loadSettingAsync(backup, "missing")) == "missing",
+        "the last saved removal deletes the set-aside account list");
+    for (const auto& control : keys)
+        require(!QCoro::waitFor(database.loadSettingAsync(control)).contains(account),
+            "the last removal retires sync data protected by the copy");
+}
+
+// A read that fails says nothing about what was saved.
+void unreadableDatabase(const QString& directory)
+{
+    const QString state = QDir(directory).filePath(u"state.sqlite"_s);
+    const QString key = QString(ProviderAccountsKey);
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
+    const QString saved = QString::fromUtf8(QJsonDocument(
+        QJsonObject { { "format", 2 },
+            { "accounts",
+                QJsonArray { QJsonObject { { "id", account }, { "module", "fixture.native" }, { "key", "user-1" },
+                    { "group", "server-1" }, { "label", "Viewer" }, { "enabled", true } } } } })
+            .toJson(QJsonDocument::Compact));
+    const QVariantMap controls { { u"settingsSync/accountId"_s, account }, { u"settingsSync/enabled"_s, u"true"_s },
+        { u"settingsSync/overrides"_s, uR"({"playback/volume":false})"_s } };
+    QCoro::waitFor(database.saveSettings(controls));
+    require(database.commitSetting(key, saved).result(), "an account is saved");
+
+    alter(state, u"ALTER TABLE kv RENAME TO kv_away"_s);
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    SourceHub hub(&registry);
+    QString failure;
+    QObject::connect(&registry, &ProviderRegistry::problem, [&](const QString& message) { failure = message; });
+    QCoro::waitFor(registry.restore());
+    require(registry.restored() && registry.accounts().isEmpty(), "the session starts without the unreadable accounts");
+    require(!failure.isEmpty() && registry.keptAccountsNotice() == failure && !registry.accountListSaved(),
+        "and says that they are unreadable, not that there are none");
+    require(QCoro::waitFor(hub.fetchItemLookup({ SourceHub::scoped(account, u"film"_s) })).hadTransientFailures,
+        "their play queue waits as well");
+    SettingsController settings(&database, nullptr, nullptr);
+    SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
+    QCoro::waitFor(sync.loadLocalAsync());
+    require(sync.status() == u"saveFailed"_s, "settings sync stops when its state cannot be read");
+
+    alter(state, u"ALTER TABLE kv_away RENAME TO kv"_s);
+    registry.finishSetup({},
+        { { u"module"_s, u"fixture.native"_s }, { u"account"_s, u"user-9"_s }, { u"label"_s, u"Added later"_s },
+            { u"configuration"_s, QVariantMap {} } });
+    sync.setEnabled(false);
+    require(sync.enabled() && sync.status() == u"saveFailed"_s, "the notice and its Retry stay on screen");
+    database.flush();
+    require(QCoro::waitFor(database.loadSettingAsync(key)) == saved, "the unread account list is not overwritten");
+    require(QCoro::waitFor(database.loadValuesAsync(controls.keys())) == controls,
+        "nor is the choice of sync account, or what it leaves alone");
+    sync.retry();
+    SpoolTests::waitUntil([&] { return sync.accountId() == account; }, "Retry reads the sync state again");
+    require(sync.status() == u"unloaded"_s, "its account is called unavailable, not removed");
+}
+}
+
+SPOOL_TEST_MAIN("state-files")
+{
+    QCoreApplication app(argc, argv);
+    QTemporaryDir root;
+    require(root.isValid(), "isolated state directory exists");
+    const auto directory = [&root](const QString& name) {
+        require(QDir(root.path()).mkpath(name), "state directory exists");
+        return root.filePath(name);
+    };
+    qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+    qputenv("SPOOL_CACHE_HOME", root.path().toUtf8());
+    QCoreApplication::setOrganizationName("SpoolTests");
+    QCoreApplication::setApplicationName("StateFiles");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.path());
+    historyRules(directory(u"history"_s));
+    databaseSample(directory(u"database"_s));
+    missingSource(directory(u"missing-source"_s));
+    removeWaitingAccount(directory(u"remove-waiting"_s));
+    removeWaitingAccount(directory(u"uninstall-waiting"_s), true);
+    removalClearsStores(directory(u"local-folders"_s));
+    sharedServerRemovals(directory(u"shared-server"_s));
+    missingDatabase(directory(u"missing-database"_s));
+    damagedAccountList(directory(u"damaged-account-list"_s));
+    unreadableDatabase(directory(u"unreadable-database"_s));
+
+    DatabaseManager database;
+    require(database.initialize(QDir(directory(u"empty"_s)).filePath(u"cache.sqlite"_s)), "empty database opens");
+    ProviderRegistry registry(&database);
+    SourceHub hub(&registry);
+    downloadRules(hub, directory(u"downloads-rules"_s));
+    jsonSamples(hub, directory(u"samples"_s));
+    return 0;
+}

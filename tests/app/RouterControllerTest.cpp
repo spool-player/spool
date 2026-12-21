@@ -157,6 +157,26 @@ SPOOL_TEST_MAIN("router-controller")
     require(!recoveredSession.recoveryPending(), "recovery acknowledgement clears pending state");
     recoveredSession.markCleanShutdown();
 
+    // A source's page reopens on the same source, not on its provider's page.
+    {
+        Spool::RouterController detailsSession;
+        detailsSession.beginSession(false);
+        detailsSession.reset(QStringLiteral("home"));
+        detailsSession.push(QStringLiteral("providerDetails"),
+            { { QStringLiteral("moduleId"), QStringLiteral("example.server") },
+                { QStringLiteral("set"), QStringLiteral("set-media") } });
+        detailsSession.requestRecoveryOnNextLaunch(QStringLiteral("memoryReclaim"));
+        detailsSession.markCleanShutdown();
+    }
+    Spool::RouterController recoveredDetails;
+    recoveredDetails.beginSession(true);
+    require(recoveredDetails.route() == QStringLiteral("providerDetails")
+            && recoveredDetails.args().value(QStringLiteral("moduleId")) == QStringLiteral("example.server")
+            && recoveredDetails.args().value(QStringLiteral("set")) == QStringLiteral("set-media"),
+        "a recovered source page keeps its provider and its source");
+    recoveredDetails.finishRecovery();
+    recoveredDetails.markCleanShutdown();
+
     {
         // A grid checkpoints its focus each time it settles; each write of the
         // settings file costs two fsyncs and a rename on the GUI thread.
@@ -181,6 +201,18 @@ SPOOL_TEST_MAIN("router-controller")
         browsing.markCleanShutdown();
         require(storedFocus() == 50, "a clean shutdown writes a waiting checkpoint");
     }
+
+    const QVariantMap signedOut = restoredAfterCrash([](Spool::RouterController& router) {
+        router.push("itemDetails", { { "title", "Private title" } });
+        require(!storedSnapshot().isEmpty(), "details were saved");
+        const auto page = storedSnapshot();
+        router.push("accounts");
+        require(storedSnapshot() == page, "opening Profiles and servers preserves the viewer's last page");
+        router.resetForViewerChange(false);
+        require(!router.canPop() && !QSettings().contains("uiSession/snapshot"),
+            "a real viewer change clears both history and the saved title");
+    });
+    require(!signedOut.value("pending").toBool(), "a crash after sign-out cannot restore the last viewer's page");
 
     // Focus may lag after a crash; the route may not.
     const QVariantMap pushed = restoredAfterCrash([](Spool::RouterController& router) {

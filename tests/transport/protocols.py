@@ -169,6 +169,11 @@ http {{
   limit_rate 4m;
   server {{
     listen 127.0.0.1:{tls} ssl;
+    location = /redirect {{
+      if ($http_referer = "") {{ return 403; }}
+      if ($http_x_fixture_token != "fixture") {{ return 403; }}
+      return 307 https://127.0.0.1:{tcp}/media.wav;
+    }}
     listen 127.0.0.1:{tls} quic reuseport;
     http2 on;
     add_header Alt-Svc 'h3=":{tls}"';
@@ -182,6 +187,11 @@ http {{
   }}
   server {{
     listen 127.0.0.1:{tcp} ssl;
+    location = /media.wav {{
+      if ($http_referer != "") {{ return 403; }}
+      if ($http_x_fixture_token != "") {{ return 403; }}
+      alias {root}/fixture.wav;
+    }}
     http2 on;
     add_header Alt-Svc 'h3=":{tcp}"';
     root {root};
@@ -270,6 +280,21 @@ http {{
                         row.update({'scenario': 'stale-alt-svc-blocked-udp', 'observed-udp-packets': packets})
                     record(row)
             if not args.performance:
+                # Require both fields on the entry request and neither on
+                # any HTTP/2 range at the other TLS origin.
+                output = root / 'redirect.pcm'
+                player = transport.Player(args.libmpv, **{
+                    'tls-ca-file': root / 'cert.pem', 'ao': 'pcm', 'ao-pcm-file': output,
+                    'ao-pcm-waveheader': 'no', 'audio-format': 's16', 'curl-http-mode': 'tcp',
+                    'referrer': f'https://127.0.0.1:{tls}/source?key=fixture',
+                    'http-header-fields': 'X-Fixture-Token: fixture'})
+                try:
+                    player.play(f'https://127.0.0.1:{tls}/redirect', timeout=60)
+                finally:
+                    player.close()
+                if output.read_bytes() != expected:
+                    raise AssertionError('cross-origin redirect changed decoded PCM')
+
                 from reset_origin import ResetOrigin
                 header = (b'RIFF' + struct.pack('<I', len(expected) + 36) + b'WAVEfmt ' +
                           struct.pack('<IHHIIHH', 16, 1, 2, 48000, 192000, 4, 16) +

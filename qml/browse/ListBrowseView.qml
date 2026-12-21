@@ -103,7 +103,7 @@ FocusScope {
     }
 
     onCountChanged: if (currentIndex >= count)
-    currentIndex = Math.max(0, count - 1)
+                        currentIndex = Math.max(0, count - 1)
 
     MenuListView {
         id: list
@@ -129,7 +129,8 @@ FocusScope {
             actions: root.rowActions
             showChevron: root.showChevrons
             highlighted: index === root.currentIndex && list.activeFocus
-            current: root.currentItemId.length > 0 && String(item.movieId || item.id || "") === root.currentItemId
+            current: root.currentItemId.length > 0 && !!item && String(item.movieId || item.id || "")
+                     === root.currentItemId
             progress: model.progress !== undefined ? model.progress : -1
 
             onActivated: {

@@ -51,7 +51,8 @@ function plan(item, context) {
             "person": {
                 "id": String((item && item.movieId) || ""),
                 "name": String((item && item.title) || ""),
-                "type": "Person"
+                "type": "Person",
+                "imageTag": String((item && (item.posterTag || item.imageTag)) || "")
             }
         }
     if (isContainer(item))

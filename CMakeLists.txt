@@ -169,7 +169,29 @@ endif()
 message(STATUS "${spool_splash_output}")
 
 
+# FindPkgConfig otherwise retains a previous worktree's libmpv even
+# after the native shell has populated the current checkout's prefix.
+if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND NOT SPOOL_WEBOS AND NOT ANDROID AND NOT SPOOL_APPLE_MOBILE)
+    unset(__pkg_config_checked_MPV CACHE)
+    unset(pkgcfg_lib_MPV_mpv CACHE)
+    unset(SPOOL_CURL_TEST_MPV CACHE)
+endif()
 spool_resolve_platform_dependencies()
+
+# Immutable Nix sources have no Git metadata. Only native checkouts
+# can compare the embedded git describe revision with the submodule.
+if(TARGET PkgConfig::MPV AND NOT CMAKE_CROSSCOMPILING AND EXISTS "${MPV_ACTIVE_SOURCE_DIR}/.git")
+    find_package(Git REQUIRED)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${MPV_ACTIVE_SOURCE_DIR}"
+        rev-parse --absolute-git-dir OUTPUT_VARIABLE mpv_git_dir
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mpv_git_dir}/HEAD")
+    set(mpv_check "${CMAKE_CURRENT_BINARY_DIR}/CheckMpvRevision.cmake")
+    configure_file(cmake/CheckMpvRevision.cmake.in "${mpv_check}" @ONLY)
+    include("${mpv_check}")
+    add_custom_target(check-mpv-revision COMMAND "${CMAKE_COMMAND}" -P "${mpv_check}" VERBATIM)
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${mpv_check}")
+endif()
 
 # Core never includes src/providers/ (native providers); every media source
 # is reached through src/provider/. tools/check-module-seam.sh enforces it
@@ -358,6 +380,8 @@ set(SPOOL_SHELL_SOURCES
     src/common/RangedDownload.cpp
     src/common/RangedDownload.h
     src/common/RequestGeneration.h
+    src/common/StateFile.cpp
+    src/common/StateFile.h
     src/common/StorageSpace.cpp
     src/common/StorageSpace.h
     src/common/UserErrorFormatter.cpp
@@ -389,12 +413,15 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/ProviderIssue.cpp
+    src/provider/ProviderIssue.h
     src/provider/ProviderMediaPage.cpp
     src/provider/ProviderMediaPage.h
     src/provider/ProviderPackage.cpp
     src/provider/ProviderPackage.h
     src/provider/ProviderQmlCache.cpp
     src/provider/ProviderQmlCache.h
+    src/provider/MediaDomain.cpp
     src/provider/ProviderRegistry.cpp
     src/provider/ProviderRegistry.h
     src/provider/ProviderStore.cpp
@@ -454,6 +481,9 @@ set(SPOOL_CORE_SOURCES
 )
 
 add_library(spool-core STATIC ${SPOOL_CORE_SOURCES})
+if(TARGET check-mpv-revision)
+    add_dependencies(spool-core check-mpv-revision)
+endif()
 
 # Raw preview decoding uses the same libjpeg selected by the Qt toolchain,
 # never a bundled second codec. The compact scene-graph textures use QRhi.
@@ -670,6 +700,7 @@ qt_add_qml_module(spool
         qml/pages/LiveTvGuide.qml
         qml/pages/LiveTvPage.qml
         qml/shell/ItemActivation.js
+        qml/primitives/ItemTypes.js
         qml/primitives/ModelAccess.js
         qml/pages/OpenSourceNoticesPage.qml
         qml/pages/PersonDetailsPage.qml
@@ -702,6 +733,10 @@ qt_add_qml_module(spool
         qml/pages/AddProviderPage.qml
         qml/pages/ProviderScreenPage.qml
         qml/pages/ProviderDetailsPage.qml
+        qml/pages/ProviderUpdateSection.qml
+        qml/pages/SourceCard.qml
+        qml/pages/IssueLine.qml
+        qml/pages/SourceActions.js
         qml/primitives/ActionButton.qml
         qml/primitives/AppText.qml
         qml/primitives/AtomicViewReveal.qml
@@ -717,6 +752,7 @@ qt_add_qml_module(spool
         qml/primitives/ImageCard.qml
         qml/primitives/LazyMenuPanel.qml
         qml/primitives/OptionPickerDialog.qml
+        qml/primitives/OverlayPill.qml
         qml/primitives/InputKeys.qml
         qml/primitives/MediaItemCard.qml
         qml/primitives/MediaListRow.qml
@@ -770,6 +806,8 @@ qt_add_qml_module(spool
         qml/shell/ProviderRemoteControls.qml
         qml/shell/RemoteNowPlaying.qml
         qml/shell/ProviderUpdatePrompt.qml
+        qml/shell/ProviderReviewDialog.qml
+        qml/shell/ProviderUpdateNotices.qml
         qml/shell/PageReadiness.js
         qml/shell/RoutePolicy.js
         qml/shell/RouteStack.qml
@@ -1034,6 +1072,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         library-query tests/app/LibraryQueryTest.cpp
         library-list-model tests/app/LibraryListModelTest.cpp
         watch-history-model tests/app/WatchHistoryModelTest.cpp
+        state-files tests/app/StateFilesTest.cpp
         content-model-controller tests/app/ContentModelControllerTest.cpp
         home-model-controller tests/app/HomeModelControllerTest.cpp
         live-tv-models tests/app/LiveTvModelsTest.cpp
@@ -1049,6 +1088,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         launch-parameters tests/app/LaunchParametersTest.cpp
+        startup-database-failure tests/app/StartupDatabaseFailureTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
     )
@@ -1114,6 +1154,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         script-bridge tests/providers/ScriptBridgeTest.cpp
         portable-provider tests/providers/PortableProviderTest.cpp
         provider-media-page tests/providers/ProviderMediaPageTest.cpp
+        provider-issue tests/providers/ProviderIssueTest.cpp
         provider-registry tests/providers/ProviderRegistryTest.cpp
         provider-activation tests/providers/ProviderActivationTest.cpp
         artwork-authentication tests/providers/ArtworkAuthenticationTest.cpp
@@ -1150,6 +1191,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         playback-track-parser tests/player/PlaybackTrackParserTest.cpp
         playback-track-state tests/player/PlaybackTrackStateTest.cpp
         playback-position-tracker tests/player/PlaybackPositionTrackerTest.cpp
+        audio-route-lookup tests/platform/AudioRouteLookupTest.cpp
         audio-sync-policy tests/player/AudioSyncPolicyTest.cpp
         android-zero-copy-policy tests/player/AndroidZeroCopyPolicyTest.cpp
         mpv-option-profile tests/player/MpvOptionProfileTest.cpp
@@ -1532,15 +1574,18 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             collection-editor-page tests/qml/tst_CollectionEditorPage.qml
             media-info-overlay tests/qml/tst_MediaInfoOverlay.qml
             top-bar tests/qml/tst_TopBar.qml
+            narrow-layout tests/qml/tst_NarrowLayout.qml
             search-page tests/qml/tst_SearchPage.qml
             popup-menu-input tests/qml/tst_PopupMenuInput.qml
             option-picker-input tests/qml/tst_OptionPickerInput.qml
+            media-item-card tests/qml/tst_MediaItemCard.qml
             media-row tests/qml/tst_MediaRow.qml
             home-search tests/qml/tst_HomeSearch.qml
             metrics tests/qml/tst_Metrics.qml
             item-activation tests/qml/tst_ItemActivation.qml
             model-access tests/qml/tst_ModelAccess.qml
             tls-trust-dialogs tests/qml/tst_TlsTrustDialogs.qml
+            startup-failure-dialog tests/qml/tst_StartupFailureDialog.qml
             nav-grid tests/qml/tst_NavGrid.qml
             grid-pointer-area tests/qml/tst_GridPointerArea.qml
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml
@@ -1548,7 +1593,9 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             library-navigation tests/qml/tst_LibraryNavigation.qml
             source-choices tests/qml/tst_SourceChoices.qml
             source-menu tests/qml/tst_SourceMenu.qml
+            details-pages tests/qml/tst_DetailsPages.qml
             library-filters tests/qml/tst_LibraryFilters.qml
+            live-tv-guide tests/qml/tst_LiveTvGuide.qml
             settings-navigation tests/qml/tst_SettingsNavigation.qml
             audio-filters-page tests/qml/tst_AudioFiltersPage.qml
             settings-sync-page tests/qml/tst_SettingsSyncPage.qml
@@ -1564,6 +1611,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             toast-layer tests/qml/tst_ToastLayer.qml
             player-seek-bar-hover tests/qml/tst_PlayerSeekBarHover.qml
             player-chapters-panel tests/qml/tst_PlayerChaptersPanel.qml
+            player-overlay-fixes tests/qml/tst_PlayerOverlayFixes.qml
             list-scroll-bar tests/qml/tst_ListScrollBar.qml
             letter-scroll-bar tests/qml/tst_LetterScrollBar.qml
             inline-slider tests/qml/tst_InlineSlider.qml
@@ -1572,7 +1620,16 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             subtitle-settings-panel tests/qml/tst_SubtitleSettingsPanel.qml
         )
         list(APPEND SPOOL_QML_TESTS
+            provider-update-section tests/qml/tst_ProviderUpdateSection.qml
+            provider-update-prompt tests/qml/tst_ProviderUpdatePrompt.qml
             diagnostics-export-dialog tests/qml/tst_DiagnosticsExportDialog.qml
+        )
+
+        # Accounts list and source details, with in-QML fakes for the registry.
+        list(APPEND SPOOL_QML_TESTS
+            accounts-page tests/qml/tst_AccountsPage.qml
+            provider-details-page tests/qml/tst_ProviderDetailsPage.qml
+            source-actions tests/qml/tst_SourceActions.qml
         )
 
         # Register component and integration selectors inside the GUI binary.
@@ -1596,16 +1653,19 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         qt_add_resources(spool-e2e-tests "component_qml_tests"
             PREFIX "/qt/qml/Spool"
             FILES
+                tests/qml/tst_MediaItemCard.qml
                 tests/qml/tst_MediaRow.qml
                 tests/qml/tst_RouteStack.qml
                 tests/qml/tst_HomeSearch.qml
                 tests/qml/SurfaceTestUtils.js
+                tests/qml/LayoutAuditUtils.js
                 tests/qml/ViewIncubation.js
                 tests/qml/tst_PlayerQueuePanel.qml
                 tests/qml/tst_ItemContextMenu.qml
                 tests/qml/tst_CollectionEditorPage.qml
                 tests/qml/tst_MediaInfoOverlay.qml
                 tests/qml/tst_TopBar.qml
+                tests/qml/tst_NarrowLayout.qml
                 tests/qml/tst_SearchPage.qml
                 tests/qml/tst_RowStackView.qml
                 tests/qml/tst_WatchHistoryPage.qml
@@ -1620,18 +1680,34 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 tests/qml/tst_ProviderForms.qml
                 tests/qml/tst_ServerLogin.qml
                 tests/qml/tst_ToastLayer.qml
+                tests/qml/ScreenshotUtils.js
+                tests/qml/tst_ProviderUpdateSection.qml
+                tests/qml/tst_ProviderUpdatePrompt.qml
                 tests/qml/tst_ArtworkIntegration.qml
                 tests/qml/tst_LibraryScaleProfile.qml
                 tests/qml/tst_LibraryFilters.qml
+                tests/qml/tst_LiveTvGuide.qml
                 tests/qml/tst_PlayerSeekBarHover.qml
                 tests/qml/tst_PlayerChaptersPanel.qml
+                tests/qml/tst_PlayerOverlayFixes.qml
                 tests/qml/tst_PlayerSkipSegment.qml
                 tests/qml/tst_PlayerUpNextOverlay.qml
                 tests/qml/tst_SourceMenu.qml
+                tests/qml/tst_DetailsPages.qml
                 tests/qml/tst_OptionPickerInput.qml
                 tests/qml/tst_LetterScrollBar.qml
                 tests/qml/tst_DownloadsDialog.qml
                 app/icons/png/spool/64.png
+        )
+
+        qt_add_resources(spool-e2e-tests "accounts_qml_tests"
+            PREFIX "/qt/qml/Spool"
+            FILES
+                tests/qml/tst_AccountsPage.qml
+                tests/qml/tst_ProviderDetailsPage.qml
+                tests/qml/tst_SourceActions.qml
+                tests/qml/AccountsFixture.qml
+                tests/qml/TestScreenshot.qml
         )
 
         set(qml_registry "${CMAKE_CURRENT_BINARY_DIR}/generated/QmlTestSelectors.cpp")
@@ -1642,15 +1718,20 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
             endif()
+            if(qml_test_name MATCHES "^(accounts-page|provider-details-page|source-actions|provider-update-section|provider-update-prompt)$")
+                set(qml_input ":/qt/qml/Spool/${qml_test_source}")
+            endif()
             set(qml_environment "")
             if(qml_test_name STREQUAL "route-stack")
                 set(qml_environment "qputenv(\"SPOOL_ROUTE_STACK_TEST\", \"1\");")
-            elseif(qml_test_name MATCHES "^(player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|search-page|source-menu)$")
+            elseif(qml_test_name STREQUAL "details-pages")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\"); qputenv(\"SPOOL_ARTWORK_INTEGRATION\", \"1\");")
+            elseif(qml_test_name MATCHES "^(player-queue-panel|player-overlay-fixes|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|source-menu|live-tv-guide)$")
                 set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             elseif(qml_test_name MATCHES "^(extension-integration|provider-shell)$")
                 set(qml_environment "qputenv(\"SPOOL_EXTENSION_INTEGRATION\", \"1\");")
@@ -1662,6 +1743,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
                 set(qml_environment "qputenv(\"SPOOL_ACCESSIBILITY_TEST\", \"1\");")
             elseif(qml_test_name STREQUAL "home-search")
                 set(qml_environment "qputenv(\"SPOOL_HOME_SEARCH_FIXTURE\", \"1\");")
+            elseif(qml_test_name MATCHES "^(accounts-page|provider-details-page)$")
+                set(qml_environment "qputenv(\"SPOOL_SURFACE_TESTS\", \"1\");")
             endif()
             file(APPEND "${qml_registry}" "int test${qml_index}(int argc, char **argv) { ${qml_environment} return spoolRunQml(argc, argv, \"${qml_input}\"); }\nconst bool registered${qml_index} = SpoolTests::registerTest(\"${qml_test_name}\", &test${qml_index});\n")
         endforeach()
@@ -1728,7 +1811,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             set_tests_properties(package-audit webos-tooling PROPERTIES LABELS traditional)
             # Exercise the actual curl scheduler/counters, not just its exposed
             # option values. Meson tests are disabled in packaged native builds.
-            find_library(SPOOL_CURL_TEST_MPV NAMES mpv HINTS ${MPV_LIBRARY_DIRS} REQUIRED)
+            set(SPOOL_CURL_TEST_MPV "${pkgcfg_lib_MPV_mpv}")
             add_test(NAME curl-transport
                 COMMAND "${Python3_EXECUTABLE}" "${MPV_ACTIVE_SOURCE_DIR}/test/curl_transport.py"
                     --libmpv "${SPOOL_CURL_TEST_MPV}" -v)

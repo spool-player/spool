@@ -5,6 +5,8 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -23,6 +25,17 @@
 #include <iostream>
 
 using Spool::TlsTrustController;
+
+namespace Spool {
+struct TlsTrustTestAccess {
+    static void enqueue(
+        TlsTrustController& trust, const QUrl& url, const QSslCertificate& certificate, const QString& source)
+    {
+        trust.enqueueDecision(TlsTrustController::Decision {
+            url, certificate, { QSslError(QSslError::SelfSignedCertificate, certificate) }, nullptr, nullptr, source });
+    }
+};
+} // namespace Spool
 
 namespace {
 
@@ -110,6 +123,7 @@ SPOOL_TEST_MAIN("tls-trust")
 
     QTemporaryDir settingsDirectory;
     require(settingsDirectory.isValid(), "temporary settings directory was not created");
+    qputenv("SPOOL_CACHE_HOME", settingsDirectory.path().toUtf8());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
     QSettings().clear();
@@ -181,11 +195,169 @@ SPOOL_TEST_MAIN("tls-trust")
     require(!restored.isTrusted(url, certificate) && restored.rememberedCertificates().isEmpty(),
         "forgetting a certificate should remove both trust and management metadata");
 
+    {
+        QTemporaryDir directory;
+        require(directory.isValid(), "a private playback bundle directory exists");
+        restored.rememberCertificate(url, certificate);
+        const auto path = Spool::writeTrustBundle(directory.path(), restored.rememberedCertificatePems());
+#if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
+        require(QDir(settingsDirectory.path()).mkpath("tls"), "temporary leaf cache");
+        QFile leaf(settingsDirectory.filePath(
+            "tls/" + QString::fromLatin1(TlsTrustController::fingerprint(certificate)) + ".pem"));
+        require(leaf.open(QIODevice::WriteOnly) && leaf.write(certificate.toPem()) > 0, "playback cached a leaf");
+        leaf.close();
+#endif
+        QUrl shared = url;
+        shared.setScheme("wss");
+        shared.setPath("/socket");
+        restored.forgetUnusedOrigins({ url }, { shared }, directory.path());
+        require(restored.isTrusted(url, certificate), "a kept account still needs this server's certificate");
+#if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
+        require(leaf.exists(), "a shared server keeps the playback leaf");
+#endif
+        restored.forgetUnusedOrigins({ shared }, {}, directory.path());
+#if defined(Q_OS_LINUX) && !defined(SPOOL_ANDROID) && !defined(SPOOL_WEBOS)
+        require(!leaf.exists(), "forgetting the last endpoint erases the cached leaf");
+#endif
+        QFile bundle(path);
+        require(restored.rememberedCertificates().isEmpty() && !TlsTrustController().isTrusted(url, certificate)
+                && (!bundle.exists()
+                    || (bundle.open(QIODevice::ReadOnly) && !bundle.readAll().contains(certificate.toPem()))),
+            "the last removal forgets the endpoint on disk and in playback's bundle");
+    }
+
+#if defined(Q_OS_UNIX)
+    {
+        QTemporaryDir directory;
+        restored.rememberCertificate(url, certificate);
+        const auto path = Spool::writeTrustBundle(directory.path(), restored.rememberedCertificatePems());
+        if (!QSslConfiguration::defaultConfiguration().caCertificates().isEmpty()) {
+            require(QFile::setPermissions(path, QFileDevice::ReadOwner), "make the bundle read only");
+            restored.forgetUnusedOrigins({ url }, {}, directory.path());
+            require(QFile::exists(path), "a failed bundle rewrite does not delete the existing bundle");
+        }
+    }
+#endif
     trust.removeRemembered(storedKey);
     require(request(manager, url, "after forgetting").error != QNetworkReply::NoError && trust.pending(),
         "a forgotten certificate should fail closed on the next request");
     trust.cancel();
     require(!trust.pending(), "Cancel should reject and clear the pending trust decision");
+
+    // Concurrent requests matching the same endpoint and certificate fingerprint
+    // must be drained together on Trust Once and Cancel, while preserving
+    // distinct endpoints and without making Cancel a lasting refusal.
+    {
+        LocalTlsServer secondServer(certificate, key);
+        require(secondServer.listen(QHostAddress::LocalHost), "second TLS fixture server did not listen");
+        const QUrl secondUrl(QStringLiteral("https://127.0.0.1:%1/other").arg(secondServer.serverPort()));
+
+        int resolvedCount = 0;
+        const auto resolveSpy = QObject::connect(&trust, &TlsTrustController::decisionResolved,
+            [&resolvedCount](const QString&, bool, bool) { ++resolvedCount; });
+
+        const auto fireConcurrent = [&](const QUrl& target, int count) {
+            QList<QNetworkReply *> replies;
+            for (int i = 0; i < count; ++i)
+                replies.append(manager.get(QNetworkRequest(target)));
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 30'000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                bool allDone = true;
+                for (QNetworkReply *reply : replies) {
+                    if (!reply->isFinished()) {
+                        allDone = false;
+                        break;
+                    }
+                }
+                if (allDone)
+                    break;
+            }
+            for (QNetworkReply *reply : replies) {
+                require(reply->isFinished() && reply->error() != QNetworkReply::NoError,
+                    "concurrent unknown TLS request fails closed");
+                reply->deleteLater();
+            }
+            manager.clearConnectionCache();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        };
+
+        resolvedCount = 0;
+        fireConcurrent(url, 2);
+        require(trust.pending() && trust.pendingAuthority() == TlsTrustController::authority(url),
+            "concurrent TLS errors enter pending prompt");
+        trust.trustOnce();
+        require(!trust.pending() && resolvedCount == 2,
+            "Trust Once drains queued concurrent requests for the same endpoint and certificate");
+        const RequestResult afterConcurrentOnce = request(manager, url, "retry after concurrent trust once");
+        require(
+            afterConcurrentOnce.error == QNetworkReply::NoError && afterConcurrentOnce.body == QByteArrayLiteral("ok"),
+            "Trust Once still permits the immediate retry request");
+
+        // A queued request for the same endpoint with a different certificate
+        // fingerprint must NOT be drained by Trust Once or Cancel.
+        const QSslCertificate otherCertificate(fixture("tls-test-second-cert.pem"), QSsl::Pem);
+        require(!otherCertificate.isNull() && otherCertificate != certificate, "second TLS fixture certificate parses");
+        resolvedCount = 0;
+        fireConcurrent(url, 1);
+        Spool::TlsTrustTestAccess::enqueue(trust, url, otherCertificate, QStringLiteral("rotated-cert"));
+        require(trust.pending() && trust.pendingFingerprint() == TlsTrustController::displayFingerprint(certificate),
+            "initial certificate leads the queue");
+        trust.trustOnce();
+        require(trust.pending()
+                && trust.pendingFingerprint() == TlsTrustController::displayFingerprint(otherCertificate)
+                && resolvedCount == 1,
+            "Trust Once does not drain queued requests with another certificate fingerprint");
+        trust.cancel();
+        require(
+            !trust.pending() && resolvedCount == 2, "Cancel settles the remaining queued different-certificate prompt");
+        require(request(manager, url, "consume once token after fingerprint split").error == QNetworkReply::NoError,
+            "consume one-shot token for original certificate");
+
+        resolvedCount = 0;
+        fireConcurrent(url, 1);
+        Spool::TlsTrustTestAccess::enqueue(trust, url, otherCertificate, QStringLiteral("rotated-cert-cancel"));
+        require(trust.pending() && trust.pendingFingerprint() == TlsTrustController::displayFingerprint(certificate),
+            "initial certificate leads the queue before Cancel");
+        trust.cancel();
+        require(trust.pending()
+                && trust.pendingFingerprint() == TlsTrustController::displayFingerprint(otherCertificate)
+                && resolvedCount == 1,
+            "Cancel does not drain queued requests with another certificate fingerprint");
+        trust.cancel();
+        require(
+            !trust.pending() && resolvedCount == 2, "Cancel clears the remaining queued different-certificate prompt");
+
+        // A queued request for a different endpoint must NOT be drained by Trust Once.
+        resolvedCount = 0;
+        fireConcurrent(url, 1);
+        fireConcurrent(secondUrl, 1);
+        require(trust.pending() && trust.pendingAuthority() == TlsTrustController::authority(url),
+            "first endpoint leads the queue");
+        trust.trustOnce();
+        require(trust.pending() && trust.pendingAuthority() == TlsTrustController::authority(secondUrl)
+                && resolvedCount == 1,
+            "Trust Once does not drain queued requests for another endpoint");
+        trust.cancel();
+        require(!trust.pending(), "Cancel clears the remaining second endpoint");
+        // Consume the one-shot token for url so url prompts cleanly again.
+        require(request(manager, url, "consume once token").error == QNetworkReply::NoError,
+            "consume one-shot token for url");
+
+        // Cancel drains matching queued concurrent requests, and is NOT a lasting refusal.
+        resolvedCount = 0;
+        fireConcurrent(url, 2);
+        require(trust.pending(), "concurrent failures open prompt before Cancel");
+        trust.cancel();
+        require(!trust.pending() && resolvedCount == 2,
+            "Cancel drains matching concurrent queued requests without re-prompting");
+        require(request(manager, url, "fresh request after Cancel").error != QNetworkReply::NoError && trust.pending(),
+            "Cancel must not become a lasting refusal for future requests");
+        trust.cancel();
+        require(!trust.pending(), "cleanup after Cancel refusal check");
+        QObject::disconnect(resolveSpy);
+    }
 
     QTemporaryDir bundleDirectory;
     require(bundleDirectory.isValid(), "trust bundle test directory opens");

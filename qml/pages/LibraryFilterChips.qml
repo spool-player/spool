@@ -82,8 +82,8 @@ FocusScope {
             height: list.height
             radius: height / 2
             color: root.activeFocus && ListView.isCurrentItem ? Theme.accentPanel : Theme.bgRaised
-            border.width: root.activeFocus && ListView.isCurrentItem ? 2 : 1
-            border.color: root.activeFocus && ListView.isCurrentItem ? Theme.textPrimary : Theme.border
+            border.width: root.activeFocus && ListView.isCurrentItem ? Theme.focusBorderWidth : 1
+            border.color: root.activeFocus && ListView.isCurrentItem ? Theme.accent : Theme.border
             antialiasing: true
 
             Accessible.role: Accessible.Button

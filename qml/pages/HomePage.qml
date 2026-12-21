@@ -190,6 +190,11 @@ FocusScope {
             root.shell.focusNavBar()
     }
 
+    // The update prompt sits below the last row.
+    function edgeDown() {
+        return Boolean(root.shell && root.shell.focusUpdatePrompt && root.shell.focusUpdatePrompt())
+    }
+
     function routeKey(key, phase, repeat) {
         if (allProvidersButton.activeFocus || accountsButton.activeFocus) {
             // Show all sits above the warning's button; move between them first.
@@ -203,7 +208,7 @@ FocusScope {
                 return true
             }
             if (phase === "press" && key === Qt.Key_Down)
-                return initialLoading || rows.focusPreferred("libraries")
+                return (!initialLoading && rows.focusPreferred("libraries")) || edgeDown() || initialLoading
             if (phase === "press" && key === Qt.Key_Up) {
                 if (root.shell)
                     root.shell.focusNavBar()
@@ -215,16 +220,16 @@ FocusScope {
             if (phase === "press") {
                 if (key === Qt.Key_Up && root.shell)
                     root.shell.focusNavBar()
-                else if (key === Qt.Key_Down)
+                else if (key === Qt.Key_Down && !edgeDown())
                     edgeUp()
             }
             return true
         }
-        if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || (Home.libraries.count === 0
-                                                                                      && Home.resumeItems.count === 0
-                                                                                      && Home.nextUpItems.count === 0
-                                                                                      && latestRows.length === 0))) {
-            edgeUp()
+        const empty = Home.libraries.count === 0 && Home.resumeItems.count === 0 && Home.nextUpItems.count === 0
+              && latestRows.length === 0
+        if (phase === "press" && InputKeys.isDirection(key) && (!rows.activeFocus || empty)) {
+            if (key !== Qt.Key_Down || !empty || !edgeDown())
+                edgeUp()
             return true
         }
         return rows.routeKey(key, phase, repeat)
@@ -342,7 +347,7 @@ FocusScope {
             }
             ActionButton {
                 id: accountsButton
-                text: "Profiles & servers"
+                text: "Accounts"
                 onClicked: if (root.shell)
                                root.shell.pushRoute("accounts")
             }
@@ -386,6 +391,7 @@ FocusScope {
         focus: true
 
         onEdgeUp: root.edgeUp()
+        onEdgeDown: root.edgeDown()
         onActivated: (section, index, item) => root.activateAt(section, index, item)
         onFirstRowReadyChanged: if (firstRowReady)
                                     InputLatency.mark(root.uiTransitionToken, "first_delegate")

@@ -3,6 +3,7 @@ import QtTest
 import "../../qml/shell" as Shell
 import "../../qml/theme" as ThemeModule
 import "SurfaceTestUtils.js" as Utils
+import "LayoutAuditUtils.js" as Audit
 
 TestCase {
     id: testCase
@@ -23,10 +24,38 @@ TestCase {
         id: remote
         property bool available: false
         property string selectedTargetId: ""
+        property var targets: []
+        property string problem: ""
+        function setChooserVisible() {
+        }
+        function refresh() {
+        }
     }
     QtObject {
         id: group
         property bool enabled: false
+        property bool loadingGroups: false
+        property var groups: []
+        property int refreshCount: 0
+        signal groupChanged
+        function refreshGroups() {
+            ++refreshCount
+        }
+    }
+    QtObject {
+        id: providers
+        property var accounts: []
+    }
+    QtObject {
+        id: store
+        property var updates: []
+    }
+    QtObject {
+        id: settings
+        property string policy: "auto"
+        function value(key) {
+            return key === "providers/updates" ? policy : undefined
+        }
     }
     Component {
         id: barComponent
@@ -49,13 +78,24 @@ TestCase {
         SurfaceFixture.install("ProviderCapabilities", capabilities)
         SurfaceFixture.install("RemoteTargets", remote)
         SurfaceFixture.install("Group", group)
+        SurfaceFixture.install("Providers", providers)
+        SurfaceFixture.install("Store", store)
+        SurfaceFixture.install("Settings", settings)
     }
     function init() {
+        Audit.applyViewport(ThemeModule.Metrics, 1280, 720, 100, false)
         ThemeModule.Metrics.keyboardFocusActive = true
         ThemeModule.Theme.reducedMotion = true
         capabilities.groupPlayback = false
         remote.available = false
         remote.selectedTargetId = ""
+        providers.accounts = []
+        store.updates = []
+        settings.policy = "auto"
+        group.enabled = false
+        group.loadingGroups = false
+        group.groups = []
+        group.refreshCount = 0
         navSpy.clear()
         contentSpy.clear()
         bar = createTemporaryObject(barComponent, testCase)
@@ -92,7 +132,7 @@ TestCase {
                     {
                         tag: "accounts",
                         route: "accounts",
-                        name: "Profiles & servers",
+                        name: "Accounts",
                         index: 2
                     },
                     {
@@ -111,7 +151,7 @@ TestCase {
         verify(selected)
         verify(selected.selected)
         verify(selected.activeFocus)
-        const primary = ["My Media", "Search", "Profiles & servers", "Settings"]
+        const primary = ["My Media", "Search", "Accounts", "Settings"]
         compare(primary.filter(name => button(name).selected).length, 1)
         bar.activate()
         compare(navSpy.signalArguments[0][0], data.route === "libraryGrid" ? "home" : data.route)
@@ -205,8 +245,7 @@ TestCase {
         remote.available = true
         tryVerify(() => button("Watch together").mapToItem(bar, 0, 0).x > button("Settings").mapToItem(bar, 0, 0).x)
         let previousRight = 0
-        for (const name of ["My Media", "Search", "Profiles & servers", "Settings", "Playback devices",
-                            "Watch together"]) {
+        for (const name of ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together"]) {
             const control = button(name)
             const cell = control.parent
             const point = cell.mapToItem(bar, 0, 0)
@@ -218,5 +257,287 @@ TestCase {
         bar.currentRoute = "search"
         bar.focusCurrent()
         verify(button("Search").selected && button("Search").activeFocus)
+    }
+
+    function test_accountsAttentionDot_data() {
+        return [
+                    {
+                        tag: "healthy",
+                        accounts: [
+                            {
+                                needsSignIn: false,
+                                issues: [
+                                    {
+                                        severity: "info"
+                                    }
+                                ]
+                            }
+                        ],
+                        updates: [
+                            {
+                                id: "example"
+                            }
+                        ],
+                        policy: "auto",
+                        dot: false
+                    },
+                    {
+                        tag: "sign-in",
+                        accounts: [
+                            {
+                                needsSignIn: true,
+                                issues: []
+                            }
+                        ],
+                        updates: [],
+                        policy: "auto",
+                        dot: true
+                    },
+                    {
+                        tag: "warning",
+                        accounts: [
+                            {
+                                needsSignIn: false,
+                                issues: [
+                                    {
+                                        severity: "warning"
+                                    }
+                                ]
+                            }
+                        ],
+                        updates: [],
+                        policy: "auto",
+                        dot: true
+                    },
+                    {
+                        tag: "update under ask",
+                        accounts: [],
+                        updates: [
+                            {
+                                id: "example"
+                            }
+                        ],
+                        policy: "ask",
+                        dot: true
+                    },
+                    {
+                        tag: "update for review",
+                        accounts: [],
+                        updates: [
+                            {
+                                id: "example",
+                                review: true
+                            }
+                        ],
+                        policy: "auto",
+                        dot: true
+                    }
+                ]
+    }
+    function test_accountsAttentionDot(data) {
+        settings.policy = data.policy
+        store.updates = data.updates
+        providers.accounts = data.accounts
+        const accounts = Utils.find(bar, item => item.iconName === "switch_account")
+        verify(accounts)
+        const dot = Utils.find(accounts, item => item.objectName === "attentionDot")
+        verify(dot)
+        compare(dot.visible, data.dot)
+        compare(accounts.accessibleName, data.dot ? "Accounts, needs attention" : "Accounts")
+        compare(accounts.Accessible.name, accounts.accessibleName)
+    }
+
+    function test_watchTogetherOpensOnFirstActivation_data() {
+        return [
+                    {
+                        tag: "top-after-edge-change",
+                        initialEdge: "bottom",
+                        edge: "top"
+                    },
+                    {
+                        tag: "bottom-after-edge-change",
+                        initialEdge: "top",
+                        edge: "bottom"
+                    }
+                ]
+    }
+    function test_watchTogetherOpensOnFirstActivation(data) {
+        providers.accounts = [
+                    {
+                        id: "acct-1",
+                        label: "Audit Viewer",
+                        providerName: "Jellyfin",
+                        running: true,
+                        enabled: true,
+                        needsSignIn: false,
+                        issues: []
+                    }
+                ]
+        capabilities.groupPlayback = true
+        bar.edge = data.initialEdge
+        bar.edge = data.edge
+        bar.focusIndex(bar.lastIndex())
+        verify(button("Watch together").activeFocus)
+        bar.activate()
+        tryVerify(() => bar.groupMenuOpen)
+        const loader = findChild(bar, "groupMenuLoader")
+        const groupMenu = findChild(bar, "groupMenu")
+        const list = findChild(bar, "groupMenuList")
+        verify(loader && groupMenu && list)
+        tryVerify(() => groupMenu.visible && loader.height > 40 && groupMenu.height > 40)
+        tryVerify(() => list.activeFocus && list.currentIndex >= 0)
+        verify(groupMenu.isActionable(groupMenu.entries[list.currentIndex]))
+        compare(group.refreshCount, 1)
+        verify(bar.back())
+        compare(bar.groupMenuOpen, false)
+    }
+
+    function cleanup() {
+        Audit.applyViewport(ThemeModule.Metrics, 1920, 1080, 100, false)
+    }
+
+    // Measure what is drawn: until a frame is, the layout still holds its old size.
+    function settle(item) {
+        waitForRendering(item, 1000)
+        waitForRendering(item, 50)
+    }
+
+    function test_sevenCellsNoOverlapAt412Scale150() {
+        Audit.applyViewport(ThemeModule.Metrics, 412, 915, 150, false)
+        bar.width = 412
+        bar.height = ThemeModule.Metrics.topBarHeightPx
+        bar.edge = "bottom"
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.openFilesAvailable = true
+        const openFilesBtn = findChild(bar, "shellOpenFiles")
+        verify(openFilesBtn, "Open files should be laid out inside TopBar")
+        tryVerify(() => openFilesBtn.visible && openFilesBtn.width > 0)
+        const names = ["My Media", "Search", "Accounts", "Settings", "Playback devices", "Watch together",
+                       "Open files (Ctrl+O)"]
+        const controls = names.map(name => button(name))
+        for (let i = 0; i < controls.length; ++i) {
+            verify(controls[i], "missing control " + names[i])
+            verify(controls[i].visible, names[i] + " should be visible at 412 @ 150%")
+        }
+        tryVerify(() => Audit.auditTree(bar, bar, {
+                                            interactiveItems: controls
+                                        }) === "", 5000, Audit.auditTree(bar, bar, {
+                                                                             interactiveItems: controls
+                                                                         }))
+        // Remote/keyboard navigation walks through all 7 cells including Open files.
+        bar.focusIndex(0)
+        for (let step = 0; step < 6; ++step)
+            verify(bar.routeKey(Qt.Key_Right, "press", false))
+        compare(bar.focusedIndex(), 6)
+        verify(openFilesBtn.activeFocus)
+        let opened = 0
+        bar.openFilesRequested.connect(() => {
+            ++opened
+        })
+        bar.activate()
+        compare(opened, 1)
+    }
+
+    function test_moreCellAt320Scale150OpensAllThreeActions() {
+        Audit.applyViewport(ThemeModule.Metrics, 320, 700, 150, false)
+        bar.width = 320
+        bar.height = ThemeModule.Metrics.topBarHeightPx
+        bar.edge = "bottom"
+        bar.y = 700 - bar.height
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.openFilesAvailable = true
+        const moreBtn = findChild(bar, "navMoreButton")
+        verify(moreBtn, "More cell should exist")
+        tryVerify(() => moreBtn.visible)
+        verify(!button("Playback devices").visible)
+        verify(!button("Watch together").visible)
+        verify(!findChild(bar, "shellOpenFiles").visible)
+        tryVerify(() => Audit.auditTree(bar, bar) === "", 5000, Audit.auditTree(bar, bar))
+
+        // Walk right to More cell and open its PopupMenuPanel.
+        bar.focusIndex(0)
+        for (let step = 0; step < 4; ++step)
+            verify(bar.routeKey(Qt.Key_Right, "press", false))
+        verify(moreBtn.activeFocus)
+        bar.activate()
+        tryVerify(() => bar.moreMenuOpen)
+        const moreList = findChild(bar, "navMoreMenuList")
+        verify(moreList)
+        compare(moreList.count, 3)
+
+        // Activate Open files (3rd entry).
+        let opened = 0
+        bar.openFilesRequested.connect(() => {
+            ++opened
+        })
+        verify(bar.routeKey(Qt.Key_Down, "press", false))
+        verify(bar.routeKey(Qt.Key_Down, "press", false))
+        bar.activate()
+        compare(opened, 1)
+        compare(bar.moreMenuOpen, false)
+
+        // Re-open More menu and activate Watch together (2nd entry).
+        providers.accounts = [
+                    {
+                        id: "acct-1",
+                        label: "Viewer",
+                        providerName: "Jellyfin",
+                        running: true,
+                        enabled: true,
+                        needsSignIn: false,
+                        issues: []
+                    }
+                ]
+        bar.focusIndex(bar.lastIndex())
+        bar.activate()
+        tryVerify(() => bar.moreMenuOpen)
+        verify(bar.routeKey(Qt.Key_Down, "press", false))
+        bar.activate()
+        tryVerify(() => bar.groupMenuOpen)
+        verify(bar.back())
+        compare(bar.groupMenuOpen, false)
+        verify(moreBtn.activeFocus)
+
+        // Re-open More menu and activate Playback devices (1st entry).
+        bar.activate()
+        tryVerify(() => bar.moreMenuOpen)
+        bar.activate()
+        tryVerify(() => bar.remoteMenuOpen)
+        verify(bar.back())
+        compare(bar.remoteMenuOpen, false)
+        verify(moreBtn.activeFocus)
+
+        // Hidden actions stay hidden: when Watch together is unsupported at
+        // pointer width, 6 cells fit directly; on a denser touch screen where
+        // the More cell remains active, Watch together is omitted from it.
+        capabilities.groupPlayback = false
+        verify(!button("Watch together").visible)
+        ThemeModule.Metrics.coarsePointer = true
+        ThemeModule.Metrics.pixelsPerMm = 6.0
+        tryVerify(() => moreBtn.visible)
+        bar.focusIndex(bar.lastIndex())
+        bar.activate()
+        tryVerify(() => bar.moreMenuOpen)
+        compare(moreList.count, 2)
+        verify(bar.back())
+        compare(bar.moreMenuOpen, false)
+    }
+
+    function test_sevenCellsMatrixAudit() {
+        capabilities.groupPlayback = true
+        remote.available = true
+        bar.openFilesAvailable = true
+        for (const entry of Audit.MATRIX) {
+            Audit.applyViewport(ThemeModule.Metrics, entry.w, entry.h, entry.s, false)
+            bar.width = entry.w
+            bar.height = ThemeModule.Metrics.topBarHeightPx
+            bar.edge = entry.w < 700 ? "bottom" : "top"
+            settle(bar)
+            tryVerify(() => bar.width === entry.w && bar.height === ThemeModule.Metrics.topBarHeightPx
+                            && Audit.auditTree(bar, bar) === "", 5000, "TopBar failed at " + entry.w + "x" + entry.h
+            + " @" + entry.s + "%: " + Audit.auditTree(bar, bar))
+        }
     }
 }

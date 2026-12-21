@@ -10,12 +10,15 @@ FocusScope {
     objectName: "playerChaptersPanel"
 
     required property var overlay
+    // A reset of the model can precede the session notification.
+    property int currentRow: 0
     readonly property var chapters: overlay.hasPlayer ? overlay.player.chapters : []
     readonly property real panelWidth: {
         const available = parent ? parent.width : 0
         return Metrics.lane(available) === "compact" ? available : Math.min(Math.round(available * 0.42), Metrics.scaled(
                                                                                 430))
     }
+    readonly property real occupiedWidth: visible ? Math.min(width, Math.max(0, width - panelSurface.x)) : 0
 
     signal dismissed
 
@@ -46,12 +49,14 @@ FocusScope {
     }
 
     Surface {
+        id: panelSurface
+        objectName: "chaptersPanelSurface"
         anchors.left: list.left
         anchors.right: list.right
         anchors.top: heading.top
         anchors.bottom: list.bottom
         anchors.margins: -Metrics.scaled(14)
-        baseColor: Theme.floatingPanel
+        baseColor: Theme.bgPanel
         elevated: true
     }
 
@@ -103,6 +108,8 @@ FocusScope {
         dismissOnBack: false
         dismissOnHorizontal: false
         model: root.chapters
+        onCurrentIndexChanged: if (currentIndex >= 0)
+                                   root.currentRow = currentIndex
         onAccepted: root.activate()
 
         delegate: MenuRow {

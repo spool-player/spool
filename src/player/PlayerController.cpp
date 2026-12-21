@@ -70,7 +70,46 @@ namespace {
         return level;
     }
 
-    constexpr uint64_t kTimePosRefreshReply = 0x6a666e7074730001ULL;
+    constexpr int kPlayingReportMs = 5000;
+    // A paused player keeps reporting, as first-party clients do: Jellyfin
+    // ends a paused transcode after 60 s without word and the session after
+    // five minutes.
+    constexpr int kPausedReportMs = 10000;
+    // A pause lands a little after it was asked for. Positions this close are
+    // the same pause.
+    constexpr double kSamePauseSeconds = 0.5;
+
+    int mpvLogLevelRank(const QByteArray& level)
+    {
+        struct Entry {
+            const char *name;
+            int rank;
+        };
+        static constexpr Entry kLevels[] = {
+            { "no", MPV_LOG_LEVEL_NONE },
+            { "fatal", MPV_LOG_LEVEL_FATAL },
+            { "error", MPV_LOG_LEVEL_ERROR },
+            { "warn", MPV_LOG_LEVEL_WARN },
+            { "info", MPV_LOG_LEVEL_INFO },
+            { "v", MPV_LOG_LEVEL_V },
+            { "debug", MPV_LOG_LEVEL_DEBUG },
+            { "trace", MPV_LOG_LEVEL_TRACE },
+        };
+        for (const Entry& entry : kLevels) {
+            if (level == entry.name)
+                return entry.rank;
+        }
+        return MPV_LOG_LEVEL_WARN;
+    }
+
+    const char *mpvLogSubscriptionLevel(const QByteArray& level)
+    {
+        // Subscribe to at least "error" so libmpv's filter-failure log reaches
+        // recoverFailedAudioFilter() even when the user suppresses logging.
+        return mpvLogLevelRank(level) < MPV_LOG_LEVEL_ERROR ? "error" : level.constData();
+    }
+
+    constexpr uint64_t kTimePosRefreshReply = 0x6a66000000000000ULL;
     constexpr uint64_t kInitialTrackListReply = 0x747261636b730001ULL;
     constexpr uint64_t kInitialSubtitleAddReply = 0x747261636b730002ULL;
     constexpr uint64_t kNetworkMetricsReply = 0x6375726c73746174ULL;
@@ -445,6 +484,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
     , m_api(api)
     , m_reporter(api, this)
     , m_mpvLogLevel(defaultMpvLogLevel())
+    , m_mpvLogLevelRank(mpvLogLevelRank(m_mpvLogLevel))
     , m_mpvOptionPlatform(platformMpvOptionProfile())
     , m_tlsTrust(tlsTrust)
     , m_subtitleFontsPath(QFile::encodeName(subtitleFontsPath))
@@ -479,7 +519,7 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         });
     }
     m_idleMpvPreparationEnabled = platformIdleMpvPreparationEnabled();
-    m_progressTimer.setInterval(5000);
+    m_progressTimer.setInterval(kPlayingReportMs);
     m_playerStatsTimer.setInterval(5000);
     m_uiPositionTimer.setInterval(250);
     m_backGuardTimer.setSingleShot(true);
@@ -581,15 +621,13 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         qInfo() << "player: clearing stale seek state";
         m_seeking = false;
         m_positionTracker.abandonSeeks();
-        requestMpvPositionRefresh("seek watchdog");
+        refreshPositionThenReport("seek watchdog");
         notifyPlaybackStateChanged();
     });
     connect(&m_progressTimer, &QTimer::timeout, this, [this]() {
-        if (!m_sessionActive)
-            return;
-
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        // The pending read will report the frozen clock and checkpoint it.
+        if (m_sessionActive && !(m_paused && m_reportAfterPositionRefresh))
+            sendProgressReport(m_paused);
     });
     connect(&m_playerStatsTimer, &QTimer::timeout, this, [this] {
         qInfo() << "player: stats" << "positionSeconds=" << m_positionTracker.position() << "paused=" << m_paused
@@ -606,6 +644,8 @@ PlayerController::PlayerController(NativeAppWindow *window, PlaybackSource *api,
         &PlayerController::watchedPersistenceRequested, Qt::QueuedConnection);
     // Queued, so a stop that settles at once still reaches a waiter.
     connect(&m_reporter, &PlaybackReporter::stopSettled, this, &PlayerController::playbackStopSettled,
+        Qt::QueuedConnection);
+    connect(&m_reporter, &PlaybackReporter::stopAccepted, this, &PlayerController::playbackStopAccepted,
         Qt::QueuedConnection);
     if (m_api)
         connect(m_api, &PlaybackSource::mediaOriginWanted, this, &PlayerController::preconnectMedia);
@@ -689,6 +729,7 @@ void PlayerController::teardownMpv(bool async)
     m_appliedAudioFilter.clear();
     setRejectedAudioFilter({});
     m_restoreAudioTrackAfterFilterFailure = false;
+    m_audioFilterRetryEntry = -1;
     m_audioFilterOutputLayout.reset();
     if (std::exchange(m_audioPassthroughEnabled, false))
         emit audioPassthroughEnabledChanged();
@@ -991,7 +1032,7 @@ bool PlayerController::configureAndInitializeMpv(mpv_handle *handle, MpvPreparat
 {
     if (!handle)
         return false;
-    mpv_request_log_messages(handle, preparation.logLevel.constData());
+    mpv_request_log_messages(handle, mpvLogSubscriptionLevel(preparation.logLevel));
     if (!applyOptions(handle, preparation.options)
         || (preparation.userConfig && !applyOptions(handle, preparation.runtimeOptions)))
         return false;
@@ -1542,6 +1583,10 @@ bool PlayerController::applyMpvRuntimeOption(MpvRuntimeOption option, MpvOptionA
         break;
     }
 
+    // Whether or not a second subtitle is known: a late track list can hide one
+    // that is on screen, and the value is harmless without one.
+    if (option == MpvRuntimeOption::SubtitleDelay && mode == MpvOptionApplyMode::Runtime)
+        setAsyncMpvDoubleProperty(handle, "secondary-sub-delay", doubleValue);
     const bool numericOption = option == MpvRuntimeOption::AudioDelay || option == MpvRuntimeOption::SubtitleDelay
         || option == MpvRuntimeOption::PlaybackSpeed;
     const bool ok = mode == MpvOptionApplyMode::Initial ? setOption(handle, name, value.constData())
@@ -1610,9 +1655,11 @@ bool PlayerController::applyMpvSubtitleOptions(MpvOptionApplyMode mode, mpv_hand
     const auto& preferences = mode == MpvOptionApplyMode::Runtime && m_previewSubtitlePreferences
         ? *m_previewSubtitlePreferences
         : m_subtitlePreferences;
-    const auto options = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback);
+    const bool dual = secondarySubtitleIndex() > 0;
+    const auto options
+        = MpvOptionProfile::subtitleOptions(preferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual);
     const auto previousOptions = previousPreferences
-        ? MpvOptionProfile::subtitleOptions(*previousPreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback)
+        ? MpvOptionProfile::subtitleOptions(*previousPreferences, m_tracks.subtitlesEnabled(), m_hdrPlayback, dual)
         : std::vector<MpvOption> {};
     for (const MpvOption& option : options) {
         const auto previous = std::find_if(previousOptions.begin(), previousOptions.end(),
@@ -1698,7 +1745,7 @@ bool PlayerController::ensureMpv(bool needsVideoSurface, bool embeddedVideo)
         return fail(surfaceError);
 
     // A runtime change can arrive while the idle core is being prepared.
-    mpv_request_log_messages(handle, m_mpvLogLevel.constData());
+    mpv_request_log_messages(handle, mpvLogSubscriptionLevel(m_mpvLogLevel));
     observeMpvProperties(handle);
 
     qInfo() << "player: mpv initialized in" << startupTimer.elapsed() << "ms"
@@ -1757,6 +1804,12 @@ void PlayerController::handleVideoRenderError(const QString& message)
     emit playbackStateChanged();
 }
 
+void PlayerController::reportStartFailure(const QString& message)
+{
+    if (!m_sessionActive)
+        handleVideoRenderError(message);
+}
+
 void PlayerController::play(const PlaybackSession& session, bool startPaused, bool restartActive)
 {
     playSession(session, startPaused, {}, restartActive);
@@ -1800,13 +1853,13 @@ void PlayerController::playSession(
     m_backgroundTeardownTimer.stop();
     if (m_sessionActive && !m_localPlaylist) {
         const auto previous = m_session;
-        const qint64 position = playbackPositionTicks(m_positionTracker.position());
+        const qint64 position = playbackPositionTicks(m_positionTracker.confirmedPosition());
         emitPlaybackCheckpoint(position, false);
         const quint64 reportId = m_reporter.stop(position, false, effectivePlaybackSpeed());
         emit playbackStopped(previous.itemId, position, false, false, reportId, false);
     } else if (m_localPlaylist && m_localEntryId >= 0) {
         emit localEntryEnded(
-            QString::number(m_localEntryId), playbackPositionTicks(m_positionTracker.position()), false);
+            QString::number(m_localEntryId), playbackPositionTicks(m_positionTracker.confirmedPosition()), false);
     }
     if (generation != m_playGeneration)
         return;
@@ -1826,6 +1879,8 @@ void PlayerController::playSession(
         }
     }
     const bool restartingSession = restartActive && m_sessionActive && m_session.itemId == session.itemId;
+    if (!restartingSession)
+        m_pictureMode = QStringLiteral("fit");
     if (restartingSession) {
         // A pause can arrive while the old render context is being released.
         // Carry the latest intent into the replacement's initial property.
@@ -1954,10 +2009,12 @@ void PlayerController::playSession(
     m_seeking = false;
     m_pendingSeek = false;
     m_pendingSeekFlags.clear();
-    m_tracks.resetForPlayback(session.seriesTrackPreferences);
     m_initialSubtitleAdds = 0;
+    const bool carrySecondary = (restartingSession || session.switchingSource) && secondarySubtitleIndex() > 0;
     m_initialTrackSelectionPending = session.restoreStreamSelection || session.seriesTrackPreferences.audio
-        || session.seriesTrackPreferences.subtitle;
+        || session.seriesTrackPreferences.subtitle || carrySecondary;
+    m_tracks.resetForPlayback(session.seriesTrackPreferences, carrySecondary, restartingSession);
+    m_savedSubtitleLayout.clear();
     m_backAllowed = false;
     m_backGuardTimer.start();
     const bool wasVisible = m_visible;
@@ -1976,6 +2033,8 @@ void PlayerController::playSession(
     notifyPositionChanged();
     emit playbackStateChanged();
     emit tracksChanged();
+    if (!restartingSession)
+        emit chaptersChanged();
     emit segmentsChanged();
     emit trickplayChanged();
     if (generation != m_playGeneration)
@@ -2049,6 +2108,8 @@ void PlayerController::completePlaySessionLoad(
             return failLoad(QStringLiteral("libmpv rejected the playback settings."));
     }
 
+    if (pictureModeAvailable() && m_pictureMode != QLatin1String("fit"))
+        setPictureMode(m_pictureMode);
     m_mpvLifecycle.beginFileLoad();
 
     // SyncPlay queue preparation must never emit audio or advance the
@@ -2112,7 +2173,9 @@ void PlayerController::completePlaySessionLoad(
     }
 #endif
     if (m_localPlaylist) {
-        if (!loadLocalFiles(localFiles))
+        // Hold mpv before it advances to the next entry so a failed audio
+        // filter can restart this one without skipping or stopping its successor.
+        if (mpv_hook_add(handle, 0, "on_after_end_file", 0) < 0 || !loadLocalFiles(localFiles))
             return failLoad(QStringLiteral("mpv could not open the local playlist or files."));
         int64_t playlistCount = 0;
         if (mpv_get_property(handle, "playlist-count", MPV_FORMAT_INT64, &playlistCount) < 0 || playlistCount == 0)
@@ -2265,6 +2328,9 @@ void PlayerController::refreshLocalPlaylist()
 
 void PlayerController::beginLocalEntry(qint64 entryId)
 {
+    // Only an internal retry suppresses END_FILE and keeps the current id.
+    if (entryId != m_localEntryId)
+        m_audioFilterRetryEntry = -1;
     m_localEntryStarted = true;
     m_localEntryId = entryId;
     refreshLocalPlaylist();
@@ -2293,6 +2359,8 @@ void PlayerController::beginLocalEntry(qint64 entryId)
     m_seeking = false;
     m_buffering = false;
     m_errorText.clear();
+    if (secondarySubtitleIndex() > 0)
+        selectSecondarySubtitle(0);
     m_tracks.resetForPlayback();
     m_fileAudioDelayMs = 0;
     m_subtitleDelayMs = 0;
@@ -2452,10 +2520,20 @@ void PlayerController::applyMpvPauseState(bool paused)
         return;
     qInfo() << "player: pause state changed" << paused;
     m_paused = paused;
+    if (!paused)
+        m_checkpointSeconds.reset();
+    if (m_progressTimer.isActive())
+        m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
     // A pause freezes the UI estimate. Read the final playback position even
     // when mpv has no later frames to trigger a time-pos observation.
-    requestMpvPositionRefresh(paused ? "pause" : "unpause");
+    refreshPositionThenReport(paused ? "pause" : "unpause");
     notifyPlaybackStateChanged();
+}
+
+void PlayerController::reportForBackground()
+{
+    // A pause asked for on the way out may not have reached mpv yet.
+    reportProgressNow(mpvPauseRequestPending() ? m_pauseCommandTarget : m_paused, true);
 }
 
 void PlayerController::prepareForBackground()
@@ -2636,6 +2714,78 @@ void PlayerController::cycleAudio()
         selectAudio(*target);
 }
 
+QString PlayerController::playbackMethod() const
+{
+    if (m_session.playMethod == QLatin1String("DirectStream"))
+        return tr("Remux");
+    if (m_session.playMethod == QLatin1String("Transcode"))
+        return m_session.codecFallback ? tr("Transcode (codec fallback)") : tr("Transcode");
+    return m_session.playMethod == QLatin1String("DirectPlay") ? tr("Direct play") : QString {};
+}
+
+bool PlayerController::pictureModeAvailable() const
+{
+    // Starfish forwards mpv's source and destination rectangles to the plane.
+    // MediaCodec's direct Surface only uses those rectangles for the OSD.
+    return m_mediaKind == QLatin1String("video") && (m_embeddedVideoOutput || m_starfishVideoOutput);
+}
+
+void PlayerController::setPictureMode(const QString& mode)
+{
+    auto *handle = m_mpvLifecycle.handle();
+    if (!handle || !pictureModeAvailable())
+        return;
+    const auto options = MpvOptionProfile::pictureOptions(mode);
+    if (options.empty() || !applyAsyncOptions(handle, options))
+        return;
+    if (m_pictureMode != mode) {
+        m_pictureMode = mode;
+        emit playbackStateChanged();
+    }
+}
+
+void PlayerController::selectSecondarySubtitle(int index)
+{
+    const auto command = m_tracks.secondarySubtitleCommand(index);
+    if (!command || !mpvCommand(*command))
+        return;
+    const bool wasDual = secondarySubtitleIndex() > 0;
+    m_tracks.applySecondarySubtitleSelection(index);
+    auto *handle = m_mpvLifecycle.handle();
+    if (wasDual != (index > 0)) {
+        // Only change layout. Reapplying the entire profile here would overwrite
+        // unrelated settings from a personal mpv.conf.
+        const auto& prefs = m_previewSubtitlePreferences ? *m_previewSubtitlePreferences : m_subtitlePreferences;
+        if (index == 0 && usesUserMpvConfig()) {
+            applyAsyncOptions(handle, m_savedSubtitleLayout);
+            m_savedSubtitleLayout.clear();
+        } else {
+            for (const auto& option : MpvOptionProfile::subtitleOptions(prefs, true, m_hdrPlayback, index > 0)) {
+                const bool primary = option.name == "sub-ass-override" || option.name == "sub-image-position"
+                    || option.name == "sub-pos";
+                if (primary && usesUserMpvConfig()) {
+                    char *value = mpv_get_property_string(handle, option.name.constData());
+                    if (!value)
+                        continue;
+                    m_savedSubtitleLayout.push_back({ option.name, QByteArray(value) });
+                    mpv_free(value);
+                }
+                if (primary || option.name.startsWith("secondary-sub-"))
+                    setAsyncMpvProperty(handle, option.name.constData(), option.value.constData());
+            }
+        }
+        // mpv's forced-event filter covers both subtitles. Left on, it would hide
+        // every ordinary line of a translation the viewer has just chosen.
+        if (prefs.mode == QLatin1String("OnlyForced") && !m_tracks.explicitlySelected(TrackKind::Subtitle))
+            setAsyncMpvProperty(handle, "sub-forced-events-only", index > 0 ? "no" : "yes");
+    }
+    if (index > 0) {
+        setAsyncMpvProperty(handle, "secondary-sub-visibility", "yes");
+        setAsyncMpvDoubleProperty(handle, "secondary-sub-delay", subtitleDelayMs() / 1000.0);
+    }
+    emit tracksChanged();
+}
+
 void PlayerController::selectSubtitle(int index)
 {
     selectTrack(TrackKind::Subtitle, index);
@@ -2688,6 +2838,9 @@ void PlayerController::selectTrack(TrackKind kind, int index, bool remember)
 
 bool PlayerController::applyTrackSelection(TrackKind kind, int index, bool overrideSubtitleDefaults)
 {
+    if (kind == TrackKind::Subtitle && secondarySubtitleIndex() > 0
+        && (index == 0 || index == secondarySubtitleIndex()))
+        selectSecondarySubtitle(0);
     const auto command = kind == TrackKind::Audio ? m_tracks.audioCommand(index) : m_tracks.subtitleCommand(index);
     if (!command || !mpvCommand(*command))
         return false;
@@ -2718,13 +2871,21 @@ void PlayerController::requestInitialTrackList()
     }
 }
 
+void PlayerController::applyParsedTracks(const ParsedPlaybackTracks& tracks)
+{
+    m_tracks.applyParsedTracks(tracks);
+    if (selectedSubtitleIndex() == 0 && secondarySubtitleIndex() > 0)
+        selectSecondarySubtitle(0);
+}
+
 void PlayerController::restoreInitialTrackSelection()
 {
     m_initialTrackSelectionPending = false;
     // Stream indexes restore a selection on a restart of the SAME episode.
     // Across episodes use the remembered identity in the actual mpv inventory.
+    const bool restoreByIdentity = m_session.switchingSource || hasSeriesTrackContext();
     const auto rememberedSubtitle
-        = hasSeriesTrackContext() ? m_tracks.takeRememberedTrackTarget(TrackKind::Subtitle) : std::nullopt;
+        = restoreByIdentity ? m_tracks.takeRememberedTrackTarget(TrackKind::Subtitle) : std::nullopt;
     if (m_session.restoreStreamSelection) {
         const int audio = uiTrackIndexForStream(QStringLiteral("Audio"), m_session.audioStreamIndex, 0);
         const int subtitle = m_session.subtitleStreamIndex < 0
@@ -2734,12 +2895,15 @@ void PlayerController::restoreInitialTrackSelection()
             applyTrackSelection(TrackKind::Audio, audio, false);
         if (!m_tracks.explicitlySelected(TrackKind::Subtitle))
             applyTrackSelection(TrackKind::Subtitle, subtitle, rememberedSubtitle == subtitle);
-    } else if (hasSeriesTrackContext()) {
+    } else if (restoreByIdentity) {
         if (const auto audio = m_tracks.takeRememberedTrackTarget(TrackKind::Audio))
             applyTrackSelection(TrackKind::Audio, *audio, false);
         if (rememberedSubtitle)
             applyTrackSelection(TrackKind::Subtitle, *rememberedSubtitle, true);
     }
+    const int secondary = m_tracks.takeSecondarySubtitleTarget();
+    if (secondary > 0)
+        selectSecondarySubtitle(secondary);
 }
 
 int PlayerController::uiTrackIndexForStream(const QString& type, int streamIndex, int firstUiIndex) const
@@ -2784,8 +2948,7 @@ void PlayerController::updateReportedStreamSelection(bool sendProgress)
         emit streamSelectionChanged(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     const bool reportChanged = m_reporter.setStreamIndexes(m_session.audioStreamIndex, m_session.subtitleStreamIndex);
     if (reportChanged && sendProgress && m_sessionActive)
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        sendProgressReport(m_paused);
 }
 
 void PlayerController::setQueueState(
@@ -2857,8 +3020,8 @@ quint64 PlayerController::releaseLiveStream()
     m_uiPositionTimer.stop();
     m_seekWatchdogTimer.stop();
     m_networkTimer.stop();
-    const quint64 reportId
-        = m_reporter.stop(playbackPositionTicks(m_positionTracker.position()), false, effectivePlaybackSpeed());
+    const quint64 reportId = m_reporter.stop(
+        playbackPositionTicks(m_positionTracker.confirmedPosition()), false, effectivePlaybackSpeed());
     // The old core's events retire with it, so its end of file is not read
     // as the channel dropping.
     if (m_mpvLifecycle.handle())
@@ -3244,8 +3407,7 @@ void PlayerController::setVolume(int volume)
         QByteArray::number(clampedVolume) });
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        sendProgressReport(m_paused);
 }
 
 void PlayerController::adjustVolume(int delta)
@@ -3264,8 +3426,7 @@ void PlayerController::setMuted(bool muted)
         muted ? QByteArrayLiteral("yes") : QByteArrayLiteral("no") });
     emit volumeChanged();
     if (m_sessionActive && !m_localPlaylist)
-        m_reporter.reportProgress(playbackPositionTicks(m_positionTracker.position()), m_paused,
-            effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+        sendProgressReport(m_paused);
 }
 
 void PlayerController::restoreSessionMute()
@@ -3363,6 +3524,8 @@ void PlayerController::setSubtitlePreferences(const SubtitlePreferences& prefere
     const bool preserveTrackSelection = m_subtitlePreferences.language == preferences.language
         && m_subtitlePreferences.mode == preferences.mode && m_subtitlePreferences.audioMode == preferences.audioMode
         && m_subtitlePreferences.audioLanguage == preferences.audioLanguage;
+    if (!preserveTrackSelection && preferences.mode == QLatin1String("None") && secondarySubtitleIndex() > 0)
+        selectSecondarySubtitle(0);
     m_subtitlePreferences = preferences;
     qInfo() << "player: track preferences changed"
             << "subtitleMode=" << preferences.mode << "subtitleLanguage=" << preferences.language
@@ -3489,8 +3652,9 @@ void PlayerController::setMpvLogLevel(const QString& level)
     if (requested == m_mpvLogLevel)
         return;
     m_mpvLogLevel = requested;
+    m_mpvLogLevelRank.store(mpvLogLevelRank(m_mpvLogLevel), std::memory_order_relaxed);
     if (auto *handle = m_mpvLifecycle.handle())
-        mpv_request_log_messages(handle, m_mpvLogLevel.constData());
+        mpv_request_log_messages(handle, mpvLogSubscriptionLevel(m_mpvLogLevel));
 }
 
 void PlayerController::setLogPlayerStats(bool enabled)
@@ -3608,11 +3772,49 @@ void PlayerController::startProgressReporting()
         return;
     if (m_progressTimer.isActive())
         return;
-    m_progressTimer.start();
+    m_reportAfterPositionRefresh = false;
+    m_pausedReportSeconds.reset();
+    m_checkpointSeconds.reset();
+    m_progressTimer.start(m_paused ? kPausedReportMs : kPlayingReportMs);
 
     if (!m_initialTrackSelectionPending)
         updateReportedStreamSelection(false);
     m_reporter.start(m_session, effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+    // The start report cannot say that playback starts paused.
+    if (m_paused)
+        sendProgressReport(true);
+}
+
+void PlayerController::sendProgressReport(bool paused)
+{
+    const double position = m_positionTracker.confirmedPosition();
+    m_pausedReportSeconds = paused ? std::optional(position) : std::nullopt;
+    m_reporter.reportProgress(
+        playbackPositionTicks(position), paused, effectivePlaybackSpeed(), m_volume.load(), m_muted.load());
+}
+
+void PlayerController::reportProgressNow(bool paused, bool checkpoint)
+{
+    // The timer runs exactly while this session has reports to make.
+    if (!m_sessionActive || !m_progressTimer.isActive())
+        return;
+    const double position = m_positionTracker.confirmedPosition();
+    m_progressTimer.start(paused ? kPausedReportMs : kPlayingReportMs);
+    if (m_reporter.retryingProgress() || !paused || !m_pausedReportSeconds
+        || std::abs(*m_pausedReportSeconds - position) >= kSamePauseSeconds)
+        sendProgressReport(paused);
+    if (checkpoint && sampledPositionSeconds()
+        && (!m_checkpointSeconds || std::abs(*m_checkpointSeconds - position) >= kSamePauseSeconds)) {
+        m_checkpointSeconds = position;
+        emitPlaybackCheckpoint(playbackPositionTicks(position), false);
+    }
+}
+
+void PlayerController::refreshPositionThenReport(const char *reason)
+{
+    m_reportAfterPositionRefresh = requestMpvPositionRefresh(reason);
+    if (!m_reportAfterPositionRefresh && sampledPositionSeconds())
+        reportProgressNow(m_paused, m_paused);
 }
 
 void PlayerController::emitPlaybackCheckpoint(qint64 positionTicks, bool watched)
@@ -3661,7 +3863,7 @@ void PlayerController::stopProgressReporting(bool failed, bool reachedEnd, bool 
                 m_positionTracker.duration(), m_watchedThresholdPercent));
     const qint64 positionTicks = reachedEnd && session.runtimeTicks > 0
         ? session.runtimeTicks
-        : playbackPositionTicks(m_positionTracker.position());
+        : playbackPositionTicks(m_positionTracker.confirmedPosition());
     emitPlaybackCheckpoint(positionTicks, watched);
     quint64 reportId = 0;
     if (!m_localPlaylist)
@@ -3876,12 +4078,23 @@ void PlayerController::flushPendingSeek()
 
 void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_handle *handle)
 {
-    Q_UNUSED(handle);
     if (!event)
         return;
 
+    const auto continuePlaylist = [this, generation, handle](quint64 id) {
+        // Never put the GUI event queue in the gap between healthy tracks.
+        if (!m_deferPlaylistHook) {
+            mpv_hook_continue(handle, id);
+            return;
+        }
+        postMpvEvent(generation, [handle, id] { mpv_hook_continue(handle, id); });
+    };
     switch (event->event_id) {
+    case MPV_EVENT_HOOK:
+        continuePlaylist(static_cast<mpv_event_hook *>(event->data)->id);
+        break;
     case MPV_EVENT_START_FILE: {
+        m_filterFailureLogged = false;
         const auto *start = static_cast<mpv_event_start_file *>(event->data);
         const qint64 entryId = start ? start->playlist_entry_id : -1;
         postMpvEvent(generation, [this, entryId] {
@@ -3950,11 +4163,17 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                 // This is how a seek is known to have landed: from here mpv's
                 // clock is the position again, so ask for it rather than
                 // waiting out a tick of its own.
+                const bool seeked = m_positionTracker.seekInFlight();
                 m_positionTracker.settleSeek();
                 if (!m_positionTracker.seekInFlight()) {
                     m_seeking = false;
                     m_seekWatchdogTimer.stop();
-                    requestMpvPositionRefresh("seek settled");
+                    // The first restart of a file is not a seek, and a scrub
+                    // passes through places the viewer is not going to stay.
+                    if (seeked && !m_scrubbing)
+                        refreshPositionThenReport("seek settled");
+                    else
+                        requestMpvPositionRefresh("seek settled");
                 } else {
                     m_seekWatchdogTimer.start();
                 }
@@ -4154,7 +4373,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const auto tracks = node ? std::optional(PlaybackTrackParser::parseTracks(node)) : std::nullopt;
             postMpvEvent(generation, [this, tracks] {
                 if (tracks) {
-                    m_tracks.applyParsedTracks(*tracks);
+                    applyParsedTracks(*tracks);
                     restoreInitialTrackSelection();
                     emit tracksChanged();
                 } else {
@@ -4190,15 +4409,17 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         }
         // EOF can make time-pos unavailable while an unpause refresh is queued.
         // An error reply can still carry a zero-filled DOUBLE payload.
-        if (event->reply_userdata != kTimePosRefreshReply || event->error < 0)
+        if ((event->reply_userdata & kMpvReplyKindMask) != kTimePosRefreshReply)
             break;
 
-        auto *property = static_cast<mpv_event_property *>(event->data);
-        if (!property || !property->data || property->format != MPV_FORMAT_DOUBLE)
-            break;
-
-        const double seconds = *static_cast<double *>(property->data);
-        postMpvEvent(generation, [this, seconds]() { setPositionSeconds(seconds, true); });
+        std::optional<double> seconds;
+        if (const auto *property = static_cast<mpv_event_property *>(event->data);
+            event->error >= 0 && property && property->data && property->format == MPV_FORMAT_DOUBLE)
+            seconds = *static_cast<double *>(property->data);
+        postMpvEvent(generation, [this, seconds, serial = event->reply_userdata & kMpvReplySerialMask]() {
+            if (serial == m_positionRefreshSerial && seconds)
+                setPositionSeconds(*seconds, true);
+        });
         break;
     }
     case MPV_EVENT_PROPERTY_CHANGE: {
@@ -4420,7 +4641,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
             const auto *node = static_cast<mpv_node *>(property->data);
             const ParsedPlaybackTracks tracks = PlaybackTrackParser::parseTracks(node);
             postMpvEvent(generation, [this, tracks]() {
-                m_tracks.applyParsedTracks(tracks);
+                applyParsedTracks(tracks);
                 if (!m_initialTrackSelectionPending)
                     updateReportedStreamSelection(true);
                 qInfo() << "player: subtitle tracks" << tracks.subtitleLabels << "selected"
@@ -4440,9 +4661,18 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                         chapter = row;
                     }
                 }
+                if ((!m_fileLoaded && chapters.isEmpty()) || chapters == m_tracks.chapters())
+                    return;
                 m_tracks.setChapters(chapters);
                 qInfo() << "player: chapters" << chapters.size();
                 emit chaptersChanged();
+            });
+        } else if (strcmp(property->name, "chapter-list") == 0 && property->format == MPV_FORMAT_NONE) {
+            postMpvEvent(generation, [this]() {
+                // A replacement core initially reports the property as
+                // unavailable. Keep the same item's chapters during loading.
+                if (m_fileLoaded && m_tracks.clearChapters())
+                    emit chaptersChanged();
             });
         } else if (strcmp(property->name, "chapter") == 0 && property->format == MPV_FORMAT_INT64) {
             const int chapter = static_cast<int>(*static_cast<int64_t *>(property->data));
@@ -4458,11 +4688,35 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         const bool failed = endFile && endFile->error < 0;
         const int endFileReason = endFile ? endFile->reason : -1;
         const int endFileError = endFile ? endFile->error : 0;
-        // A fresh mpv core is created for every play request, so an END_FILE
-        // while loading belongs to this request. Clear the pending marker on
-        // both success and failure; otherwise a failed manifest stays stuck in
-        // the preparing state forever.
-        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError]() {
+        const qint64 entryId = endFile ? endFile->playlist_entry_id : -1;
+        std::optional<quint64> playlistHook;
+        if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && handle) {
+            // mpv gives END_FILE priority over buffered log messages. Drain
+            // the startup error before deciding whether this end is final.
+            // The next wait invalidates event and its data.
+            for (;;) {
+                auto *pending = mpv_wait_event(handle, 0);
+                if (pending->event_id == MPV_EVENT_NONE)
+                    break;
+                if (pending->event_id == MPV_EVENT_HOOK)
+                    playlistHook = static_cast<mpv_event_hook *>(pending->data)->id;
+                else
+                    handleMpvEvent(pending, generation, handle);
+            }
+        }
+        // The hook may have been drained above or may arrive on a later wait.
+        // Only a possible filter retry needs to run behind the queued END_FILE.
+        m_deferPlaylistHook = endFileError == MPV_ERROR_NOTHING_TO_PLAY && m_filterFailureLogged;
+        postMpvEvent(generation, [this, generation, failed, endFileReason, endFileError, entryId]() {
+            const bool rejectedAtStartup = std::exchange(m_restoreAudioTrackAfterFilterFailure, false);
+            if (endFileError == MPV_ERROR_NOTHING_TO_PLAY && rejectedAtStartup && m_audioFilterRetryEntry != entryId) {
+                // Reuse the entry and core, including the original start,
+                // transport and track options. Keep the load pending.
+                m_audioFilterRetryEntry = entryId;
+                const char *retry[] = { "playlist-play-index", m_localPlaylist ? "current" : "0", nullptr };
+                if (mpv_command(m_mpvLifecycle.handle(), retry) >= 0)
+                    return;
+            }
             m_mpvEndReason = endFileReason;
             m_mpvEndError = endFileError;
             if (m_localPlaylist) {
@@ -4474,7 +4728,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                         m_errorText = QStringLiteral("Playback failed: %1")
                                           .arg(QString::fromUtf8(mpv_error_string(endFileError)));
                     emit localEntryEnded(QString::number(m_localEntryId),
-                        playbackPositionTicks(m_positionTracker.position()), completed);
+                        playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
                 }
                 if (generation != m_mpvEventGeneration)
                     return;
@@ -4513,7 +4767,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                            << "url=" << sanitizedDiagnosticUrl(m_session.url);
             }
             const QString failedItemId = m_session.itemId;
-            const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.position());
+            const qint64 failedPositionTicks = playbackPositionTicks(m_positionTracker.confirmedPosition());
             const QString failureMessage = m_errorText;
             const int audioStreamIndex = m_session.audioStreamIndex;
             const int subtitleStreamIndex = m_session.subtitleStreamIndex;
@@ -4537,6 +4791,8 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                     audioStreamIndex, subtitleStreamIndex, retryMute);
             }
         });
+        if (playlistHook)
+            continuePlaylist(*playlistHook);
         break;
     }
     case MPV_EVENT_SHUTDOWN:
@@ -4554,9 +4810,11 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
         QByteArray text = QByteArray(message->text).trimmed();
         if (text.isEmpty())
             break;
-        qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
+        if (static_cast<int>(message->log_level) <= m_mpvLogLevelRank.load(std::memory_order_relaxed))
+            qInfo().nospace() << "mpv/" << message->prefix << " [" << message->level << "] " << text.constData();
         if (message->prefix && strcmp(message->prefix, "cplayer") == 0
             && text == QByteArrayLiteral("Audio filter initialized failed!")) {
+            m_filterFailureLogged = true;
             postMpvEvent(generation, [this] { recoverFailedAudioFilter(); });
         }
         break;
@@ -4624,16 +4882,19 @@ double PlayerController::seekAnchorPosition()
     return m_positionTracker.position();
 }
 
-void PlayerController::requestMpvPositionRefresh(const char *reason)
+bool PlayerController::requestMpvPositionRefresh(const char *reason)
 {
     auto *handle = m_mpvLifecycle.handle();
     if (!m_sessionActive || !handle)
-        return;
+        return false;
 
-    const int error = mpv_get_property_async(handle, kTimePosRefreshReply, "time-pos", MPV_FORMAT_DOUBLE);
+    m_positionRefreshSerial = (m_positionRefreshSerial + 1) & kMpvReplySerialMask;
+    const int error
+        = mpv_get_property_async(handle, kTimePosRefreshReply | m_positionRefreshSerial, "time-pos", MPV_FORMAT_DOUBLE);
     if (error < 0)
         qWarning() << "player: async time-pos refresh failed" << (reason ? reason : "unknown")
                    << mpv_error_string(error);
+    return error >= 0;
 }
 
 void PlayerController::notifyPositionChanged()
@@ -4672,6 +4933,8 @@ void PlayerController::setPositionSeconds(double seconds, bool publishImmediatel
         m_segmentTracker.noteSeek(*m_segmentSeekFrom, m_positionTracker.position());
         m_segmentSeekFrom.reset();
     }
+    if (!m_seeking && std::exchange(m_reportAfterPositionRefresh, false) && !m_scrubbing)
+        reportProgressNow(m_paused, m_paused);
     updateMediaSegment();
 }
 

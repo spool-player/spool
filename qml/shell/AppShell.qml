@@ -157,17 +157,9 @@ KeyRouter {
         restoreMode: Binding.RestoreNone
     }
 
-    HoverHandler {
-        // Android can synthesize mouse hover around a touch sequence. It must
-        // not re-enable keyboard focus or resize controls between swipes.
-        enabled: !Platform.touchscreen
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onHoveredChanged: if (hovered) {
-                              Metrics.coarsePointer = false
-                              Metrics.keyboardFocusActive = true
-                              Metrics.pointerActive = true
-                          }
-    }
+    // Android can synthesize mouse hover around a touch sequence. It must
+    // not re-enable keyboard focus or resize controls between swipes.
+    trackDesktopPointer: !Platform.touchscreen
     focus: true
     backspaceNavigatesInTextInput: Platform.isTV
     webOsScanCodes: Platform.isWebOS
@@ -201,12 +193,13 @@ KeyRouter {
     readonly property var activePage: routeStack.activeItem
     readonly property bool pageInputOwned: Boolean(activePage && (activePage.modalVisible || activePage.choiceVisible
                                                                   || activePage.resetVisible || activePage.editingKey))
-    readonly property bool overlayInputOwned: Providers.startupChoicePending || startupSplash.visible
-                                              || updateDialog.open || tlsTrustPending || networkConsentPending
-                                              || remoteGroupConfirmationPending || providerOverlay !== null
-                                              || Downloads.opened || itemMenuOpen || mediaInfoVisible
-                                              || navBar.menuOpen || pageInputOwned || (videoSurface.active
-                                                                                       && videoSurface.modalInputActive)
+    readonly property bool startupFailurePending: App.startupError.length > 0
+    readonly property bool overlayInputOwned: startupFailurePending || Providers.startupChoicePending
+                                              || startupSplash.visible || updateDialog.open || tlsTrustPending
+                                              || networkConsentPending || remoteGroupConfirmationPending
+                                              || providerOverlay !== null || Downloads.opened || itemMenuOpen
+                                              || mediaInfoVisible || navBar.menuOpen || pageInputOwned || (
+                                                  videoSurface.active && videoSurface.modalInputActive)
     readonly property bool unrelatedFileInputOwned: textInputActive || setupRoute || overlayInputOwned
                                                     || shortcutsHelpOpen
     readonly property bool fileInputBlocked: unrelatedFileInputOwned || (providerInstallDialog.visible && (
@@ -240,24 +233,31 @@ KeyRouter {
     textInputActive: Qt.inputMethod.visible || InputKeys.isTextInputItem(root.Window.window
                                                                          ? root.Window.window.activeFocusItem : null)
     property var navigationTarget: routeStack
-    activeTarget: updateDialog.open ? updateDialog : tlsTrustPending ? tlsTrustDialog : networkConsentPending
-                                                                       ? networkConsentLoader.item :
-                                                                         providerInstallDialog.visible
-                                                                         ? providerInstallDialog : fileDropDialog
-                                                                           && fileDropDialog.visible ? fileDropDialog :
-                                                                                                       remoteGroupConfirmationPending
-                                                                                                       ? remoteGroupConfirmationLoader.item :
-                                                                                                         providerOverlay
-                                                                                                         ? providerOverlayLoader.item :
-                                                                                                           Downloads.opened
-                                                                                                           ? downloadsDialogLoader.item :
-                                                                                                             itemMenuOpen
-                                                                                                             ? itemContextMenuLoader.item :
-                                                                                                               mediaInfoVisible
-                                                                                                               ? mediaInfoOverlayLoader.item :
-                                                                                                                 playerExpanded
-                                                                                                                 ? videoSurface :
-                                                                                                                   navigationTarget
+    activeTarget: startupFailurePending ? startupFailureLoader.item : updateDialog.open ? updateDialog :
+                                                                                          tlsTrustPending
+                                                                                          ? tlsTrustDialog :
+                                                                                            networkConsentPending
+                                                                                            ? networkConsentLoader.item :
+                                                                                              providerInstallDialog.visible
+                                                                                              ? providerInstallDialog :
+                                                                                                fileDropDialog
+                                                                                                && fileDropDialog.visible
+                                                                                                ? fileDropDialog :
+                                                                                                  remoteGroupConfirmationPending
+                                                                                                  ? remoteGroupConfirmationLoader.item :
+                                                                                                    providerOverlay
+                                                                                                    ? providerOverlayLoader.item :
+                                                                                                      Downloads.opened
+                                                                                                      ? downloadsDialogLoader.item :
+                                                                                                        itemMenuOpen
+                                                                                                        ? itemContextMenuLoader.item :
+                                                                                                          mediaInfoVisible
+                                                                                                          ? mediaInfoOverlayLoader.item :
+                                                                                                            playerExpanded
+                                                                                                            ? videoSurface :
+                                                                                                              providerReviewLoader.item
+                                                                                                              ? providerReviewLoader.item :
+                                                                                                                navigationTarget
     backHandler: function () {
         return root.back()
     }
@@ -445,6 +445,42 @@ KeyRouter {
         }
     }
 
+    // An update that asks for more access waits for the viewer's OK.
+    property string providerReviewId: ""
+
+    Connections {
+        target: Store
+        function onReviewRequested(id) {
+            root.providerReviewId = id
+        }
+        function onUpdateWaiting(id, name) {
+            toast.show(name + " will update when playback ends.")
+        }
+    }
+
+    ProviderUpdateNotices {
+        held: root.playerHoldsScreen
+        onNotify: (message, detailsId) => {
+            if (detailsId.length === 0) {
+                toast.show(message, toast.actionDurationMs)
+                return
+            }
+            toast.showAction(message, "What's new", function () {
+                root.pushRoute("providerDetails", {
+                                   "moduleId": detailsId
+                               })
+            }, toast.actionDurationMs, true)
+        }
+    }
+
+    function closeProviderReview() {
+        providerReviewId = ""
+        Qt.callLater(function () {
+            if (root.activeTarget)
+                InputKeys.focus(root.activeTarget)
+        })
+    }
+
     function resolveNetworkConsent(approved) {
         if (networkConsentPending)
             Providers.resolveNetworkConsent(String(networkConsent.id), approved)
@@ -467,7 +503,7 @@ KeyRouter {
 
     function defaultRoute() {
         if (!root.signedIn)
-            return "addProvider"
+            return Providers.waitingAccounts.length > 0 ? "accounts" : "addProvider"
         return "home"
     }
 
@@ -859,6 +895,8 @@ KeyRouter {
             RemoteTargets.confirmLeaveGroup(false)
             return true
         }
+        if (providerReviewLoader.item)
+            return providerReviewLoader.item.back()
         if (providerOverlay) {
             providerOverlay.close()
             return true
@@ -889,6 +927,8 @@ KeyRouter {
             closeMediaInfo()
             return true
         }
+        if (navigationTarget === updatePrompt && updatePrompt.visibleNow)
+            return updatePrompt.back()
         if (root.playerExpanded) {
             if (miniPlayer.canMinimize) {
                 root.minimizeAudioPlayback()
@@ -912,7 +952,7 @@ KeyRouter {
             goHome()
             return true
         }
-        if (route === "home" || (route === "addProvider" && !root.signedIn))
+        if (route === "home" || (!root.signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
             return backAtRoot()
         if (Router.canPop) {
             Router.pop(route === "personDetails" ? "itemDetails" : "home")
@@ -1062,6 +1102,15 @@ KeyRouter {
         navBar.focusCurrent()
     }
 
+    // Down from the end of Home: the way back to a prompt left with Up.
+    function focusUpdatePrompt() {
+        if (!updatePrompt.visibleNow)
+            return false
+        navigationTarget = updatePrompt
+        InputKeys.focus(updatePrompt)
+        return true
+    }
+
     function focusContent() {
         if (root.playerExpanded)
             return
@@ -1164,6 +1213,9 @@ KeyRouter {
         PointHandler {
             acceptedButtons: Qt.LeftButton
             onActiveChanged: if (active) {
+                                 if (navBar.moreMenuOpen && !navBar.containsMorePoint(root, point.position.x,
+                                                                                      point.position.y))
+                                     navBar.closeMoreMenu(false)
                                  if (navBar.remoteMenuOpen && !navBar.containsRemotePoint(root, point.position.x,
                                                                                           point.position.y))
                                      navBar.closeRemoteMenu(false)
@@ -1200,7 +1252,8 @@ KeyRouter {
 
             TopBar {
                 id: navBar
-                trailingCells: openFilesButton.visible ? 1 : 0
+                openFilesAvailable: root.desktopFilesAvailable && !root.playerHoldsScreen
+                openFilesEnabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
                 objectName: "shellNavigationBar"
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -1228,37 +1281,8 @@ KeyRouter {
                     else
                         root.pushRoute(r)
                 }
+                onOpenFilesRequested: root.openFiles()
                 onContentRequested: root.focusContent()
-            }
-
-            IconButton {
-                id: openFilesButton
-                objectName: "shellOpenFiles"
-                x: navBar.x + navBar.trailingCellCenterX - width / 2
-                y: navBar.y + (navBar.height - height) / 2
-                railStyle: true
-                visible: root.desktopFilesAvailable && navBar.visible && !root.playerHoldsScreen
-                enabled: !root.fileInputBlocked && !(root.fileDropDialog && root.fileDropDialog.opened)
-                iconName: "folder_open"
-                accessibleName: "Open files (Ctrl+O)"
-                z: 2
-                onClicked: root.openFiles()
-                onActiveFocusChanged: if (activeFocus)
-                                          root.navigationTarget = openFilesButton
-                function activate() {
-                    root.openFiles()
-                }
-                function routeKey(key, phase, repeat) {
-                    if (!InputKeys.isDirection(key))
-                        return false
-                    if (phase === "press") {
-                        if (InputKeys.isHorizontal(key))
-                            InputKeys.focus(navBar)
-                        else
-                            root.focusContent()
-                    }
-                    return true
-                }
             }
 
             RouteStack {
@@ -1422,7 +1446,7 @@ KeyRouter {
                 id: slowStart
                 property bool triggered: false
                 interval: 1000
-                running: !startupSplash.dismissed
+                running: !startupSplash.dismissed && !root.startupFailurePending
                 onTriggered: triggered = true
             }
 
@@ -1543,13 +1567,57 @@ KeyRouter {
             }
         }
 
+        readonly property real bottomChromeInset: root.playerHoldsScreen ? 0 : Math.max(0, contentLayer.height
+                                                                                        - routeStack.y
+                                                                                        - routeStack.height)
+
         ProviderUpdatePrompt {
+            id: updatePrompt
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.safeBottomPx + Metrics.scaled(24)
+            // Above whatever bars share the bottom edge with the page.
+            anchors.bottomMargin: root.safeBottomPx + parent.bottomChromeInset + Metrics.scaled(24)
+            // Out of the way while its own question is asked in full.
             shown: root.chromeRoute === "home" && !root.playerHoldsScreen && App.initialized
+                   && root.providerReviewId.length === 0
             z: 65
+            // A remote can only answer what has focus. Touch leaves it alone.
+            onFocusRequested: {
+                if (!visibleNow || !Metrics.keyboardFocusActive || root.textInputActive || root.activeTarget
+                        !== root.navigationTarget || root.navigationTarget !== routeStack)
+                    return
+                root.navigationTarget = updatePrompt
+                InputKeys.focus(updatePrompt)
+            }
+            onLeaveRequested: if (root.navigationTarget === updatePrompt)
+                                  root.focusContent()
+            onVisibleNowChanged: if (!visibleNow && root.navigationTarget === updatePrompt)
+                                     root.focusContent()
+        }
+
+        Loader {
+            id: providerReviewLoader
+            anchors.fill: parent
+            z: 60
+            active: root.providerReviewId.length > 0
+            sourceComponent: ProviderReviewDialog {
+                readonly property var entry: Store.updateInfo[root.providerReviewId] || ({})
+                readonly property var module: Providers.modules.find(candidate => candidate.id
+                                                                                  === root.providerReviewId) || null
+                providerName: module ? module.name : root.providerReviewId
+                version: String(entry.version || "")
+                changes: entry.changes || []
+                notes: String(entry.notes || "")
+                // The offer can be withdrawn while the question is open.
+                onVersionChanged: if (version.length === 0)
+                                      Qt.callLater(root.closeProviderReview)
+                onAccepted: {
+                    Store.approveUpdate(root.providerReviewId)
+                    root.closeProviderReview()
+                }
+                onDismissed: root.closeProviderReview()
+            }
         }
 
         Loader {
@@ -1602,6 +1670,7 @@ KeyRouter {
             sourceComponent: DiagnosticsOverlay {
                 route: root.route
                 focusedItemId: RoutePolicy.itemIdFor(root.currentMediaItem())
+                topInset: !root.navBarAtBottom && navBar.visible ? navBar.height + root.safeTopPx : root.safeTopPx
             }
         }
         Rectangle {
@@ -1637,16 +1706,23 @@ KeyRouter {
         ToastLayer {
             id: toast
             anchors.fill: parent
-            // Toasts sit against the bottom edge, which is where the gesture bar
-            // is.
+            // Toasts sit above the gesture bar, bottom navigation bar / mini
+            // player, and Home's update prompt so they never overlap them.
             anchors.bottomMargin: root.safeBottomPx
+            chromeInset: root.playerHoldsScreen ? 0 : parent.bottomChromeInset
+            cardTop: !root.playerHoldsScreen && updatePrompt.visible ? parent.bottomChromeInset + Metrics.scaled(24)
+                                                                       + updatePrompt.height : 0
+            menuTop: !root.playerHoldsScreen && root.navBarAtBottom && navBar.moreMenuOpen ? parent.bottomChromeInset
+                                                                                             + navBar.moreMenuHeight : 0
             z: 70
         }
 
         Surface {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: Metrics.scaled(32)
+            anchors.bottomMargin: root.safeBottomPx + (parent.bottomChromeInset > 0 ? parent.bottomChromeInset
+                                                                                      + Metrics.scaled(16) :
+                                                                                      Metrics.scaled(32))
             width: Math.min(parent.width * 0.72, Metrics.scaled(960))
             height: root.errorTextValue.length > 0 ? errorText.implicitHeight + Metrics.scaled(28) : 0
             visible: root.errorTextValue.length > 0
@@ -1712,7 +1788,14 @@ KeyRouter {
             z: 240
             active: root.networkConsentPending
             sourceComponent: ConfirmationDialog {
-                title: root.networkConsent.kind === "lan" ? "Search local network?" : "Allow provider connection?"
+                title: {
+                    const kind = root.networkConsent.kind
+                    if (kind === "lan")
+                        return "Search local network?"
+                    if (kind === "domain")
+                        return "Allow " + String(root.networkConsent.domain || "") + " and its servers?"
+                    return "Allow provider connection?"
+                }
                 message: {
                     const consent = root.networkConsent
                     const owner = String(consent.provider || "") + (consent.account ? " — " + consent.account : "")
@@ -1720,6 +1803,10 @@ KeyRouter {
                         return owner + " wants to search nearby private networks for servers.\n\n"
                                 + "This sends bounded, unauthenticated HTTP requests. It does not sign in "
                                 + "or allow authenticated connections to discovered servers."
+                    if (consent.kind === "domain")
+                        return owner + " wants permission to connect to " + String(consent.domain || "")
+                                + " and every server under it, over HTTPS, for this account.\n\n"
+                                + "Allow only if you trust this destination."
                     return owner + " wants permission to connect to this exact origin:\n\n" + String(consent.origin
                                                                                                      || "") + "\n\n" + (
                                 consent.unencrypted
@@ -1729,6 +1816,21 @@ KeyRouter {
                 confirmText: root.networkConsent.kind === "lan" ? "Search" : "Allow"
                 onAccepted: root.resolveNetworkConsent(true)
                 onDismissed: root.resolveNetworkConsent(false)
+            }
+        }
+        Loader {
+            id: startupFailureLoader
+            anchors.fill: parent
+            z: 300
+            active: root.startupFailurePending
+            sourceComponent: ConfirmationDialog {
+                title: "Unable to start Spool"
+                message: App.startupError
+                confirmText: "Quit"
+                cancelText: ""
+                focusConfirm: true
+                onAccepted: App.quitWithFailure()
+                onDismissed: App.quitWithFailure()
             }
         }
         InputLatencyWarning {

@@ -1,7 +1,9 @@
 #include "UserItemStateController.h"
 
 #include "../common/AsyncTask.h"
+#include "../player/PlaybackReporter.h"
 #include "../provider/Catalog.h"
+#include "../provider/SourceHub.h"
 
 #include "BrowseSessionController.h"
 #include "ContentModelController.h"
@@ -12,8 +14,9 @@ namespace Spool {
 
 UserItemStateController::UserItemStateController(UserItemStateSink *sink, BrowseSessionController *currentItems,
     HomeModelController *home, ContentModelController *content, SearchController *search, Catalog *episodes,
-    QObject *parent)
+    QObject *parent, PlaybackReporter *reporter)
     : QObject(parent)
+    , m_reporter(reporter)
     , m_api(sink)
     , m_browse(currentItems)
     , m_home(home)
@@ -21,6 +24,10 @@ UserItemStateController::UserItemStateController(UserItemStateSink *sink, Browse
     , m_search(search)
     , m_episodes(episodes)
 {
+    // Sources report a change once per item; one refresh covers a burst.
+    m_refreshTimer.setSingleShot(true);
+    m_refreshTimer.setInterval(500);
+    connect(&m_refreshTimer, &QTimer::timeout, this, &UserItemStateController::refreshChanged);
 }
 
 void UserItemStateController::applyResumeTicks(const QString& itemId, qint64 positionTicks)
@@ -72,6 +79,10 @@ void UserItemStateController::applyPlayed(const QString& itemId, bool played)
 
 namespace {
 
+    // A source can announce our own write, and accept it, before its lists
+    // show it.
+    constexpr int kSourceSettleMs = 2000;
+
     QStringList uniqueTargetIds(const QString& primaryId, const QStringList& extraIds)
     {
         QStringList ids;
@@ -97,6 +108,8 @@ void UserItemStateController::recordPlaybackStopped(const MovieItem& item, const
         const auto pending = m_pendingWrites.find(id);
         if (pending != m_pendingWrites.end())
             pending->playbackRevision.invalidate();
+        if (reportId != 0)
+            m_unacceptedStops.insert(id, reportId);
     }
     if (!watched) {
         for (const QString& id : coveredIds)
@@ -150,8 +163,8 @@ void UserItemStateController::resolveCoveredIds(const MovieItem& item, quint64 r
         if (guard && persist)
             persistPlaybackWatched(itemId, reportId);
     };
-    Async::runLatest(
-        this, m_episodes->fetchEpisodes(item.seriesId, item.seasonId), m_writeGeneration, m_writeGeneration.current(),
+    Async::runScoped(
+        this, m_episodes->fetchEpisodes(item.seriesId, item.seasonId),
         [settle, item](const std::vector<MovieItem>& episodes) {
             const auto file = std::find_if(episodes.cbegin(), episodes.cend(), [&item](const MovieItem& episode) {
                 return episode.seasonNumber == item.seasonNumber && itemsShareMediaFile(episode, item)
@@ -179,11 +192,142 @@ void UserItemStateController::persistPlaybackWatched(const QString& itemId, quin
         enqueueWrite(id, WriteKind::Played, true, false);
 }
 
-void UserItemStateController::reset()
+bool UserItemStateController::suspended(const QString& id) const
 {
-    m_writeGeneration.invalidate();
-    m_pendingWrites.clear();
-    m_pendingPlaybackWatched.clear();
+    return std::ranges::any_of(m_restarting, [&](const auto& account) { return SourceHub::belongsTo(id, account); });
+}
+
+void UserItemStateController::suspendAccount(const QString& accountId)
+{
+    m_restarting.insert(accountId);
+    // The old instance can finish after its replacement. Only the new
+    // attempt may acknowledge the write at the head of an item's queue.
+    for (auto it = m_pendingWrites.begin(); it != m_pendingWrites.end(); ++it) {
+        if (SourceHub::belongsTo(it.key(), accountId))
+            it->attempt = 0;
+    }
+}
+
+void UserItemStateController::resumeAccount(const QString& accountId)
+{
+    if (!m_restarting.remove(accountId))
+        return;
+    const auto ids = m_pendingWrites.keys();
+    for (const auto& id : ids) {
+        if (SourceHub::belongsTo(id, accountId))
+            startNextWrite(id);
+    }
+}
+
+void UserItemStateController::forgetAccount(const QString& accountId)
+{
+    m_restarting.remove(accountId);
+    const auto owned = [&](const auto& entry) { return SourceHub::belongsTo(entry.key(), accountId); };
+    m_pendingWrites.removeIf(owned);
+    m_pendingPlaybackWatched.removeIf(owned);
+    m_unacceptedStops.removeIf(owned);
+    m_settling.removeIf(owned);
+    m_waitingChanges.removeIf([&](const auto& id) { return SourceHub::belongsTo(id, accountId); });
+    m_refreshGeneration.invalidate();
+}
+
+void UserItemStateController::noteSourceChange(const QString& itemId)
+{
+    if (itemId.isEmpty())
+        return;
+    m_waitingChanges.insert(itemId);
+    scheduleRefresh();
+}
+
+void UserItemStateController::refreshFromSource()
+{
+    m_allChanged = true;
+    scheduleRefresh();
+}
+
+void UserItemStateController::setRefreshHeld(bool held)
+{
+    m_refreshHeld = held;
+    scheduleRefresh();
+}
+
+void UserItemStateController::playbackStopAccepted(quint64 reportId)
+{
+    const QStringList ids = m_unacceptedStops.keys(reportId);
+    for (const auto& id : ids) {
+        m_unacceptedStops.remove(id);
+        m_waitingChanges.insert(id);
+    }
+    settle(ids);
+}
+
+void UserItemStateController::settle(const QStringList& ids)
+{
+    if (ids.isEmpty())
+        return;
+    const quint64 token = ++m_settleToken;
+    for (const QString& id : ids)
+        m_settling.insert(id, token);
+    QTimer::singleShot(kSourceSettleMs, this, [this, token] {
+        m_settling.removeIf([token](const auto& entry) { return entry.value() == token; });
+        scheduleRefresh();
+    });
+}
+
+bool UserItemStateController::writesPending() const
+{
+    const auto visible = [this](const auto& pending) {
+        return std::any_of(pending.keyBegin(), pending.keyEnd(), [this](const auto& id) { return !suspended(id); });
+    };
+    return visible(m_pendingWrites) || visible(m_pendingPlaybackWatched);
+}
+
+bool UserItemStateController::unsaved(const QString& itemId) const
+{
+    return m_pendingWrites.contains(itemId) || m_settling.contains(itemId)
+        || std::any_of(m_pendingPlaybackWatched.cbegin(), m_pendingPlaybackWatched.cend(),
+            [&itemId](const PendingPlaybackWatched& pending) { return pending.coveredIds.contains(itemId); })
+        || m_unacceptedStops.contains(itemId);
+}
+
+void UserItemStateController::release(const std::function<bool(const QString&)>& released)
+{
+    if (m_episodes)
+        m_episodes->releaseLocalPlaybackState(released);
+    if (m_home)
+        m_home->releaseLocalState(released);
+}
+
+void UserItemStateController::scheduleRefresh()
+{
+    if (!m_refreshHeld && !m_refreshTimer.isActive() && (m_allChanged || !m_waitingChanges.isEmpty()))
+        m_refreshTimer.start();
+}
+
+void UserItemStateController::refreshChanged()
+{
+    if (m_refreshHeld)
+        return;
+    const bool all = std::exchange(m_allChanged, false);
+    auto changed = m_waitingChanges;
+    changed.removeIf([this](const QString& id) { return unsaved(id); });
+    if (!all && changed.isEmpty())
+        return;
+    const auto refresh = [guard = QPointer(this), all, changed, generation = m_refreshGeneration.current()](
+                             const auto& received) {
+        if (!guard || !guard->m_refreshGeneration.isCurrent(generation))
+            return;
+        const auto ready
+            = [&](const QString& id) { return (all || changed.contains(id)) && received(id) && !guard->unsaved(id); };
+        guard->release(ready);
+        guard->m_waitingChanges.removeIf(ready);
+        if (guard->m_content)
+            guard->m_content->refreshItems(ready);
+    };
+    if (m_home)
+        m_home->refreshPlaybackRows(refresh);
+    else
+        refresh([](const QString&) { return true; });
 }
 
 void UserItemStateController::setFavorite(const QString& itemId, bool favorite)
@@ -211,7 +355,7 @@ void UserItemStateController::clearProgress(const QString& itemId, const QString
 
 void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish)
 {
-    if (itemId.isEmpty() || !m_api || !m_api->signedIn())
+    if (itemId.isEmpty() || !m_api || (!m_api->signedIn() && !suspended(itemId)))
         return;
 
     // Serialize writes for an item so the server sees the same order as the
@@ -225,17 +369,23 @@ void UserItemStateController::enqueueWrite(const QString& itemId, WriteKind kind
 
 void UserItemStateController::startNextWrite(const QString& itemId)
 {
-    const auto pending = m_pendingWrites.constFind(itemId);
-    if (pending == m_pendingWrites.cend() || pending->requests.isEmpty())
+    auto pending = m_pendingWrites.find(itemId);
+    if (pending == m_pendingWrites.end() || pending->requests.isEmpty() || suspended(itemId))
         return;
     const PendingWrite write = pending->requests.head();
-    const auto generation = m_writeGeneration.current();
+    const auto generation = ++m_attempt;
+    pending->attempt = generation;
+    if (m_reporter && write.kind != WriteKind::Favorite
+        && m_reporter->deferUntilStopped(itemId, [guard = QPointer(this), itemId, generation] {
+               if (guard && guard->m_pendingWrites.value(itemId).attempt == generation)
+                   guard->startNextWrite(itemId);
+           }))
+        return;
     QCoro::Task<void> task = write.kind == WriteKind::Favorite ? m_api->setItemFavorite(itemId, write.value)
         : write.kind == WriteKind::Played                      ? m_api->setItemPlayed(itemId, write.value)
                                                                : m_api->setItemPlaybackPosition(itemId, 0);
-    Async::runLatest(
-        this, std::move(task), m_writeGeneration, generation,
-        [this, itemId, write, generation]() { finishWrite(itemId, write, generation); },
+    Async::runScoped(
+        this, std::move(task), [this, itemId, write, generation]() { finishWrite(itemId, write, generation); },
         [this, itemId, write, generation](
             const std::exception_ptr& error) { finishWrite(itemId, write, generation, error); },
         "item state write");
@@ -245,7 +395,7 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     RequestGeneration::Token generation, const std::exception_ptr& error)
 {
     auto pending = m_pendingWrites.find(itemId);
-    if (pending == m_pendingWrites.end())
+    if (pending == m_pendingWrites.end() || pending->attempt != generation)
         return;
     const bool revisionCurrent = pending->playbackRevision.isCurrent(write.playbackRevision);
     const bool publish = write.publish && (write.kind == WriteKind::Favorite || revisionCurrent);
@@ -262,6 +412,8 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
             applyPlayed(itemId, false);
         emit errorOccurred(exceptionMessage(error));
     } else if (publish) {
+        if (write.kind != WriteKind::Favorite)
+            m_unacceptedStops.remove(itemId);
         if (write.kind == WriteKind::Favorite) {
             applyFavorite(itemId, write.value);
         } else if (write.kind == WriteKind::ClearProgress) {
@@ -274,8 +426,12 @@ void UserItemStateController::finishWrite(const QString& itemId, const PendingWr
     if (!error && m_home && write.kind != WriteKind::Favorite)
         m_home->refreshPlaybackRows();
     // Model and error signals can reset the account or destroy the controller.
-    if (guard && m_writeGeneration.isCurrent(generation) && more)
+    if (!guard || (more && m_pendingWrites.value(itemId).attempt != generation))
+        return;
+    if (more)
         startNextWrite(itemId);
+    else
+        settle({ itemId });
 }
 
 } // namespace Spool

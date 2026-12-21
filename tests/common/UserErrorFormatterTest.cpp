@@ -89,6 +89,7 @@ SPOOL_TEST_MAIN("user-error-formatter")
         { QStringLiteral("Connection timed out"), QStringLiteral("too long") },
         { QStringLiteral("TLS handshake failed"), QStringLiteral("certificate") },
         { QStringLiteral("SSL certificate expired"), QStringLiteral("certificate") },
+        { QStringLiteral("origin_denied"), QStringLiteral("not allowed to connect") },
         { QStringLiteral("http_404"), QStringLiteral("no longer available") },
         { QStringLiteral("media_unavailable"), QStringLiteral("no longer available") },
         { QStringLiteral("Failed to open decoder h264"), QStringLiteral("another quality") },

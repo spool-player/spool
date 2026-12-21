@@ -410,6 +410,22 @@ namespace {
         return message;
     }
 
+    // The key of a matched `"code":` or `code=` field, without quotes, escapes or separator.
+    QStringView fieldName(QStringView field)
+    {
+        const auto separator = [](QChar c) {
+            return c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char('\\') || c == QLatin1Char(':')
+                || c == QLatin1Char('=') || c == QLatin1Char(' ') || c == QLatin1Char('\t');
+        };
+        qsizetype start = 0;
+        while (start < field.size() && separator(field.at(start)))
+            ++start;
+        qsizetype end = start;
+        while (end < field.size() && !separator(field.at(end)))
+            ++end;
+        return field.sliced(start, end - start);
+    }
+
     QString redactLogText(const QString& text, bool discloseUrls)
     {
         // Match credentials before a URL inside the same value. Only a
@@ -451,7 +467,11 @@ namespace {
                 else if (value.startsWith(QLatin1Char('"')) || value.startsWith(QLatin1Char('\'')))
                     quotes = value.first(1);
                 output += quotes;
-                output += QStringLiteral("<redacted:credential>");
+                const auto bare = value.sliced(quotes.size());
+                const bool closed = quotes.isEmpty() || bare.endsWith(quotes);
+                const auto content = closed ? bare.chopped(quotes.size()) : bare;
+                const bool errorCode = !field.isEmpty() && closed && isDiagnosticErrorCode(fieldName(field), content);
+                output += errorCode ? content.toString() : QStringLiteral("<redacted:credential>");
                 output += quotes;
             } else if (!url.isEmpty()) {
                 const bool http = url.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
@@ -487,6 +507,27 @@ bool isDiagnosticCredentialKey(QStringView key)
         QStringLiteral("(?:%1)|\\A(?:%2)\\z").arg(credentialFragments, credentialNames),
         QRegularExpression::CaseInsensitiveOption);
     return pattern.matchView(key).hasMatch();
+}
+
+bool isDiagnosticErrorCode(QStringView key, QStringView value)
+{
+    if (key.compare(QLatin1String("code"), Qt::CaseInsensitive) != 0
+        && key.compare(QLatin1String("reason"), Qt::CaseInsensitive) != 0
+        && key.compare(QLatin1String("error"), Qt::CaseInsensitive) != 0)
+        return false;
+    static const QRegularExpression vocabulary(QStringLiteral("\\A[a-z][a-z0-9_]{0,40}\\z"));
+    if (!vocabulary.matchView(value).hasMatch())
+        return false;
+    // Words and short numbers (http_404), never one mixed run such as a
+    // lowercase hex token, nor a run of digits long enough to be a PIN.
+    for (const auto part : value.tokenize(QLatin1Char('_'))) {
+        const bool letters = std::all_of(part.begin(), part.end(), [](QChar c) { return c.isLower(); });
+        const bool digits
+            = part.size() <= 3 && std::all_of(part.begin(), part.end(), [](QChar c) { return c.isDigit(); });
+        if (!letters && !digits)
+            return false;
+    }
+    return true;
 }
 
 QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength)
@@ -873,8 +914,12 @@ QString itemSubtitle(const MovieItem& item)
         const int endYear = QDate::fromString(item.endDate.left(10), Qt::ISODate).year();
         return endYear > item.year ? QStringLiteral("%1 - %2").arg(item.year).arg(endYear) : QString::number(item.year);
     }
-    if (item.itemType == QStringLiteral("Season"))
-        return QStringLiteral("Season");
+    if (item.itemType == QStringLiteral("Season")) {
+        if (item.recursiveItemCount > 0)
+            return item.recursiveItemCount == 1 ? QStringLiteral("1 episode")
+                                                : QStringLiteral("%1 episodes").arg(item.recursiveItemCount);
+        return item.year > 0 ? QString::number(item.year) : QString();
+    }
     if (item.itemType == QStringLiteral("Episode")) {
         if (!item.episodeLabel.isEmpty())
             return item.episodeLabel;

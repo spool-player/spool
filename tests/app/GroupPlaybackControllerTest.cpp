@@ -92,11 +92,26 @@ export function createSource(configuration, host) {
     const actions = [];
     let refusing = false;
     let held = false;
+    let heldGroups = false;
+    let groupItems = [{id: 'room', name: 'Movie night', participants: ['Alice']}];
     let pending = [];
+    let pendingGroups = [];
     let completed = 0;
     return {
         describe() { return {capabilities: {groupPlayback: true}}; },
-        groups() { return {items: [{id: 'room', name: 'Movie night', participants: ['Alice']}]}; },
+        setGroups(args) { groupItems = args.items || []; return {}; },
+        holdGroups(args) { heldGroups = Boolean(args.value); return {}; },
+        releaseGroups(args) {
+            const count = args && args.count ? Number(args.count) : pendingGroups.length;
+            const calls = pendingGroups.splice(0, count);
+            calls.forEach(fn => fn());
+            return {};
+        },
+        groups() {
+            const snapshot = groupItems.slice();
+            if (!heldGroups) return {items: snapshot};
+            return new Promise(resolve => pendingGroups.push(() => resolve({items: snapshot})));
+        },
         groupJoin() { return {}; },
         groupCreate() { return {}; },
         groupLeave() { actions.push({action: 'leave'}); return {}; },
@@ -211,6 +226,35 @@ void lifecycleAndAccountIsolation()
             && f.group->groups()[0].toMap().value(QStringLiteral("id"))
                 == f.hub->scoped(f.account, QStringLiteral("room")),
         "groups expose opaque account-scoped IDs");
+
+    // Overlapping refreshGroups calls must discard superseded responses without duplicating or polluting the list.
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdGroups"), { { QStringLiteral("value"), true } }));
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("setGroups"),
+        { { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("stale") },
+                { QStringLiteral("name"), QStringLiteral("Stale room") } } } } }));
+    f.group->refreshGroups();
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("setGroups"),
+        { { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("fresh") },
+                { QStringLiteral("name"), QStringLiteral("Fresh room") } } } } }));
+    f.group->refreshGroups();
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseGroups"), { { QStringLiteral("count"), 1 } }));
+    QCoreApplication::processEvents();
+    require(f.group->loadingGroups() && f.group->groups().isEmpty(),
+        "stale refresh completion must not finish loading or pollute the group list");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("releaseGroups"), { { QStringLiteral("count"), 1 } }));
+    waitUntil([&] { return !f.group->loadingGroups(); }, "latest overlapping group refresh completes");
+    require(f.group->groups().size() == 1
+            && f.group->groups()[0].toMap().value(QStringLiteral("id"))
+                == f.hub->scoped(f.account, QStringLiteral("fresh")),
+        "overlapping refreshGroups retains only the latest generation");
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("holdGroups"), { { QStringLiteral("value"), false } }));
+    QCoro::waitFor(f.hub->call(f.account, QStringLiteral("setGroups"),
+        { { QStringLiteral("items"),
+            QVariantList { QVariantMap { { QStringLiteral("id"), QStringLiteral("room") },
+                { QStringLiteral("name"), QStringLiteral("Movie night") },
+                { QStringLiteral("participants"), QStringList { QStringLiteral("Alice") } } } } } }));
     f.join();
     require(f.group->currentGroupId() == QStringLiteral("room")
             && f.group->currentGroupName() == QStringLiteral("Movie night"),
@@ -433,6 +477,50 @@ void groupRestartOfThePlayingItem()
     waitUntil([&] { return requests == 2; }, "the group starting the playing item again restarts it here too");
 }
 
+void survivingGroupReply()
+{
+    Fixture f;
+    const auto second = f.registry->finishSetup({},
+        { { "module", "fixture.group-controller" }, { "account", "second" }, { "label", "Second" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.hub->sources().size() == 2; }, "two group sources are available");
+    QCoro::waitFor(f.hub->call(f.account, "holdGroups", { { "value", true } }));
+    f.group->refreshGroups();
+    waitUntil([&] { return f.group->groups().size() == 1; }, "the second account replies first");
+    f.group->forgetAccount(second);
+    require(f.group->groups().isEmpty() && f.group->loadingGroups(),
+        "removing one account still waits for the other account's group reply");
+    QCoro::waitFor(f.hub->call(f.account, "releaseGroups"));
+    waitUntil([&] { return !f.group->loadingGroups(); }, "the surviving group request settles");
+    require(f.group->groups().size() == 1 && f.group->groups().first().toMap().value("accountId") == f.account,
+        "the other account's group reply arrives");
+    f.group->refreshGroups();
+    f.group->forgetAccount(f.account);
+    QCoro::waitFor(f.hub->call(f.account, "releaseGroups"));
+    waitUntil([&] { return !f.group->loadingGroups(); }, "a retired request no longer blocks the list");
+    require(f.group->groups().size() == 1 && f.group->groups().first().toMap().value("accountId") == second,
+        "a late reply from the removed account cannot republish its groups");
+}
+
+void removedGroupAccount()
+{
+    Fixture f;
+    f.group.reset();
+    AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    auto *group = app.group();
+    group->refreshGroups();
+    waitUntil([&] { return !group->loadingGroups() && !group->groups().isEmpty(); }, "group names loaded");
+    group->joinGroup(f.hub->scoped(f.account, "room"));
+    waitUntil([&] { return group->enabled(); }, "group joins before account removal");
+    app.revokeAccountIdentity("another-account");
+    require(group->enabled(), "removing another account leaves the group alone");
+    app.revokeAccountIdentity(f.account);
+    group->handleEvent(f.account, { { "type", "joined" }, { "groupId", "room" } });
+    require(!group->enabled() && group->currentGroupName().isEmpty() && group->participants().isEmpty()
+            && group->groups().isEmpty() && Access::timersStopped(*group),
+        "no group membership, list or late join survives removal");
+}
+
 void appRoutesRepeatAndSuppressesSleep()
 {
     Fixture f;
@@ -474,6 +562,7 @@ void appRemoteAppendGoesToGroup()
     Fixture f;
     f.group.reset();
     AppController app(&f.database, f.hub.get(), nullptr, f.player.get());
+    app.settings()->setValue(QStringLiteral("remote/acceptCommands"), true); // phones default to off
     app.group()->joinGroup(f.hub->scoped(f.account, QStringLiteral("room")));
     waitUntil([&] { return app.group()->enabled(); }, "app group joins");
     emit f.hub->accountEvent(f.account, QStringLiteral("remote"),
@@ -528,6 +617,8 @@ SPOOL_TEST_MAIN("group-playback-controller")
     queueBroadcastAndHandoff();
     clockDriftAndDisconnect();
     groupPolicyAndEndOfItem();
+    survivingGroupReply();
+    removedGroupAccount();
     appRoutesRepeatAndSuppressesSleep();
     groupRestartOfThePlayingItem();
     appRemoteAppendGoesToGroup();

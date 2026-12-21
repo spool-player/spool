@@ -578,6 +578,8 @@ export interface Events {
      * Providers must enforce who may change them. Values are booleans, not credentials or grants.
      */
     activationConfiguration: { configuration: Record<string, boolean> };
+    /** Replaces this account's health notes; an empty list clears them. Spool keeps at most 4. */
+    status: { issues: AccountIssue[] };
     group:
         | { type: 'connected' }
         | { type: 'joined' | 'update'; groupId: string; name: string; state: string; reason?: string; participants: string[]; at?: number }
@@ -590,6 +592,22 @@ export interface Events {
         | { type: 'left' }
         | { type: 'error'; code: 'group_missing' | 'access_denied' | 'create_denied' | 'join_denied' | 'disabled' | string };
     remote: RemoteCommand;
+}
+
+/** One health note about an account, shown on its card and its page. */
+export interface AccountIssue {
+    /** Stable snake_case code for diagnostics and de-duplication; never shown. */
+    code: string;
+    /** info: a note, changes nothing. warning: works, something is degraded. error: cannot be used. */
+    severity: 'info' | 'warning' | 'error';
+    /** One plain sentence, at most 120 characters, shown verbatim. No URLs or server text. */
+    summary: string;
+    /** Up to 8 lines of at most 80 characters naming what is affected and why. */
+    details?: string[];
+    /** settings opens this account's settings screen, signIn the reconnect flow, retry restarts it. */
+    action?: 'settings' | 'signIn' | 'retry';
+    /** Button label, at most 24 characters; Spool has a default per action. */
+    actionLabel?: string;
 }
 
 /** Another client asking this one to do something. */
@@ -626,8 +644,12 @@ export interface ScreenContext {
     /** Moves `items` into `rows` (a list model with `record` and `title` roles, up to 10,000 rows). */
     requestList(operation: string, args?: Record<string, Value>, append?: boolean): Promise<Record<string, Value>>;
     rows: unknown;
-    /** Login server selection; existing accounts require originGrants and host consent. */
-    allowOrigin(url: string): Promise<void>;
+    /** Login server selection; existing accounts require originGrants and host consent.
+     * `{domain: true}` asks for the URL's registrable domain and its servers (HTTPS/WSS on
+     * port 443, any subdomain) and falls back to the exact origin for a public suffix, an
+     * address, plain HTTP, a local or special-use name, or a wildcard-DNS or per-user
+     * namespace such as nip.io or plex.direct. Resolves what was granted. */
+    allowOrigin(url: string, options?: { domain?: boolean }): Promise<{ domain: string } | { origin: string }>;
     /** lanProbe: explicit login-draft consent; does not authorize an origin. */
     allowLanDiscovery(): Promise<void>;
     /** Cancel this draft's pending discovery/consent without closing password login. */

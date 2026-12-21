@@ -8,6 +8,8 @@
 #include <QQuickView>
 #include <QSet>
 #include <QVariantMap>
+
+#include <algorithm>
 #if QT_CONFIG(accessibility)
 #include <QAccessible>
 #endif
@@ -129,6 +131,57 @@ namespace {
         step(step, root, false);
     }
 
+    // A press stops at an item that accepts its button (MouseArea, Flickable,
+    // text input) or at an enabled tap handler for it, whatever its gesture
+    // policy. An item with pointer handlers accepts every button so that they
+    // see it: there the handlers decide.
+    bool takesPress(const QQuickItem *item, Qt::MouseButton button)
+    {
+        bool handlers = false;
+        for (const QObject *child : item->children()) {
+            if (!child->inherits("QQuickPointerHandler"))
+                continue;
+            handlers = true;
+            if (child->inherits("QQuickTapHandler") && child->property("enabled").toBool()
+                && (child->property("acceptedButtons").value<Qt::MouseButtons>() & button))
+                return true;
+        }
+        // MouseArea's own `enabled` shadows Item's: a disabled area ignores the
+        // press and lets it through.
+        if (item->inherits("QQuickMouseArea"))
+            return item->property("enabled").toBool()
+                && (item->property("acceptedButtons").value<Qt::MouseButtons>() & button);
+        return !handlers && (item->acceptedMouseButtons() & button);
+    }
+
+    // Visits in delivery order, topmost first: children by z (ties in
+    // declaration order), the item itself above any child with negative z.
+    QQuickItem *firstTaker(
+        QQuickItem *item, QQuickItem *target, const QPointF& point, Qt::MouseButton button, int& remaining)
+    {
+        if (!item->isVisible() || !item->isEnabled() || --remaining < 0)
+            return nullptr;
+        if (item == target)
+            return target;
+        const bool inside = item->contains(item->mapFromScene(point));
+        if (item->clip() && !inside)
+            return nullptr;
+        auto children = item->childItems();
+        std::stable_sort(children.begin(), children.end(),
+            [](const QQuickItem *left, const QQuickItem *right) { return left->z() < right->z(); });
+        bool self = false;
+        for (auto child = children.crbegin(); child != children.crend(); ++child) {
+            if (!self && (*child)->z() < 0) {
+                self = true;
+                if (inside && takesPress(item, button))
+                    return item;
+            }
+            if (QQuickItem *taker = firstTaker(*child, target, point, button, remaining))
+                return taker;
+        }
+        return !self && inside && takesPress(item, button) ? item : nullptr;
+    }
+
     // Items whose `text` may hold a secret: every secret input, everything
     // inside one (TextFieldRow's field shows its text once revealed, while the
     // row stays secret), and everything around one (a wrapper's `text` may
@@ -196,6 +249,37 @@ QJsonObject describe(const Match& match)
         { QStringLiteral("centerY"), center.y() } };
 }
 
+QQuickItem *cover(QQuickView *window, QQuickItem *target, const QPointF& point, Qt::MouseButton button)
+{
+    if (!window || !window->contentItem() || !target)
+        return nullptr;
+    int remaining = MaxItems;
+    QQuickItem *taker = firstTaker(window->contentItem(), target, point, button, remaining);
+    if (!taker || taker == target)
+        return nullptr;
+    // Dialogs and menus mount their scrims in a subtree of their own; a tap
+    // layer is a direct child of a container the control sits in. A scrim
+    // declared as the control's own sibling would pass as a tap layer: none
+    // does, and automation then reports the click as before.
+    QQuickItem *layer = taker->parentItem();
+    return layer && layer != window->contentItem() && layer->isAncestorOf(target) ? nullptr : taker;
+}
+
+QString coverName(const QQuickItem *item)
+{
+    const auto type = [](const QObject *object) {
+        return QString::fromLatin1(object->metaObject()->className()).section(QStringLiteral("_QML"), 0, 0);
+    };
+    QString name = type(item);
+    if (!item->objectName().isEmpty())
+        name += QStringLiteral(" \"%1\"").arg(item->objectName());
+    for (const QQuickItem *owner = item->parentItem(); owner; owner = owner->parentItem()) {
+        if (QByteArrayView(owner->metaObject()->className()).contains("_QML"))
+            return QStringLiteral("%1 in %2").arg(name, type(owner));
+    }
+    return name;
+}
+
 QJsonArray pendingWork(QQuickView *window)
 {
     QJsonArray pending;
@@ -232,6 +316,22 @@ QJsonArray pendingWork(QQuickView *window)
     if (loaders > 0)
         pending.append(QStringLiteral("loaders:%1").arg(loaders));
     return pending;
+}
+
+QJsonArray awaitedInput(QQuickView *window)
+{
+    QJsonArray awaiting;
+    QQuickItem *root = window ? window->rootObject() : nullptr;
+    QObject *shell = root ? root->findChild<QObject *>(QStringLiteral("appShell")) : nullptr;
+    if (!shell)
+        return awaiting;
+    if (object(shell->property("providerOverlay")))
+        awaiting.append(QStringLiteral("provider-screen"));
+    if (shell->property("networkConsentPending").toBool())
+        awaiting.append(QStringLiteral("network-consent"));
+    if (shell->property("tlsTrustPending").toBool())
+        awaiting.append(QStringLiteral("tls-trust"));
+    return awaiting;
 }
 
 }

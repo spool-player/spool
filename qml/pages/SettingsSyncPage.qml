@@ -21,7 +21,7 @@ FocusScope {
     readonly property var account: syncController.accounts.find(candidate => candidate.id === syncController.accountId)
                                    || null
     readonly property var accounts: syncController.accounts.filter(candidate => candidate.syncSupported)
-    readonly property string accountLabel: account ? String(account.syncLabel) : syncController.accountId.length ? "Account removed" :
+    readonly property string accountLabel: account ? String(account.syncLabel) : syncController.accountId.length ? "Account unavailable" :
                                                                                                                    "Choose an account"
     readonly property string status: syncController.status
     readonly property string recoveryLabel: ({

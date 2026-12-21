@@ -93,8 +93,10 @@ public:
     // Moves `items` into `rows`; the promise resolves with the rest.
     Q_INVOKABLE QJSValue requestList(const QString& operation, const QVariantMap& arguments = {}, bool append = false);
     // Login grants the viewer's chosen server; account screens require
-    // available origin grants and host-owned confirmation.
-    Q_INVOKABLE QJSValue allowOrigin(const QString& url);
+    // available origin grants and host-owned confirmation. With
+    // `{domain: true}` an account screen asks for the URL's registrable domain
+    // and its servers where one exists. Resolves {domain} or {origin}.
+    Q_INVOKABLE QJSValue allowOrigin(const QString& url, const QJSValue& options = QJSValue());
     Q_INVOKABLE QJSValue allowLanDiscovery();
     Q_INVOKABLE void cancelLanDiscovery();
     // login: {account, label, detail?, group?, configuration}

@@ -191,7 +191,8 @@ FocusScope {
             anchors.fill: parent
             visible: root.active
             enabled: visible && root.overlay !== null && !root.overlay.subtitleSettingsVisible &&
-                     !root.overlay.queuePanelVisible && !root.overlay.chaptersPanelVisible
+                     !root.overlay.queuePanelVisible && !root.overlay.browsePanelVisible &&
+                     !root.overlay.chaptersPanelVisible
             focus: enabled
             z: 3
 
@@ -222,6 +223,8 @@ FocusScope {
             z: 4
             sourceComponent: DiagnosticsOverlay {
                 route: "player"
+                anchorBottom: Player.debugOsdVisible
+                bottomInset: root.overlay && root.overlay.controlsVisible ? root.overlay.hudReservedHeight : 0
             }
         }
     }

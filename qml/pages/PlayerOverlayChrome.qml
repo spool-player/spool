@@ -12,6 +12,11 @@ Item {
 
     required property var overlay
     readonly property bool syncPlayMenuOpen: syncPlayMenu.item ? syncPlayMenu.item.menuOpen : false
+    readonly property var overflowUtilityActions: actionRow.overflowActions
+    readonly property var overflowTransportActions: actionRow.overflowTransportActions
+    readonly property real hudReservedHeight: hud.visible ? hud.height + hud.anchors.bottomMargin + root.dp(16) : 0
+    readonly property real backButtonRight: backButton.x + backButton.width
+    readonly property real backButtonTop: backButton.y
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1
@@ -168,7 +173,7 @@ Item {
         gradient: Gradient {
             GradientStop {
                 position: 0
-                color: "#99000000"
+                color: Theme.overlayScrim
             }
             GradientStop {
                 position: 1
@@ -181,13 +186,21 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: root.dp(360)
+        height: Math.min(parent.height, Math.max(root.dp(420), hud.height + hud.anchors.bottomMargin + root.dp(140)))
         visible: root.overlay.controlsVisible && !root.overlay.audioOnly
         opacity: root.overlay.audioSyncVisible ? 0.35 : 1
         gradient: Gradient {
             GradientStop {
                 position: 0
                 color: "transparent"
+            }
+            GradientStop {
+                position: 0.28
+                color: Theme.overlayScrim
+            }
+            GradientStop {
+                position: 0.55
+                color: Theme.overlayScrimMid
             }
             GradientStop {
                 position: 1
@@ -198,18 +211,20 @@ Item {
 
     Rectangle {
         id: backButton
+        objectName: "playerBackButton"
         readonly property bool focused: root.overlay.isControlsActive() && root.overlay.focusZone === "back"
         readonly property bool highlighted: focused || backHover.hovered
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.margins: root.dp(40)
-        width: root.dp(64)
+        anchors.margins: hud.compactHud ? Metrics.pageMarginPx : root.dp(40)
+        width: Math.max(Metrics.touchTargetPx, root.dp(64))
         height: width
         radius: width / 2
         visible: root.overlay.controlsVisible
-        color: highlighted ? Qt.alpha(Theme.accent, 0.2) : "transparent"
-        border.width: highlighted ? Theme.focusBorderWidth : 0
-        border.color: Theme.accent
+        color: highlighted ? Qt.tint(Theme.overlayPill, Qt.alpha(Theme.accent, 0.2)) : Theme.overlayPill
+        border.width: highlighted ? Theme.focusBorderWidth : 1
+        border.color: highlighted ? Theme.accent : Theme.overlayPillBorder
+        antialiasing: true
         Accessible.role: Accessible.Button
         Accessible.name: root.overlay.canMinimize ? qsTr("Minimize player") : qsTr("Back")
         Accessible.onPressAction: root.overlay.leavePlayback()
@@ -217,7 +232,7 @@ Item {
         MaterialIcon {
             anchors.centerIn: parent
             name: root.overlay.canMinimize ? "expand_more" : "arrow_back"
-            iconColor: backButton.highlighted ? Theme.textPrimary : Theme.textSecondary
+            iconColor: Theme.textPrimary
             iconSize: root.dp(34)
         }
 
@@ -238,14 +253,15 @@ Item {
         id: skipSegment
         overlay: root.overlay
         anchors.right: parent.right
-        anchors.rightMargin: root.dp(36)
+        anchors.rightMargin: hud.compactHud ? Metrics.pageMarginPx : root.dp(36)
         anchors.bottom: parent.bottom
         anchors.bottomMargin: upNextCard.visible ? upNextCard.anchors.bottomMargin + upNextCard.height + root.dp(12) :
-                                                   hud.width > root.dp(420) ? Math.max(root.dp(12), Math.min(
-                                                                                           root.height - height
-                                                                                           - root.dp(12), hud.height
-                                                                                           + hud.anchors.bottomMargin
-                                                                                           + root.dp(12))) : root.dp(40)
+                                                   hud.visible ? Math.max(root.dp(12), Math.min(root.height - height
+                                                                                                - root.dp(12),
+                                                                                                hud.height
+                                                                                                + hud.anchors.bottomMargin
+                                                                                                + root.dp(12))) :
+                                                                 root.dp(40)
     }
 
     PlayerUpNextOverlay {
@@ -281,7 +297,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            color: "#C9161616"
+            color: Theme.overlayFeedback
             border.width: 1
             border.color: Theme.borderStrong
         }
@@ -333,7 +349,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: width / 2
-            color: "#C9161616"
+            color: Theme.overlayFeedback
             border.width: 1
             border.color: Theme.borderStrong
         }
@@ -360,36 +376,69 @@ Item {
 
     Item {
         id: hud
+        objectName: "playerHud"
+        readonly property bool compactHud: Metrics.lane(parent.width) === "compact"
+        readonly property real baseSideMargin: compactHud ? Metrics.pageMarginPx : root.dp(52)
         // Video runs the chrome the full width of the picture it belongs to.
         // Audio sets it under the record instead, narrow and centred, which
         // symmetric margins do without fighting the left and right anchors.
-        readonly property real sideMargin: root.overlay.audioOnly ? Math.max(root.dp(52), (parent.width - root.dp(860))
-                                                                             / 2) : root.dp(52)
+        readonly property real sideMargin: root.overlay.audioOnly ? Math.max(baseSideMargin, (parent.width - root.dp(
+                                                                                                  860)) / 2) :
+                                                                    baseSideMargin
+        readonly property bool sidePanelOpen: Boolean(root.overlay.sidePanelVisible || root.overlay.queuePanelVisible
+                                                      || root.overlay.browsePanelVisible
+                                                      || root.overlay.chaptersPanelVisible)
+        readonly property real sidePanelSpace: {
+            if (!sidePanelOpen)
+                return 0
+            if (Number(root.overlay.sidePanelOccupiedWidth) > 0)
+                return Number(root.overlay.sidePanelOccupiedWidth)
+            return root.overlay.queuePanelVisible || root.overlay.browsePanelVisible ? Number(
+                                                                                           root.overlay.queuePanelWidth
+                                                                                           || 0) + Metrics.pageMarginPx
+                                                                                       + root.dp(14) : Number(
+                                                                                           root.overlay.chaptersPanelWidth
+                                                                                           || 0) + Metrics.pageMarginPx
+                                                                                       + Metrics.scaled(14)
+        }
+        readonly property bool sheetCoversHud: sidePanelOpen && (parent.width - sidePanelSpace - baseSideMargin - root.dp(
+                                                                     20)) < root.dp(180)
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: sideMargin
-        // Shorten beside the queue rather than sliding under it. The seek bar
-        // and transport row already fill their width, so they simply narrow.
-        anchors.rightMargin: sideMargin + (root.overlay.queuePanelVisible ? root.overlay.queuePanelWidth + root.dp(24) :
-                                                                            root.overlay.chaptersPanelVisible
-                                                                            ? root.overlay.chaptersPanelWidth + root.dp(
-                                                                                  24) : 0)
-        anchors.bottomMargin: root.dp(52)
-        height: root.overlay.audioOnly ? root.dp(176) : root.dp(276)
-        // Below this there is no transport bar left worth drawing, only a
-        // mangled one.
-        visible: root.overlay.controlsVisible && width > root.dp(420)
+        anchors.leftMargin: sidePanelOpen ? baseSideMargin : sideMargin
+        // Shorten beside any open right-hand sheet rather than sliding under it.
+        // The seek bar and transport row already fill their width, so they narrow cleanly.
+        anchors.rightMargin: sidePanelOpen ? Math.min(parent.width - anchors.leftMargin, Math.max(sideMargin,
+                                                                                                  sidePanelSpace
+                                                                                                  + root.dp(20))) :
+                                             sideMargin
+        // Make room for at least one scrollable row in a short window.
+        readonly property bool tightDropdown: menuDialog.visible && menuDialog.dropdown && root.height
+                                              < actionRow.implicitHeight + root.dp(210)
+        anchors.bottomMargin: tightDropdown ? root.dp(4) : compactHud ? Metrics.pageMarginPx : root.dp(52)
+        height: Math.max(root.overlay.audioOnly ? root.dp(176) : root.dp(276), hudColumn.implicitHeight)
+        visible: root.overlay.controlsVisible && !sheetCoversHud
 
         ColumnLayout {
-            anchors.fill: parent
+            id: hudColumn
+            // Two rows of controls need more than the fixed height, so they
+            // grow upward from the foot instead.
+            height: actionRow.singleRow && !hud.compactHud ? parent.height : undefined
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
             // A title on its own sits closer to the clock beneath it; a
             // metadata line in between earns the wider gap.
-            spacing: metadataLine.visible ? root.dp(16) : root.dp(8)
+            spacing: hud.tightDropdown ? 0 : metadataLine.visible ? root.dp(16) : root.dp(8)
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: root.dp(20)
+                // A short dropdown can share the heading's space, but Back
+                // and the clock still need to be legible beside it.
+                visible: !menuDialog.visible || !menuDialog.dropdown || root.height >= actionRow.implicitHeight
+                         + root.dp(330)
 
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -402,8 +451,8 @@ Item {
                     AppText {
                         Layout.fillWidth: true
                         Layout.preferredHeight: visible ? Math.ceil(implicitHeight) : 0
-                        visible: !root.overlay.audioOnly && (!root.overlay.episodeQueue
-                                                             || root.overlay.showEpisodeTitle)
+                        visible: !root.overlay.audioOnly && (!root.overlay.episodeQueue || root.overlay.showEpisodeTitle)
+                                 && text.length > 0
 
                         text: root.overlay.overlayTitle
                         color: Theme.textPrimary
@@ -429,12 +478,14 @@ Item {
             }
 
             PlayerSeekBar {
+                id: seekBar
+                compact: hud.tightDropdown
                 overlay: root.overlay
             }
 
             PlayerTransportBar {
                 id: actionRow
-                Layout.topMargin: metadataLine.visible ? 0 : root.dp(8)
+                Layout.topMargin: metadataLine.visible || hud.tightDropdown ? 0 : root.dp(8)
                 overlay: root.overlay
             }
 
@@ -490,21 +541,97 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            color: menuDialog.dropdown ? "transparent" : "#99000000"
+            color: menuDialog.dropdown ? "transparent" : Theme.overlayScrim
             MouseArea {
                 anchors.fill: parent
                 onClicked: root.overlay.closeMenu()
             }
         }
 
-        // Reading menuDialog.visible keeps the placement bound to the moment
-        // the menu opens, when the button it hangs from has settled.
-        readonly property rect settingsButton: {
-            const target = actionRow.actionTarget("debug")
-            if (!menuDialog.visible || !target)
+        // Reading menuDialog.visible, menuKind and root size keeps the placement
+        // bound to the moment the menu opens or the bar reflows.
+        readonly property rect anchorButton: {
+            void root.width
+            void root.height
+            void actionRow.singleRow
+            void actionRow.y
+            void hudColumn.y
+            void hud.y
+            if (!menuDialog.visible)
+                return Qt.rect(0, 0, 0, 0)
+            const target = actionRow.actionTarget(root.overlay.menuKind) || actionRow.actionTarget("debug")
+            if (!target)
                 return Qt.rect(0, 0, 0, 0)
             const origin = target.mapToItem(menuDialog, 0, 0)
             return Qt.rect(origin.x, origin.y, target.width, target.height)
+        }
+
+        readonly property real seekBarTop: {
+            void root.width
+            void root.height
+            void hud.y
+            void hud.height
+            void seekBar.y
+            void hudColumn.y
+            if (!menuDialog.visible)
+                return hud.y
+            if (seekBar.visible)
+                return seekBar.mapToItem(menuDialog, 0, 0).y
+            return anchorButton.height > 0 ? anchorButton.y : hud.y
+        }
+
+        readonly property real dropdownBottom: {
+            const buttonTop = anchorButton.height > 0 ? anchorButton.y : seekBarTop
+            return Math.min(buttonTop, seekBarTop) - root.dp(10)
+        }
+
+        readonly property real dropdownInset: hud.tightDropdown ? root.dp(4) : root.dp(16)
+        readonly property real dropdownMaxHeight: Math.max(0, dropdownBottom - dropdownInset)
+
+        // Measure with the hinting AppText draws with: on Windows that makes
+        // the text wider.
+        FontMetrics {
+            id: dropdownLabelFont
+            font.family: Typography.sans
+            font.hintingPreference: Typography.sansHinting
+            font.pixelSize: Metrics.metaSizePx + 2
+            font.weight: Font.DemiBold
+        }
+
+        FontMetrics {
+            id: dropdownDetailFont
+            font.family: Typography.sans
+            font.hintingPreference: Typography.sansHinting
+            font.pixelSize: Metrics.metaSizePx + 1
+            font.weight: Font.Normal
+        }
+
+        readonly property real dropdownDesiredWidth: {
+            if (!menuDialog.visible || !menuDialog.dropdown)
+                return root.dp(340)
+            const options = root.overlay.menuOptions || []
+            const rowMargins = Metrics.scaled(20)
+            const bodyMargins = root.dp(20)
+            const checkWidth = Metrics.scaled(32)
+            const scrollAllowance = menuScrollBar.implicitWidth
+            const stepperW = Math.max(Metrics.touchTargetPx, Metrics.scaled(34)) * 2 + Math.max(Metrics.touchTargetPx,
+                                                                                                Metrics.scaled(54))
+                  + Metrics.scaled(12)
+            let widest = root.dp(220)
+            for (let i = 0; i < options.length; ++i) {
+                const label = String(root.overlay.menuLabel(options[i]) || "")
+                const detail = String(root.overlay.menuDetail(i) || "")
+                const textW = Math.ceil(Math.max(dropdownLabelFont.advanceWidth(label), dropdownDetailFont.advanceWidth(
+                                                     detail)))
+                const hasStepper = root.overlay.debugAction(i) === "speed"
+                const needed = textW + rowMargins + bodyMargins + scrollAllowance + (hasStepper ? stepperW : checkWidth)
+                      + root.dp(8)
+                if (needed > widest)
+                    widest = needed
+            }
+            // In the text's own unit: dp shrinks with the window and the labels do
+            // not, so a dp limit could be narrower than the speed row.
+            return Math.min(Metrics.scaled(440), widest)
         }
 
         Surface {
@@ -512,14 +639,16 @@ Item {
             objectName: "playerOptionMenu"
             readonly property int automationRepeatFocusIndex: root.overlay.menuKind === "repeat"
                                                               ? menuList.currentIndex : -1
-            width: Math.min(parent.width - root.dp(32), root.dp(menuDialog.dropdown ? 340 : 660))
-            height: Math.min(parent.height - root.dp(64), menuBody.implicitHeight + menuBody.anchors.margins * 2)
-            // Centre on the button rather than hanging off the screen edge,
-            // clamped so the panel stays inside a narrow window.
+            width: Math.min(parent.width - root.dp(32), menuDialog.dropdown ? menuDialog.dropdownDesiredWidth : root.dp(
+                                                                                  660))
+            height: Math.min(menuDialog.dropdown ? menuDialog.dropdownMaxHeight : (parent.height - root.dp(64)),
+                             menuBody.implicitHeight + menuBody.anchors.margins * 2)
+            // Centre on the button that opened it rather than hanging off the
+            // screen edge, clamped so the panel stays inside a narrow window.
             x: {
                 if (!menuDialog.dropdown)
                     return (parent.width - width) / 2
-                const button = menuDialog.settingsButton
+                const button = menuDialog.anchorButton
                 if (button.width <= 0)
                     return parent.width - width - root.dp(52)
                 const centred = button.x + (button.width - width) / 2
@@ -528,9 +657,7 @@ Item {
             y: {
                 if (!menuDialog.dropdown)
                     return (parent.height - height) / 2
-                const button = menuDialog.settingsButton
-                const bottom = button.height > 0 ? button.y : hud.y
-                return Math.max(root.dp(16), bottom - height - root.dp(10))
+                return Math.max(menuDialog.dropdownInset, menuDialog.dropdownBottom - height)
             }
             elevated: true
             clip: true
@@ -541,7 +668,7 @@ Item {
             ColumnLayout {
                 id: menuBody
                 anchors.fill: parent
-                anchors.margins: menuDialog.dropdown ? root.dp(10) : root.dp(20)
+                anchors.margins: menuDialog.dropdown ? root.dp(hud.tightDropdown ? 4 : 10) : root.dp(20)
                 spacing: menuDialog.dropdown ? root.dp(6) : root.dp(12)
 
                 AppText {
@@ -596,7 +723,14 @@ Item {
                                                                                              index) === "sleep"
                                                                                          ? "playerSleepDetail" : ""
                         compact: menuDialog.dropdown || root.overlay.touchscreenControls
+                        labelElide: menuDialog.dropdown ? Text.ElideMiddle : Text.ElideRight
                         checked: root.overlay.menuItemSelected(index)
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.name: detail ? label + ", " + detail : label
+                        Accessible.focusable: true
+                        Accessible.focused: highlighted && visible
+                        Accessible.checked: checked
+                        Accessible.onPressAction: root.overlay.activateMenuItem(index)
                         highlighted: menuList.currentIndex === index
                         stepperVisible: root.overlay.debugAction(index) === "speed"
                         stepperEnabled: !root.overlay.syncPlayActive

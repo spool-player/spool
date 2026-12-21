@@ -3,8 +3,10 @@
 #include "LibraryPrefetchController.h"
 #include "LibraryQuery.h"
 
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QJsonDocument>
 #include <QSettings>
 #include <algorithm>
 #include <cmath>
@@ -225,6 +227,7 @@ void BrowseSessionController::reset()
 void BrowseSessionController::resetPaging(const QString& cacheKey)
 {
     clearStale();
+    clearLoadError();
     m_cacheKey = cacheKey;
     m_loadingMore = false;
     m_hasMore = false;
@@ -243,6 +246,7 @@ void BrowseSessionController::beginRefresh()
     // The caller retires in-flight fetches, not the rows already on screen.
     // Keep loaded blocks and the index, but free slots owned by those fetches.
     clearStale();
+    clearLoadError();
     m_blockTimer.stop();
     cancelPendingRetries();
     m_pendingBlocks.clear();
@@ -306,6 +310,8 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
 {
     QElapsedTimer applyTimer;
     applyTimer.start();
+    if (!append && missingFirstPage(page))
+        throw std::runtime_error("invalid_pagination");
     if (!page.exhausted
         && (!page.nextCursor || page.nextCursor->isEmpty() || (append && m_seenCursors.contains(*page.nextCursor)))) {
         m_loadingMore = false;
@@ -315,6 +321,7 @@ void BrowseSessionController::setPage(const PagedMovieItems& page, const QString
     }
     if (!append)
         m_seenCursors.clear();
+    clearLoadError();
     if (!page.exhausted)
         m_seenCursors.insert(*page.nextCursor);
     m_nextCursor = page.exhausted ? std::nullopt : page.nextCursor;
@@ -712,6 +719,35 @@ void BrowseSessionController::setLoadingMore(bool loading)
     emit pagingChanged();
 }
 
+bool BrowseSessionController::failLoad(const QString& message)
+{
+    setLoadingMore(false);
+    if (m_items.rowCount() > 0)
+        return false;
+    const QString normalized = message.trimmed().isEmpty()
+        ? QStringLiteral("Spool could not complete this action. Try again.")
+        : message.trimmed();
+    if (m_loadError != normalized) {
+        m_loadError = normalized;
+        emit loadErrorChanged();
+    }
+    return true;
+}
+
+void BrowseSessionController::clearLoadError()
+{
+    if (m_loadError.isEmpty())
+        return;
+    m_loadError.clear();
+    emit loadErrorChanged();
+}
+
+void BrowseSessionController::retry()
+{
+    clearLoadError();
+    emit reloadRequested();
+}
+
 void BrowseSessionController::prefetchVisibleRange(int firstIndex, int lastIndex)
 {
     if (firstIndex < 0 || lastIndex < firstIndex || m_items.rowCount() <= 0)
@@ -778,7 +814,19 @@ void BrowseSessionController::enterLibrary(
     m_seriesId.clear();
     m_seasonId.clear();
     m_descriptor = BrowseDescriptor::library(library.id, library.collectionType, library.name);
-    m_query = normalizedLibraryQuery(QSettings().value(m_libraryViewKey, defaultQuery).toMap());
+    QSettings settings;
+    if (!settings.contains(m_libraryViewKey)) {
+        // The original view key hashed the pair together. Move the viewer's
+        // choices once, when both opaque IDs are available again.
+        const auto pair = QJsonDocument::fromVariant(QVariantList { accountId, library.id });
+        const auto digest = QCryptographicHash::hash(pair.toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+        const auto previous = QStringLiteral("browse/libraryViews/v1/") + QString::fromLatin1(digest.toHex());
+        if (settings.contains(previous)) {
+            settings.setValue(m_libraryViewKey, settings.value(previous));
+            settings.remove(previous);
+        }
+    }
+    m_query = normalizedLibraryQuery(settings.value(m_libraryViewKey, defaultQuery).toMap());
     m_observedGenres.clear();
     m_observedYears.clear();
     m_filterOptions.clear();

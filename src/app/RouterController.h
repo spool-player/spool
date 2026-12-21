@@ -35,6 +35,7 @@ public:
     void requestRecoveryOnNextLaunch(const QString& reason);
     void markCleanShutdown();
 
+    void resetForViewerChange(bool active);
     Q_INVOKABLE void reset(const QString& route = QStringLiteral("home"), const QVariantMap& args = {});
     Q_INVOKABLE void push(const QString& route, const QVariantMap& args = {});
     Q_INVOKABLE void replace(const QString& route, const QVariantMap& args = {});

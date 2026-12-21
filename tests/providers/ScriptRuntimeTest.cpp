@@ -791,6 +791,83 @@ SPOOL_TEST_MAIN("script-runtime")
     runtime.reset();
     rejects(std::move(shutdownPending), "shutdown settles retained operations");
 
+    {
+        // Home asks for every row at once: past eight running operations an
+        // account's calls wait rather than fail, each freed slot goes to the
+        // next waiting scope in turn, and a waiting call is cancelled with its
+        // scope or its source.
+        ScriptRuntime burst(entry, QVariantMap {});
+        for (const char *id : { "a", "b", "c" })
+            QCoro::waitFor(burst.addSource(id, {}, {}));
+        const auto started
+            = [&] { return QCoro::waitFor(burst.call("b", "startedHeld")).value("started").toStringList(); };
+        // Lets the oldest held operation finish and returns what then started.
+        const auto releaseOne = [&] {
+            const qsizetype before = started().size();
+            QCoro::waitFor(burst.call("b", "releaseHeld"));
+            QElapsedTimer wait;
+            wait.start();
+            QStringList now = started();
+            while (now.size() == before && wait.elapsed() < 5000)
+                now = started();
+            return now;
+        };
+        std::vector<QCoro::Task<QVariantMap>> calls;
+        for (int index = 1; index <= 10; ++index)
+            calls.push_back(burst.call("a", "hold", { { "label", QStringLiteral("home%1").arg(index) } }, "home"));
+        calls.push_back(burst.call("a", "hold", { { "label", "search" } }, "search"));
+        auto cancelled = burst.call("a", "hold", { { "label", "cancelled" } }, "cancelled");
+        require(started().size() == 8, "an account runs eight operations and the rest wait");
+        burst.cancelScope("a", "cancelled");
+        rejects(std::move(cancelled), "cancelling a scope drops its waiting operations");
+        require(releaseOne().last() == "home9", "a freed slot starts the oldest waiting scope's next call");
+        require(releaseOne().last() == "search", "the next slot goes to the next scope, not the same scope again");
+        while (started().size() < 11)
+            releaseOne();
+        for (int index = 0; index < 11; ++index)
+            QCoro::waitFor(burst.call("b", "releaseHeld"));
+        QStringList finished;
+        for (auto& call : calls)
+            finished.append(QCoro::waitFor(std::move(call)).value("label").toString());
+        require(finished.size() == 11 && finished.contains("search") && !started().contains("cancelled"),
+            "every waiting call runs once a slot frees, and a cancelled one never runs");
+
+        // The wait is bounded: past 64 waiting calls an account's next call fails.
+        std::vector<QCoro::Task<QVariantMap>> flood;
+        for (int index = 0; index < 8 + 64; ++index)
+            flood.push_back(burst.call("c", "hold", { { "label", "flood" } }));
+        started();
+        rejects(burst.call("c", "hold", { { "label", "overflow" } }), "an account's waiting calls are bounded");
+        burst.removeSource("c");
+        for (auto& call : flood)
+            rejects(std::move(call), "removing a source settles its running and waiting calls");
+    }
+
+    {
+        // The worker can be busy for a while, so a burst posted meanwhile sits
+        // in the cross-thread mailbox unread. Home posts one call per library
+        // at once: past 64 unread, the mailbox used to fail calls the worker
+        // would have queued, so a large library left its rows empty.
+        ScriptRuntime stalled(entry, QVariantMap {});
+        for (const char *id : { "a", "b" })
+            QCoro::waitFor(stalled.addSource(id, {}, {}));
+        auto busy = stalled.call("b", "busy", { { "milliseconds", 200 } });
+        std::vector<QCoro::Task<QVariantMap>> burst;
+        for (int index = 0; index < 8 + 64; ++index)
+            burst.push_back(stalled.call("a", "hold", { { "label", "row" } }));
+        QCoro::waitFor(std::move(busy));
+        QElapsedTimer wait;
+        wait.start();
+        int released = 0;
+        while (released < 8 + 64 && wait.elapsed() < 10000) {
+            if (QCoro::waitFor(stalled.call("b", "releaseHeld")).value("released").toBool())
+                ++released;
+        }
+        for (auto& call : burst)
+            QCoro::waitFor(std::move(call));
+        require(released == 8 + 64, "a burst posted while the worker is busy waits rather than fails");
+    }
+
     for (const QString method : { QStringLiteral("spin"), QStringLiteral("asyncSpin"), QStringLiteral("timerSpin") }) {
         ScriptRuntime runaway(entry, QVariantMap {});
         QCoro::waitFor(runaway.addSource("a", {}, {}));

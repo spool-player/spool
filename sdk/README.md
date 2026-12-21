@@ -38,8 +38,9 @@ assets/            icon and anything else the screens show
 ```
 
 - A provider with a `login` screen needs an account; one without is added straight away.
-- `origins` are reachable by every account; `*` allows any HTTP(S) origin. Anything else an account
-  reaches is what its login screen allowed with `provider.allowOrigin(url)`.
+- `origins` are reachable by every account; `*` allows any HTTP(S) origin, and plays from any public
+  HTTPS host (see `originGrants` for playback). Anything else an account reaches is what its login
+  screen allowed with `provider.allowOrigin(url)`.
 - `actions` appear in the item menu for the listed types and run through `runItemAction`.
 - Packages use `.szo` (Spool Zstandard Object): unchanged ustar compressed with zstd,
   at most 16 MiB, 512 files, 32 MiB expanded. Paths are relative, without hidden parts,
@@ -77,7 +78,7 @@ no Node or browser globals, and Qt's engine lacks some newer built-ins such as `
 | Limit | |
 | --- | --- |
 | Uninterrupted script | 500 ms of worker CPU time, socket callbacks included; I/O, descheduling and Spool's one-time TLS setup do not count. Exceeding it turns the module off until restarted |
-| Operation | settles within 15 s; eight in flight per account |
+| Operation | settles within 15 s of starting; eight run at once per account, and up to 64 more wait their turn (scopes take turns) before `operation_limit` |
 | HTTP | four at once per operation and four on the source host; up to 64 more wait in order (their 10 s deadline starts when sent), past that `request_limit`; 1 MiB bodies, 8 MiB responses, redirects returned not followed, no cookies |
 | Sockets | `host.socket` on the source host, four per account |
 | Timers | `host.delay`: 0–60 s on the source host, 0–10 s in an operation, 16 pending |
@@ -312,6 +313,31 @@ closed contexts see an empty map. Gate optional controls with
 the native host and provider must still enforce account permissions and consent.
 Private `activate` is never callable through `request()` or `requestList()`.
 
+## Account health
+
+Tell Spool how an account is doing with `host.emit('status', {issues})` (see
+`AccountIssue` in `provider.d.ts`). Each report replaces the last; an empty list
+clears it. It needs no capability, may be sent while the account starts, and
+ends when the account stops. Spool keeps at most 4 issues, drops any issue with
+an unknown severity or action or a code outside `^[a-z][a-z0-9_]{0,47}$`, and
+drops summaries over 120 characters, detail lines over 80 (8 at most) and labels
+over 24 that span lines or contain `://`.
+
+```js
+host.emit('status', {issues: [
+    {code: 'addons_blocked', severity: 'warning', summary: '1 add-on needs a streaming server',
+     details: ['Example Add-on'], action: 'settings', actionLabel: 'Review add-ons'},
+    {code: 'addons_unused', severity: 'info', summary: "1 add-on isn't used by Spool",
+     details: ['Local Files: plays files on the other device only']},
+]});
+```
+
+Use `info` for something the viewer cannot change, so it never nags; `warning`
+for something degraded that they can fix; `error` when the account cannot be
+used. A `warning` or `error` with an action becomes the card's button and marks
+Accounts in the nav bar. Spool adds its own issues for sign-in, connection and
+failing catalogue reads, so do not repeat those.
+
 ## Testing
 
 ```
@@ -330,6 +356,14 @@ install it from a link to the repository: GitHub resolves to
 `releases/latest/download/spool-provider.json`, GitLab to
 `-/releases/permalink/latest/downloads/spool-provider.json`, and any other site to
 `/spool-provider.json` at the address given. Installed providers are updated from the same place.
+
+`feed --notes "Fixes add-on skipping."` adds what changed: one plain line of at most 300
+characters, without links. Spool shows it as "What's new" after the update and beside an update
+it offers; a feed without notes is normal.
+
+An update that declares more `capabilities` or `origins` than the installed release is installed
+automatically only from the official store. From the community store or a link it waits until the
+viewer approves the added access.
 
 Feed entries carry `format: 3` from the validated manifest and have no `api`
 field. The same format discriminator applies to the feed and package; no
@@ -505,6 +539,37 @@ origin. A host-owned confirmation names the provider, account and origin,
 including an unencrypted-HTTP warning. Approval updates the worker allowlist
 and persists without restarting the source; denial or stale consent grants
 nothing. Certificate trust remains separate.
+
+`provider.allowOrigin(url, { domain: true })` asks instead for the URL's
+registrable domain and its servers: "Allow real-debrid.com and its servers?".
+Approval lets the account reach that domain and every subdomain over HTTPS and
+WSS on port 443, from `host.http`, sockets and the player; another port needs
+its own exact grant. The registrable
+domain comes from the Public Suffix List. A host that is itself a public suffix
+(`github.io`, `vercel.app`), an IP address, plain HTTP, a local-network name, a
+special-use name (`.test`, `.invalid`, `.onion`, `.internal`, `example.com`) or
+a wildcard-DNS or per-user namespace (`nip.io`, `sslip.io`, `xip.io`,
+`traefik.me`, `localtest.me`, `lvh.me`, `plex.direct`) gets the exact-origin
+prompt instead. The promise resolves `{ domain }` when a
+domain was granted and `{ origin }` otherwise; without the option it resolves
+`{ origin }`. Grants stay per account.
+
+A playback `resolve` URL must be on an origin the account was granted. A
+manifest `*` origin covers public HTTPS hosts. A new media host asks the viewer
+the same way, for its registrable domain where it has one, and the play
+continues once they allow it. The host refuses it with
+`origin_denied` and does not ask when the account lacks `originGrants`, the URL
+is plain HTTP and the account has no HTTP origin, or the host is on the local
+network and the account has no local origin. The local-network rule reads the
+literal host (loopback, private, link-local, unique-local and carrier-grade NAT
+addresses, `localhost`, `.local`): a DNS name that resolves to a private address
+asks like any other.
+
+A `resolve` URL that plays from the device needs no origin: a `file:` URL without
+a host, or a path with no scheme. Paths are opened as local files and are never
+resolved against the account's server, so return absolute HTTP(S) URLs for server
+media. A network share (`//host/…`) and any other scheme are refused with
+`origin_denied`.
 
 `lanProbe` is available only to a login draft after explicit
 `provider.allowLanDiscovery()` consent. `host.probeLocalHttp` probes at most

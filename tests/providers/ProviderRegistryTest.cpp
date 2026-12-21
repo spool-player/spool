@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <thread>
 
@@ -473,7 +474,7 @@ void profileStartupChoices()
                 && problems.isEmpty(),
             "an explicit switch reports one actionable error on the profile, not a second toast");
         registry.removeAccount(offline);
-        require(row(registry, offline).isEmpty(), "a profile that never opened can be removed");
+        waitUntil([&] { return row(registry, offline).isEmpty(); }, "a profile that never opened can be removed");
 
         const QVariantMap erin { { QStringLiteral("module"), QStringLiteral("fixture.test") },
             { QStringLiteral("account"), QStringLiteral("erin") },
@@ -501,7 +502,8 @@ void profileStartupChoices()
         require(registry.finishSetup({}, erin) == slow, "retrying keeps the same profile");
         waitUntil([&] { return row(registry, slow).value(QStringLiteral("pending")).toBool(); }, "a retry is pending");
         registry.removeAccount(slow);
-        require(row(registry, slow).isEmpty() && registry.sourceRunning(bob), "a pending profile can be removed");
+        waitUntil([&] { return row(registry, slow).isEmpty() && registry.sourceRunning(bob); },
+            "a pending profile can be removed");
     }
     {
         ProviderRegistry registry(&database);
@@ -541,6 +543,235 @@ void deviceNameForLaterRuntimes()
     require(device.value(QStringLiteral("name")) == QStringLiteral("Living Room")
             && device.value(QStringLiteral("id")) == QStringLiteral("device-1"),
         "a runtime started after the rename registers under the new name and the same identifier");
+}
+
+QStringList issueCodes(const ProviderRegistry& registry, const QString& id)
+{
+    QStringList codes;
+    for (const QVariant& issue : row(registry, id).value(QStringLiteral("issues")).toList())
+        codes.append(issue.toMap().value(QStringLiteral("code")).toString());
+    return codes;
+}
+
+QVariantMap issueOf(const ProviderRegistry& registry, const QString& id, const QString& code)
+{
+    for (const QVariant& issue : row(registry, id).value(QStringLiteral("issues")).toList()) {
+        if (issue.toMap().value(QStringLiteral("code")) == code)
+            return issue.toMap();
+    }
+    return {};
+}
+
+QVariantMap issue(const QString& code, const QString& severity, const QString& summary, QVariantMap extra = {})
+{
+    extra.insert(QStringLiteral("code"), code);
+    extra.insert(QStringLiteral("severity"), severity);
+    extra.insert(QStringLiteral("summary"), summary);
+    return extra;
+}
+
+// Accounts report their health with the `status` event, and the registry adds
+// what it saw itself: catalogue reads that keep failing. Both reach the
+// Accounts page through Providers.accounts[].issues.
+void accountHealth()
+{
+    stage("account health");
+    QTemporaryDir directory;
+    require(directory.isValid(), "account health temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "account health database opens");
+    QCoro::waitFor(database.schemaVersionAsync());
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    auto package = ProviderFixture::package(QStringLiteral("fixture.test"), QStringLiteral("3.0.0"));
+    package.files["logic/provider.mjs"] = R"JS(
+export function createSource(config, sourceHost) {
+    let failure = config.failure || '';
+    return {
+        describe() {
+            if (config.earlyStatus)
+                sourceHost.emit('status', config.earlyStatus);
+            return sourceHost.delay(config.describeDelay || 0).then(function() { return {}; });
+        },
+        emitStatus(args) { sourceHost.emit('status', args.payload); return {}; },
+        fail(args) { failure = args.code; return {}; },
+        libraries() {
+            if (failure) throw new Error(failure);
+            return {items: [{id: 'lib', title: 'Shelf', collectionType: 'movies'}]};
+        },
+        latest() {
+            if (failure) throw new Error(failure);
+            return {items: [], exhausted: true};
+        },
+        signOut() { return {}; }
+    };
+}
+)JS";
+    QCoro::waitFor(registry.install(std::move(package)));
+    int changes = 0;
+    QObject::connect(&registry, &ProviderRegistry::accountsChanged, [&changes] { ++changes; });
+    int started = 0;
+    QObject::connect(&registry, &ProviderRegistry::sourceStarted, [&started] { ++started; });
+
+    stage("account health: status sent while starting");
+    const QVariantMap early { { QStringLiteral("issues"),
+        QVariantList { issue(QStringLiteral("early_note"), QStringLiteral("info"), QStringLiteral("Started.")) } } };
+    const QString alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server-1"), {},
+        QVariantMap { { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("earlyStatus"), early },
+            { QStringLiteral("describeDelay"), 50 } });
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("early_note") }; },
+        "a status sent before the account is published is kept");
+    require(row(registry, alice).value(QStringLiteral("kind")) == QStringLiteral("account"),
+        "an account without a server address is account-type");
+
+    stage("account health: reports are decoded");
+    // ProviderIssueTest owns the bounds; this checks the event goes through them.
+    const QVariantList reported {
+        issue(QStringLiteral("Bad-Code"), QStringLiteral("warning"), QStringLiteral("Bad code.")),
+        issue(QStringLiteral("addons_blocked"), QStringLiteral("warning"), QStringLiteral("2 add-ons can't be used."),
+            { { QStringLiteral("details"), QVariantList { QStringLiteral("Example Add-on") } },
+                { QStringLiteral("action"), QStringLiteral("settings") },
+                { QStringLiteral("actionLabel"), QStringLiteral("Review add-ons") } }),
+    };
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"),
+        { { QStringLiteral("payload"), QVariantMap { { "issues", reported } } } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("addons_blocked") }; },
+        "an invalid issue is dropped and a valid one is kept");
+    const QVariantMap blocked = issueOf(registry, alice, QStringLiteral("addons_blocked"));
+    require(blocked.value(QStringLiteral("details")).toStringList() == QStringList { QStringLiteral("Example Add-on") }
+            && blocked.value(QStringLiteral("actionLabel")) == QStringLiteral("Review add-ons"),
+        "a reported issue reaches the account row whole");
+
+    stage("account health: unchanged reports are quiet");
+    const QVariantMap one { { QStringLiteral("issues"),
+        QVariantList { issue(QStringLiteral("only_one"), QStringLiteral("warning"), QStringLiteral("Degraded.")) } } };
+    const QVariantMap two { { QStringLiteral("issues"),
+        QVariantList { issue(QStringLiteral("only_two"), QStringLiteral("warning"), QStringLiteral("Degraded.")) } } };
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), one } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("only_one") }; },
+        "a new report replaces the last");
+    const int before = changes;
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), one } }));
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"),
+        { { QStringLiteral("payload"), QVariantMap { { QStringLiteral("issues"), QStringLiteral("none") } } } }));
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), two } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("only_two") }; },
+        "the report after an unchanged one arrives");
+    require(changes == before + 1, "an unchanged or malformed report changes nothing and emits nothing");
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"),
+        { { QStringLiteral("payload"), QVariantMap { { QStringLiteral("issues"), QVariantList {} } } } }));
+    waitUntil([&] { return issueCodes(registry, alice).isEmpty(); }, "an empty list clears the report");
+
+    stage("account health: cleared on stop");
+    QCoro::waitFor(registry.callSource(alice, QStringLiteral("emitStatus"), { { QStringLiteral("payload"), one } }));
+    waitUntil([&] { return issueCodes(registry, alice) == QStringList { QStringLiteral("only_one") }; },
+        "a report before the restart");
+    int restarted = started;
+    registry.restartAccount(alice);
+    waitUntil([&] { return started > restarted && registry.sourceRunning(alice); }, "the account restarts");
+    require(issueCodes(registry, alice) == QStringList { QStringLiteral("early_note") },
+        "the stopped generation's report goes, while the new one's own report stays");
+
+    stage("account health: catalogue failures");
+    const QString bob = signIn(registry, QStringLiteral("bob"), QStringLiteral("server-2"));
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("item_not_found") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries fail");
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") },
+        "a failing catalogue read raises an issue");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("request_timeout") } }));
+    require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10)).isEmpty(), "latest fails");
+    QVariantMap failing = issueOf(registry, bob, QStringLiteral("libraries_failing"));
+    require(failing.value(QStringLiteral("severity")) == QStringLiteral("warning")
+            && failing.value(QStringLiteral("summary")) == QStringLiteral("Some of this library isn't loading.")
+            && failing.value(QStringLiteral("details")).toStringList()
+                == QStringList { QStringLiteral("Libraries: the server couldn't find it."),
+                    QStringLiteral("Recently added: the server took too long.") }
+            && failing.value(QStringLiteral("action")) == QStringLiteral("retry"),
+        "each failing operation is named in plain words");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Recently added: the server took too long.") },
+        "an operation's next success forgets its failure");
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10));
+    require(issueCodes(registry, bob).isEmpty(), "the issue goes once every operation succeeds");
+
+    // latest and browse run once per library: one library's success must not
+    // hide another's failure, nor flip the issue on and off.
+    const QVariantMap libraryA { { QStringLiteral("parentId"), QStringLiteral("library-a") } };
+    const QVariantMap libraryB { { QStringLiteral("parentId"), QStringLiteral("library-b") } };
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("request_timeout") } }));
+    require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryA, 10)).isEmpty(),
+        "library A's latest fails");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    int quiet = changes;
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryB, 10));
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") } && changes == quiet,
+        "library B's success keeps library A's failure and emits nothing");
+    QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"), libraryA, 10));
+    require(issueCodes(registry, bob).isEmpty(), "library A's own success clears it");
+
+    // The memory is bounded: the least recently failing library is forgotten.
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("item_not_found") } }));
+    for (int i = 0; i < 17; ++i) {
+        const QVariantMap library { { QStringLiteral("parentId"), QStringLiteral("library-%1").arg(i) } };
+        require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), library, 10)).isEmpty(),
+            "a library's latest fails");
+    }
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    quiet = changes;
+    QCoro::waitFor(registry.callSourceMediaPage(
+        bob, QStringLiteral("latest"), { { QStringLiteral("parentId"), QStringLiteral("library-0") } }, 10));
+    require(changes == quiet, "the oldest of 17 failures was already forgotten");
+    for (int i = 1; i < 16; ++i)
+        QCoro::waitFor(registry.callSourceMediaPage(bob, QStringLiteral("latest"),
+            { { QStringLiteral("parentId"), QStringLiteral("library-%1").arg(i) } }, 10));
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("libraries_failing") },
+        "the newest failure is still remembered");
+    QCoro::waitFor(registry.callSourceMediaPage(
+        bob, QStringLiteral("latest"), { { QStringLiteral("parentId"), QStringLiteral("library-16") } }, 10));
+    require(issueCodes(registry, bob).isEmpty(), "and goes on its own success");
+
+    // Spool's own queue limit says nothing about the account.
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("operation_limit") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries are turned away");
+    require(issueCodes(registry, bob).isEmpty(), "Spool's own queue limit is not the account's health");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("rate_window_limit") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries hit a limit");
+    require(issueOf(registry, bob, QStringLiteral("libraries_failing")).value(QStringLiteral("details")).toStringList()
+            == QStringList { QStringLiteral("Libraries: the provider reported an error.") },
+        "a limit Spool does not know is not called unreadable");
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("fail"), { { QStringLiteral("code"), QString() } }));
+    QCoro::waitFor(registry.callSource(bob, QStringLiteral("libraries")));
+
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("network_error") } }));
+    require(!failure(registry.callSource(bob, QStringLiteral("libraries"))).isEmpty(), "libraries cannot connect");
+    require(issueCodes(registry, bob) == QStringList { QStringLiteral("connection_failed") }
+            && issueOf(registry, bob, QStringLiteral("connection_failed")).value(QStringLiteral("action"))
+                == QStringLiteral("retry"),
+        "a connection failure is its own issue and not also a library one");
+
+    stage("account health: retry");
+    QCoro::waitFor(registry.callSource(
+        bob, QStringLiteral("fail"), { { QStringLiteral("code"), QStringLiteral("invalid_result") } }));
+    require(!failure(registry.callSourceMediaPage(bob, QStringLiteral("latest"), {}, 10)).isEmpty(), "latest fails");
+    require(issueCodes(registry, bob).contains(QStringLiteral("libraries_failing")), "a library issue to retry");
+    restarted = started;
+    registry.retryAccount(bob);
+    require(!issueCodes(registry, bob).contains(QStringLiteral("libraries_failing")),
+        "trying again forgets the remembered failures at once");
+    waitUntil([&] { return started > restarted && registry.sourceRunning(bob); }, "trying again restarts the account");
+    require(issueCodes(registry, bob).isEmpty(), "the restarted account starts healthy");
 }
 
 } // namespace
@@ -669,7 +900,9 @@ void failedAccountSaveKeepsTheCredential()
 
         SpoolTests::refuseDurableWrites(database, statePath);
         registry.removeAccount(kept);
-        waitUntil([&] { return !find(registry, QStringLiteral("Kept")); }, "the removal runs in the session");
+        require(row(registry, kept).value("removing").toBool(), "the removal runs in the session");
+        waitUntil([&] { return registry.sourceRunning(kept) && !row(registry, kept).value("removing").toBool(); },
+            "a failed save brings the active profile back");
         waitUntil([&] { return !database.unsavedReason().isEmpty(); }, "the refused save stops the session saving");
         waitUntil([&] { return notices.contains(database.unsavedReason()); }, "and tells the user why");
 
@@ -1014,6 +1247,7 @@ SPOOL_TEST_MAIN("provider-registry")
     profileStartupChoices();
     deviceNameForLaterRuntimes();
     savedAccountDetailFollowsDescribe();
+    accountHealth();
     optionalCapabilityApproval();
     newAccountsNeverShareAScope();
     stage("legacy migration, sign-in and source calls");
@@ -1083,7 +1317,7 @@ SPOOL_TEST_MAIN("provider-registry")
             registry.setAccountEnabled(id, false);
             registry.removeAccount(id);
         }
-        require(registry.accountList().empty(), "migrated accounts can be removed");
+        waitUntil([&] { return registry.accountList().empty(); }, "migrated accounts can be removed");
 
         bool denied = false;
         auto *probe = qobject_cast<ProviderUiContext *>(registry.beginSetup(QStringLiteral("fixture.test")));
@@ -1213,7 +1447,18 @@ SPOOL_TEST_MAIN("provider-registry")
 
     QCoro::waitFor(registry.uninstall(QStringLiteral("spool.jellyfin")));
     require(registry.module(QStringLiteral("spool.jellyfin")), "a bundled provider cannot be removed");
+    const auto removed = registry.keptAccountIds();
+    QSet<QString> revoked;
+    QSet<QString> restarting;
+    const auto restart = QObject::connect(
+        &registry, &ProviderRegistry::sourceRestarting, [&](const QString& id) { restarting.insert(id); });
+    const auto removal = QObject::connect(
+        &registry, &ProviderRegistry::accountIdentityRevoked, [&](const QString& id) { revoked.insert(id); });
     QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.test")));
+    QObject::disconnect(removal);
+    QObject::disconnect(restart);
+    require(restarting.isEmpty(), "uninstall never suspends watched writes for a removed identity");
+    require(revoked == removed, "uninstall revokes every account, including the disabled viewer");
     require(!registry.module(QStringLiteral("fixture.test")) && registry.accountList().empty()
             && !QDir(installs).exists(QStringLiteral("fixture.test")),
         "removing a provider removes its files and accounts");
@@ -1231,6 +1476,7 @@ export function createSource(config, sourceHost) {
     let infoCalls = 0, writes = 0, preferenceWrites = 0;
     let maximum = 64, conditional = false, document = {found:false};
     let preferences = {audioLanguage:'en', subtitleMode:'None'};
+    let mediaUrl = '', mediaStreams = [];
     const offers = config.label === 'Alice' ? {speedTest: true, suggestions: true, originGrants: true,
         playbackPreferences:true, settingsStorage:true, search:true, reporting:true}
         : {speedTest: false, suggestions: true, search:true, reporting:true};
@@ -1241,6 +1487,8 @@ export function createSource(config, sourceHost) {
         state() { return {calls, capabilities: sourceHost.capabilities}; },
         offers(args) { sourceHost.emit('capabilitiesChanged', {capabilities: args.capabilities}); return {}; },
         fetch(args, host) { return host.http(args.url); },
+        media(args) { mediaUrl = args.url; mediaStreams = args.streams || []; return {}; },
+        resolve() { return {url: mediaUrl, variantId: 'original', streams: mediaStreams}; },
         discoverMore(args, host) {
             if (args.inspect) return {ready: sourceHost.capabilities.lanProbe === true};
             return host.probeLocalHttp(args);
@@ -1456,7 +1704,7 @@ export function createSource(config, sourceHost) {
     const auto askOrigin = [&](const QUrl& url, const QString& scope = QString()) {
         consentSettled = consentApproved = false;
         registry.requestAccountOrigin(extendedAlice, url, scope)
-            .then([&] { consentSettled = consentApproved = true; },
+            .then([&](const QUrl&) { consentSettled = consentApproved = true; },
                 [&](const std::exception&) { consentSettled = true; });
         waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "host origin prompt opens");
     };
@@ -1498,6 +1746,243 @@ export function createSource(config, sourceHost) {
         "existing operations can immediately use the approved worker origin");
     QCoro::waitFor(registry.requestAccountOrigin(extendedAlice, peer));
     require(registry.networkConsent().isEmpty(), "an already approved exact origin needs no new prompt");
+
+    // allowOrigin(url, {domain: true}): what was granted comes back.
+    QUrl grantedEntry;
+    const auto askDomain = [&](const char *url) {
+        grantedEntry = QUrl();
+        registry.requestAccountOrigin(extendedAlice, QUrl(QString::fromLatin1(url)), {}, true)
+            .then([&](const QUrl& entry) { grantedEntry = entry; }, [](const std::exception&) {});
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "a domain request opens the host prompt");
+        const QVariantMap consent = registry.networkConsent();
+        registry.resolveNetworkConsent(consent.value("id").toString(), true);
+        waitUntil([&] { return !grantedEntry.isEmpty(); }, "an allowed domain request settles");
+        return consent;
+    };
+    const QVariantMap domainConsent = askDomain("https://api.example-debrid.com/v1/unrestrict");
+    require(domainConsent.value("kind") == "domain" && domainConsent.value("domain") == "example-debrid.com"
+            && grantedEntry == QUrl("https://example-debrid.com/*")
+            && registry.accountOriginAllowed(extendedAlice, QUrl("https://cdn4.example-debrid.com/f.mkv")),
+        "a domain request names the registrable domain and resolves with it");
+    const QVariantMap exactConsent = askDomain("https://media.example-addon.vercel.app/x");
+    require(exactConsent.value("kind") == "domain" && exactConsent.value("domain") == "example-addon.vercel.app"
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://other.vercel.app/x")),
+        "a domain request under a public suffix stops at the suffix's registrable label");
+    const QVariantMap suffixConsent = askDomain("https://vercel.app/x");
+    require(suffixConsent.value("kind") == "origin" && grantedEntry == QUrl("https://vercel.app"),
+        "a domain request for a bare public suffix asks for and grants only the exact origin");
+    const QVariantMap plexConsent = askDomain("https://192-168-1-20.0123abcd.plex.direct:32400/library");
+    require(plexConsent.value("kind") == "origin"
+            && grantedEntry == QUrl("https://192-168-1-20.0123abcd.plex.direct:32400")
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://10-0-0-7.0123abcd.plex.direct:32400/x")),
+        "a per-user or wildcard-DNS namespace is granted one server at a time");
+    // An exact grant for the host does not settle a later domain request.
+    askOrigin(QUrl("https://media.example-exact.net/x"));
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return consentSettled; }, "the exact grant settles");
+    const QVariantMap upgradeConsent = askDomain("https://media.example-exact.net/x");
+    require(upgradeConsent.value("kind") == "domain" && grantedEntry == QUrl("https://example-exact.net/*")
+            && registry.accountOriginAllowed(extendedAlice, QUrl("https://other.example-exact.net/x")),
+        "a domain request on an exactly granted host still asks for and stores the domain");
+
+    stage("playback on a media origin the account was not granted");
+    // Offers follow the configured label: Dora can be granted origins, and
+    // reaches only HTTPS and public hosts until she is.
+    const QString dora = signIn(registry, "dora", "capability-d", {},
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "dora-secret" } });
+    struct Play {
+        bool settled = false;
+        QString error;
+        QString url;
+        QStringList subtitles;
+    };
+    const auto play = [&](const QString& account, const QString& url, const QVariantList& streams = {}) {
+        QCoro::waitFor(registry.callSource(account, "media", { { "url", url }, { "streams", streams } }));
+        auto result = std::make_shared<Play>();
+        MovieItem item;
+        item.id = SourceHub::scoped(account, QStringLiteral("film"));
+        hub.playback()
+            ->resolvePlayback(item, false)
+            .then(
+                [result](const PlaybackSession& session) {
+                    result->settled = true;
+                    result->url = session.url;
+                    for (const MediaStreamInfo& stream : session.mediaStreams)
+                        result->subtitles.append(stream.deliveryUrl);
+                },
+                [result](const std::exception& error) {
+                    result->settled = true;
+                    result->error = QString::fromLatin1(error.what());
+                });
+        waitUntil([&] { return result->settled || !registry.networkConsent().isEmpty(); },
+            "playback either settles or asks for the media host");
+        return result;
+    };
+    const QString mediaHost = QStringLiteral("https://media.example.invalid");
+    auto asked = play(dora, mediaHost + "/film.mp4?signature=private");
+    require(!asked->settled && registry.networkConsent().value("kind") == "origin"
+            && registry.networkConsent().value("origin") == mediaHost
+            && registry.networkConsent().value("account") == "Dora",
+        "an ungranted media origin opens the host consent prompt naming that exact origin");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return asked->settled; }, "allowing the media host lets the play go on");
+    require(asked->error.isEmpty() && asked->url == mediaHost + "/film.mp4?signature=private"
+            && find(registry, "Dora")->origins.contains(QUrl(mediaHost))
+            && registry.accountOriginAllowed(dora, QUrl(mediaHost + "/other.mp4"))
+            && !registry.accountOriginAllowed(extendedAlice, QUrl(mediaHost + "/other.mp4")),
+        "the play resumes with the resolved URL and the grant persists for this account only");
+    const auto again = play(dora, mediaHost + "/next.mp4");
+    require(again->settled && again->error.isEmpty() && registry.networkConsent().isEmpty(),
+        "a granted media origin plays without asking again");
+    auto denied = play(dora, QStringLiteral("https://elsewhere.example.invalid/film.mp4"));
+    require(!denied->settled, "each new media host asks");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitUntil([&] { return denied->settled; }, "denial settles the play");
+    require(denied->error == "origin_denied"
+            && !find(registry, "Dora")->origins.contains(QUrl("https://elsewhere.example.invalid")),
+        "a denied media host fails the play and grants nothing");
+    for (const QString& refused :
+        { QStringLiteral("http://plain.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
+            QStringLiteral("https://[fd00::1]/film.mp4"), QStringLiteral("https://[::ffff:10.0.0.7]/film.mp4"),
+            QStringLiteral("https://localhost/film.mp4"), QStringLiteral("https://nas.local/film.mp4"),
+            QStringLiteral("https://user:secret@media.example.invalid/x") }) {
+        const auto result = play(dora, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "plain HTTP, local-network hosts and malformed URLs are refused for an HTTPS account without asking");
+    }
+    // The manifest has no origins, and Carol cannot be granted any: a file on
+    // the device has no origin to grant.
+    for (const QString& account : { dora, extendedCarol }) {
+        for (const QString& local : { QStringLiteral("film.wav"), QStringLiteral("media/My film.mkv"),
+                 QStringLiteral("/srv/film.mkv"), QStringLiteral("file:///srv/film.mkv") }) {
+            const auto result = play(account, local);
+            require(result->settled && result->error.isEmpty() && result->url == local
+                    && registry.networkConsent().isEmpty(),
+                "a file on the device plays without an origin grant");
+        }
+    }
+    for (const QString& refused : { QStringLiteral("//nas/share/film.mkv"), QStringLiteral(R"(\\nas\share\film.mkv)"),
+             QStringLiteral("file://nas/share/film.mkv"), QStringLiteral("file:////nas/share/film.mkv"),
+             QStringLiteral("file:///%2Fnas/share/film.mkv"), QStringLiteral("file:///%5Cnas/share/film.mkv"),
+             QStringLiteral("smb://nas/share/film.mkv"), QStringLiteral("ftp://media.example.invalid/film.mkv"),
+             QStringLiteral("edl://https://elsewhere.example.invalid/film.mkv"),
+             QStringLiteral("concat:https://elsewhere.example.invalid/film.mkv") }) {
+        const auto result = play(dora, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "a network share or another scheme is not a file on the device");
+    }
+    const auto subtitle = [](const QString& url) {
+        return QVariantMap { { "type", "Subtitle" }, { "codec", "srt" }, { "external", true }, { "url", url } };
+    };
+    const auto subtitled = play(dora, QStringLiteral("file:///srv/film.mkv"),
+        { subtitle(QStringLiteral("file:///srv/film.srt")), subtitle(QStringLiteral("file:////nas/share/film.srt")),
+            subtitle(QStringLiteral("https://elsewhere.example.invalid/film.srt")) });
+    require(subtitled->settled && subtitled->subtitles == QStringList { QStringLiteral("file:///srv/film.srt") },
+        "a file on the device loads subtitles from the device only");
+    // Alice reaches a plain-HTTP loopback server, so a LAN media host may be asked about.
+    auto lan = play(extendedAlice, QStringLiteral("http://192.168.1.20:8096/film.mp4"));
+    require(!lan->settled && registry.networkConsent().value("origin") == "http://192.168.1.20:8096"
+            && registry.networkConsent().value("unencrypted").toBool(),
+        "an account on a local HTTP server is asked about a local HTTP media host");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitUntil([&] { return lan->settled; }, "denying the LAN media host settles the play");
+    const auto ungrantable = play(extendedCarol, mediaHost + "/film.mp4");
+    require(ungrantable->settled && ungrantable->error == "origin_denied" && registry.networkConsent().isEmpty(),
+        "an account that cannot be granted origins never plays an ungranted one");
+    // A media host with a registrable domain is asked for once, for the
+    // domain and its servers.
+    auto edge = play(dora, QStringLiteral("https://edge7.cdn.example-media.net/film.mp4"));
+    require(!edge->settled && registry.networkConsent().value("kind") == "domain"
+            && registry.networkConsent().value("domain") == "example-media.net",
+        "a media host with a registrable domain asks for the domain and its servers");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+    waitUntil([&] { return edge->settled; }, "allowing the domain lets the play go on");
+    require(edge->error.isEmpty() && find(registry, "Dora")->origins.contains(QUrl("https://example-media.net/*"))
+            && registry.accountOriginAllowed(dora, QUrl("https://example-media.net/x"))
+            && !registry.accountOriginAllowed(dora, QUrl("http://edge7.example-media.net/x"))
+            && !registry.accountOriginAllowed(dora, QUrl("https://example-media.net.evil.test/x"))
+            && !registry.accountOriginAllowed(extendedAlice, QUrl("https://edge7.example-media.net/x")),
+        "the domain grant covers its servers over HTTPS, for this account only");
+    const auto sibling = play(dora, QStringLiteral("https://edge9.example-media.net/next.mp4"));
+    require(sibling->settled && sibling->error.isEmpty() && registry.networkConsent().isEmpty(),
+        "another server of a granted domain plays without asking");
+    auto suffix = play(dora, QStringLiteral("https://github.io/film.mp4"));
+    require(!suffix->settled && registry.networkConsent().value("kind") == "origin"
+            && registry.networkConsent().value("origin") == "https://github.io",
+        "a host that is itself a public suffix is only ever granted exactly");
+    registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), false);
+    waitUntil([&] { return suffix->settled; }, "denying the suffix host settles the play");
+    registry.removeAccount(dora);
+    waitUntil([&] { return !find(registry, QStringLiteral("Dora")); }, "the media-origin account is removed");
+    // Signing in again names the account's server, never a granted domain.
+    const QString erin = signIn(registry, "erin", "capability-e", {},
+        QVariantMap {
+            { QStringLiteral("label"), QStringLiteral("Alice") }, { QStringLiteral("token"), "erin-secret" } });
+    const auto serverOrigin = [&] {
+        auto *again = qobject_cast<ProviderUiContext *>(
+            registry.beginSetup(QStringLiteral("fixture.test"), erin, QStringLiteral("reconnect")));
+        require(again, "signing in again opens setup");
+        const QString origin = again->arguments().value("setupContext").toMap().value("serverOrigin").toString();
+        again->close();
+        return origin;
+    };
+    for (const auto& [url, domain] : { std::pair { "https://cdn.example-first.net/x", true },
+             std::pair { "https://server.example-second.net", false } }) {
+        registry.requestAccountOrigin(erin, QUrl(QString::fromLatin1(url)), {}, domain)
+            .then([](const QUrl&) { }, [](const std::exception&) { });
+        waitUntil([&] { return !registry.networkConsent().isEmpty(); }, "the server origin request asks");
+        registry.resolveNetworkConsent(registry.networkConsent().value("id").toString(), true);
+        waitUntil([&] { return registry.accountOriginAllowed(erin, QUrl(QString::fromLatin1(url))); },
+            "the server origin request is granted");
+        require(serverOrigin() == (domain ? QString() : QStringLiteral("https://server.example-second.net")),
+            "a granted domain is never handed to sign-in as the server");
+    }
+    registry.removeAccount(erin);
+    waitUntil([&] { return !find(registry, QStringLiteral("Erin")); }, "the server-origin account is removed");
+
+    stage("a provider allowed any origin plays from public HTTPS hosts");
+    // `*` was approved at install for every HTTP(S) origin, with no grants
+    // to ask for: public HTTPS plays, plain HTTP and the local network do not.
+    auto wildcardPackage = ProviderFixture::package(QStringLiteral("fixture.wildcard"));
+    auto wildcardManifest = QJsonDocument::fromJson(wildcardPackage.files.value("manifest.json")).object();
+    wildcardManifest.insert("origins", QJsonArray { "*" });
+    wildcardPackage.files["manifest.json"] = QJsonDocument(wildcardManifest).toJson();
+    wildcardPackage.manifest = *ProviderManifest::parse(wildcardPackage.files.value("manifest.json"));
+    wildcardPackage.files["logic/provider.mjs"] = R"JS(
+export function createSource() {
+    let mediaUrl = '';
+    return {
+        describe() { return {capabilities: {suggestions: true}}; },
+        media(args) { mediaUrl = args.url; return {}; },
+        resolve() { return {url: mediaUrl}; },
+        signOut() { return {}; }
+    };
+}
+)JS";
+    QCoro::waitFor(registry.install(std::move(wildcardPackage)));
+    const QString anywhere = registry.finishSetup({},
+        { { QStringLiteral("module"), QStringLiteral("fixture.wildcard") },
+            { QStringLiteral("account"), QStringLiteral("default") },
+            { QStringLiteral("label"), QStringLiteral("Any\n\nwhere\u202e") } });
+    waitUntil([&] { return registry.sourceRunning(anywhere); }, "the any-origin account starts");
+    require(find(registry, "Any where"), "a provider's account label loses line breaks and direction overrides");
+    const auto cdn = play(anywhere, QStringLiteral("https://cdn.example.invalid/film.mp4"));
+    require(cdn->settled && cdn->error.isEmpty() && cdn->url == "https://cdn.example.invalid/film.mp4"
+            && registry.networkConsent().isEmpty()
+            && !find(registry, "Any where")->origins.contains(QUrl("https://cdn.example.invalid")),
+        "a public HTTPS host plays under `*` without asking or granting");
+    for (const QString& refused :
+        { QStringLiteral("http://cdn.example.invalid/film.mp4"), QStringLiteral("https://192.168.1.20/film.mp4"),
+            QStringLiteral("https://nas.local./film.mp4"), QStringLiteral("https://100.101.102.103/film.mp4"),
+            QStringLiteral("https://[64:ff9b::a00:7]/film.mp4") }) {
+        const auto result = play(anywhere, refused);
+        require(result->settled && result->error == "origin_denied" && registry.networkConsent().isEmpty(),
+            "`*` does not cover plain HTTP or the local network, including CGNAT and NAT64 forms");
+    }
+    registry.removeAccount(anywhere);
+    waitUntil([&] { return !find(registry, QStringLiteral("Any where")); }, "the any-origin account is removed");
+    QCoro::waitFor(registry.uninstall(QStringLiteral("fixture.wildcard")));
 
     auto *lanDraft = qobject_cast<ProviderUiContext *>(registry.beginSetup("fixture.test"));
     const QString lanSource = lanDraft->sourceId();

@@ -32,6 +32,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -65,10 +66,13 @@ LibraryItem makeLibrary(const QString& id, const QString& name, const QString& c
 class TestCatalog final : public Catalog, public SearchSource {
 public:
     std::optional<std::vector<MovieItem>> episodeRows;
+    bool failContext = false;
     QString scopeKey = QStringLiteral("test-scope");
     std::vector<MovieItem> resumeRows;
     std::vector<MovieItem> nextUpRows;
     QHash<QString, std::vector<MovieItem>> latestRows;
+    // What the source holds now, for lookups by ID.
+    QHash<QString, MovieItem> current;
     std::shared_ptr<QPromise<std::vector<MovieItem>>> pendingResume;
     std::shared_ptr<QPromise<MovieItem>> pendingDetails;
     QHash<QString, std::shared_ptr<QPromise<std::vector<MovieItem>>>> pendingLatest;
@@ -125,6 +129,8 @@ public:
             auto awaitable = qCoro(future);
             co_return co_await awaitable.takeResult();
         }
+        if (current.contains(itemId))
+            co_return current.value(itemId);
         MovieItem item;
         item.id = itemId;
         item.title = QStringLiteral("Episode One");
@@ -138,6 +144,8 @@ public:
     QCoro::Task<std::vector<MovieItem>> fetchSeasons(QString seriesId, QString) override
     {
         Q_UNUSED(seriesId);
+        if (failContext)
+            throw std::runtime_error("offline");
         MovieItem season;
         season.id = QStringLiteral("season-1");
         season.title = QStringLiteral("Season 2");
@@ -152,6 +160,8 @@ public:
     {
         Q_UNUSED(seriesId);
         Q_UNUSED(seasonId);
+        if (failContext)
+            throw std::runtime_error("offline");
         if (episodeRows)
             co_return std::vector<MovieItem>(*episodeRows);
         MovieItem episode;
@@ -347,8 +357,12 @@ public:
 
     QCoro::Task<std::vector<MovieItem>> fetchItemsByIds(QStringList itemIds) override
     {
-        Q_UNUSED(itemIds);
-        co_return std::vector<MovieItem> {};
+        std::vector<MovieItem> items;
+        for (const QString& id : std::as_const(itemIds)) {
+            if (current.contains(id))
+                items.push_back(current.value(id));
+        }
+        co_return items;
     }
 
     // SearchSource
@@ -508,6 +522,163 @@ bool waitForPersonRows(ContentModelController& controller, int timeoutMs)
     return !controller.personItemsBusy();
 }
 
+// What this session recorded for an item outranks the source only until the
+// source reports a change to it. Another device's progress has to reach Home
+// and the open details page, and resume from the right place.
+void sourceChangesReplaceLocalState()
+{
+    constexpr qint64 second = 10'000'000;
+    TestCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    Spool::LibraryListModel libraries;
+    HomeModelController home(nullptr, &catalog, &prefetch, libraries);
+    ContentModelController content(&catalog, &prefetch);
+    Spool::UserItemStateController state(nullptr, nullptr, &home, &content, nullptr, &catalog);
+    MovieItem first;
+    first.id = QStringLiteral("account01:episode-1");
+    first.seriesId = QStringLiteral("account01:series-1");
+    first.seasonId = QStringLiteral("account01:season-1");
+    first.itemType = QStringLiteral("Episode");
+    first.seasonNumber = 1;
+    first.episodeNumber = 1;
+    first.runtimeTicks = 3000 * second;
+    MovieItem next = first;
+    next.id = QStringLiteral("account01:episode-2");
+    next.episodeNumber = 2;
+    const auto onSource = [&](qint64 seconds, bool played) {
+        first.resumeTicks = seconds * second;
+        first.played = played;
+        catalog.current.insert(first.id, first);
+        catalog.current.insert(next.id, next);
+        catalog.episodeRows = std::vector<MovieItem> { first, next };
+        catalog.resumeRows = played ? std::vector<MovieItem> {} : std::vector<MovieItem> { first };
+        catalog.nextUpRows = played ? std::vector<MovieItem> { next } : std::vector<MovieItem> {};
+    };
+    const auto shows = [&](qint64 seconds) {
+        const auto& rows = content.detailSeasons()->movies();
+        return home.resumeItems()->count() == 1 && home.resumeItems()->get(0).resumeTicks == seconds * second
+            && content.detailItem().resumeTicks == seconds * second && !rows.empty()
+            && rows.front().resumeTicks == seconds * second;
+    };
+    const auto settle = [](int milliseconds = 700) {
+        // By default past the burst window, so a refresh that was due has run.
+        QEventLoop wait;
+        QTimer::singleShot(milliseconds, &wait, &QEventLoop::quit);
+        wait.exec();
+    };
+
+    onSource(60, false);
+    home.refresh({});
+    content.loadDetailRows(first.id, first.itemType, first.seriesId, first.seasonId);
+    content.loadItemDetail(first.id);
+    waitUntil([&] { return shows(60); }, "the source's position shows before anything plays here");
+
+    state.recordPlaybackStopped(first, first.id, 600 * second, false, {}, 7);
+    require(shows(600), "a stop here shows its own position at once");
+    onSource(60, false);
+    state.noteSourceChange(first.id);
+    settle();
+    require(shows(600), "a change cannot undo a stop the source has not accepted yet");
+
+    // That stop never gets through, but a later one does. The source announces
+    // it before its own lists have caught up.
+    state.recordPlaybackStopped(first, first.id, 660 * second, false, {}, 8);
+    state.playbackStopAccepted(8);
+    state.noteSourceChange(first.id);
+    settle();
+    require(shows(660), "an early echo of our own stop does not bring the old position back");
+
+    onSource(2400, false);
+    waitUntil([&] { return shows(2400); }, "progress made on another device replaces this session's");
+
+    state.setRefreshHeld(true);
+    onSource(0, true);
+    state.noteSourceChange(first.id);
+    settle();
+    require(shows(2400), "nothing is fetched while the player covers the pages");
+    state.setRefreshHeld(false);
+    waitUntil([&] { return home.resumeItems()->count() == 0 && content.detailItem().played; },
+        "an episode finished on another device leaves Continue Watching");
+    require(home.nextUpItems()->count() == 1 && home.nextUpItems()->get(0).id == next.id
+            && content.detailSeasons()->get(0).played,
+        "its successor is next up and its row is ticked");
+
+    // Without a socket echo, the server's own completion threshold still wins.
+    state.recordPlaybackStopped(first, first.id, 120 * second, false, {}, 9);
+    state.playbackStopAccepted(9);
+    onSource(0, true);
+    settle(3200);
+    MovieItem probe = first;
+    require(!catalog.applyLocalPlaybackState(probe) && content.detailItem().played && !home.resumeItems()->count(),
+        "an accepted stop without an echo reconciles the server's completion decision");
+    onSource(900, false);
+    state.refreshFromSource();
+    waitUntil([&] { return shows(900); }, "coming back to the app shows what changed meanwhile");
+}
+
+void changesDuringDetailLoad()
+{
+    TestCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    ContentModelController content(&catalog, &prefetch);
+    MovieItem old;
+    old.id = QStringLiteral("movie");
+    auto gate = std::make_shared<QPromise<MovieItem>>();
+    gate->start();
+    catalog.pendingDetails = gate;
+    content.loadItemDetail(old.id);
+    content.refreshItems([&](const QString& id) { return id == old.id; });
+    catalog.current[old.id] = old;
+    catalog.current[old.id].favorite = true;
+    catalog.pendingDetails.reset();
+    gate->addResult(old);
+    gate->finish();
+    waitUntil([&] { return !content.detailItemBusy() && content.detailItem().favorite; },
+        "a change during initial detail load fetches the newer state");
+}
+
+void splitRefresh(bool rowFirst)
+{
+    TestCatalog catalog;
+    LibraryPrefetchController prefetch(&catalog);
+    ContentModelController content(&catalog, &prefetch);
+    MovieItem a;
+    a.id = "a";
+    a.itemType = "Episode";
+    a.mediaFileId = "file";
+    a.seriesId = "series";
+    a.episodeNumber = 1;
+    a.runtimeTicks = 600'000'000;
+    a.played = true;
+    MovieItem b = a;
+    b.id = "b";
+    b.episodeNumber = 2;
+    catalog.episodeRows = Spool::collapseMultiEpisodeItems({ a, b });
+    catalog.current.insert(b.id, b);
+    content.loadDetailRows(b.id, b.itemType, a.seriesId, {});
+    content.loadItemDetail(b.id);
+    require(content.detailItem().played, "the split file starts watched");
+    a.played = b.played = false;
+    a.resumeTicks = 300'000'000;
+    a.favorite = true;
+    catalog.current.insert(a.id, a);
+    catalog.current.insert(b.id, b);
+    auto gate = std::make_shared<QPromise<MovieItem>>();
+    if (rowFirst) {
+        gate->start();
+        catalog.pendingDetails = gate;
+    }
+    content.refreshItems([&](const QString& id) { return id == a.id; });
+    if (rowFirst) {
+        gate->addResult(b);
+        gate->finish();
+    }
+    waitUntil([&] { return !content.detailItemBusy(); }, "split detail refresh completes");
+    for (const auto& item : { content.detailItem(), content.detailSeasonAt(0) })
+        require(item.favorite && !item.played && item.resumeTicks == a.resumeTicks,
+            "the split row and detail show the aggregate in either reply order");
+}
+
 } // namespace
 
 SPOOL_TEST_MAIN("content-model-controller")
@@ -664,6 +835,20 @@ SPOOL_TEST_MAIN("content-model-controller")
     loadEpisodeContext(QStringLiteral("season-1"), QStringLiteral("Season"));
     require(controller.detailContextInitialIndex() == 4,
         "season details should begin at resumable progress before an earlier unwatched gap");
+    QString error;
+    const auto connection = QObject::connect(
+        &controller, &ContentModelController::errorOccurred, [&](const QString& message) { error = message; });
+    catalog.failContext = true;
+    loadEpisodeContext("season-1", "Season");
+    require(!error.isEmpty() && episodes->rowCount() == 6 && controller.detailContextInitialIndex() == 4
+            && controller.detailSeasonOptions()->rowCount() == 1,
+        "a failed reload reports the problem and keeps the same season, selection and options");
+    loadEpisodeContext("season-2", "Season");
+    require(episodes->rowCount() == 0 && controller.detailSeasonOptions()->rowCount() == 0
+            && controller.detailContextInitialIndex() == 0,
+        "a different title never inherits rows from the last one");
+    QObject::disconnect(connection);
+    catalog.failContext = false;
     loadEpisodeContext(seasonEpisodes[1].id, QStringLiteral("Episode"));
     require(controller.detailContextInitialIndex() == 1,
         "episode details should begin at the current opaque episode id, even if it was watched");
@@ -1148,6 +1333,11 @@ SPOOL_TEST_MAIN("content-model-controller")
                 && multiHome.resumeItems()->get(0).resumeTicks == 900'000'000,
             "resume shelf must deduplicate split episode items sharing mediaFileId");
     }
+
+    sourceChangesReplaceLocalState();
+    changesDuringDetailLoad();
+    splitRefresh(true);
+    splitRefresh(false);
 
     return EXIT_SUCCESS;
 }

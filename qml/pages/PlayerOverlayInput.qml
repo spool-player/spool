@@ -92,26 +92,37 @@ Item {
         }
         if (!repeat && !cycleKey)
             downRepeats = 0
+        // Controls normally appear on release. An Android TV whose quick
+        // presses are paired into a hold sends no release until they stop, so
+        // a repeated press has to raise them too.
+        if (repeat && !overlay.controlsVisible && action === Shortcuts.ShowControls) {
+            overlay.showControls(key === Qt.Key_Up && overlay.segmentPromptVisible ? "skip" : "timeline")
+            return true
+        }
         return false
     }
 
     function handleControlsKey(key) {
         const zone = overlay.focusZone
+        const visibleActions = overlay.barActions !== undefined ? overlay.barActions : overlay.actions
+        const timelineFocusable = overlay.canSeek
         if (key === Qt.Key_Up) {
-            overlay.showControls(zone === "actions" ? "timeline" : zone === "timeline" && overlay.segmentPromptVisible
-                                                      ? "skip" : "back")
+            overlay.showControls(zone === "actions" ? (timelineFocusable ? "timeline" : (overlay.segmentPromptVisible
+                                                                                         ? "skip" : "back")) : zone
+                                                      === "timeline" && overlay.segmentPromptVisible ? "skip" : "back")
             return true
         }
         if (key === Qt.Key_Down) {
-            if (zone === "actions" && overlay.actions[overlay.actionIndex] === "pause") {
+            if (zone === "actions" && visibleActions[overlay.actionIndex] === "pause") {
                 overlay.openAudioSync()
                 return true
             }
-            if (zone === "timeline")
+            if (zone === "timeline" || (!timelineFocusable && (zone === "back" || segmentFocused)))
                 overlay.actionIndex = overlay.pauseActionIndex
-            overlay.showControls(zone === "back" && overlay.segmentPromptVisible ? "skip" : zone === "back"
-                                                                                   || segmentFocused ? "timeline" :
-                                                                                                       "actions")
+            overlay.showControls(zone === "back" && overlay.segmentPromptVisible ? "skip" : (zone === "back"
+                                                                                             || segmentFocused)
+                                                                                   && timelineFocusable ? "timeline" :
+                                                                                                          "actions")
             return true
         }
         if (key === Qt.Key_Left) {
@@ -135,7 +146,7 @@ Item {
             else if (overlay.focusZone === "timeline")
                 overlay.seekBy(10)
             else if (overlay.focusZone === "actions")
-                overlay.actionIndex = Math.min(overlay.actions.length - 1, overlay.actionIndex + 1)
+                overlay.actionIndex = Math.min(visibleActions.length - 1, overlay.actionIndex + 1)
             overlay.showControls(overlay.focusZone)
             return true
         }

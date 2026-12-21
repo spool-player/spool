@@ -126,6 +126,19 @@ bool LibraryListModel::moveLibrary(int from, int to)
     return true;
 }
 
+void LibraryListModel::forgetLibraries(const std::function<bool(const QString&)>& owned)
+{
+    QSettings settings;
+    auto order = settings.value(QLatin1String(libraryOrderKey)).toStringList();
+    if (order.removeIf(owned))
+        settings.setValue(QLatin1String(libraryOrderKey), order);
+    if (m_hiddenIds.removeIf(owned)) {
+        settings.setValue(QLatin1String(hiddenLibrariesKey), m_hiddenIds);
+        emit hiddenLibraryIdsChanged();
+        emit hiddenLibrariesChanged();
+    }
+}
+
 void LibraryListModel::saveOrder() const
 {
     // Retain slots for temporarily disconnected accounts, including hidden

@@ -9,12 +9,13 @@ T.Control {
     property bool pointerHovered: hover.hovered
     property string text: ""
     property string captionObjectName: ""
+    property int minimumWidth: Metrics.scaled(132)
     signal clicked
     readonly property color foreground: !enabled ? Theme.textMuted : kind === "primary" || kind === "blue"
                                                    ? Theme.accentText : kind === "danger" ? Theme.errorText :
                                                                                             Theme.textPrimary
 
-    implicitWidth: Math.max(Metrics.scaled(132), buttonContent.implicitWidth + Metrics.scaled(34))
+    implicitWidth: Math.max(minimumWidth, buttonContent.implicitWidth + Metrics.scaled(34))
     implicitHeight: Metrics.controlHeightPx
     focusPolicy: Metrics.keyboardFocusActive ? Qt.StrongFocus : Qt.NoFocus
     Accessible.role: Accessible.Button
@@ -48,8 +49,10 @@ T.Control {
                                                                                            root.kind === "primary"
                                                                                            ? Theme.accentDim :
                                                                                              root.kind === "danger"
-                                                                                             ? Theme.errorText :
-                                                                                               Theme.border
+                                                                                             ? Qt.rgba(Theme.errorText.r,
+                                                                                                       Theme.errorText.g,
+                                                                                                       Theme.errorText.b,
+                                                                                                       0.35) : Theme.border
         antialiasing: true
     }
 

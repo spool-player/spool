@@ -89,7 +89,18 @@ SPOOL_TEST_MAIN("source-hub")
     waitUntil([&] { return QCoro::waitFor(hub.fetchLatestItems({}, 100)).size() == 11; },
         "latest rows merge every account that answers");
 
+    static QStringList warnings;
+    const auto previousHandler
+        = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString& text) {
+              if (type == QtWarningMsg)
+                  warnings.append(text);
+          });
     const auto listing = QCoro::waitFor(hub.fetchLibraryListing());
+    qInstallMessageHandler(previousHandler);
+    // A failure that names neither the provider nor its code cannot be told
+    // apart from any other on a viewer's device.
+    require(warnings.contains(QStringLiteral("hub: libraries unavailable from fixture.test: offline")),
+        "a failing account's warning names its provider and error code");
     const auto& libraries = listing.libraries;
     require(libraries.size() == 3, "libraries from every account that answers");
     // Missing, not empty: the app keeps asking an account that failed.
@@ -106,6 +117,7 @@ SPOOL_TEST_MAIN("source-hub")
             "scoping keeps the source's own id");
         require(!hub.accountOf(library.id).isEmpty(), "every scoped id finds its account");
     }
+    require(!SourceHub::belongsTo({}, a) && !SourceHub::belongsTo({}, b), "empty playback has no owner");
     require(hub.accountOf(QStringLiteral("unscoped")).isEmpty()
             && SourceHub::rawId(QStringLiteral("unscoped")) == QStringLiteral("unscoped"),
         "unscoped ids belong to nobody");
@@ -189,7 +201,7 @@ SPOOL_TEST_MAIN("source-hub")
         SourceHub::scoped(QStringLiteral("removed-account"), QStringLiteral("gone")), latest[0].id }));
     require(!removedLookup.hadTransientFailures && removedLookup.transientFailedAccounts.isEmpty()
             && removedLookup.items.size() == 3,
-        "a non-running or removed account is authoritative and does not flag transient failure");
+        "a removed account is authoritative and does not flag transient failure");
 
     for (const QString& code : { QStringLiteral("network_error"), QStringLiteral("operation_timeout"),
              QStringLiteral("connection refused"), QStringLiteral("connection reset"), QStringLiteral("DNS failure"),

@@ -1,4 +1,5 @@
 #include "TlsTrust.h"
+#include "../platform/PlatformPaths.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -47,8 +48,6 @@ QString writeTrustBundle(const QString& directory, const QList<QByteArray>& reme
         if (!pem.isEmpty())
             bundleBytes.append(pem);
     }
-    if (bundleBytes.isEmpty())
-        return {};
 
     const QString path = QDir(directory).filePath(QStringLiteral("ca-bundle.pem"));
     const QByteArray digest = QCryptographicHash::hash(bundleBytes, QCryptographicHash::Sha256);
@@ -59,6 +58,12 @@ QString writeTrustBundle(const QString& directory, const QList<QByteArray>& reme
     // Held across the write: preparation workers can overlap, and the cache
     // must name the digest of the bundle that is actually on disk.
     QMutexLocker locker(&bundleMutex);
+    if (bundleBytes.isEmpty()) {
+        // No roots at all (some platforms expose none). Only this case
+        // retires the file. A failed atomic replacement must leave it intact.
+        QFile::remove(path);
+        return {};
+    }
     if (cachedPath == path && cachedDigest == digest && QFileInfo::exists(path))
         return path;
 
@@ -263,6 +268,34 @@ void TlsTrustController::cancel()
     resolveCurrent(false, false);
 }
 
+void TlsTrustController::forgetUnusedOrigins(
+    const QList<QUrl>& removed, const QList<QUrl>& kept, const QString& bundleDirectory)
+{
+    QSet<QString> unused;
+    for (const auto& origin : removed)
+        unused.insert(endpointKey(origin));
+    for (const auto& origin : kept)
+        unused.remove(endpointKey(origin));
+    QSettings settings;
+    bool changed = false;
+    for (const auto& key : std::as_const(unused)) {
+        if (settings.contains(key + QStringLiteral("/fingerprint"))) {
+            settings.remove(key);
+            changed = true;
+        }
+    }
+    if (!changed)
+        return;
+    settings.sync();
+    reloadRemembered();
+    // Playback normally refreshes this file when it opens the next video.
+    // The device may change hands before then.
+    const auto path = QDir(bundleDirectory).filePath(QStringLiteral("ca-bundle.pem"));
+    if (!bundleDirectory.isEmpty() && QFileInfo::exists(path))
+        writeTrustBundle(bundleDirectory, rememberedCertificatePems());
+    emit rememberedCertificatesChanged();
+}
+
 void TlsTrustController::removeRemembered(const QString& key)
 {
     if (!key.startsWith(QStringLiteral("tls/trusted/")))
@@ -368,20 +401,22 @@ void TlsTrustController::resolveCurrent(bool trusted, bool remembered)
         rejectDecision(decision);
     emit decisionResolved(decision.source, trusted, remembered);
 
-    if (trusted && remembered) {
-        QQueue<Decision> retained;
-        while (!m_queue.isEmpty()) {
-            const Decision queued = m_queue.dequeue();
-            if (endpointKey(queued.url) == endpointKey(decision.url)
-                && fingerprint(queued.certificate) == fingerprint(decision.certificate)) {
+    const QString resolvedEndpoint = endpointKey(decision.url);
+    const QByteArray resolvedFingerprint = fingerprint(decision.certificate);
+    QQueue<Decision> retained;
+    while (!m_queue.isEmpty()) {
+        const Decision queued = m_queue.dequeue();
+        if (endpointKey(queued.url) == resolvedEndpoint && fingerprint(queued.certificate) == resolvedFingerprint) {
+            if (trusted)
                 allowDecision(queued);
-                emit decisionResolved(queued.source, true, true);
-            } else {
-                retained.enqueue(queued);
-            }
+            else
+                rejectDecision(queued);
+            emit decisionResolved(queued.source, trusted, remembered);
+        } else {
+            retained.enqueue(queued);
         }
-        m_queue = std::move(retained);
     }
+    m_queue = std::move(retained);
     emit pendingChanged();
     advance();
 }
@@ -464,6 +499,16 @@ void TlsTrustController::reloadRemembered()
             < right.toMap().value(QStringLiteral("authority")).toString();
     });
     QMutexLocker locker(&m_mutex);
+    // Playback also caches individual leaves by verified digest. The same
+    // leaf can still be trusted on another port or another server.
+    for (const auto& digest : std::as_const(m_fingerprints)) {
+        if (!fingerprints.key(digest).isEmpty())
+            continue;
+        const auto cache = startupCacheRoot({});
+        if (!cache.isEmpty())
+            QFile::remove(
+                QDir(cache).filePath(QStringLiteral("tls/") + QString::fromLatin1(digest) + QStringLiteral(".pem")));
+    }
     m_fingerprints = std::move(fingerprints);
     m_certificates = std::move(certificates);
     m_rememberedCertificates = std::move(entries);

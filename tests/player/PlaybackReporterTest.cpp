@@ -234,19 +234,72 @@ void orderedStopsAndContextReplacement()
     const auto first = reporter.stop(1, false, 1, true);
     reporter.start(session(), 1, 100, false);
     const auto second = reporter.stop(2, false, 1, true);
-    require(second > first && source.calls.size() == 3, "same-item stops serialize across sessions");
+    require(second > first && source.calls.size() == 2, "same-item stops serialize across sessions");
     source.release(1);
-    waitUntil([&] { return source.calls.size() == 4; }, "second stop follows first");
+    waitUntil([&] { return source.calls.size() == 3; }, "second stop follows first");
     require(watched == std::vector<quint64> { first }, "first watched notification follows first stop");
-    source.release(3);
+    source.release(2);
     waitUntil([&] { return watched.size() == 2; }, "second watched notification drains");
     require(watched.back() == second, "watched notifications preserve session order");
 
     reporter.start(session(), 1, 100, false);
     source.context = nullptr;
     reporter.reportProgress(3, false, 1, 100, false);
-    require(source.calls.size() == 5 && reporter.stop(4, false, 1, true) == 0,
+    require(source.calls.size() == 4 && reporter.stop(4, false, 1, true) == 0,
         "replaced reporting context invalidates retries and watched mutation");
+}
+
+void acceptedStops()
+{
+    ReportingSource source;
+    source.holdStop = true;
+    PlaybackReporter reporter(&source);
+    std::vector<quint64> accepted;
+    QObject::connect(
+        &reporter, &PlaybackReporter::stopAccepted, &reporter, [&](quint64 id) { accepted.push_back(id); });
+    reporter.start(session(), 1, 100, false);
+    require(!reporter.stopInFlight(), "a running session has no stop in flight");
+    const auto saved = reporter.stop(1, false);
+    require(reporter.stopInFlight() && accepted.empty(), "a sent stop is in flight until the source answers");
+    source.release(1);
+    waitUntil([&] { return !reporter.stopInFlight(); }, "an answered stop is no longer in flight");
+    require(accepted == std::vector<quint64> { saved }, "an answered stop is accepted");
+
+    reporter.start(session(), 1, 100, false);
+    reporter.stop(2, false);
+    source.release(3, true);
+    waitUntil([&] { return !reporter.stopInFlight(); }, "a stop waiting for its retry is not in flight");
+    require(accepted.size() == 1, "a refused stop is not accepted");
+}
+
+void retryOrdering()
+{
+    ReportingSource source;
+    source.holdProgress = source.holdStop = true;
+    PlaybackReporter reporter(&source);
+    reporter.start(session(), 1, 100, false);
+    reporter.reportProgress(1, false, 1, 100, false);
+    source.release(1, true);
+    reporter.reportProgress(2, true, 1, 100, false);
+    require(source.calls.size() == 3 && source.calls.back()->paused, "a fresh pause bypasses a failed tick's backoff");
+    source.release(2);
+    reporter.stop(3, false);
+    reporter.start(session(), 1, 100, false);
+    reporter.reportProgress(4, true, 1, 100, false);
+    require(source.calls.back()->kind == ReportingSource::Stop, "a replay cannot overtake an outstanding stop");
+    source.release(3, true);
+    waitUntil([&] { return source.calls.back()->ticks == 4; }, "a replay retires a rejected stop");
+    source.release(5);
+    reporter.stop(5, false);
+    source.release(6, true);
+    require(!reporter.stopInFlight(), "the second stop is in backoff");
+    reporter.start(session(), 1, 100, false);
+    reporter.reportProgress(6, false, 1, 100, false);
+    reporter.stop(7, false);
+    require(reporter.stopInFlight(), "shutdown drains a successor behind a failed stop");
+    source.release(8);
+    require(source.calls.back()->ticks == 7, "the newest stop drains without waiting for backoff");
+    source.release(9);
 }
 
 void destructionDuringReport()
@@ -287,6 +340,8 @@ SPOOL_TEST_MAIN("playback-reporter")
             stopInvalidatesLateCallbacks(start, rejected);
     oldSessionCannotDrainNewSession();
     orderedStopsAndContextReplacement();
+    acceptedStops();
+    retryOrdering();
     destructionDuringReport();
     std::cout << "playback-reporter: cadence, barriers, stop races and teardown passed\n";
     return EXIT_SUCCESS;

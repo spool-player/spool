@@ -72,6 +72,13 @@ public:
         item.backdropItemId = "01234567:backdrop-owner";
         item.seriesId = "01234567:series";
         item.seriesPrimaryImageTag = "series-poster";
+        Spool::PersonItem person;
+        person.id = "01234567:person";
+        person.name = "Elena Rostova";
+        person.type = "Actor";
+        person.role = "Commander";
+        person.imageTag = "portrait";
+        item.people = { person };
         model.setMovies({ item });
         artwork.setSource(this);
         qmlRegisterSingletonInstance("Spool", 1, 0, "Art", &artwork);
@@ -83,10 +90,14 @@ public:
             || (request.imageType == "Backdrop" && request.itemId == "01234567:backdrop-owner"
                 && request.tag == "backdrop")
             || (request.imageType == "Primary" && request.itemId == "01234567:series" && request.tag == "series-poster")
-            || (request.imageType == "Primary" && request.itemId.startsWith("01234567:library-")))
-            return QStringLiteral("http://127.0.0.1:%1/green.png?kind=%2&owner=%3")
+            || (request.imageType == "Primary" && request.itemId == "01234567:person" && request.tag == "portrait")
+            || (request.imageType == "Primary" && request.itemId.startsWith("01234567:library-"))
+            || (request.itemId.startsWith("01234567:detail-") && !request.tag.isEmpty()))
+            return QStringLiteral("http://127.0.0.1:%1/green.png?kind=%2&owner=%3&w=%4&q=%5")
                 .arg(server.serverPort())
-                .arg(request.imageType, request.itemId);
+                .arg(request.imageType, request.itemId)
+                .arg(request.maxWidth)
+                .arg(request.quality);
         return {};
     }
     static std::vector<Spool::MovieItem> libraryItems(int count)
@@ -179,9 +190,53 @@ public:
         engine->rootContext()->setContextProperty("Settings", settings);
         return sparse.get();
     }
+    Q_INVOKABLE void setSparsePlayed(const QString& itemId, bool played)
+    {
+        sparse->items()->updatePlayed(itemId, played);
+    }
     Q_INVOKABLE int sparseBlockRequests() const
     {
         return blockRequests;
+    }
+    Q_INVOKABLE void switchSparseLibrary(const QString& id, const QString& name)
+    {
+        if (!sparse)
+            return;
+        Spool::LibraryItem library;
+        library.id = id;
+        library.name = name;
+        library.collectionType = QStringLiteral("movies");
+        sparse->enterLibrary(
+            library, QStringLiteral("test-artwork"), { { QStringLiteral("sortBy"), QStringLiteral("SortName") } });
+        sparse->setPage(sparsePage(0), QStringLiteral("profile:") + id, false);
+    }
+    Q_INVOKABLE void clearSparseItems()
+    {
+        if (sparse)
+            sparse->clear();
+    }
+    Q_INVOKABLE void setSparseMediaInfo(int row, bool hasMedia)
+    {
+        if (!sparse || row < 0 || row >= sparse->rowCount())
+            return;
+        Spool::MovieItem item = sparse->itemAt(row);
+        if (hasMedia) {
+            item.runtimeTicks = 5400LL * 10000000LL;
+            item.premiereDate = QStringLiteral("2025-06-15T00:00:00Z");
+            Spool::MediaStreamInfo video;
+            video.type = QStringLiteral("Video");
+            video.codec = QStringLiteral("hevc");
+            video.width = 3840;
+            video.height = 2160;
+            Spool::MediaSourceInfo source;
+            source.streams = { video };
+            item.mediaSources = { source };
+        } else {
+            item.runtimeTicks = 0;
+            item.premiereDate.clear();
+            item.mediaSources.clear();
+        }
+        sparse->items()->replaceMovie(row, item);
     }
     Q_INVOKABLE bool sparseRowLoaded(int row) const
     {

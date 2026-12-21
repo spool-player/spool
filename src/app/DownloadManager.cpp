@@ -336,6 +336,13 @@ void DownloadManager::start(const QString& itemId, const QVariantMap& option)
             emit toastRequested(m_problem, true);
         return;
     }
+    if (const QString notice = lockedNotice(); !notice.isEmpty()) {
+        m_problem = notice;
+        emit changed();
+        if (guard)
+            emit toastRequested(notice, true);
+        return;
+    }
     const bool selected = itemId == m_selectionItemId;
     const QStringList itemIds = withItem(itemId, selected ? m_selectionCoveredIds : QStringList {});
     const QString mediaFileId = selected ? m_selectionMediaFileId : QString();
@@ -886,14 +893,9 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
     if (!keepPartial && !job->temporary.isEmpty())
         discardPartial(job);
     job->state = job->error.isEmpty() ? QStringLiteral("complete") : QStringLiteral("failed");
-    if (!persist() && job->state == QStringLiteral("complete")) {
-        if (job->path.startsWith(QStringLiteral("content://")))
-            AndroidDownloadStorage::removeFile(QUrl(job->path));
-        else
-            QFile::remove(job->path);
-        job->state = QStringLiteral("failed");
-        job->error = m_problem;
-    }
+    // A finished file stays even when the list cannot be saved: the next save
+    // may work, and the viewer has the file either way.
+    const bool listed = persist();
     release(m_sources, std::move(job->plan)).then([] { });
     if (!guard)
         return;
@@ -905,7 +907,9 @@ void DownloadManager::finish(const std::shared_ptr<Job>& job, const QString& err
         resolveCanonicalPathsAsync({ job });
         emit libraryChanged();
         if (guard)
-            emit toastRequested(tr("%1 downloaded. Available in Downloads offline.").arg(job->title), false);
+            emit toastRequested(listed ? tr("%1 downloaded. Available in Downloads offline.").arg(job->title)
+                                       : tr("%1 downloaded, but the download list could not be saved.").arg(job->title),
+                !listed);
     } else if (state == QStringLiteral("failed")) {
         emit toastRequested(tr("Download failed: %1").arg(job->title), true);
     }
@@ -1127,8 +1131,35 @@ void DownloadManager::chooseFolder()
 {
     m_androidStorage->chooseFolder();
 }
+StateFile DownloadManager::openList()
+{
+    StateFile file = StateFile::open(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")), listVersion);
+    m_listStatus = file.status;
+    return file;
+}
+QString DownloadManager::lockedNotice() const
+{
+    switch (m_listStatus) {
+    case StateFile::Status::Newer:
+        return tr("The download list is from a newer version of Spool and was left unchanged.");
+    case StateFile::Status::Unavailable:
+        return tr("The download list could not be read and was left unchanged.");
+    default:
+        return {};
+    }
+}
 bool DownloadManager::persist()
 {
+    if (lockedNotice().isEmpty() && openList().status == StateFile::Status::Unavailable) {
+        // Busy for a moment, not locked: the next save tries again.
+        m_listStatus = StateFile::Status::Ready;
+        m_problem = tr("Could not save the download list.");
+        return false;
+    }
+    if (const QString notice = lockedNotice(); !notice.isEmpty()) {
+        m_problem = notice;
+        return false;
+    }
     QDir().mkpath(m_dataRoot);
     QJsonArray rows;
     for (const auto& id : m_order) {
@@ -1144,7 +1175,7 @@ bool DownloadManager::persist()
             { QStringLiteral("total"), QString::number(job->total) } }));
     }
     const QByteArray data = QJsonDocument(
-        QJsonObject { { QStringLiteral("version"), 2 }, { QStringLiteral("destination"), m_destination },
+        QJsonObject { { QStringLiteral("version"), listVersion }, { QStringLiteral("destination"), m_destination },
             { QStringLiteral("jobs"),
                 rows } }).toJson(QJsonDocument::Compact);
     QSaveFile file(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")));
@@ -1157,13 +1188,8 @@ bool DownloadManager::persist()
 }
 void DownloadManager::restore()
 {
-    QFile file(QDir(m_dataRoot).filePath(QStringLiteral("downloads.json")));
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024 * 1024)
-        return;
-    const auto root = QJsonDocument::fromJson(file.readAll()).object();
-    const int version = root.value(QStringLiteral("version")).toInt();
-    if (version != 1 && version != 2)
-        return;
+    const StateFile file = openList();
+    const QJsonObject& root = file.root;
     const QString savedDestination = root.value(QStringLiteral("destination")).toString();
     if (!savedDestination.isEmpty()
         && (QFileInfo(savedDestination).isAbsolute() || AndroidDownloadStorage::isTree(QUrl(savedDestination))))

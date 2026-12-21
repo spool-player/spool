@@ -49,6 +49,15 @@ void testChapterBoundaries()
     require(state.setCurrentChapter(-1) && !state.setCurrentChapter(-1), "mpv can clear the current chapter");
     require(state.clearChapters() && !state.clearChapters() && !state.hasChapters(),
         "clearing a populated list reports change once");
+
+    state.setChapters({ start, end });
+    state.setCurrentChapter(1);
+    state.resetForPlayback({}, false, true);
+    require(state.chapters() == QVariantList { start, end } && state.currentChapter() == 1,
+        "restarting the same item preserves chapters and the selected chapter");
+    state.resetForPlayback();
+    require(state.chapters().isEmpty() && !state.hasChapters() && state.currentChapter() == -1,
+        "starting a new playback clears chapters from the previous file");
 }
 
 void testTrackBoundaries()

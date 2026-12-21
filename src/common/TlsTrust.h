@@ -79,6 +79,7 @@ public:
     Q_INVOKABLE void remember();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void removeRemembered(const QString& key);
+    void forgetUnusedOrigins(const QList<QUrl>& removed, const QList<QUrl>& kept, const QString& bundleDirectory);
     QList<QByteArray> rememberedCertificatePems() const;
 
 signals:
@@ -87,6 +88,7 @@ signals:
     void decisionResolved(const QString& source, bool trusted, bool remembered);
 
 private:
+    friend struct TlsTrustTestAccess;
     struct Decision {
         QUrl url;
         QSslCertificate certificate;

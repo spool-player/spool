@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QInputMethodEvent>
 #include <QPromise>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -293,6 +294,22 @@ public:
         pending->finish();
         return true;
     }
+    // What an on-screen keyboard sends the focused field: an unfinished word
+    // (preedit) and committed text, which may replace text before the cursor.
+    Q_INVOKABLE bool compose(
+        const QString& preedit, const QString& commit = {}, int replaceFrom = 0, int replaceLength = 0)
+    {
+        QObject *focus = QGuiApplication::focusObject();
+        if (!focus)
+            return false;
+        QList<QInputMethodEvent::Attribute> attributes;
+        if (!preedit.isEmpty())
+            attributes.append({ QInputMethodEvent::Cursor, int(preedit.size()), 1 });
+        QInputMethodEvent event(preedit, attributes);
+        event.setCommitString(commit, replaceFrom, replaceLength);
+        QCoreApplication::sendEvent(focus, &event);
+        return true;
+    }
 signals:
     void searchRequested(const QString& query);
 
@@ -309,6 +326,9 @@ class QmlTestSetup final : public QObject {
 public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
+        // tests/qml/ScreenshotUtils.js saves pictures here when it is set.
+        engine->rootContext()->setContextProperty(
+            "testScreenshotDirectory", qEnvironmentVariable("SPOOL_TEST_SCREENSHOT_DIR"));
         if (qEnvironmentVariableIsSet("SPOOL_ROUTE_STACK_TEST")) {
             auto *support = new RouteStackTestSupport(engine);
             engine->rootContext()->setContextProperty("RouteStackTest", support);

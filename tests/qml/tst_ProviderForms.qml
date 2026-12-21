@@ -28,6 +28,8 @@ TestCase {
         property var pendingAuthenticationRejection: null
         property int authenticationCount: 0
         property var pendingPoll: null
+        property bool deferList: false
+        property var pendingListResolve: null
         property int closes: 0
         function request(operation, args) {
             if (operation === "discover")
@@ -71,6 +73,14 @@ TestCase {
         }
         function close() {
             ++closes
+        }
+        function requestList(name, args, append) {
+            if (deferList)
+                return new Promise(resolve => pendingListResolve = resolve)
+            return Promise.resolve({
+                                       cursor: "",
+                                       exhausted: true
+                                   })
         }
     }
     Component {
@@ -190,6 +200,8 @@ TestCase {
         provider.pendingAuthenticationRejection = null
         provider.authenticationCount = 0
         provider.pendingPoll = null
+        provider.deferList = false
+        provider.pendingListResolve = null
         provider.closes = 0
         provider.arguments = {
             kind: "homePin",
@@ -388,5 +400,127 @@ TestCase {
         view.addFolder("/media/one")
         view.save()
         compare(provider.completions[0].configuration.folders, ["/media/one", "/media/two"])
+    }
+    function test_addToCollectionCreateButtonAndEnter() {
+        provider.arguments = {
+            kind: "collection",
+            itemId: "movie-1"
+        }
+        const rowsModel = createTemporaryQmlObject('import QtQuick; ListModel {}', testCase)
+        rowsModel.append({
+                             record: {
+                                 id: "col-1",
+                                 title: "Sci-Fi"
+                             }
+                         })
+        provider.rows = rowsModel
+        const view = form(actionPicker)
+        tryVerify(() => !view.busy)
+        const field = findChild(view, "actionPickerNameField")
+        const createButton = findChild(view, "actionPickerCreateButton")
+        const cancelButton = accessibleItem(view, "Cancel")
+        verify(field && createButton && cancelButton)
+        verify(createButton.visible)
+        verify(!createButton.enabled)
+        compare(createButton.kind, "primary")
+        compare(cancelButton.kind, "secondary")
+        compare(view.hidesOverlayCloseButton, true)
+        verify(view.preferredOverlayHeight > 0 && view.preferredOverlayHeight < 600)
+
+        field.text = "   "
+        verify(!createButton.enabled)
+        field.text = "Weekend Queue"
+        verify(createButton.enabled)
+        createButton.clicked()
+        compare(provider.completions.length, 1)
+        compare(provider.completions[0].newName, "Weekend Queue")
+
+        field.text = "Road Trip"
+        field.accepted()
+        compare(provider.completions.length, 2)
+        compare(provider.completions[1].newName, "Road Trip")
+    }
+    function test_addToCollectionFocusWaitsForAsyncLoad() {
+        provider.arguments = {
+            kind: "collection",
+            itemId: "movie-1"
+        }
+        provider.deferList = true
+
+        // 1. Non-empty async result: never focuses text field while loading, then focuses row 0.
+        const rowsModel = createTemporaryQmlObject('import QtQuick; ListModel {}', testCase)
+        provider.rows = rowsModel
+        const view = form(actionPicker)
+        const field = findChild(view, "actionPickerNameField")
+        const list = findChild(view, "actionPickerList")
+        verify(field && list)
+        tryVerify(() => provider.pendingListResolve !== null)
+        wait(0)
+        verify(!field.activeFocus && !field.editing, "name field must not take focus while targets are loading")
+        rowsModel.append({
+                             record: {
+                                 id: "col-1",
+                                 title: "Sci-Fi"
+                             }
+                         })
+        rowsModel.append({
+                             record: {
+                                 id: "col-2",
+                                 title: "Drama"
+                             }
+                         })
+        provider.pendingListResolve({
+                                        cursor: "",
+                                        exhausted: true
+                                    })
+        tryVerify(() => list.activeFocus && list.currentIndex === 0)
+        view.destroy()
+        wait(0)
+
+        // 2. Empty async result: never focuses text field while loading, then focuses field when empty load settles.
+        provider.pendingListResolve = null
+        const emptyModel = createTemporaryQmlObject('import QtQuick; ListModel {}', testCase)
+        provider.rows = emptyModel
+        const emptyView = form(actionPicker)
+        const emptyField = findChild(emptyView, "actionPickerNameField")
+        verify(emptyField)
+        tryVerify(() => provider.pendingListResolve !== null)
+        wait(0)
+        verify(!emptyField.activeFocus && !emptyField.editing,
+               "name field must not take focus before empty load finishes")
+        provider.pendingListResolve({
+                                        cursor: "",
+                                        exhausted: true
+                                    })
+        tryVerify(() => emptyField.activeFocus || emptyField.editing)
+        emptyView.destroy()
+        wait(0)
+
+        // 3. Viewer starts typing while loading: arriving rows must not steal focus from the field.
+        provider.pendingListResolve = null
+        const typedModel = createTemporaryQmlObject('import QtQuick; ListModel {}', testCase)
+        provider.rows = typedModel
+        const typedView = form(actionPicker)
+        const typedField = findChild(typedView, "actionPickerNameField")
+        const typedList = findChild(typedView, "actionPickerList")
+        verify(typedField && typedList)
+        tryVerify(() => provider.pendingListResolve !== null)
+        typedField.focusRow()
+        typedField.text = "Draft"
+        tryVerify(() => typedField.activeFocus || typedField.editing)
+        typedModel.append({
+                              record: {
+                                  id: "col-1",
+                                  title: "Sci-Fi"
+                              }
+                          })
+        provider.pendingListResolve({
+                                        cursor: "",
+                                        exhausted: true
+                                    })
+        tryVerify(() => !typedView.busy)
+        wait(0)
+        verify(typedField.activeFocus || typedField.editing, "arriving rows must not steal focus after viewer typed")
+        verify(!typedList.activeFocus)
     }
 }

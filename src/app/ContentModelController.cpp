@@ -22,11 +22,22 @@ ContentModelController::ContentModelController(Catalog *catalog, LibraryPrefetch
     , m_api(catalog)
     , m_prefetch(prefetch)
 {
+    const auto retry = [this] {
+        if (!m_detailItemBusy && !m_detailRowsBusy && std::exchange(m_refreshAfterLoad, false))
+            refreshItems([](const QString&) { return true; });
+    };
+    connect(this, &ContentModelController::detailItemChanged, this, retry);
+    connect(this, &ContentModelController::detailRowsChanged, this, retry);
 }
 
 QVariantMap ContentModelController::detailMediaInfo(const QString& preferredAudioLanguage) const
 {
     return formatMediaInfo(m_detailItem, preferredAudioLanguage);
+}
+
+QVariantMap ContentModelController::mediaInfoForItem(const MovieItem& item, const QString& preferredAudioLanguage) const
+{
+    return formatMediaInfo(item, preferredAudioLanguage);
 }
 
 QVariantList ContentModelController::personItemRows() const
@@ -45,6 +56,17 @@ QVariantList ContentModelController::personItemRows() const
     return rows;
 }
 
+void ContentModelController::clearDetailRows()
+{
+    m_detailRowsKey.clear();
+    m_detailContextInitialIndex = 0;
+    m_detailSeasons.clear();
+    m_detailSeasonOptions.clear();
+    m_detailSimilarItems.clear();
+    m_detailTrailers.clear();
+    m_detailExtras.clear();
+}
+
 void ContentModelController::loadDetailRows(
     const QString& itemId, const QString& itemType, const QString& seriesId, const QString& seasonId)
 {
@@ -53,17 +75,25 @@ void ContentModelController::loadDetailRows(
         m_api->cancelRequests(DetailRowsScope);
     m_detailRowsPending = 0;
     m_detailRowsBusy = false;
-    m_detailContextInitialIndex = 0;
-    m_detailSeasons.clear();
-    m_detailSeasonOptions.clear();
-    m_detailSimilarItems.clear();
-    m_detailTrailers.clear();
-    m_detailExtras.clear();
+    m_detailRowsFailed = false;
 
     if (itemId.isEmpty() || !m_api || !m_api->signedIn()) {
+        clearDetailRows();
         emit detailRowsChanged();
         return;
     }
+
+    const QStringList key { itemId, itemType, seriesId, seasonId };
+    if (m_detailRowsKey != key) {
+        clearDetailRows();
+        m_detailRowsKey = key;
+    }
+    const auto contextFailed = [this, generation](const std::exception_ptr& error) {
+        // Episodes and the season picker can fail together.
+        if (!std::exchange(m_detailRowsFailed, true))
+            emit errorOccurred(exceptionMessage(error));
+        finishDetailRowLoad(generation);
+    };
 
     const bool loadSeasons = itemType == QStringLiteral("Series");
     const bool loadEpisodes
@@ -95,10 +125,7 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation](const std::exception_ptr&) {
-                qWarning("detail rows: seasons fetch failed");
-                finishDetailRowLoad(generation);
-            });
+            contextFailed);
     } else if (loadEpisodes) {
         Async::runLatest(
             this, m_api->fetchEpisodes(seriesId, seasonId, DetailRowsScope), m_detailRowsGeneration, generation,
@@ -146,10 +173,7 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation](const std::exception_ptr&) {
-                qWarning("detail rows: episodes fetch failed");
-                finishDetailRowLoad(generation);
-            });
+            contextFailed);
     } else if (loadBoxSet) {
         Async::runLatest(
             this, m_api->fetchBrowsePage(BrowseDescriptor::boxSet(itemId), 0, 200, {}, std::nullopt, DetailRowsScope),
@@ -161,10 +185,7 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation](const std::exception_ptr&) {
-                qWarning("detail rows: box set children fetch failed");
-                finishDetailRowLoad(generation);
-            });
+            contextFailed);
     } else if (loadAlbum) {
         Async::runLatest(
             this,
@@ -176,10 +197,7 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation](const std::exception_ptr&) {
-                qWarning("detail rows: album tracks fetch failed");
-                finishDetailRowLoad(generation);
-            });
+            contextFailed);
     }
 
     if (loadSeasonOptions) {
@@ -192,10 +210,7 @@ void ContentModelController::loadDetailRows(
                 emit detailRowsChanged();
                 finishDetailRowLoad(generation);
             },
-            [this, generation](const std::exception_ptr&) {
-                qWarning("detail rows: season options fetch failed");
-                finishDetailRowLoad(generation);
-            });
+            contextFailed);
     }
 
     if (loadRelatedMedia) {
@@ -236,6 +251,11 @@ void ContentModelController::loadDetailRows(
 
 void ContentModelController::loadItemDetail(const QString& itemId)
 {
+    fetchDetailItem(itemId, false);
+}
+
+void ContentModelController::fetchDetailItem(const QString& itemId, bool quiet)
+{
     const RequestGeneration::Token generation = m_detailItemGeneration.next();
     if (m_api && m_detailItemBusy)
         m_api->cancelRequests(DetailItemScope);
@@ -275,6 +295,8 @@ void ContentModelController::loadItemDetail(const QString& itemId)
                     item.coveredItemIds = collapsed->coveredItemIds;
                     item.playedCoveredItemIds = collapsed->playedCoveredItemIds;
                     item.played = collapsed->played;
+                    item.resumeTicks = collapsed->resumeTicks;
+                    item.favorite = collapsed->favorite;
                     if (!collapsed->title.isEmpty())
                         item.title = collapsed->title;
                 }
@@ -286,12 +308,13 @@ void ContentModelController::loadItemDetail(const QString& itemId)
             m_detailItemBusy = false;
             emit detailItemChanged();
         },
-        [this, itemId](const std::exception_ptr& error) {
+        [this, itemId, quiet](const std::exception_ptr& error) {
             if (m_detailItem.id != itemId)
                 m_detailItem = {};
             m_detailItemBusy = false;
             emit detailItemChanged();
-            emit errorOccurred(exceptionMessage(error));
+            if (!quiet)
+                emit errorOccurred(exceptionMessage(error));
         });
 }
 
@@ -506,8 +529,55 @@ void ContentModelController::updatePlayed(const QString& itemId, bool played)
         section.model->updatePlayed(itemId, played);
 }
 
+void ContentModelController::refreshItems(const std::function<bool(const QString&)>& changed)
+{
+    m_detailCache.removeIf([&changed](const auto& entry) { return changed(entry.key()); });
+    if (!m_api || !m_api->signedIn())
+        return;
+    if (m_detailItemBusy || m_detailRowsBusy) {
+        m_refreshAfterLoad = true;
+        return;
+    }
+    const auto covered = [&changed](const MovieItem& item) {
+        const QStringList ids = itemCoveredIds(item);
+        return std::any_of(ids.cbegin(), ids.cend(), changed);
+    };
+    if (!m_detailItem.id.isEmpty() && covered(m_detailItem))
+        fetchDetailItem(m_detailItem.id, true);
+
+    QStringList rows;
+    for (const MovieItem& item : m_detailSeasons.movies()) {
+        if (covered(item))
+            rows.append(itemCoveredIds(item));
+    }
+    if (rows.isEmpty())
+        return;
+    Async::runLatest(
+        this, m_api->fetchItemsByIds(std::move(rows)), m_detailRowsGeneration, m_detailRowsGeneration.current(),
+        [this](std::vector<MovieItem> items) {
+            for (auto& item : items)
+                m_api->applyLocalPlaybackState(item);
+            for (const auto& item : collapseMultiEpisodeItems(std::move(items))) {
+                for (const auto& id : itemCoveredIds(item))
+                    m_detailSeasons.updatePlayed(id, item.played || item.playedCoveredItemIds.contains(id));
+                if (item.coveredItemIds.size() > 1 && itemCoversId(item, m_detailItem.id)) {
+                    m_detailItem.played = item.played;
+                    m_detailItem.playedCoveredItemIds = item.playedCoveredItemIds;
+                    m_detailItem.resumeTicks = item.resumeTicks;
+                    m_detailItem.favorite = item.favorite;
+                    m_detailCache.insert(m_detailItem.id, m_detailItem);
+                    emit detailItemChanged();
+                }
+                m_detailSeasons.updateResumeTicks(item.id, item.resumeTicks);
+                m_detailSeasons.updateFavorite(item.id, item.favorite);
+            }
+        },
+        [](const std::exception_ptr&) { qWarning("detail rows: changed items fetch failed"); });
+}
+
 void ContentModelController::cancelDetailRequests()
 {
+    m_refreshAfterLoad = false;
     m_detailRowsGeneration.invalidate();
     m_detailItemGeneration.invalidate();
     if (std::exchange(m_detailRowsBusy, false)) {
@@ -535,11 +605,7 @@ void ContentModelController::reset()
     cancelDetailRequests();
     cancelPersonRequests();
 
-    m_detailSeasons.clear();
-    m_detailSeasonOptions.clear();
-    m_detailSimilarItems.clear();
-    m_detailTrailers.clear();
-    m_detailExtras.clear();
+    clearDetailRows();
     clearPersonItems();
     m_linkedItems.clear();
     if (m_api)
@@ -548,7 +614,6 @@ void ContentModelController::reset()
     m_detailCache.clear();
     m_detailItemBusy = false;
     m_detailRowsBusy = false;
-    m_detailContextInitialIndex = 0;
     m_detailRowsPending = 0;
     m_personItemsBusy = false;
 

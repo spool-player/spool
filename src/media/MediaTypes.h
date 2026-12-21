@@ -518,6 +518,7 @@ struct PlaybackSession {
     int subtitleStreamIndex = -1;
     bool codecFallback = false;
     bool restoreStreamSelection = false;
+    bool switchingSource = false;
     // Empty when the server owns group queue policy; do not report a local mode.
     QString repeatMode = QStringLiteral("RepeatNone");
     bool shuffled = false;
@@ -530,6 +531,9 @@ QString normalizedAudioOutputMode(const QString& mode);
 void setDiagnosticUrlsUnredacted(bool enabled);
 bool diagnosticUrlsUnredacted();
 bool isDiagnosticCredentialKey(QStringView key);
+// A code, reason or error field whose value is a snake_case error code
+// (http_404, redirect_origin_not_allowed) names a failure, not a secret.
+bool isDiagnosticErrorCode(QStringView key, QStringView value);
 QString sanitizedDiagnosticUrl(QString url, qsizetype maxLength = -1);
 // Provider diagnostics pass false: URL disclosure never applies to provider text.
 QString sanitizedLogMessage(QString message, bool allowDiagnosticUrls = true);

@@ -25,9 +25,9 @@
     {
       "id": "spool.stremio",
       "appleAppStore": false,
-      "version": "0.1.4",
-      "archive": "bundled/spool.stremio-0.1.4.szo",
-      "sha256": "adf189bd12bc38a24a7f928ab401fbc5d220fcc5aa52e70e440d129e0923ef43"
+      "version": "0.2.6",
+      "archive": "bundled/spool.stremio-0.2.6.szo",
+      "sha256": "fb2c1cdbc8f00b058c568c8f0da67599777d8defa60da3d6a5448470a3a40632"
     },
     {
       "id": "example.open-movies",

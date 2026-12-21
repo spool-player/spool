@@ -4,6 +4,8 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 import "../primitives"
+import "../primitives/ItemTypes.js" as ItemTypes
+import "../primitives/ModelAccess.js" as ModelAccess
 import "../shell/RoutePolicy.js" as RoutePolicy
 import "SourceChoices.js" as SourceChoices
 
@@ -28,6 +30,8 @@ FocusScope {
     readonly property string detailsReturnRoute: routeContext.returnRoute
     readonly property bool routeActive: Boolean(shell && shell.route === "itemDetails")
     readonly property string typeText: item.itemType || "Media"
+    readonly property string typeLabel: ItemTypes.label(item.itemType || "") || "Media"
+    readonly property bool canMarkWatched: ItemTypes.supportsWatchedState(typeText)
     readonly property string titleText: typeText === "Episode" && item.title ? item.title : (item.displayTitle
                                                                                              || item.title
                                                                                              || item.seriesName
@@ -105,32 +109,93 @@ FocusScope {
 
     readonly property bool hasProgress: Number(item.resumeTicks || 0) > 0 && Number(item.runtimeTicks || 0) > 0
     readonly property string lane: Metrics.lane(width)
-    readonly property int detailTitlePx: Math.min(Metrics.scaled(68), Metrics.titleSizePx + Metrics.scaled(24))
+    readonly property bool compactLane: lane === "compact"
+    readonly property bool regularLane: lane === "regular"
+    readonly property bool wideLane: lane === "wide"
+    readonly property int detailTitlePx: compactLane ? Metrics.titleSizePx : regularLane ? Math.min(Metrics.scaled(52),
+                                                                                                    Metrics.titleSizePx
+                                                                                                    + Metrics.scaled(
+                                                                                                        12)) : Math.min(
+                                                                                               Metrics.scaled(68),
+                                                                                               Metrics.titleSizePx
+                                                                                               + Metrics.scaled(24))
     readonly property int contentMargin: Metrics.pageMarginPx
     readonly property int rowPosterWidth: Metrics.detailRowPosterWidth()
-    readonly property int rowLandscapeWidth: Math.round(rowPosterWidth * 1.75)
+    readonly property int rowLandscapeWidth: Math.min(Math.max(1, Math.floor(width - contentMargin * 2)), Math.round(
+                                                          rowPosterWidth * 1.75))
     readonly property int rowGap: Math.max(14, Metrics.gapPx)
     readonly property bool compactEpisodicDetail: typeText === "Season" || typeText === "Episode"
     readonly property bool smallZoom: Metrics.uiScalePercent <= 100
     readonly property string backgroundArt: Art.url(item, "backdrop", Math.ceil(width))
-    readonly property int sideArtWidth: Math.min(Math.round(width * (albumDetail ? 0.26 : 0.38)), Metrics.scaled(albumDetail
-                                                                                                                 ? 620 : 1100))
-    readonly property string stillArt: Art.url(item, albumDetail ? "poster" : "landscape")
-    // Side art is a second column, so it waits for a lane wide enough to
-    // hold one without squeezing the copy beside it.
-    readonly property bool showSideArt: lane === "wide" && stillArt.length > 0
+    readonly property string compactHeaderArt: {
+        const backdropUrl = Art.url(item, "backdrop", Math.max(1, Math.ceil(width)))
+        return backdropUrl.length > 0 ? backdropUrl : Art.url(item, "poster", Math.max(1, Math.ceil(width)))
+    }
+    readonly property bool showCompactArt: compactLane && (compactHeaderArt.length > 0 || detailsPending)
+    readonly property int compactHeaderHeight: showCompactArt ? Math.round(width * 9 / 16) : 0
+    readonly property int regularPosterWidth: Math.min(Math.round(width * 0.24), Metrics.scaled(240))
+    readonly property bool regularPosterCandidate: regularLane && !albumDetail && typeText !== "Episode"
+    readonly property string regularPosterUrl: regularPosterCandidate ? Art.url(item, "poster", Math.max(360, regularPosterWidth
+                                                                                                         * 2)) : ""
+    readonly property bool stillArtIsPoster: regularPosterCandidate && regularPosterUrl.length > 0
+    readonly property string stillArt: stillArtIsPoster ? regularPosterUrl : Art.url(item, albumDetail ? "poster" :
+                                                                                                         "landscape")
+    readonly property int sideArtWidth: wideLane ? Math.min(Math.round(width * (albumDetail ? 0.26 : 0.38)),
+                                                            Metrics.scaled(albumDetail ? 620 : 1100)) :
+                                                   stillArtIsPoster ? regularPosterWidth : albumDetail ? Math.min(
+                                                                                                             Math.round(
+                                                                                                                 width * 0.24),
+                                                                                                             Metrics.scaled(
+                                                                                                                 260)) : Math.min(
+                                                                                                             Math.round(
+                                                                                                                 width * 0.30),
+                                                                                                             Metrics.scaled(
+                                                                                                                 320))
+    readonly property int sideArtGap: wideLane ? Metrics.sectionGapPx * 2 : Metrics.sectionGapPx
+    // Wide and regular lanes place artwork beside the copy; compact uses the
+    // full-width 16:9 header above it.
+    readonly property bool showSideArt: (wideLane || regularLane) && stillArt.length > 0
+    readonly property bool focusInOtherRow: focusZone === "context" || focusZone === "people" || focusZone
+                                            === "trailers" || focusZone === "extras" || focusZone === "similar"
+    readonly property var focusedRowMediaItem: {
+        void contextModelRevision
+        void rowsModelRevision
+        if (focusZone === "context" && contextRowIndex >= 0 && contextCount > 0)
+            return ModelAccess.at(Content.detailSeasons, contextRowIndex)
+        if (focusZone === "trailers" && trailersRowIndex >= 0 && trailerCount > 0)
+            return ModelAccess.at(Content.detailTrailers, trailersRowIndex)
+        if (focusZone === "extras" && extrasRowIndex >= 0 && extraCount > 0)
+            return ModelAccess.at(Content.detailExtras, extrasRowIndex)
+        if (focusZone === "similar" && similarRowIndex >= 0 && similarCount > 0)
+            return ModelAccess.at(Content.detailSimilarItems, similarRowIndex)
+        return null
+    }
     readonly property var technicalInfo: {
+        const smart = String(Settings.values["audio/trackMode"] || "Default") === "Smart"
+        const language = Settings.values["audio/language"] || Settings.values["subtitles/language"] || ""
+        const pref = smart ? String(language) : ""
+        if (focusInOtherRow) {
+            if (focusZone === "people")
+                return null
+            const focused = focusedRowMediaItem
+            const focusedType = String(focused && focused.itemType || "")
+            if (!focused || !focused.movieId || focusedType === "Series" || focusedType === "Season")
+                return null
+            return typeof Content.mediaInfoForItem === "function" ? Content.mediaInfoForItem(focused, pref) : null
+        }
         // Anything with a playable file has a readout worth showing, which is
         // the same rule the media-info overlay uses. Series and Season are the
         // only kinds that are containers rather than something with streams.
         if (!fullDetailItem.movieId || !mediaInfoAvailable)
             return null
-        const smart = String(Settings.values["audio/trackMode"] || "Default") === "Smart"
-        const language = Settings.values["audio/language"] || Settings.values["subtitles/language"] || ""
-        return Content.detailMediaInfo(smart ? String(language) : "")
+        return Content.detailMediaInfo(pref)
     }
-    readonly property real copyWidth: showSideArt ? Math.min(width * 0.56, Metrics.scaled(940)) : width - contentMargin
-                                                    * 2
+    readonly property real copyWidth: showSideArt ? (wideLane ? Math.min(width * 0.56, Metrics.scaled(940)) : Math.max(Metrics.scaled(
+                                                                                                                           260), width
+                                                                                                                       - contentMargin
+                                                                                                                       * 2 - sideArtWidth
+                                                                                                                       - sideArtGap)) :
+                                                    width - contentMargin * 2
     readonly property bool loadingDetailRows: Content.detailRowsBusy
     readonly property int contextCount: Content.detailSeasons ? Content.detailSeasons.count : 0
     readonly property int seasonOptionCount: Content.detailSeasonOptions ? Content.detailSeasonOptions.count : 0
@@ -233,9 +298,19 @@ FocusScope {
     property int sourceChoicesRequest: 0
     property string sourceChoicesItemId: ""
     property int seasonPickerIndex: 0
+    property real seasonPickerTop: 0
     property var seasonEntries: []
+    property string breadcrumbFocus: "series"
     property bool routeRefreshScheduled: false
+    property int contextModelRevision: 0
+    property int rowsModelRevision: 0
+    property int contextRowIndex: 0
+    property int trailersRowIndex: 0
+    property int extrasRowIndex: 0
+    property int similarRowIndex: 0
+    property bool albumHasMultipleDiscs: false
 
+    onAlbumDetailChanged: updateAlbumDiscState()
     onContextRowChanged: Qt.callLater(positionContextRow)
 
     focus: true
@@ -285,53 +360,59 @@ FocusScope {
         id: link
         property string label: ""
         property bool dropdown: false
+        property bool headingStyle: false
+        readonly property bool focusRingVisible: link.activeFocus && Metrics.keyboardFocusActive
+        readonly property int padX: headingStyle ? Metrics.scaled(6) : Metrics.scaled(8)
+        readonly property int padY: headingStyle ? Metrics.scaled(2) : Metrics.scaled(4)
         signal activated
 
         visible: label.length > 0
-        implicitWidth: linkText.implicitWidth + linkIcon.implicitWidth + linkRow.spacing
-        implicitHeight: linkColumn.implicitHeight
-        Layout.maximumWidth: root.copyWidth
+        implicitWidth: Math.min(root.copyWidth, linkText.implicitWidth + linkIcon.implicitWidth + linkRow.spacing
+                                + padX * 2)
+        implicitHeight: linkRow.implicitHeight + padY * 2
+        width: implicitWidth
+        height: implicitHeight
         focus: true
 
-        Column {
-            id: linkColumn
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusSmall
+            color: link.focusRingVisible ? Theme.bgHover : hover.hovered ? Qt.alpha(Theme.bgHover, 0.65) : "transparent"
+            border.width: link.focusRingVisible ? Theme.focusBorderWidth : 0
+            border.color: Theme.accent
+            antialiasing: true
+        }
+
+        Row {
+            id: linkRow
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: parent.top
-            spacing: 2
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: link.padX
+            anchors.rightMargin: link.padX
+            spacing: link.headingStyle ? 8 : Metrics.scaled(4)
 
-            Row {
-                id: linkRow
-                width: parent.width
-                spacing: 8
-
-                AppText {
-                    id: linkText
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(0, linkRow.width - linkIcon.width - linkRow.spacing)
-                    text: link.label
-                    color: link.activeFocus || hover.hovered ? Theme.textPrimary : Theme.textSecondary
-                    font.pixelSize: root.detailTitlePx
-                    font.weight: Font.DemiBold
-                    maximumLineCount: 1
-                    elide: Text.ElideRight
-                }
-
-                MaterialIcon {
-                    id: linkIcon
-                    anchors.verticalCenter: linkText.verticalCenter
-                    name: link.dropdown ? "expand_more" : "chevron_right"
-                    iconSize: Math.max(20, Math.round(root.detailTitlePx * 0.45))
-                    iconColor: link.activeFocus || hover.hovered ? Theme.accent : Theme.textMuted
-                }
+            AppText {
+                id: linkText
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Math.max(0, linkRow.width - linkIcon.width - linkRow.spacing))
+                text: link.label
+                color: link.focusRingVisible || hover.hovered ? Theme.textPrimary : link.headingStyle ? Theme.textPrimary :
+                                                                                                        Theme.textSecondary
+                font.pixelSize: link.headingStyle ? root.detailTitlePx : Metrics.bodySizePx
+                font.weight: link.headingStyle ? Font.DemiBold : Font.Medium
+                maximumLineCount: 1
+                elide: Text.ElideRight
             }
 
-            Rectangle {
-                width: linkText.width
-                height: link.activeFocus ? 3 : 2
-                radius: height / 2
-                color: link.activeFocus || hover.hovered ? Theme.accent : Theme.borderStrong
-                opacity: link.activeFocus || hover.hovered ? 1 : 0.75
+            MaterialIcon {
+                id: linkIcon
+                anchors.verticalCenter: linkText.verticalCenter
+                name: link.dropdown ? "expand_more" : "chevron_right"
+                iconSize: link.headingStyle ? Math.max(20, Math.round(root.detailTitlePx * 0.45)) : Math.max(16, Math.round(
+                                                                                                                 Metrics.bodySizePx
+                                                                                                                 * 1.15))
+                iconColor: link.focusRingVisible || hover.hovered ? Theme.accent : Theme.textMuted
             }
         }
 
@@ -627,17 +708,13 @@ FocusScope {
     onActiveFocusChanged: {
         if (activeFocus) {
             Qt.callLater(function () {
-                if (root.routeActive && root.activeFocus)
+                if (root.routeActive && root.activeFocus && root.focusZone === "actions")
                     root.focusDefaultAction()
             })
         }
     }
     function currentMediaItem() {
-        if (focusZone === "trailers" && trailersRow && trailersRow.currentIndex >= 0)
-            return Content.detailTrailers.get(trailersRow.currentIndex)
-        if (focusZone === "extras" && extrasRow && extrasRow.currentIndex >= 0)
-            return Content.detailExtras.get(extrasRow.currentIndex)
-        return item
+        return focusedRowMediaItem || item
     }
 
     // Every navigation that lands here is a fresh entry, even to the item
@@ -721,25 +798,66 @@ FocusScope {
     Connections {
         target: Content.detailSeasons
         function onModelReset() {
+            root.contextModelRevision += 1
             root.updateDetailCounts()
         }
         function onRowsInserted() {
+            root.contextModelRevision += 1
             root.updateDetailCounts()
         }
         function onRowsRemoved() {
+            root.contextModelRevision += 1
             root.updateDetailCounts()
+        }
+        function onDataChanged() {
+            root.contextModelRevision += 1
         }
     }
 
     Connections {
         target: Content.detailSimilarItems
         function onModelReset() {
+            root.rowsModelRevision += 1
             root.updateDetailCounts()
         }
         function onRowsInserted() {
+            root.rowsModelRevision += 1
             root.updateDetailCounts()
         }
         function onRowsRemoved() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+    }
+
+    Connections {
+        target: Content.detailTrailers
+        function onModelReset() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsInserted() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsRemoved() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+    }
+
+    Connections {
+        target: Content.detailExtras
+        function onModelReset() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsInserted() {
+            root.rowsModelRevision += 1
+            root.updateDetailCounts()
+        }
+        function onRowsRemoved() {
+            root.rowsModelRevision += 1
             root.updateDetailCounts()
         }
     }
@@ -772,18 +890,46 @@ FocusScope {
         return false
     }
 
+    function updateAlbumDiscState() {
+        const trackCount = Content.detailSeasons ? Content.detailSeasons.count : 0
+        if (!albumDetail || trackCount <= 1) {
+            albumHasMultipleDiscs = false
+            return
+        }
+        let firstDisc = 0
+        for (let i = 0; i < trackCount; ++i) {
+            const track = ModelAccess.at(Content.detailSeasons, i)
+            const disc = Number(track && track.seasonNumber || 0)
+            if (disc > 0) {
+                if (firstDisc === 0)
+                    firstDisc = disc
+                else if (disc !== firstDisc) {
+                    albumHasMultipleDiscs = true
+                    return
+                }
+            }
+        }
+        albumHasMultipleDiscs = firstDisc > 1
+    }
+
     function updateDetailCounts() {
+        updateAlbumDiscState()
+        // Runs inside the models' own signals, where the count properties
+        // bound to them can still hold the old value. Ask the models.
+        const clamped = (model, index, empty) => model && model.count > 0 ? Math.max(0, Math.min(index, model.count
+                                                                                                 - 1)) : empty
+        contextRowIndex = clamped(Content.detailSeasons, contextRowIndex, 0)
+        similarRowIndex = clamped(Content.detailSimilarItems, similarRowIndex, 0)
+        trailersRowIndex = clamped(Content.detailTrailers, trailersRowIndex, -1)
+        extrasRowIndex = clamped(Content.detailExtras, extrasRowIndex, -1)
         if (contextRow)
-            contextRow.currentIndex = contextCount > 0 ? Math.max(0, Math.min(contextRow.currentIndex, contextCount - 1)) :
-                                                         0
+            contextRow.currentIndex = contextRowIndex
         if (similarRow)
-            similarRow.currentIndex = similarCount > 0 ? Math.max(0, Math.min(similarRow.currentIndex, similarCount - 1)) :
-                                                         0
+            similarRow.currentIndex = similarRowIndex
         if (trailersRow)
-            trailersRow.currentIndex = trailerCount > 0 ? Math.max(0, Math.min(trailersRow.currentIndex, trailerCount
-                                                                               - 1)) : -1
+            trailersRow.currentIndex = trailersRowIndex
         if (extrasRow)
-            extrasRow.currentIndex = extraCount > 0 ? Math.max(0, Math.min(extrasRow.currentIndex, extraCount - 1)) : -1
+            extrasRow.currentIndex = extrasRowIndex
         if (routeActive && ((focusZone === "trailers" && trailerCount === 0) || (focusZone === "extras" && extraCount
                                                                                  === 0)))
             focusDefaultAction()
@@ -813,6 +959,10 @@ FocusScope {
             return
         loadedDetailKey = key
         contextPositionPending = true
+        contextRowIndex = 0
+        similarRowIndex = 0
+        trailersRowIndex = 0
+        extrasRowIndex = 0
         if (contextRow)
             contextRow.currentIndex = 0
         if (similarRow)
@@ -858,6 +1008,7 @@ FocusScope {
                 focusFirstMediaRow()
             return
         }
+        seasonPickerTop = seasonLink.mapToItem(root, 0, seasonLink.height).y + Metrics.scaled(8)
         seasonPickerOpen = true
         Qt.callLater(function () {
             if (seasonPickerList)
@@ -932,6 +1083,12 @@ FocusScope {
 
     function closeSeasonPicker() {
         seasonPickerOpen = false
+        if (typeText === "Episode" && seriesLink.visible) {
+            focusZone = "breadcrumb"
+            breadcrumbFocus = "season"
+        } else {
+            focusZone = "season"
+        }
         InputKeys.focus(seasonLink)
     }
 
@@ -965,10 +1122,14 @@ FocusScope {
 
     function focusZones() {
         const zones = []
-        if (seriesLink.visible)
-            zones.push("series")
-        if (seasonLink.visible)
-            zones.push("season")
+        if (typeText === "Episode" && showSeriesLink && showSeasonLink) {
+            zones.push("breadcrumb")
+        } else {
+            if (showSeriesLink)
+                zones.push("series")
+            if (showSeasonLink)
+                zones.push("season")
+        }
         zones.push("actions")
         if (showMetadataPanel)
             zones.push("metadata")
@@ -986,6 +1147,8 @@ FocusScope {
     }
 
     function zoneTarget(zone) {
+        if (zone === "breadcrumb")
+            return breadcrumbFocus === "season" && seasonLink.visible ? seasonLink : seriesLink
         if (zone === "series")
             return seriesLink
         if (zone === "season")
@@ -1012,23 +1175,28 @@ FocusScope {
         if (!target)
             return false
         focusZone = zone
-        if (zone === "actions")
+        let selfPositioned = false
+        if (zone === "actions") {
             focusActionIndex(actionIndex)
-        else if (zone === "metadata")
+            selfPositioned = true
+        } else if (zone === "metadata") {
             metadataPanel.focusPanel()
-        else if (zone === "context")
+        } else if (zone === "context") {
             contextRow.focusList()
-        else if (zone === "people")
+            selfPositioned = albumDetail
+        } else if (zone === "people") {
             peopleRow.focusList()
-        else if (zone === "trailers")
+        } else if (zone === "trailers") {
             trailersRow.focusList()
-        else if (zone === "extras")
+        } else if (zone === "extras") {
             extrasRow.focusList()
-        else if (zone === "similar")
+        } else if (zone === "similar") {
             similarRow.focusList()
-        else
+        } else {
             InputKeys.focus(target)
-        InputKeys.positionChild(detailsFlick, target)
+        }
+        if (!selfPositioned)
+            InputKeys.positionChild(detailsFlick, target)
         return true
     }
 
@@ -1319,6 +1487,9 @@ FocusScope {
         if (focusZone === "metadata") {
             return metadataPanel.routeKey(key, phase, repeat)
         }
+        if (focusZone === "context" && albumDetail && contextRow && contextRow.routeKey) {
+            return contextRow.routeKey(key, phase, repeat)
+        }
         if (InputKeys.isVertical(key)) {
             if (focusZone === "actions" && key === Qt.Key_Down && overflowOpen && orderedActions()[actionIndex]
                     === menuAction) {
@@ -1336,6 +1507,19 @@ FocusScope {
                 return focusNextAction(1)
             return false
         }
+        if (focusZone === "breadcrumb") {
+            if (key === Qt.Key_Left && seriesLink.visible) {
+                breadcrumbFocus = "series"
+                InputKeys.focus(seriesLink)
+                return true
+            }
+            if (key === Qt.Key_Right && seasonLink.visible) {
+                breadcrumbFocus = "season"
+                InputKeys.focus(seasonLink)
+                return true
+            }
+            return InputKeys.isHorizontal(key)
+        }
         if (focusZone === "series" || focusZone === "season") {
             return InputKeys.isHorizontal(key)
         }
@@ -1352,6 +1536,11 @@ FocusScope {
         } else if (sourcePickerOpen) {
             if (sourcePickerList)
                 sourcePickerList.activate()
+        } else if (focusZone === "breadcrumb") {
+            if (seasonLink.activeFocus || breadcrumbFocus === "season")
+                openSeasonLink()
+            else
+                openSeriesLink()
         } else if (focusZone === "series") {
             openSeriesLink()
         } else if (focusZone === "season") {
@@ -1503,6 +1692,43 @@ FocusScope {
         return parts.join(" / ")
     }
 
+    function trackDurationText(ticks) {
+        const totalSeconds = Math.floor(Number(ticks || 0) / 10000000)
+        if (totalSeconds <= 0)
+            return ""
+        const hours = Math.floor(totalSeconds / 3600)
+        const minutes = Math.floor((totalSeconds % 3600) / 60)
+        const seconds = totalSeconds % 60
+        const sec = seconds < 10 ? "0" + seconds : String(seconds)
+        if (hours > 0)
+            return hours + ":" + (minutes < 10 ? "0" + minutes : String(minutes)) + ":" + sec
+        return minutes + ":" + sec
+    }
+
+    function trackNumberText(track, index) {
+        const n = Number(track && track.episodeNumber || 0)
+        const trackText = String(n > 0 ? n : index + 1)
+        if (!albumHasMultipleDiscs)
+            return trackText
+        const disc = Number(track && track.seasonNumber || 0)
+        return disc > 0 ? disc + "-" + trackText : trackText
+    }
+
+    function trackArtistText(track) {
+        const artist = String(track && track.albumArtist || "").trim()
+        if (artist.length === 0)
+            return ""
+        const albumArtist = String(item && item.albumArtist || "").trim()
+        if (albumArtist.length > 0 && artist.toLowerCase() === albumArtist.toLowerCase())
+            return ""
+        return artist
+    }
+
+    function contextTrackAt(index) {
+        void contextModelRevision
+        return ModelAccess.at(Content.detailSeasons, index)
+    }
+
     function metadataLine() {
         const parts = []
         const years = yearRange()
@@ -1514,8 +1740,8 @@ FocusScope {
             parts.push(runtime)
         if (rating.length > 0)
             parts.push(rating)
-        if (typeText.length > 0)
-            parts.push(typeText)
+        if (typeLabel.length > 0)
+            parts.push(typeLabel)
         return parts.join(" / ")
     }
 
@@ -1602,7 +1828,7 @@ FocusScope {
         id: heldBackdrop
         anchors.fill: parent
         fillMode: Image.PreserveAspectCrop
-        visible: root.backgroundArt.length > 0 && backdrop.status !== Image.Ready
+        visible: !root.showCompactArt && root.backgroundArt.length > 0 && backdrop.status !== Image.Ready
         opacity: status === Image.Ready ? 0.34 : 0
         asynchronous: true
         cache: true
@@ -1611,7 +1837,8 @@ FocusScope {
     Image {
         id: backdrop
         anchors.fill: parent
-        source: root.backgroundArt
+        source: root.showCompactArt ? "" : root.backgroundArt
+        visible: !root.showCompactArt
         fillMode: Image.PreserveAspectCrop
         opacity: status === Image.Ready ? 0.34 : 0
         asynchronous: true
@@ -1622,6 +1849,7 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
+        visible: !root.showCompactArt
         gradient: Gradient {
             GradientStop {
                 position: 0.0
@@ -1640,6 +1868,7 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
+        visible: !root.showCompactArt
         gradient: Gradient {
             orientation: Gradient.Horizontal
             GradientStop {
@@ -1677,45 +1906,122 @@ FocusScope {
             }
         }
 
-        ColumnLayout {
+        Item {
             id: contentColumn
             width: detailsFlick.width
+            implicitHeight: hero.height + Metrics.sectionGapPx + detailRowsLoader.height
             height: implicitHeight
-            spacing: Metrics.sectionGapPx
 
             Item {
                 id: hero
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(heroCopy.y + heroCopy.implicitHeight + root.contentMargin * 0.5,
-                                                 stillPanel.visible ? stillPanel.y + stillPanel.height
-                                                                      + root.contentMargin * 0.5 : 0)
+                width: parent.width
+                height: Math.max(heroCopy.y + heroCopy.implicitHeight + root.contentMargin * 0.5, stillPanel.visible ? stillPanel.y
+                                                                                                                       + stillPanel.height
+                                                                                                                       + root.contentMargin
+                                                                                                                       * 0.5 : 0,
+                                 compactHeader.visible ? compactHeader.height : 0)
+
+                Item {
+                    id: compactHeader
+                    objectName: "detailCompactHeader"
+                    visible: root.showCompactArt
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: root.compactHeaderHeight
+                    clip: true
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: Theme.bgRaised
+                    }
+
+                    Image {
+                        id: heldCompactArt
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectCrop
+                        visible: root.compactHeaderArt.length > 0 && compactArtImage.status !== Image.Ready
+                        asynchronous: true
+                        cache: true
+                    }
+
+                    Image {
+                        id: compactArtImage
+                        anchors.fill: parent
+                        source: root.compactHeaderArt
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        cache: true
+                        onStatusChanged: if (status === Image.Ready)
+                                             heldCompactArt.source = source
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        gradient: Gradient {
+                            GradientStop {
+                                position: 0.0
+                                color: "transparent"
+                            }
+                            GradientStop {
+                                position: 0.45
+                                color: Theme.backdropScrimLeft
+                            }
+                            GradientStop {
+                                position: 0.80
+                                color: Theme.backdropScrimMiddle
+                            }
+                            GradientStop {
+                                position: 1.0
+                                color: Theme.bg
+                            }
+                        }
+                    }
+                }
 
                 ColumnLayout {
                     id: heroCopy
+                    objectName: "detailHeroCopy"
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.leftMargin: root.contentMargin
-                    anchors.topMargin: root.compactEpisodicDetail ? Math.max(root.smallZoom ? 16 : 12, root.height * (
-                                                                                 root.smallZoom ? 0.02 : 0.016)) :
-                                                                    Math.max(root.smallZoom ? 28 : 22, root.height * (
-                                                                                 root.smallZoom ? 0.038 : 0.032))
+                    anchors.topMargin: root.showCompactArt ? root.compactHeaderHeight + Metrics.scaled(8) : root.compactEpisodicDetail
+                                                             ? Math.max(root.smallZoom ? 16 : 12, root.height * (
+                                                                            root.smallZoom ? 0.02 : 0.016)) : Math.max(
+                                                                   root.smallZoom ? 28 : 22, root.height * (
+                                                                       root.smallZoom ? 0.038 : 0.032))
                     width: root.copyWidth
                     spacing: root.compactEpisodicDetail ? 8 : 14
 
-                    DetailLink {
-                        id: seriesLink
-                        label: root.showSeriesLink ? root.seriesTitle : ""
-                        onActivated: root.openSeriesLink()
-                    }
+                    Flow {
+                        id: breadcrumbFlow
+                        Layout.fillWidth: true
+                        Layout.leftMargin: -seriesLink.padX
+                        visible: root.showSeriesLink || root.showSeasonLink
+                        spacing: Metrics.scaled(4)
 
-                    DetailLink {
-                        id: seasonLink
-                        label: root.showSeasonLink ? root.seasonTitleText : ""
-                        dropdown: root.seasonEntries.length > 1
-                        onActivated: root.openSeasonLink()
+                        DetailLink {
+                            id: seriesLink
+                            objectName: "detailSeriesLink"
+                            label: root.showSeriesLink ? root.seriesTitle : ""
+                            headingStyle: false
+                            onActivated: root.openSeriesLink()
+                        }
+
+                        DetailLink {
+                            id: seasonLink
+                            objectName: "detailSeasonLink"
+                            label: root.showSeasonLink ? root.seasonTitleText : ""
+                            dropdown: root.seasonEntries.length > 1
+                            headingStyle: root.typeText === "Season"
+                            width: headingStyle ? breadcrumbFlow.width : Math.min(implicitWidth, breadcrumbFlow.width)
+                            onActivated: root.openSeasonLink()
+                        }
                     }
 
                     AppText {
+                        id: detailTitle
+                        objectName: "detailTitle"
                         Layout.fillWidth: true
                         visible: root.typeText !== "Season"
                         text: root.typeText === "Episode" && root.episodeRangeLabel().length > 0 ? root.episodeRangeLabel(
@@ -1724,7 +2030,7 @@ FocusScope {
                         font.pixelSize: root.detailTitlePx
                         font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
-                        maximumLineCount: 2
+                        maximumLineCount: root.wideLane ? 4 : 3
                         elide: Text.ElideRight
                         lineHeight: 0.96
                     }
@@ -1845,10 +2151,12 @@ FocusScope {
 
                         IconAction {
                             id: playedAction
+                            objectName: "detailPlayedAction"
                             iconName: root.playedState ? "visibility" : "visibility_off"
                             label: root.playedState ? "Mark unwatched" : "Mark watched"
                             checked: root.playedState
-                            enabledButton: Boolean(root.item.movieId)
+                            visible: root.canMarkWatched && String(root.item.movieId || "").length > 0
+                            enabledButton: visible && Boolean(root.item.movieId)
                             onActivated: root.togglePlayed()
                         }
 
@@ -1874,7 +2182,7 @@ FocusScope {
 
                     SecondaryText {
                         Layout.fillWidth: true
-                        visible: root.hasProgress && root.remainingText().length > 0
+                        visible: !stillPanel.visible && root.hasProgress && root.remainingText().length > 0
                         text: root.progressText() + " / " + root.remainingText()
                         color: Theme.textMuted
                         font.pixelSize: Metrics.metaSizePx
@@ -1951,21 +2259,24 @@ FocusScope {
 
                 Item {
                     id: stillPanel
+                    objectName: "detailStillPanel"
                     visible: root.showSideArt
                     anchors.left: heroCopy.right
-                    anchors.leftMargin: Metrics.sectionGapPx * 2
+                    anchors.leftMargin: root.sideArtGap
                     anchors.top: heroCopy.top
                     width: Math.max(0, Math.min(root.sideArtWidth, parent.width - x - root.contentMargin))
-                    height: (root.albumDetail ? width : Math.round(width * 9 / 16)) + (root.hasProgress ? 46 : 0)
+                    height: stillCard.height + (root.hasProgress ? 46 : 0)
 
                     ImageCard {
                         id: stillCard
+                        objectName: "detailStillCard"
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        height: root.albumDetail ? width : Math.round(width * 9 / 16)
+                        height: root.albumDetail ? width : root.stillArtIsPoster ? Math.round(width * 1.5) : Math.round(
+                                                                                       width * 9 / 16)
                         imageUrl: root.stillArt
-                        fallbackText: root.typeText
+                        fallbackText: root.typeLabel
                     }
 
                     Rectangle {
@@ -2009,39 +2320,42 @@ FocusScope {
 
             Loader {
                 id: detailRowsLoader
-                Layout.fillWidth: true
+                y: hero.height + Metrics.sectionGapPx
+                width: parent.width
                 property bool forced: false
                 readonly property int estimatedRowHeight: Math.round(root.rowPosterWidth * 1.5) + Metrics.scaled(94)
                 readonly property int estimatedRows: Number(root.showContextRow || root.reserveContextRow) + Number(
                                                          root.showPeopleRow) + Number(root.showSimilarRow) + Number(
                                                          root.trailerCount > 0) + Number(root.extraCount > 0)
-                active: forced || detailsFlick.contentY + detailsFlick.height * 1.5 >= y
+                active: forced || root.focusInOtherRow || detailsFlick.contentY + root.height * 1.5 >= y
                 // zoneTarget() needs the rows to exist synchronously when it
                 // forces them for focus; flipping asynchronous off completes
                 // a pending incubation in place.
                 asynchronous: !forced
-                Layout.preferredHeight: item ? item.implicitHeight : estimatedRows * estimatedRowHeight
+                height: status === Loader.Ready && item ? item.implicitHeight : estimatedRows * estimatedRowHeight
 
                 sourceComponent: Item {
                     id: detailRowsArea
-                    property alias contextRow: contextRowItem
+                    readonly property var contextRow: root.albumDetail ? albumTracksItem : contextRowItem
                     property alias peopleRow: peopleRowItem
                     property alias trailersRow: trailersRowItem
                     property alias extrasRow: extrasRowItem
                     property alias similarRow: similarRowItem
+                    readonly property Item activeContextSection: root.albumDetail ? albumTracksItem : contextRowItem
                     readonly property int rowSpacing: Metrics.sectionGapPx
-                    readonly property int visibleRowCount: (contextRowItem.visible ? 1 : 0) + (peopleRowItem.visible
-                                                                                               ? 1 : 0) + (
-                                                               similarRowItem.visible ? 1 : 0) + (
+                    readonly property int visibleRowCount: (activeContextSection.visible ? 1 : 0) + (
+                                                               peopleRowItem.visible ? 1 : 0) + (similarRowItem.visible
+                                                                                                 ? 1 : 0) + (
                                                                trailersRowItem.visible ? 1 : 0) + (
                                                                extrasRowItem.visible ? 1 : 0)
-                    readonly property int rowsHeight: contextRowItem.height + peopleRowItem.height
-                                                      + trailersRowItem.height + extrasRowItem.height
-                                                      + similarRowItem.height + Math.max(0, visibleRowCount - 1)
-                                                      * rowSpacing
+                    readonly property int rowsHeight: (activeContextSection.visible ? activeContextSection.height : 0)
+                                                      + peopleRowItem.height + trailersRowItem.height
+                                                      + extrasRowItem.height + similarRowItem.height + Math.max(0,
+                                                                                                                visibleRowCount
+                                                                                                                - 1) * rowSpacing
                     readonly property int contextY: 0
-                    readonly property int peopleY: contextY + (contextRowItem.visible ? contextRowItem.height + rowSpacing :
-                                                                                        0)
+                    readonly property int peopleY: contextY + (activeContextSection.visible
+                                                               ? activeContextSection.height + rowSpacing : 0)
                     readonly property int trailersY: peopleY + (peopleRowItem.visible ? peopleRowItem.height + rowSpacing :
                                                                                         0)
                     readonly property int extrasY: trailersY + (trailersRowItem.visible ? trailersRowItem.height + rowSpacing :
@@ -2065,18 +2379,252 @@ FocusScope {
                         cardGap: root.rowGap
                         allowTrailingSpace: root.compactEpisodicDetail
                         onWidthChanged: Qt.callLater(root.positionContextRow)
-                        enabledRow: root.showContextRow
-                        reserveWhenEmpty: root.reserveContextRow
-                        loading: root.reserveContextRow
+                        enabledRow: !root.albumDetail && root.showContextRow
+                        reserveWhenEmpty: !root.albumDetail && root.reserveContextRow
+                        loading: !root.albumDetail && root.reserveContextRow
                         emptyText: root.typeText === "Series" ? "Loading seasons..." : (root.typeText === "BoxSet"
                                                                                         ? "Loading collection..." :
-                                                                                          root.typeText
-                                                                                          === "MusicAlbum"
-                                                                                          ? "Loading tracks..." :
-                                                                                            "Loading episodes...")
+                                                                                          "Loading episodes...")
                         useSeriesPoster: root.typeText === "Series"
                         preferEpisodeTitle: !root.contextPosterCards
+                        onCurrentIndexChanged: {
+                            if (!root.albumDetail)
+                                root.contextRowIndex = currentIndex
+                        }
+                        Component.onCompleted: {
+                            if (!root.albumDetail && root.contextRowIndex > 0)
+                                currentIndex = root.contextRowIndex
+                        }
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                root.focusZone = "context"
+                        }
+                        onPointerSelected: root.focusZone = "context"
                         onActivated: index => root.openContextItem(index)
+                    }
+
+                    FocusScope {
+                        id: albumTracksItem
+                        objectName: "albumTracksSection"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: root.contentMargin
+                        anchors.rightMargin: root.contentMargin
+                        y: detailRowsArea.contextY
+                        visible: root.albumDetail && root.showContextRow
+                        height: visible ? tracksColumn.implicitHeight : 0
+                        implicitHeight: height
+
+                        property int currentIndex: 0
+                        readonly property int count: root.contextCount
+                        readonly property int rowHeight: Math.max(Metrics.controlHeightPx, Metrics.scaled(44)
+                                                                  + Metrics.scaled(14))
+                        readonly property int rowSpacing: Metrics.scaled(4)
+                        readonly property int rowStride: rowHeight + rowSpacing
+                        readonly property int totalListHeight: count > 0 ? count * rowHeight + (count - 1) * rowSpacing :
+                                                                           0
+                        readonly property real listTopInFlick: detailRowsLoader.y + detailRowsArea.contextY
+                                                               + trackListArea.y
+                        readonly property real viewTop: detailsFlick.contentY - listTopInFlick
+                        readonly property real viewBottom: viewTop + Math.max(rowStride, root.height)
+                        readonly property int windowBuffer: 3
+                        readonly property int rawFirst: Math.floor(viewTop / Math.max(1, rowStride)) - windowBuffer
+                        readonly property int rawLast: Math.ceil(viewBottom / Math.max(1, rowStride)) + windowBuffer
+                        readonly property bool hasVisibleWindow: root.albumDetail && count > 0 && rawLast >= 0
+                                                                 && rawFirst < count
+                        readonly property int windowFirst: hasVisibleWindow ? Math.max(0, rawFirst) : 0
+                        readonly property int windowLast: hasVisibleWindow ? Math.min(count - 1, rawLast) : -1
+                        readonly property int maxPoolSize: Math.ceil(Math.max(rowStride, root.height) / Math.max(1,
+                                                                                                                 rowStride))
+                                                           + windowBuffer * 2 + 2
+                        readonly property int poolSize: hasVisibleWindow ? Math.min(count, maxPoolSize) : 0
+
+                        // A new lane or text size moves every row under a fixed scroll position.
+                        onRowStrideChanged: keepFocusedRowInView()
+                        onListTopInFlickChanged: keepFocusedRowInView()
+
+                        function keepFocusedRowInView() {
+                            if (activeFocus && Metrics.keyboardFocusActive)
+                                Qt.callLater(albumTracksItem.positionCurrentTrackRow)
+                        }
+                        onCurrentIndexChanged: {
+                            if (root.albumDetail)
+                                root.contextRowIndex = currentIndex
+                        }
+                        Component.onCompleted: {
+                            if (root.albumDetail && root.contextRowIndex > 0)
+                                currentIndex = root.contextRowIndex
+                        }
+
+                        function rowItemAt(index) {
+                            if (index < windowFirst || index > windowLast || poolSize <= 0)
+                                return null
+                            const item = trackRepeater.itemAt(index % poolSize)
+                            return item && item.trackIndex === index ? item : null
+                        }
+
+                        function positionCurrentTrackRow() {
+                            if (!detailsFlick || !detailsFlick.contentItem || !albumTracksItem.visible
+                                    || root.focusZone !== "context")
+                                return
+                            if (currentIndex < 0 || currentIndex >= count)
+                                return
+                            const listTop = trackListArea.mapToItem(detailsFlick.contentItem, 0, 0).y
+                            const rowTop = listTop + currentIndex * rowStride
+                            const rowBottom = rowTop + rowHeight
+                            const headerTop = albumTracksItem.mapToItem(detailsFlick.contentItem, 0, 0).y
+                            const margin = Math.min(Metrics.scaled(24), detailsFlick.height * 0.1)
+                            const includeHeader = currentIndex === 0 && (rowBottom - headerTop) <= Math.max(0,
+                                                                                                            detailsFlick.height
+                                                                                                            - margin
+                                                                                                            * 2)
+                            const targetTop = includeHeader ? headerTop : rowTop
+                            const maxY = Math.max(0, detailsFlick.contentHeight - detailsFlick.height)
+                            if (targetTop < detailsFlick.contentY + margin)
+                                detailsFlick.contentY = Math.max(0, targetTop - margin)
+                            else if (rowBottom > detailsFlick.contentY + detailsFlick.height - margin)
+                                detailsFlick.contentY = Math.min(maxY, rowBottom - detailsFlick.height + margin)
+                        }
+
+                        function focusList() {
+                            if (count <= 0)
+                                return false
+                            currentIndex = Math.max(0, Math.min(currentIndex, count - 1))
+                            InputKeys.focus(albumTracksItem)
+                            positionCurrentTrackRow()
+                            Qt.callLater(albumTracksItem.positionCurrentTrackRow)
+                            return true
+                        }
+
+                        function positionIndexAtStart() {
+                            return true
+                        }
+
+                        function routeKey(key, phase, repeat) {
+                            if (phase === "release")
+                                return true
+                            if (key === Qt.Key_Up) {
+                                if (currentIndex > 0) {
+                                    currentIndex -= 1
+                                    positionCurrentTrackRow()
+                                    Qt.callLater(albumTracksItem.positionCurrentTrackRow)
+                                    return true
+                                }
+                                return root.moveFocusZone(-1)
+                            }
+                            if (key === Qt.Key_Down) {
+                                if (currentIndex + 1 < count) {
+                                    currentIndex += 1
+                                    positionCurrentTrackRow()
+                                    Qt.callLater(albumTracksItem.positionCurrentTrackRow)
+                                    return true
+                                }
+                                return root.moveFocusZone(1)
+                            }
+                            return InputKeys.isHorizontal(key)
+                        }
+
+                        function activate() {
+                            if (currentIndex >= 0 && currentIndex < count)
+                                root.openContextItem(currentIndex)
+                        }
+
+                        function longPress() {
+                            if (currentIndex < 0 || currentIndex >= count || !root.shell)
+                                return false
+                            const track = root.contextTrackAt(currentIndex)
+                            return Boolean(root.shell.openItemMenu(track, rowItemAt(currentIndex) || albumTracksItem, {
+                                                                       "model": Content.detailSeasons,
+                                                                       "index": currentIndex,
+                                                                       "source": "album",
+                                                                       "returnRoute": root.detailsReturnRoute,
+                                                                       "deferBackdropDismissal": true
+                                                                   }))
+                        }
+
+                        Item {
+                            id: tracksColumn
+                            readonly property int gap: Metrics.scaled(10)
+                            width: parent.width
+                            implicitHeight: tracksHeader.height + (root.contextCount > 0 ? gap
+                                                                                           + albumTracksItem.totalListHeight :
+                                                                                           root.reserveContextRow ? gap
+                                                                                                                    + tracksLoadingLabel.implicitHeight :
+                                                                                                                    0)
+                            height: implicitHeight
+
+                            SectionHeader {
+                                id: tracksHeader
+                                width: parent.width
+                                height: Metrics.scaled(44)
+                                title: root.contextRowTitle()
+                            }
+
+                            SecondaryText {
+                                id: tracksLoadingLabel
+                                width: parent.width
+                                y: tracksHeader.height + tracksColumn.gap
+                                visible: root.contextCount === 0 && root.reserveContextRow
+                                text: "Loading tracks..."
+                                color: Theme.textMuted
+                                font.pixelSize: Metrics.bodySizePx
+                            }
+
+                            Item {
+                                id: trackListArea
+                                width: parent.width
+                                y: tracksHeader.height + tracksColumn.gap
+                                height: albumTracksItem.totalListHeight
+                                visible: root.contextCount > 0
+
+                                Repeater {
+                                    id: trackRepeater
+                                    model: albumTracksItem.poolSize
+
+                                    delegate: MediaListRow {
+                                        id: trackRow
+                                        objectName: "albumTrackRow"
+                                        required property int index
+                                        readonly property int slotCount: Math.max(1, albumTracksItem.poolSize)
+                                        readonly property int trackIndex: {
+                                            const first = albumTracksItem.windowFirst
+                                            const offset = ((index - (first % slotCount)) + slotCount) % slotCount
+                                            return first + offset
+                                        }
+                                        readonly property bool inWindow: trackIndex >= albumTracksItem.windowFirst
+                                                                         && trackIndex <= albumTracksItem.windowLast
+                                        readonly property var trackItem: inWindow ? root.contextTrackAt(trackIndex) : (
+                                                                                        {})
+
+                                        visible: inWindow
+                                        x: 0
+                                        y: inWindow ? trackIndex * albumTracksItem.rowStride : 0
+                                        width: trackListArea.width
+                                        height: albumTracksItem.rowHeight
+                                        item: trackItem
+                                        kind: "square"
+                                        leadingText: inWindow ? root.trackNumberText(trackItem, trackIndex) : ""
+                                        leadingWidth: root.albumHasMultipleDiscs ? Metrics.scaled(40) : Metrics.scaled(
+                                                                                       26)
+                                        subtitleOverride: inWindow ? root.trackArtistText(trackItem) : ""
+                                        trailingText: inWindow ? root.trackDurationText(trackItem
+                                                                                        && trackItem.runtimeTicks) : ""
+                                        suppressDefaultSubtitle: true
+                                        fallbackIcon: "music_note"
+                                        highlighted: inWindow && Metrics.keyboardFocusActive
+                                                     && albumTracksItem.activeFocus && albumTracksItem.currentIndex
+                                                     === trackIndex
+                                        onActivated: {
+                                            if (!inWindow)
+                                                return
+                                            root.focusZone = "context"
+                                            albumTracksItem.currentIndex = trackIndex
+                                            root.openContextItem(trackIndex)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     MediaRow {
@@ -2094,6 +2642,11 @@ FocusScope {
                         cardGap: root.rowGap
                         enabledRow: root.showPeopleRow
                         reserveWhenEmpty: root.reservePeopleRow
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                root.focusZone = "people"
+                        }
+                        onPointerSelected: root.focusZone = "people"
                         onActivated: (index, person) => root.openPerson(person)
                     }
 
@@ -2111,6 +2664,9 @@ FocusScope {
                         cardWidth: root.rowLandscapeWidth
                         cardGap: root.rowGap
                         enabledRow: root.trailerCount > 0
+                        onCurrentIndexChanged: root.trailersRowIndex = currentIndex
+                        Component.onCompleted: if (root.trailersRowIndex >= 0)
+                                                   currentIndex = root.trailersRowIndex
                         onActiveFocusChanged: {
                             if (activeFocus)
                                 root.focusZone = "trailers"
@@ -2132,6 +2688,9 @@ FocusScope {
                         cardWidth: root.rowLandscapeWidth
                         cardGap: root.rowGap
                         enabledRow: root.extraCount > 0
+                        onCurrentIndexChanged: root.extrasRowIndex = currentIndex
+                        Component.onCompleted: if (root.extrasRowIndex >= 0)
+                                                   currentIndex = root.extrasRowIndex
                         onActiveFocusChanged: {
                             if (activeFocus)
                                 root.focusZone = "extras"
@@ -2157,6 +2716,14 @@ FocusScope {
                         reserveWhenEmpty: root.reserveSimilarRow
                         useSeriesPoster: root.typeText !== "Episode"
                         preferEpisodeTitle: root.typeText === "Episode"
+                        onCurrentIndexChanged: root.similarRowIndex = currentIndex
+                        Component.onCompleted: if (root.similarRowIndex > 0)
+                                                   currentIndex = root.similarRowIndex
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                root.focusZone = "similar"
+                        }
+                        onPointerSelected: root.focusZone = "similar"
                         onActivated: index => root.openSimilarItem(index)
                     }
                 }
@@ -2166,6 +2733,7 @@ FocusScope {
 
     TechnicalDetailsBar {
         id: technicalInfoBar
+        objectName: "detailTechnicalBar"
         visible: root.technicalInfo !== null && Theme.technicalMetadataMode === "Always" && hasContent
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -2193,7 +2761,6 @@ FocusScope {
         y: root.overflowAnchorPoint.y + Metrics.scaled(8)
         open: root.overflowOpen
         openHeight: menuColumn.implicitHeight + Metrics.scaled(14)
-        baseColor: Theme.floatingPanel
         z: 40
 
         Column {
@@ -2285,8 +2852,9 @@ FocusScope {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.leftMargin: root.contentMargin
-        anchors.topMargin: Math.min(root.height - maximumHeight - root.contentMargin, root.contentMargin
-                                    + root.detailTitlePx * 2.25)
+        anchors.topMargin: Math.max(root.contentMargin, Math.min(root.height - maximumHeight - root.contentMargin,
+                                                                 root.seasonPickerTop))
+
         width: Math.min(Metrics.menuPanelWidth(root.width, 380), root.width - root.contentMargin * 2)
         maximumHeight: Math.min(Metrics.scaled(430), root.height - root.contentMargin * 2)
         z: 40

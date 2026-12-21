@@ -116,9 +116,15 @@ public:
 
     // Scoping. `accountOf` answers for any scoped ID, empty when unscoped.
     static QString scoped(const QString& accountId, const QString& rawId);
+    // Unlike accountOf(), works even while the source is stopped.
+    static bool belongsTo(const QString& id, const QString& accountId)
+    {
+        return !id.isEmpty() && id == scoped(accountId, rawId(id));
+    }
     Q_INVOKABLE QString accountOf(const QString& scopedId) const;
     static QString rawId(const QString& scopedId);
     Provider *source(const QString& accountId) const;
+    bool accountEnabled(const QString& accountId) const;
     QStringList signedInSourceIds() const;
     // Selected browsing viewers, one per independent server.
     std::vector<Provider *> sources() const;
@@ -129,10 +135,15 @@ public:
     // the sources used by browsing, search, playback and remote control.
     struct HomeQuery {
         QStringList hiddenModuleIds; // Empty means every currently authorized browsing source.
+        std::vector<MovieItem> previous = {};
+        std::shared_ptr<QSet<QString>> failedAccounts = {};
     };
     QVariantList homeProviderChoices() const;
     QVariantMap homeProviderStatus(const QStringList& hiddenModuleIds) const;
     bool containsHomeItem(const HomeQuery& query, const QString& scopedId) const;
+    // Whether every account behind homeScopeKey() answers. Accounts Home does
+    // not ask (signed out, locked, source missing) have no part in that key.
+    bool homeAccountsReady(const HomeQuery& query, const QSet<QString>& unanswered) const;
     QString homeScopeKey(const HomeQuery& query) const;
     QCoro::Task<std::vector<MovieItem>> fetchHomeResumeItems(HomeQuery query, int limit = 24);
     QCoro::Task<std::vector<MovieItem>> fetchHomeNextUpEpisodes(HomeQuery query, int limit = 24);
@@ -178,13 +189,23 @@ public:
     QVariantList accountStatus() const;
     int inFlightRequests() const;
 
-    // Every browsed account's libraries, and the accounts whose listing failed:
-    // their libraries are missing, not empty.
+    // Keep an account's last libraries until it answers, and confirm a
+    // transition to no libraries with a second successful reading.
     struct LibraryListing {
         std::vector<LibraryItem> libraries;
         QStringList unavailableAccounts;
+        QSet<QString> unconfirmedEmptyAccounts;
+        QSet<QString> unansweredAccounts() const
+        {
+            return unconfirmedEmptyAccounts + QSet<QString>(unavailableAccounts.cbegin(), unavailableAccounts.cend());
+        }
+        bool complete() const
+        {
+            return unavailableAccounts.isEmpty() && unconfirmedEmptyAccounts.isEmpty();
+        }
     };
-    QCoro::Task<LibraryListing> fetchLibraryListing();
+    QCoro::Task<LibraryListing> fetchLibraryListing(
+        std::vector<LibraryItem> previous = {}, QSet<QString> confirmEmpty = {});
 
     enum class ItemLookupFailure {
         Transient,
@@ -270,6 +291,7 @@ public:
 
     QString imageUrl(const ImageRequest& request) const override;
     ImageResource resolveImage(const QUrl& url) const override;
+    bool allowsLocalArtwork(const QUrl& url) const override;
 
     // StreamQualityControl
     qint64 bitrateOverride() const override
@@ -290,8 +312,11 @@ public:
 signals:
     void startupSourcesReady();
     void sourceAvailable(const QString& accountId);
+    void sourceRestarting(const QString& accountId);
+    void accountRemovalStarted(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
+    void homeAccountRemoved(const QString& prefix);
     void accountEvent(const QString& accountId, const QString& type, const QVariantMap& payload);
     void streamingQualityChanged();
     void itemActionsReady(int requestId, const QVariantList& actions, const QString& problem);
@@ -324,7 +349,6 @@ private:
     void cancelSpeedTest();
     QString speedDescription(const Entry& entry) const;
     void syncBrowse();
-    bool accountEnabled(const QString& accountId) const;
     void rememberAlternates(const SearchRun& run, const QHash<QString, QStringList>& alternates);
     bool accountReachable(const QString& accountId) const;
     // A built-in source with no saved account: the downloads on this device.
@@ -345,6 +369,8 @@ private:
         QString itemId, QString itemType, QString containerId, QString entryId, QString scope);
     MovieItem scopedItem(MovieItem item, const QString& accountId) const;
     std::vector<MovieItem> scopedItems(std::vector<MovieItem> items, const QString& accountId) const;
+    // "<module id>: <error code>" for a log line about one account's failure.
+    static QString failureSource(const QPointer<SourceHub>& hub, const QString& accountId, const std::exception& error);
     template <typename Fetch>
     QCoro::Task<std::vector<MovieItem>> gather(Fetch fetch, int limit, bool searchOnly = false);
 
@@ -353,7 +379,7 @@ private:
     template <typename Fetch> QCoro::Task<std::vector<MovieItem>> gatherHome(HomeQuery query, Fetch fetch, int limit);
     ProviderRegistry *m_registry;
     QHash<QString, Entry> m_entries; // by prefix
-    QHash<QString, QString> m_homeAccountModules;
+    QHash<QString, QString> m_homeAccountModules; // every account's module ID, by account ID
     QSet<QString> m_homeUnavailableAccounts;
     QHash<QString, QString> m_accountConnectionStates;
     QSet<QString> m_transientlyUnavailableAccounts;

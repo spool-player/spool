@@ -107,6 +107,12 @@ namespace {
                     || url.scheme() == QStringLiteral("spool-thumbnail")));
     }
 
+    bool validApprovedLocalArtworkUrl(const QUrl& url)
+    {
+        return url.isValid() && url.userInfo().isEmpty() && url.port() == -1 && url.fragment().isEmpty()
+            && (url.isLocalFile() || url.scheme() == QLatin1String("spool-thumbnail"));
+    }
+
     QString cacheKeyForUrl(const QUrl& url)
     {
         return url.toString(QUrl::FullyEncoded);
@@ -128,10 +134,11 @@ public:
 
     // A render whose image is already on its way, for another tile or as a
     // prefetch, waits for that response rather than asking a second time.
-    void fetchRender(int requestId, QUrl url, QString key, QByteArray headers)
+    void fetchRender(int requestId, QUrl url, QString key, QByteArray headers, bool approvedLocal = false)
     {
         ensureNetwork();
-        if (!m_network || !validArtworkUrl(url)) {
+        const bool valid = approvedLocal ? validApprovedLocalArtworkUrl(url) : validArtworkUrl(url);
+        if (!m_network || !valid) {
             deliverRender(requestId, {}, QStringLiteral("Invalid artwork URL"), false);
             return;
         }
@@ -222,6 +229,15 @@ public:
                                                  : QString()));
         }
         return parts.join(QStringLiteral("; "));
+    }
+
+    void clearCache()
+    {
+        m_byteCache->clear();
+        if (m_network && m_network->cache())
+            m_network->cache()->clear();
+        else if (!m_cacheDirectory.isEmpty())
+            QDir(m_cacheDirectory).removeRecursively(); // No requests this session yet.
     }
 
     void cancelAll()
@@ -731,7 +747,7 @@ ArtworkService::ArtworkService(QString cacheRoot, qint64 networkCacheBytes, int 
     // QNetworkDiskCache sizes and expires only its own entries, so local
     // thumbnails keep a directory of their own beside it.
     m_worker
-        = new ArtworkFetchWorker(cacheRoot.isEmpty() ? QString() : QDir(cacheRoot).filePath(QStringLiteral("artwork")),
+        = new ArtworkFetchWorker(cacheRoot.isEmpty() ? QString() : QDir(cacheRoot).filePath(QStringLiteral("pictures")),
             networkCacheBytes, m_byteCache, this, tlsTrust);
     m_worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
@@ -755,20 +771,30 @@ QString ArtworkService::url(const QVariant& value, const QString& kind, int widt
         return movieUrl(value.value<MovieItem>(), kind, width);
     if (value.metaType().id() == QMetaType::QVariantMap) {
         const QVariantMap map = value.toMap();
-        MovieItem item;
-        item.id = map.value(QStringLiteral("movieId")).toString();
-        item.posterTag = map.value(QStringLiteral("posterTag")).toString();
-        item.albumId = map.value(QStringLiteral("albumId")).toString();
-        item.albumPrimaryImageTag = map.value(QStringLiteral("albumPrimaryImageTag")).toString();
-        item.seriesId = map.value(QStringLiteral("seriesId")).toString();
-        item.seriesPrimaryImageTag = map.value(QStringLiteral("seriesPrimaryImageTag")).toString();
-        item.thumbTag = map.value(QStringLiteral("thumbTag")).toString();
-        item.thumbItemId = map.value(QStringLiteral("thumbItemId")).toString();
-        item.backdropTag = map.value(QStringLiteral("backdropTag")).toString();
-        item.backdropItemId = map.value(QStringLiteral("backdropItemId")).toString();
-        item.logoTag = map.value(QStringLiteral("logoTag")).toString();
-        item.bannerTag = map.value(QStringLiteral("bannerTag")).toString();
-        return movieUrl(item, kind, width);
+        if (map.contains(QStringLiteral("movieId"))) {
+            MovieItem item;
+            item.id = map.value(QStringLiteral("movieId")).toString();
+            item.posterTag = map.value(QStringLiteral("posterTag")).toString();
+            item.albumId = map.value(QStringLiteral("albumId")).toString();
+            item.albumPrimaryImageTag = map.value(QStringLiteral("albumPrimaryImageTag")).toString();
+            item.seriesId = map.value(QStringLiteral("seriesId")).toString();
+            item.seriesPrimaryImageTag = map.value(QStringLiteral("seriesPrimaryImageTag")).toString();
+            item.thumbTag = map.value(QStringLiteral("thumbTag")).toString();
+            item.thumbItemId = map.value(QStringLiteral("thumbItemId")).toString();
+            item.backdropTag = map.value(QStringLiteral("backdropTag")).toString();
+            item.backdropItemId = map.value(QStringLiteral("backdropItemId")).toString();
+            item.logoTag = map.value(QStringLiteral("logoTag")).toString();
+            item.bannerTag = map.value(QStringLiteral("bannerTag")).toString();
+            return movieUrl(item, kind, width);
+        }
+        const QString id = map.value(QStringLiteral("id")).toString();
+        if (!id.isEmpty()) {
+            const QString tag = map.contains(QStringLiteral("imageTag"))
+                ? map.value(QStringLiteral("imageTag")).toString()
+                : map.value(QStringLiteral("posterTag")).toString();
+            return buildUrl(id, tag, QStringLiteral("Primary"), width > 0 ? width : 360, 5);
+        }
+        return {};
     }
     if (value.canConvert<LibraryItem>()) {
         const LibraryItem item = value.value<LibraryItem>();
@@ -945,7 +971,8 @@ void ArtworkService::prefetch(const QStringList& urls, bool retarget)
         // Generated thumbnails and authenticated playback previews load on
         // demand, without speculative decoding or unscoped HTTP requests.
         const QString scheme = QUrl(url).scheme();
-        if (scheme == QLatin1String("spool-thumbnail") || scheme == QLatin1String("spool-artwork"))
+        if (scheme == QLatin1String("spool-thumbnail") || scheme == QLatin1String("spool-artwork")
+            || scheme == QLatin1String("file"))
             continue;
         const QString key = cacheKeyForUrl(QUrl(url));
         if (key.isEmpty() || !m_byteCache || !m_byteCache->get(key).isEmpty())
@@ -996,6 +1023,16 @@ void ArtworkService::cancelRequests()
     invokeWorker([](ArtworkFetchWorker *worker) { worker->cancelAll(); });
 }
 
+void ArtworkService::clearCache()
+{
+    cancelRequests();
+    m_byteCache->clear();
+    invokeWorker([](ArtworkFetchWorker *worker) { worker->clearCache(); });
+    // The thumbnail pool has one thread. Run behind any last writer.
+    if (!m_thumbnailDirectory.isEmpty())
+        m_thumbnailPool.start([directory = m_thumbnailDirectory] { QDir(directory).removeRecursively(); });
+}
+
 void ArtworkService::releaseMemory(bool aggressive)
 {
     cancelPrefetches();
@@ -1016,7 +1053,9 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
         headers = resource.headers;
     }
     const QString key = artworkCacheKey(identity, url, headers);
-    if (!validArtworkUrl(url)) {
+    const bool approvedLocal
+        = !validArtworkUrl(url) && validApprovedLocalArtworkUrl(url) && m_source && m_source->allowsLocalArtwork(url);
+    if (!validArtworkUrl(url) && !approvedLocal) {
         if (response)
             response->finish({}, QStringLiteral("Invalid artwork URL"));
         return 0;
@@ -1049,7 +1088,7 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
             QString error;
             QByteArray bytes = localThumbnail(url, m_thumbnailDirectory, error);
             const qint64 fetched = monotonicNs() - started;
-            if (error.isEmpty())
+            if (error.isEmpty() && !cancelled->load())
                 m_byteCache->insert(key, bytes);
             QMetaObject::invokeMethod(
                 this,
@@ -1061,10 +1100,10 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
         }));
         return requestId;
     }
-    invokeWorker(
-        [requestId, url = std::move(url), key, headers = std::move(headers)](ArtworkFetchWorker *worker) mutable {
-            worker->fetchRender(requestId, std::move(url), key, std::move(headers));
-        });
+    invokeWorker([requestId, url = std::move(url), key, headers = std::move(headers), approvedLocal](
+                     ArtworkFetchWorker *worker) mutable {
+        worker->fetchRender(requestId, std::move(url), key, std::move(headers), approvedLocal);
+    });
     return requestId;
 }
 

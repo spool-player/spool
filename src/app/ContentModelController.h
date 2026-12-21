@@ -7,8 +7,11 @@
 #include <QHash>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
+
+#include <functional>
 
 #include <memory>
 #include <vector>
@@ -92,11 +95,14 @@ public:
     Q_INVOKABLE void cancelDetailRequests();
     Q_INVOKABLE void cancelPersonRequests();
     Q_INVOKABLE QVariantMap detailMediaInfo(const QString& preferredAudioLanguage) const;
+    Q_INVOKABLE QVariantMap mediaInfoForItem(const Spool::MovieItem& item, const QString& preferredAudioLanguage) const;
     Q_INVOKABLE void prepareLinkedItem(const QString& itemId, const QString& title, const QString& itemType,
         const QString& seriesId = {}, const QString& seriesName = {}, const QString& seasonId = {});
     void updateResumeTicks(const QString& itemId, qint64 positionTicks);
     void updateFavorite(const QString& itemId, bool favorite);
     void updatePlayed(const QString& itemId, bool played);
+    // Fetches these items again where the open details page shows them.
+    void refreshItems(const std::function<bool(const QString&)>& changed);
     void reset();
 
 signals:
@@ -106,6 +112,8 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
+    // A quiet refresh keeps what is on screen and says nothing when it fails.
+    void fetchDetailItem(const QString& itemId, bool quiet);
     struct PersonItemSection {
         QString title;
         QString kind;
@@ -113,6 +121,7 @@ private:
     };
 
     void finishDetailRowLoad(RequestGeneration::Token generation);
+    void clearDetailRows();
     void setPersonCredits(PersonCredits credits);
     void clearPersonItems();
 
@@ -123,6 +132,8 @@ private:
     MovieGridModel m_detailSimilarItems;
     MovieGridModel m_detailTrailers;
     MovieGridModel m_detailExtras;
+    QStringList m_detailRowsKey;
+    bool m_detailRowsFailed = false;
     std::vector<PersonItemSection> m_personItemSections;
     MovieGridModel m_linkedItems;
     MovieItem m_detailItem;
@@ -131,6 +142,7 @@ private:
     QHash<QString, MovieItem> m_detailCache;
     bool m_detailItemBusy = false;
     bool m_detailRowsBusy = false;
+    bool m_refreshAfterLoad = false;
     int m_detailContextInitialIndex = 0;
     RequestGeneration m_detailRowsGeneration;
     RequestGeneration m_detailItemGeneration;

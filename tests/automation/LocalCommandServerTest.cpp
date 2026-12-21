@@ -500,13 +500,24 @@ void testSearchAndPlayback(const Client& client, ProviderRegistry& registry, Sou
     bool replaced = false;
     const auto stopped
         = QObject::connect(&player, &PlayerController::playbackStopped, &player, [&] { replaced = true; });
+    player.setFileAudioDelayMs(120);
     app.selectStreamingQuality(1'000'000, 0);
     waitUntil([&] { return replaced && player.fileLoaded(); }, "a quality change replaces the muted session's core");
     QObject::disconnect(stopped);
     require(player.muted() && getMuted(), "a same-item quality change keeps the session mute on the new core");
+    waitUntil([&] { return player.fileAudioDelayMs() == 120; }, "it restarts the same item, so its delay stays too");
 
+    const auto playing = client.result("status");
+    require(!playing["playback"].toObject()["title"].toString().isEmpty()
+            && !playing["source"].toObject()["playMethod"].toString().isEmpty(),
+        "status names the running session and its source");
     require(!client.result("stop")["playback"].toObject()["muted"].toBool() && !player.muted(),
         "ending a muted session restores the user's prior mute preference");
+    const auto ended = client.result("status");
+    require(ended["playback"].toObject()["title"].toString().isEmpty()
+            && ended["source"].toObject()["sourceId"].toString().isEmpty()
+            && ended["source"].toObject()["playMethod"].toString().isEmpty(),
+        "status does not report the ended session as current, as it did after a failed play");
     require(
         errorCode(client.command("mute", { { "muted", true } })) == "no_playback", "mute requires an active session");
     const QString second = add(QStringLiteral("second"));
@@ -571,7 +582,7 @@ void testNavigationKey(const Client& client, NativeAppWindow& window, RouterCont
 // Identity lookup, activation and idle against a small real scene. A press
 // held past 1 ms is a press-and-hold here, so a click that let the event loop
 // turn between press and release would be read as a hold, not a click.
-void testSceneQueries(const Client& client, NativeAppWindow& window, const QTemporaryDir& temporary)
+void testSceneQueries(const Client& client, NativeAppWindow& window, AppController& app, const QTemporaryDir& temporary)
 {
     const QString path = temporary.filePath(QStringLiteral("scene.qml"));
     QFile file(path);
@@ -625,6 +636,47 @@ Item {
         TextInput { id: revealed; anchors.fill: parent; text: "Swordfish-42" }
     }
     TextInput { x: 310; y: 160; width: 80; height: 20; text: "Plain entry" }
+    // A dialog's scrim and a menu's backdrop take the click; hover-only and
+    // disabled areas, siblings beneath in z, and a view's own tap layer
+    // (MediaRow's, GridPointerArea) that hands the tap to its card, do not.
+    Card { x: 10; y: 210; label: "Covered" }
+    Item {
+        x: 5; y: 205; width: 90; height: 50
+        MouseArea { objectName: "scrim"; anchors.fill: parent }
+    }
+    Card { x: 110; y: 210; label: "Tapped" }
+    Item {
+        x: 105; y: 205; width: 90; height: 50
+        Rectangle {
+            anchors.fill: parent; color: "transparent"
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
+        }
+    }
+    Card { x: 210; y: 210; label: "Passive" }
+    Item {
+        x: 205; y: 205; width: 90; height: 50
+        Item { objectName: "backdrop"; anchors.fill: parent; TapHandler {} }
+    }
+    Card { x: 310; y: 210; label: "Hovered" }
+    MouseArea { x: 305; y: 205; width: 90; height: 50; acceptedButtons: Qt.NoButton; hoverEnabled: true }
+    Card { x: 10; y: 255; z: 1; label: "Raised" }
+    MouseArea { x: 5; y: 250; width: 90; height: 50 }
+    Card { x: 110; y: 255; label: "Unblocked" }
+    MouseArea { x: 105; y: 250; width: 90; height: 50; enabled: false }
+    Item {
+        x: 210; y: 255; width: 80; height: 40
+        Card { label: "Routed" }
+        Item {
+            objectName: "rowPointerArea"; anchors.fill: parent; z: 3
+            TapHandler { gesturePolicy: TapHandler.DragThreshold; onTapped: root.clicks++ }
+        }
+    }
+    Item {
+        objectName: "appShell"
+        property var providerOverlay: null
+        property bool networkConsentPending: false
+        property bool tlsTrustPending: false
+    }
     Item {
         objectName: "shellRouteStack"
         property bool ready: true
@@ -683,6 +735,49 @@ Item {
     release.insert("action", "release");
     client.result("pointer", release);
     require(scene->property("clicks").toInt() == 1, "a press-and-hold does not also click");
+
+    const QList<std::pair<QString, QString>> covered { { QStringLiteral("Covered"), QStringLiteral("\"scrim\"") },
+        { QStringLiteral("Tapped"), QStringLiteral("Rectangle") },
+        { QStringLiteral("Passive"), QStringLiteral("\"backdrop\"") } };
+    for (const auto& [label, cover] : covered) {
+        const auto blocked = client.command("activate", { { "label", label } });
+        require(errorCode(blocked) == "blocked" && blocked["error"].toObject()["message"].toString().contains(cover),
+            "activation refuses a control a modal covers and names what covers it");
+    }
+    require(scene->property("clicks").toInt() == 1, "a refused activation delivers no click");
+    // Control: a real click on a covered control does not reach it either.
+    auto covering = QJsonObject { { "x", 250 }, { "y", 230 }, { "action", "click" } };
+    client.result("pointer", covering);
+    require(scene->property("clicks").toInt() == 1, "the covering tap handler takes a real click too");
+    for (const QString& label :
+        { QStringLiteral("Hovered"), QStringLiteral("Raised"), QStringLiteral("Unblocked"), QStringLiteral("Routed") })
+        client.result("activate", { { "label", label } });
+    require(scene->property("clicks").toInt() == 5,
+        "hover-only and disabled areas, siblings beneath in z and a view's own tap layer do not block activation");
+
+    auto *shell = scene->findChild<QObject *>(QStringLiteral("appShell"));
+    require(shell, "shell fixture is reachable");
+    // Libraries still loading after the sign-in above clear the flag when they
+    // finish, and every command runs the event loop that lets them.
+    const auto heldBusy = QObject::connect(&app, &AppController::busyChanged, &app, [&] {
+        if (!app.property("busy").toBool())
+            app.setProperty("busy", true);
+    });
+    app.setProperty("busy", true);
+    require(!client.result("idle")["idle"].toBool()
+            && client.result("idle")["pending"].toArray().contains(QJsonValue("app-busy")),
+        "busy work holds idle open");
+    shell->setProperty("providerOverlay", QVariant::fromValue<QObject *>(shell));
+    const auto picking = client.result("idle");
+    require(picking["idle"].toBool() && picking["awaitingInput"].toArray() == QJsonArray { "provider-screen" },
+        "a provider screen waiting for a person settles idle and is named as awaited input");
+    shell->setProperty("providerOverlay", QVariant());
+    shell->setProperty("networkConsentPending", true);
+    require(client.result("idle")["awaitingInput"].toArray() == QJsonArray { "network-consent" },
+        "a connection prompt is awaited input too");
+    shell->setProperty("networkConsentPending", false);
+    QObject::disconnect(heldBusy);
+    app.setProperty("busy", false);
 
     auto *routes = scene->findChild<QObject *>(QStringLiteral("shellRouteStack"));
     auto *page = scene->findChild<QObject *>(QStringLiteral("page"));
@@ -849,7 +944,7 @@ SPOOL_TEST_MAIN("local-command-server")
     testNavigationKey(tcp, window, router);
     QCoro::waitFor(registry.restore());
     testSearchAndPlayback(tcp, registry, sources, application, router, player, temporary);
-    testSceneQueries(tcp, window, temporary);
+    testSceneQueries(tcp, window, application, temporary);
     stopWithPartialClient(server, tcp, descriptorPath);
     {
         LocalCommandServer temporaryServer(&application, &router, &window, nullptr, &sources);

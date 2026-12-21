@@ -2,6 +2,7 @@
 
 #include "../../app/BrowseIndex.h"
 #include "../../common/AsyncTask.h"
+#include "../../common/StateFile.h"
 #include "../../common/VariantUtils.h"
 #include <QCoroFuture>
 #include <QCryptographicHash>
@@ -30,6 +31,8 @@ namespace Spool {
 namespace {
 
     constexpr auto kLibraryId = "local";
+    // Of each item's saved file. One without a version is the same format.
+    constexpr int stateVersion = 1;
 
     // What mpv opens without help. Playlists and subtitle sidecars are left
     // out: they are not items, and mpv finds the sidecars itself.
@@ -57,6 +60,29 @@ namespace {
         const QString leftKey = BrowseIndex::sortKey(left.title);
         const QString rightKey = BrowseIndex::sortKey(right.title);
         return leftKey == rightKey ? left.id < right.id : leftKey < rightKey;
+    }
+
+    // Purely syntactic containment check: never touches the filesystem or
+    // resolves UNC shares before ArtworkService knows the viewer added them.
+    QString cleanNormalizedArtworkPath(QString path)
+    {
+        path.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        const bool unc = path.startsWith(QLatin1String("//"));
+        QString cleaned = QDir::cleanPath(path);
+        if (unc && !cleaned.startsWith(QLatin1String("//")) && cleaned.startsWith(QLatin1Char('/')))
+            cleaned.prepend(QLatin1Char('/'));
+        while (cleaned.size() > 1 && cleaned.endsWith(QLatin1Char('/')) && !(unc && cleaned == QLatin1String("//")))
+            cleaned.chop(1);
+        return cleaned;
+    }
+
+    bool isUncPathWithShare(const QString& path)
+    {
+        if (!path.startsWith(QLatin1String("//")))
+            return false;
+        const QString remainder = path.mid(2);
+        const qsizetype slash = remainder.indexOf(QLatin1Char('/'));
+        return slash > 0 && slash + 1 < remainder.size();
     }
 
 }
@@ -504,8 +530,19 @@ bool LocalProvider::saveStates(const QString& stateRoot, const QJsonObject& stat
     if (!QDir().mkpath(stateRoot))
         return false;
     for (auto it = states.constBegin(); it != states.constEnd(); ++it) {
-        const QByteArray data = QJsonDocument(it.value().toObject()).toJson(QJsonDocument::Compact);
-        QSaveFile file(QDir(stateRoot).filePath(it.key() + QStringLiteral(".json")));
+        const QString path = QDir(stateRoot).filePath(it.key() + QStringLiteral(".json"));
+        StateFile saved = StateFile::open(path, stateVersion, 1);
+        if (saved.status == StateFile::Status::Newer)
+            continue; // Left for the Spool that wrote it.
+        if (saved.status == StateFile::Status::Unavailable)
+            return false;
+        // What this build does not know stays in the file.
+        const QJsonObject state = it.value().toObject();
+        for (auto value = state.constBegin(); value != state.constEnd(); ++value)
+            saved.root.insert(value.key(), value.value());
+        saved.root.insert(QStringLiteral("version"), stateVersion);
+        const QByteArray data = QJsonDocument(saved.root).toJson(QJsonDocument::Compact);
+        QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
             return false;
     }
@@ -627,11 +664,12 @@ LocalProvider::ScanResult LocalProvider::scanFolders(
     }
     std::sort(result.records.begin(), result.records.end(),
         [](const Record& left, const Record& right) { return titleLess(left.item, right.item); });
-    // Keep the durable format; both reads and batched writes stay on workers.
+    // Both reads and batched writes stay on workers.
     for (const Record& record : result.records) {
-        QFile file(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")));
-        if (file.open(QIODevice::ReadOnly) && file.size() <= 4096)
-            result.states.insert(record.item.id, QJsonDocument::fromJson(file.readAll()).object());
+        const StateFile file
+            = StateFile::open(QDir(stateRoot).filePath(record.item.id + QStringLiteral(".json")), stateVersion, 1);
+        if (file.status == StateFile::Status::Ready)
+            result.states.insert(record.item.id, file.root);
     }
     return result;
 }
@@ -958,6 +996,79 @@ QString LocalProvider::imageUrl(const ImageRequest& request) const
     url.setScheme(QStringLiteral("spool-thumbnail"));
     url.setQuery(QStringLiteral("revision=") + entry->item.posterTag);
     return url.toString(QUrl::FullyEncoded);
+}
+
+bool LocalProvider::isLocalArtworkAllowedForRoots(
+    const QUrl& url, const QStringList& roots, const QStringList& downloadedFiles)
+{
+    if (!url.isValid() || (!url.isLocalFile() && url.scheme() != QLatin1String("spool-thumbnail"))
+        || !url.userInfo().isEmpty() || url.port() != -1 || !url.fragment().isEmpty())
+        return false;
+    const QString host = url.host();
+    if (host.contains(QLatin1Char('/')) || host.contains(QLatin1Char('\\')) || host.contains(QLatin1Char(':')))
+        return false;
+    QString rawPath = url.path();
+    if (rawPath.isEmpty() || !rawPath.startsWith(QLatin1Char('/')))
+        return false;
+    rawPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const QStringList segments = rawPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segments.contains(QLatin1String("..")) || segments.contains(QLatin1String(".")))
+        return false;
+
+    QUrl fileUrl(url);
+    fileUrl.setScheme(QStringLiteral("file"));
+    fileUrl.setQuery({});
+    fileUrl.setFragment({});
+    const QString localFile = fileUrl.toLocalFile();
+    if (localFile.isEmpty())
+        return false;
+    const QString candidate = cleanNormalizedArtworkPath(localFile);
+    if (!host.isEmpty() && !isUncPathWithShare(candidate))
+        return false;
+
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+    for (const QString& rootEntry : roots) {
+        const QString root = cleanNormalizedArtworkPath(rootEntry);
+        if (root.isEmpty())
+            continue;
+        if (!host.isEmpty() && !isUncPathWithShare(root))
+            continue;
+        if (candidate.size() > root.size() && candidate.startsWith(root, sensitivity)
+            && candidate.at(root.size()) == QLatin1Char('/'))
+            return true;
+    }
+    for (const QString& fileEntry : downloadedFiles) {
+        const QString downloaded = cleanNormalizedArtworkPath(fileEntry);
+        if (downloaded.isEmpty())
+            continue;
+        if (!host.isEmpty() && !isUncPathWithShare(downloaded))
+            continue;
+        if (candidate.compare(downloaded, sensitivity) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool LocalProvider::allowsLocalArtwork(const QUrl& url) const
+{
+    QStringList downloadedPaths;
+    downloadedPaths.reserve(m_downloadedFiles.size() + static_cast<qsizetype>(m_records.size()));
+    for (const QVariant& value : m_downloadedFiles) {
+        const QString path = value.toMap().value(QStringLiteral("path")).toString();
+        if (!path.isEmpty() && !path.startsWith(QLatin1String("content://")))
+            downloadedPaths.push_back(path);
+    }
+    if (m_roots.isEmpty()) {
+        for (const Record& entry : m_records) {
+            if (!entry.path.isEmpty() && !entry.path.startsWith(QLatin1String("content://")))
+                downloadedPaths.push_back(entry.path);
+        }
+    }
+    return isLocalArtworkAllowedForRoots(url, m_roots, downloadedPaths);
 }
 
 PlaybackSession LocalProvider::playbackSession(const QString& itemId, qint64 positionTicks) const

@@ -1,5 +1,7 @@
 #include "ScriptRuntime.h"
 
+#include "MediaDomain.h"
+
 #include "LanProbe.h"
 #include "ScriptBridge.h"
 
@@ -14,8 +16,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <deque>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace Spool {
 namespace {
@@ -386,6 +390,12 @@ public:
             return fail(promise, "unsupported_capability");
         QList<QUrl> normalized;
         for (QUrl origin : origins) {
+            // A media-host grant for a registrable domain and its servers.
+            if (!grantedDomain(origin).isEmpty()) {
+                if (!access->origins.contains(origin) && !normalized.contains(origin))
+                    normalized.append(origin);
+                continue;
+            }
             if (!origin.isValid() || origin.host().isEmpty() || origin.host().contains(QLatin1Char('*'))
                 || origin.authority().contains(QLatin1Char('@')) || origin.hasQuery() || origin.hasFragment()
                 || (origin.path() != QString() && origin.path() != QStringLiteral("/"))
@@ -448,53 +458,48 @@ public:
         session->snapshot.clear();
     }
 
+    // A burst, such as Home asking for every row at once, waits its turn
+    // rather than failing: past the running limits an operation queues, and
+    // each freed slot goes to the next waiting scope in turn, so a search is
+    // not stuck behind a dozen row requests, nor one account behind another.
     void call(const QString& id, const QString& method, const QVariantMap& args, const QString& scope,
         const std::shared_ptr<ScriptResultSink>& sink, std::shared_ptr<void> inFlightGuard)
     {
         const auto source = m_sources.find(id);
         if (!m_engine || m_engine->isInterrupted() || source == m_sources.end())
             return sink->reject("source_unavailable");
-        const auto approval = source->host->access()->activationApproval;
-        if (approval && !approval->load() && method != QStringLiteral("describe")
-            && method != QStringLiteral("activate"))
-            return sink->reject("account_locked");
-        if (source->operations.size() >= 8 || m_activeOperations >= 32)
+        if (source->waitingCount >= kWaitingOperations)
             return sink->reject("operation_limit");
-        if (method.startsWith(QLatin1Char('_')) || !source->object.hasOwnProperty(method)
-            || !source->object.property(method).isCallable())
-            return sink->reject("unsupported_operation");
-        QJSValue jsArguments;
-        try {
-            jsArguments = scriptValue(m_engine.get(), args, method == QStringLiteral("dataWrite") ? 32768 : 10000);
-        } catch (const std::exception& error) {
-            return sink->reject(error.what());
-        }
-        auto *operation
-            = new ScriptOperation(source->host->access(), sink, scope, this, method == QStringLiteral("activate"));
-        source->operations.insert(operation);
-        ++m_activeOperations;
-        connect(operation, &QObject::destroyed, this, [this, id, operation, inFlightGuard = std::move(inFlightGuard)] {
-            --m_activeOperations;
-            if (const auto found = m_sources.find(id); found != m_sources.end())
-                found->operations.remove(operation);
-        });
-        QJSEngine::setObjectOwnership(operation, QJSEngine::CppOwnership);
-        m_watchdog->arm(m_providerId + QLatin1Char(':') + method);
-        m_glue.property(QStringLiteral("call"))
-            .call({ source->object, QJSValue(method), jsArguments, m_engine->newQObject(operation), source->bridge,
-                m_jsDevice, source->capabilities });
-        checkInterrupted();
+        auto& queue = source->waiting[scope];
+        if (queue.empty())
+            source->waitingScopes.append(scope);
+        queue.push_back({ method, args, scope, sink, std::move(inFlightGuard) });
+        ++source->waitingCount;
+        if (!m_waitingSources.contains(id))
+            m_waitingSources.append(id);
+        startWaiting();
     }
 
     void cancelScope(const QString& id, const QString& scope)
     {
-        const auto source = m_sources.constFind(id);
-        if (scope.isEmpty() || source == m_sources.cend())
+        const auto source = m_sources.find(id);
+        if (scope.isEmpty() || source == m_sources.end())
             return;
-        for (ScriptOperation *operation : source->operations) {
+        for (ScriptOperation *operation : std::as_const(source->operations)) {
             if (operation->scope() == scope)
                 operation->cancel("action_cancelled");
         }
+        const auto queue = source->waiting.find(scope);
+        if (queue == source->waiting.end())
+            return;
+        const std::deque<Waiting> cancelled = std::move(queue.value());
+        source->waiting.erase(queue);
+        source->waitingScopes.removeOne(scope);
+        source->waitingCount -= qsizetype(cancelled.size());
+        if (source->waitingCount == 0)
+            m_waitingSources.removeOne(id);
+        for (const Waiting& waiting : cancelled)
+            waiting.sink->reject("action_cancelled");
     }
 
     void remove(const QString& id)
@@ -504,6 +509,8 @@ public:
             return;
         for (ScriptOperation *operation : std::as_const(source->operations))
             operation->cancel("source_removed");
+        rejectWaiting(*source, "source_removed");
+        m_waitingSources.removeOne(id);
         delete source->host;
         m_sources.erase(source);
     }
@@ -518,6 +525,18 @@ public:
     }
 
 private:
+    static constexpr qsizetype kSourceOperations = 8;
+    static constexpr int kRuntimeOperations = 32;
+    static constexpr qsizetype kWaitingOperations = 64;
+
+    struct Waiting {
+        QString method;
+        QVariantMap args;
+        QString scope;
+        std::shared_ptr<ScriptResultSink> sink;
+        std::shared_ptr<void> inFlightGuard;
+    };
+
     struct Source {
         QJSValue object;
         QJSValue bridge;
@@ -525,7 +544,105 @@ private:
         ScriptSourceHost *host = nullptr;
         QSet<ScriptOperation *> operations;
         quint64 generation = 0;
+        // Operations waiting for a slot, by scope; scopes take turns.
+        QHash<QString, std::deque<Waiting>> waiting;
+        QStringList waitingScopes;
+        qsizetype waitingCount = 0;
     };
+
+    // Starts waiting operations while there are slots, one per source and
+    // scope in turn.
+    void startWaiting()
+    {
+        while (m_activeOperations < kRuntimeOperations && m_engine && !m_engine->isInterrupted()) {
+            const auto ready
+                = std::find_if(m_waitingSources.cbegin(), m_waitingSources.cend(), [this](const QString& id) {
+                      const auto source = m_sources.constFind(id);
+                      return source != m_sources.cend() && source->operations.size() < kSourceOperations;
+                  });
+            if (ready == m_waitingSources.cend())
+                return;
+            const QString id = *ready;
+            m_waitingSources.erase(ready);
+            const auto source = m_sources.find(id);
+            if (source == m_sources.end())
+                continue;
+            const QString scope = source->waitingScopes.takeFirst();
+            auto& queue = source->waiting[scope];
+            Waiting next = std::move(queue.front());
+            queue.pop_front();
+            --source->waitingCount;
+            if (queue.empty())
+                source->waiting.remove(scope);
+            else
+                source->waitingScopes.append(scope);
+            if (source->waitingCount > 0)
+                m_waitingSources.append(id);
+            start(id, *source, std::move(next));
+        }
+    }
+
+    void scheduleWaiting()
+    {
+        if (m_waitingSources.isEmpty() || m_startScheduled)
+            return;
+        m_startScheduled = true;
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                m_startScheduled = false;
+                startWaiting();
+            },
+            Qt::QueuedConnection);
+    }
+
+    static void rejectWaiting(Source& source, const char *code)
+    {
+        const QHash<QString, std::deque<Waiting>> waiting = std::exchange(source.waiting, {});
+        source.waitingScopes.clear();
+        source.waitingCount = 0;
+        for (const std::deque<Waiting>& queue : waiting) {
+            for (const Waiting& operation : queue)
+                operation.sink->reject(code);
+        }
+    }
+
+    void start(const QString& id, Source& source, Waiting operation)
+    {
+        const QString& method = operation.method;
+        const auto& sink = operation.sink;
+        const auto approval = source.host->access()->activationApproval;
+        if (approval && !approval->load() && method != QStringLiteral("describe")
+            && method != QStringLiteral("activate"))
+            return sink->reject("account_locked");
+        if (method.startsWith(QLatin1Char('_')) || !source.object.hasOwnProperty(method)
+            || !source.object.property(method).isCallable())
+            return sink->reject("unsupported_operation");
+        QJSValue jsArguments;
+        try {
+            jsArguments
+                = scriptValue(m_engine.get(), operation.args, method == QStringLiteral("dataWrite") ? 32768 : 10000);
+        } catch (const std::exception& error) {
+            return sink->reject(error.what());
+        }
+        auto *running = new ScriptOperation(
+            source.host->access(), sink, operation.scope, this, method == QStringLiteral("activate"));
+        source.operations.insert(running);
+        ++m_activeOperations;
+        connect(running, &QObject::destroyed, this,
+            [this, id, running, inFlightGuard = std::move(operation.inFlightGuard)] {
+                --m_activeOperations;
+                if (const auto found = m_sources.find(id); found != m_sources.end())
+                    found->operations.remove(running);
+                scheduleWaiting();
+            });
+        QJSEngine::setObjectOwnership(running, QJSEngine::CppOwnership);
+        m_watchdog->arm(m_providerId + QLatin1Char(':') + method);
+        m_glue.property(QStringLiteral("call"))
+            .call({ source.object, QJSValue(method), jsArguments, m_engine->newQObject(running), source.bridge,
+                m_jsDevice, source.capabilities });
+        checkInterrupted();
+    }
 
     void release()
     {
@@ -589,7 +706,9 @@ private:
         for (auto& source : m_sources) {
             for (ScriptOperation *operation : std::as_const(source.operations))
                 operation->cancel("script_interrupted");
+            rejectWaiting(source, "script_interrupted");
         }
+        m_waitingSources.clear();
         m_interrupted();
     }
 
@@ -607,10 +726,13 @@ private:
     QJSValue m_jsDevice;
     QHash<QString, Source> m_sources;
     int m_activeOperations = 0;
+    QStringList m_waitingSources; // accounts with waiting operations, in turn
+    bool m_startScheduled = false;
     bool m_reportedInterrupt = false;
 };
 
 struct ScriptRuntime::Private {
+    static constexpr int kMailboxCalls = 1024;
     QThread thread;
     ScriptWorker *worker = nullptr;
     std::atomic<int> queued = 0;
@@ -624,7 +746,11 @@ struct ScriptRuntime::Private {
         auto promise = std::make_shared<QPromise<T>>();
         promise->start();
         auto future = promise->future();
-        if (queued.fetch_add(1) >= 64) {
+        // Calls posted while the worker is busy wait here unread. This bound
+        // is only against a runaway flood: the worker's own limits (eight
+        // running and 64 waiting per account) decide what a burst may queue,
+        // so a Home load that asks for every library at once must fit.
+        if (queued.fetch_add(1) >= kMailboxCalls) {
             --queued;
             fail(promise, "queue_limit");
             return awaitResult(std::move(future));

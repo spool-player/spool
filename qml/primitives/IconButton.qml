@@ -25,6 +25,7 @@ T.Control {
     // focus policy gates.
     property bool focusOnClick: true
     property alias acceptedButtons: tap.acceptedButtons
+    readonly property bool focusRingVisible: Metrics.keyboardFocusActive && root.activeFocus
     signal clicked
 
     width: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
@@ -52,22 +53,18 @@ T.Control {
                                                                                                  root.selected
                                                                                                  ? Theme.bgPanel :
                                                                                                    "transparent"
-        border.width: root.chromeless ? 0 : Metrics.keyboardFocusActive && root.activeFocus ? Theme.focusBorderWidth :
-                                                                                              root.selected
-                                                                                              || root.pointerHovered
-                                                                                              ? Theme.hoverBorderWidth :
-                                                                                                0
-        border.color: Metrics.keyboardFocusActive && root.activeFocus ? Theme.textPrimary : root.selected ? Theme.accent :
-                                                                                                            Theme.borderStrong
+        border.width: root.focusRingVisible ? Theme.focusBorderWidth : !root.chromeless && (root.selected || root.pointerHovered)
+                                              ? Theme.hoverBorderWidth : 0
+        border.color: root.focusRingVisible ? Theme.accent : root.selected ? Theme.accent : Theme.borderStrong
         antialiasing: true
 
         Rectangle {
+            visible: border.width > 0
             anchors.fill: parent
             anchors.margins: -Metrics.scaled(4)
             radius: parent.radius + Metrics.scaled(4)
             color: "transparent"
-            border.width: !root.chromeless && root.railStyle && Metrics.keyboardFocusActive && root.activeFocus
-                          ? Theme.focusBorderWidth : 0
+            border.width: !root.chromeless && root.railStyle && root.focusRingVisible ? Theme.focusBorderWidth : 0
             border.color: Theme.accent
             opacity: 0.55
         }
@@ -79,8 +76,8 @@ T.Control {
             visible: root.iconName.length > 0
             name: root.iconName
             iconSize: Math.round(Math.min(root.width, root.height, Metrics.scaled(44)) * root.iconRatio)
-            iconColor: Metrics.keyboardFocusActive && root.activeFocus || root.selected ? Theme.accent :
-                                                                                          Theme.textSecondary
+            iconColor: root.selected ? Theme.accent : root.focusRingVisible || root.pointerHovered ? Theme.textPrimary :
+                                                                                                     Theme.textSecondary
             Accessible.ignored: true
         }
 
@@ -90,8 +87,8 @@ T.Control {
             text: root.iconText
             font.pixelSize: Metrics.scaled(20)
             font.weight: Font.DemiBold
-            color: Metrics.keyboardFocusActive && root.activeFocus ? Theme.textPrimary : root.selected ? Theme.accent :
-                                                                                                         Theme.textSecondary
+            color: root.selected ? Theme.accent : root.focusRingVisible || root.pointerHovered ? Theme.textPrimary :
+                                                                                                 Theme.textSecondary
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             Accessible.ignored: true

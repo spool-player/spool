@@ -254,9 +254,17 @@ void testEpisodeFormatting()
         "unwatching one covered episode clears the collapsed row's played state");
 
     item.itemType = QStringLiteral("Season");
-    require(item.subtitle() == QStringLiteral("Season") && itemDisplaySubtitle(item) == item.subtitle()
+    item.recursiveItemCount = 8;
+    item.year = 2024;
+    require(item.subtitle() == QStringLiteral("8 episodes") && itemDisplaySubtitle(item) == item.subtitle()
             && itemEpisodeCode(item).isEmpty(),
-        "season rows keep their category label even with stale episode metadata");
+        "season rows show episode count when known");
+    item.recursiveItemCount = 1;
+    require(item.subtitle() == QStringLiteral("1 episode"), "single-episode season uses singular label");
+    item.recursiveItemCount = 0;
+    require(item.subtitle() == QStringLiteral("2024"), "season without episode count falls back to year");
+    item.year = 0;
+    require(item.subtitle().isEmpty(), "season without count or year stays empty, never repeating 'Season'");
     item.itemType = QStringLiteral("Series");
     require(item.subtitle() == item.episodeLabel, "explicit series label wins");
     item.episodeLabel.clear();

@@ -14,6 +14,7 @@
 
 #include "../media/MediaTypes.h"
 
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -50,6 +51,8 @@ public:
     // set at startup, or by the first durable write SQLite cannot make, and
     // never cleared.
     QString unsavedReason() const;
+    bool hasInitializationFailed() const;
+    QString initializationError() const;
 
     // Sign-ins saved by the native Jellyfin client, for the one-time move to
     // provider accounts.
@@ -58,12 +61,18 @@ public:
     void saveDeviceId(const QString& deviceId);
 
     QCoro::Task<QJsonObject> loadHomePayloadAsync(QString key, int schemaVersion);
+    void clearHomePayloads(const QString& accountPrefix);
     void saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload);
 
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
+    // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
+    QCoro::Task<std::optional<QStringList>> accountListBackups();
+    void clearAccountListBackups();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
+    // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
+    void updateSetting(const QString& key, std::function<QString(const QString&)> transform);
     // saveSetting, saying whether the value reached durable state. The future
     // finishes on the database thread, after every write queued before it;
     // false once the session saves nothing.
@@ -94,6 +103,7 @@ private:
     QThread m_thread;
     DatabaseWorker *m_worker = nullptr;
     QFuture<bool> m_initializationFuture;
+    QString m_initializationError;
 };
 
 } // namespace Spool

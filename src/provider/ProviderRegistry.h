@@ -6,7 +6,9 @@
 #include "ScriptRuntime.h"
 
 #include <QCoroTask>
+#include <QFuture>
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QPromise>
@@ -93,6 +95,8 @@ class ProviderRegistry final : public QObject {
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(bool restored READ restored NOTIFY restoredChanged)
     Q_PROPERTY(bool hasAccounts READ hasAccounts NOTIFY accountsChanged)
+    Q_PROPERTY(QVariantList waitingAccounts READ waitingAccounts NOTIFY accountsChanged)
+    Q_PROPERTY(QString keptAccountsNotice READ keptAccountsNotice NOTIFY accountsChanged)
     Q_PROPERTY(QVariantMap networkConsent READ networkConsent NOTIFY networkConsentChanged)
     // Some server's viewers wait for an explicit choice at startup.
     Q_PROPERTY(bool startupChoicePending READ startupChoicePending NOTIFY accountsChanged)
@@ -127,6 +131,29 @@ public:
     {
         return m_restored;
     }
+    // False while storage holds no account list, as when it is unavailable or
+    // was reset: accounts missing here were then not removed by the viewer.
+    bool accountListSaved() const
+    {
+        return m_accountListSaved;
+    }
+    bool accountSaved(const QString& id) const
+    {
+        return m_savedAccountIds.contains(id);
+    }
+    // The saved accounts could not be read, so their absence is not proof
+    // of removal. A damaged list must be set aside before saving new ones.
+    bool accountListUnreadable() const
+    {
+        return m_restoreFailed || m_invalidAccountList;
+    }
+    bool keepSyncState(const QString& id) const
+    {
+        return accountListUnreadable() || !m_backupsReadable || m_backupAccounts.contains(id) || accountSaved(id);
+    }
+    // Accounts whose source is meant to run: while it does not, what belongs to
+    // them is unavailable, not gone.
+    QStringList expectedAccountIds() const;
     bool hasAccounts() const
     {
         return !m_accounts.empty();
@@ -135,6 +162,12 @@ public:
     {
         return m_accounts;
     }
+    // accountList() and the saved accounts whose source did not load: what is
+    // kept per account is kept for these.
+    QSet<QString> keptAccountIds() const;
+    // Says that saved accounts wait for their source; empty when none do.
+    QString keptAccountsNotice() const;
+    QVariantList waitingAccounts() const;
 
     // Replaces a module's code in place: running accounts restart on the new
     // version without the app restarting.
@@ -171,6 +204,10 @@ public:
     void cancelSourceScope(const QString& sourceId, const QString& scope);
     void cancelSourceReadScope(const QString& sourceId, const QString& scope);
     bool sourceRunning(const QString& sourceId) const;
+    bool removingAccount(const QString& id) const
+    {
+        return m_removingAccounts.contains(id);
+    }
     int inFlightOperations() const;
     bool accountOriginAllowed(const QString& accountId, const QUrl& url) const;
     QString deviceId() const
@@ -213,6 +250,10 @@ public:
     Q_INVOKABLE bool setStartupChoice(const QString& accountId, const QString& mode);
     // The new-account startup question was answered elsewhere or dismissed.
     Q_INVOKABLE void finishOnboarding(const QString& accountId);
+    // Try again: restarts a provider that was turned off, or restarts the
+    // account (opening it if it was set aside), and forgets its remembered
+    // catalogue failures.
+    Q_INVOKABLE void retryAccount(const QString& accountId);
     bool startupChoicePending() const
     {
         return !m_awaitingChoice.isEmpty();
@@ -220,7 +261,13 @@ public:
 
     // Called by ProviderUiContext.
     QCoro::Task<void> allowSetupOrigin(QString draftId, QUrl origin);
-    QCoro::Task<void> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {});
+    // Resolves with what was granted: the exact origin, or with `domain` the
+    // registrable domain's entry (`https://example.com/*`) when there is one.
+    QCoro::Task<QUrl> requestAccountOrigin(QString accountId, QUrl origin, QString scope = {}, bool domain = false);
+    // Playback resolved to an origin this account was not granted: the same
+    // consent as a provider's own request, unless it could never be granted
+    // or the provider's `*` origin covers it (public HTTPS).
+    QCoro::Task<void> requestMediaOrigin(QString accountId, QUrl url);
     QCoro::Task<void> allowLanDiscovery(QString draftId, QString scope);
     void cancelLanDiscovery(const QString& draftId, const QString& scope);
     QVariantMap networkConsent() const
@@ -243,10 +290,16 @@ signals:
     void networkConsentChanged();
     void sourceStarted(Spool::Provider *provider);
     void sourceStopped(const QString& accountId);
+    void sourceRestarting(const QString& accountId);
+    void accountRemovalStarted(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
-    void accountIdentityRevoked(const QString& accountId);
+    void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
     void accountAdded(const QString& accountId);
+    // A deliberate removal, once the new account list is on disk.
+    void accountRemoved(const QString& accountId);
+    void lastAccountRemoved();
+    void accountOriginsRemoved(const QList<QUrl>& removed, const QList<QUrl>& kept);
     // Setup admission precedes activation so its pending/failed tile stays actionable.
     void accountSetupStarted(const QString& accountId);
     // Selection has committed or settled without changing the viewer.
@@ -290,8 +343,12 @@ private:
     ScriptRuntime *runtimeFor(ProviderModule& module);
     QCoro::Task<void> start(QString accountId, QString reason = QStringLiteral("startup"), bool select = false,
         std::optional<ProviderAccount> replacement = {});
+    QCoro::Task<bool> removeAccounts(QStringList ids, bool signOut);
+    void forgetAccount(const QString& accountId, bool signOut);
+    void retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
+        QVariantMap& options, QVariantMap& endpoints) const;
     void stop(const QString& sourceId, bool revokeIdentity = false);
-    void stopPublished(const QString& accountId);
+    void stopPublished(const QString& accountId, bool signOut = false);
     QString runtimeSourceId(const QString& sourceId) const;
     bool lastUsedIdentity(const ProviderAccount& candidate) const;
     void commitSelection(const ProviderAccount& candidate);
@@ -316,10 +373,12 @@ private:
     void applyStartupChoices();
     void clearGrants(const QString& moduleId, const QString& family = {});
     QCoro::Task<void> startRestored(QStringList ids);
+    // Adds the stored configuration to each account, or marks it unavailable.
+    QCoro::Task<std::vector<ProviderAccount>> withConfigurations(std::vector<ProviderAccount> accounts);
     void restartModule(const QString& moduleId);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
-    void persist(bool credentials = false);
+    QFuture<bool> persist(bool credentials = false, const QStringList& removed = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     // What was agreed for one installed package's optional capabilities.
@@ -342,6 +401,14 @@ private:
     void cancelNetworkConsent(const QString& sourceId, const QString& scope = {});
     void storeNetworkProfile(const QString& key, QVariantMap profile);
     void cancelRuntimeScope(const QString& sourceId, const QString& scope);
+    // Account health: the host's own issues first, then the provider's.
+    QVariantList accountIssues(const ProviderAccount& account) const;
+    void handleStatus(const Running& state, const QVariantMap& payload);
+    // Remembers or forgets the failure of one catalogue operation of a
+    // published account; `error` null means it succeeded.
+    void recordOperation(const QString& sourceId, quint64 generation, const QString& operation,
+        const QVariantMap& arguments, const std::exception *error);
+    QStringList failingOperations(const QString& accountId) const;
 
     QPointer<DatabaseManager> m_database;
     QString m_installDirectory;
@@ -355,6 +422,9 @@ private:
     // removal can never land on top of a newer explicit install.
     QHash<QString, QFuture<void>> m_installTails;
     std::vector<ProviderAccount> m_accounts;
+    // Saved accounts whose source is missing or unreadable in this session, as
+    // stored. They are saved back unchanged until install() brings the source.
+    std::vector<QJsonObject> m_unloadedAccounts;
     QHash<QString, Running> m_running;
     QHash<QString, QString> m_runtimeSources;
     QHash<QString, QString> m_preparing;
@@ -388,13 +458,36 @@ private:
     // rather than accounts whose valid configuration happens to be empty.
     QSet<QString> m_unavailableConfigurations;
     bool m_restored = false;
-    QStringList m_removedAccounts;
+    bool m_restoreFailed = false;
+    bool m_invalidAccountList = false;
+    bool m_backupsReadable = false;
+    QSet<QString> m_backupAccounts;
+    bool m_accountListSaved = false;
+    QFuture<void> m_removalTail;
+    std::optional<QFuture<bool>> m_removalSave;
+    bool m_saveAgain = false;
     // Accounts durable state holds: as restored, then as each account save
     // commits. A save that does not commit writes credentials for these
     // alone and removes none, so the credential store never runs ahead of
     // the account list it will be read with.
     QSet<QString> m_savedAccountIds;
     QSet<QString> m_expired;
+    // Provider-reported health, by account, with the generation that sent it:
+    // a replacement's report survives the old generation stopping.
+    struct ReportedIssues {
+        quint64 generation = 0;
+        QVariantList issues;
+    };
+    QHash<QString, ReportedIssues> m_reportedIssues;
+    // The last failure code of each catalogue operation, by account.
+    // Catalogue reads that keep failing, per account, least recent first.
+    struct OperationFailure {
+        QString operation;
+        QString parentId;
+        QString code;
+    };
+    static constexpr int kMaxOperationFailures = 16;
+    QHash<QString, QList<OperationFailure>> m_operationFailures;
     QThreadPool m_credentialPool;
 };
 

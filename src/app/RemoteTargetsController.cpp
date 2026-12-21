@@ -370,6 +370,33 @@ void RemoteTargetsController::finishList(QString account, quint64 generation, QV
     rebuildTargets();
     launchListRequests();
 }
+namespace {
+    QString formatTargetDetail(const QString& providerName, const QString& accountLabel, const QString& targetDetail)
+    {
+        QStringList headerParts;
+        if (!providerName.trimmed().isEmpty())
+            headerParts.append(providerName.trimmed());
+        if (!accountLabel.trimmed().isEmpty() && !headerParts.contains(accountLabel.trimmed(), Qt::CaseInsensitive))
+            headerParts.append(accountLabel.trimmed());
+        QStringList extraParts;
+        for (const QString& segment : targetDetail.split(QStringLiteral(" · "), Qt::SkipEmptyParts)) {
+            const QString trimmed = segment.trimmed();
+            if (trimmed.isEmpty())
+                continue;
+            if (headerParts.contains(trimmed, Qt::CaseInsensitive) || extraParts.contains(trimmed, Qt::CaseInsensitive))
+                continue;
+            extraParts.append(trimmed);
+        }
+        const QString header = headerParts.join(QStringLiteral(" · "));
+        const QString extra = extraParts.join(QStringLiteral(" · "));
+        if (header.isEmpty())
+            return extra;
+        if (extra.isEmpty())
+            return header;
+        return header + QStringLiteral(" — ") + extra;
+    }
+} // namespace
+
 void RemoteTargetsController::rebuildTargets()
 {
     QVariantList rows { QVariantMap { { "id", QString() }, { "name", tr("This device") }, { "isLocal", true },
@@ -381,10 +408,9 @@ void RemoteTargetsController::rebuildTargets()
             row.insert("accountLabel", account.label);
             if (const auto *module = m_registry->module(account.module))
                 row.insert("providerName", module->manifest.name);
-            QString detail = row.value("providerName").toString() + QStringLiteral(" · ") + account.label;
-            if (!row.value("detail").toString().isEmpty())
-                detail += QStringLiteral(" — ") + row.value("detail").toString();
-            row.insert("detail", detail);
+            row.insert("detail",
+                formatTargetDetail(
+                    row.value("providerName").toString(), account.label, row.value("detail").toString()));
             rows.append(row);
         }
     }

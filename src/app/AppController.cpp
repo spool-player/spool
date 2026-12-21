@@ -25,8 +25,11 @@
 #include "SettingsSyncController.h"
 #include "UserItemStateController.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QEventLoop>
+#include <QGuiApplication>
 #include <QPixmapCache>
 #include <QPointer>
 #include <QRandomGenerator>
@@ -39,6 +42,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
@@ -54,6 +58,8 @@ namespace {
     // Long enough to cover a slow negotiate, short enough that a stuck one does
     // not leave the shell holding a player surface over nothing.
     constexpr int kPlaybackTransitionTimeoutMs = 12000;
+    // Away this long, the app asks again what other devices changed.
+    constexpr qint64 kStaleAfterAwayMs = 60000;
     // Reopening a library within this window shows the cached page as-is;
     // a server refresh so soon after the last one only causes delegate churn.
     constexpr qint64 kFreshLibraryCacheMs = 30000;
@@ -71,7 +77,11 @@ namespace {
         if (!provider)
             co_return PlayQueueController::ResolvedItems { {}, true, {} };
         auto lookup = co_await provider->fetchItemLookup(std::move(ids));
-        co_return PlayQueueController::ResolvedItems { std::move(lookup.items), lookup.hadTransientFailures,
+        // A rejected sign-in says nothing about whether the saved items
+        // still exist. Only queue restoration waits for that account.
+        lookup.transientFailedAccounts.append(lookup.accountFailedAccounts);
+        co_return PlayQueueController::ResolvedItems { std::move(lookup.items),
+            lookup.hadTransientFailures || !lookup.accountFailedAccounts.isEmpty(),
             std::move(lookup.transientFailedAccounts) };
     }
 
@@ -90,7 +100,16 @@ AppController::AppController(
     , m_watchHistory(persistentDataRoot() + QStringLiteral("/watch-history.json"))
 {
     m_playQueue = new PlayQueueController(m_playback, this);
-    m_playQueue->setPersistenceDatabase(database);
+    m_playQueue->setPersistenceDatabase(database, [provider](const QString& id) {
+        // A different viewer may replace or clear their own queue.
+        const auto owner = provider->accountOf(id);
+        return owner.isEmpty() || !provider->accountEnabled(owner);
+    });
+    if (m_database) {
+        if (!m_database->initializationError().isEmpty())
+            m_startupError = m_database->initializationError();
+        connect(m_database, &DatabaseManager::initializationFailed, this, &AppController::setStartupError);
+    }
     connect(provider, &SourceHub::startupSourcesReady, this, [this] {
         Async::runScoped(
             this, m_playQueue->restorePersistedQueue([this](QStringList ids) {
@@ -98,13 +117,17 @@ AppController::AppController(
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
     });
-    connect(provider, &SourceHub::sourceAvailable, this, [this](const QString& accountId) {
-        if (!m_playQueue->hasDeferredRestore() || m_player->sessionActive())
+    const auto retryQueue = [this](const QString& accountId) {
+        if (m_shuttingDown || !m_playQueue->hasDeferredRestore())
             return;
+        if (m_player->sessionActive()) {
+            m_retryQueueWhenStopped = true;
+            return;
+        }
         Async::runScoped(
             this, m_playQueue->retryDeferredRestore(accountId), [] { }, [](const std::exception_ptr&) { },
             "retry local queue restore");
-    });
+    };
     const auto updateReportingQueue = [this] {
         if (m_player->localPlaylist())
             return;
@@ -193,12 +216,23 @@ AppController::AppController(
             [provider](const QString& id) { return provider->accountOf(id); },
             [this](const MovieItem& channel) { playQueuedItem(channel, true, userPlayDestination()); } },
         this);
+    connect(m_liveTv, &LiveTvController::loadErrorToast, this, &AppController::showPageErrorToast);
     m_liveSessions = new LiveSessionOpener(m_playback, this);
     m_home->attachSettings(m_settings);
     m_content = new ContentModelController(m_catalog, m_prefetch, this);
     m_search = new SearchController(provider->search(), m_prefetch, this);
-    m_itemState
-        = new UserItemStateController(provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this);
+    m_itemState = new UserItemStateController(
+        provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
+    connect(provider, &SourceHub::accountRemovalStarted, this,
+        [this](const QString& id) { revokeAccountIdentity(id, true); });
+    connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
+    connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
+        // A request from the previous viewer can finish after the switch.
+        if (!m_provider->accountEnabled(id) || !m_provider->source(id))
+            return;
+        retryQueue(id);
+        m_itemState->resumeAccount(id);
+    });
     m_libraryRetry.setSingleShot(true);
     connect(&m_libraryRetry, &QTimer::timeout, this, [this] {
         if (!m_shuttingDown)
@@ -212,6 +246,42 @@ AppController::AppController(
     });
     connect(m_player, &PlayerController::watchedPersistenceRequested, m_itemState,
         &UserItemStateController::persistPlaybackWatched);
+    connect(
+        m_player, &PlayerController::playbackStopAccepted, m_itemState, &UserItemStateController::playbackStopAccepted);
+    connect(m_player, &PlayerController::visibleChanged, m_itemState,
+        [this] { m_itemState->setRefreshHeld(m_player->visible()); });
+    // Changes made elsewhere while the app was away may never be announced: a
+    // closed socket replays nothing and some sources have none.
+    if (auto *application = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        connect(application, &QCoreApplication::aboutToQuit, this, [this] {
+            shutdown();
+            finishReports(1500);
+        });
+        // Install after platform setup so a mobile video pause is already pending.
+        QTimer::singleShot(0, this, [this, application] {
+            connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                    m_player->reportForBackground();
+            });
+        });
+        connect(application, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (state != Qt::ApplicationActive) {
+                if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+                    m_playQueue->flushPersistence();
+                if (m_awaySinceMs == 0)
+                    m_awaySinceMs = now;
+                return;
+            }
+            const qint64 awaySince = std::exchange(m_awaySinceMs, 0);
+            if (awaySince > 0 && now - awaySince >= kStaleAfterAwayMs) {
+                for (const auto& entry : m_playQueue->nowPlayingQueue())
+                    m_staleQueueItems.insert(entry.itemId);
+                m_itemState->refreshFromSource();
+                m_browse->noteContentChanged();
+            }
+        });
+    }
     connect(m_itemState, &UserItemStateController::playedChanged, m_playQueue, &PlayQueueController::updatePlayed);
     m_group = new GroupPlaybackController(provider, player, m_playQueue, this);
     connect(m_player, &PlayerController::positionChanged, this, &AppController::scheduleUpNextUpdate);
@@ -230,9 +300,13 @@ AppController::AppController(
     connect(m_group, &GroupPlaybackController::errorText, this, &AppController::showErrorToast);
     connect(provider, &SourceHub::accountEvent, this,
         [this](const QString& accountId, const QString& type, const QVariantMap& payload) {
-            if (type == QStringLiteral("remote"))
-                handleRemoteCommand(accountId, payload);
-            else if (type == QStringLiteral("playbackQueueStatus")
+            if (type == QStringLiteral("remote")) {
+                // The viewer's switch decides here, whatever a provider announced.
+                if (m_settings->remoteControlTargetEnabled())
+                    handleRemoteCommand(accountId, payload);
+                else
+                    qInfo() << "remote: refused, remote control is off";
+            } else if (type == QStringLiteral("playbackQueueStatus")
                 && payload.value(QStringLiteral("state")).toString() == QStringLiteral("unavailable"))
                 showToast(
                     QStringLiteral("This provider could not synchronize the playback queue. Playback continues."));
@@ -249,11 +323,14 @@ AppController::AppController(
     connect(this, &AppController::busyChanged, this, updateProbeActivity);
     connect(this, &AppController::playbackTransitionChanged, this, updateProbeActivity);
     connect(m_player, &PlayerController::sessionActiveChanged, this, updateProbeActivity);
-    connect(m_player, &PlayerController::sessionActiveChanged, this, [this] {
-        if (m_player->sessionActive())
+    connect(m_player, &PlayerController::sessionActiveChanged, this, [this, retryQueue] {
+        if (m_player->sessionActive()) {
             m_browse->cancelPendingRetries();
-        else
+        } else {
             m_playingAccountId.clear();
+            if (std::exchange(m_retryQueueWhenStopped, false))
+                retryQueue({});
+        }
     });
     connect(m_browse, &BrowseSessionController::pagingChanged, this, updateProbeActivity);
     connect(m_search, &SearchController::busyChanged, this, updateProbeActivity);
@@ -312,11 +389,7 @@ AppController::AppController(
                 return;
             Async::runScoped(
                 this, startPlayback(item, true), []() {},
-                [this](const std::exception_ptr& error) {
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
-                "group playback startup");
+                [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "group playback startup");
         });
     }
     connect(
@@ -351,6 +424,12 @@ AppController::AppController(
         // or an edit. Servers send one per item, so the grid refreshes once a
         // burst while it is on screen and once on its return otherwise.
         if (!changedItemId.isEmpty()) {
+            for (int row = 0; row < m_playQueue->count(); ++row) {
+                const auto item = m_playQueue->itemAt(row);
+                if (itemCoversId(item, changedItemId))
+                    m_staleQueueItems.insert(item.id);
+            }
+            m_itemState->noteSourceChange(changedItemId);
             m_browse->noteContentChanged();
             return;
         }
@@ -365,7 +444,6 @@ AppController::AppController(
         m_home->loadCachedPayload();
         loadLibraries();
     });
-    connect(m_provider, &Provider::sessionEnded, this, &AppController::resetApplicationState);
 
     connect(m_player, &PlayerController::stopRequested, this, [this](const QString& reason) {
         m_upNextPolicy = {};
@@ -379,6 +457,7 @@ AppController::AppController(
     });
     connect(&m_watchHistory, &WatchHistoryModel::saveFailed, this,
         [this] { showErrorToast(tr("Could not save watch history on this device.")); });
+    connect(&m_watchHistory, &WatchHistoryModel::savedHistoryLocked, this, &AppController::showErrorToast);
     connect(m_player, &PlayerController::playbackCheckpoint, this,
         [this](const QString& itemId, qint64 positionTicks, qint64 durationTicks, bool watched) {
             if (m_historyPlaybackItem.id == itemId)
@@ -395,11 +474,7 @@ AppController::AppController(
             Async::runScoped(
                 this,
                 startPlayback(seekItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, true),
-                []() {},
-                [this](const std::exception_ptr& error) {
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
+                []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                 "seek outside stream");
         });
     // A dropped connection used to look like the end of the episode: it was
@@ -435,12 +510,7 @@ AppController::AppController(
                     this,
                     startPlayback(resumeItem, false, false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex,
                         false, retryMute),
-                    []() {},
-                    [this](const std::exception_ptr& error) {
-                        setPlaybackTransition(false);
-                        setBusy(false);
-                        showFailure(exceptionMessage(error));
-                    },
+                    []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "interrupted playback resume");
             };
             if (delayMs == 0) {
@@ -475,11 +545,7 @@ AppController::AppController(
             this,
             startPlayback(
                 resumeItem, m_player->paused(), false, m_activeAudioStreamIndex, m_activeSubtitleStreamIndex, true),
-            []() {},
-            [this](const std::exception_ptr& error) {
-                setBusy(false);
-                showFailure(exceptionMessage(error));
-            },
+            []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
             "render quality fallback");
     });
     connect(m_player, &PlayerController::playbackStateChanged, this, [this]() {
@@ -530,11 +596,7 @@ AppController::AppController(
                 Async::runScoped(
                     this,
                     startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, false, retryMute),
-                    []() {},
-                    [this](const std::exception_ptr& error) {
-                        setBusy(false);
-                        showFailure(exceptionMessage(error));
-                    },
+                    []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                     "playback quality restore");
                 return;
             }
@@ -556,11 +618,7 @@ AppController::AppController(
             showToast(QStringLiteral("Direct playback was not supported; retrying once with server transcoding."));
             Async::runScoped(
                 this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex, false, retryMute),
-                []() {},
-                [this](const std::exception_ptr& error) {
-                    setBusy(false);
-                    showFailure(exceptionMessage(error));
-                },
+                []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
                 "playback codec fallback");
         });
 }
@@ -594,9 +652,16 @@ QCoro::Task<void> AppController::initializeAsync()
 {
     const QPointer<AppController> guard(this);
     Diagnostics::Task task(QStringLiteral("app_initialize"));
+    if (!m_startupError.isEmpty())
+        co_return;
     StartupState startupState = co_await m_database->loadStartupStateAsync(SettingsController::localSettingKeys());
     if (!guard)
         co_return;
+    if (!m_startupError.isEmpty() || (m_database && m_database->hasInitializationFailed())) {
+        if (m_startupError.isEmpty() && m_database)
+            setStartupError(m_database->initializationError());
+        co_return;
+    }
 
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
@@ -628,24 +693,6 @@ QCoro::Task<void> AppController::initializeAsync()
     emit initializedChanged();
 }
 
-void AppController::resetApplicationState()
-{
-    if (m_shuttingDown)
-        return;
-    m_playQueue->discardPersistedQueue();
-    cancelSleepTimer();
-    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
-    m_remoteQueueGeneration.invalidate();
-    cancelPendingPlaybackRequests(true);
-    resetVisibleModels();
-    m_playQueue->clear();
-    m_activePlaybackItem = {};
-    m_activeAudioStreamIndex = -1;
-    m_activeSubtitleStreamIndex = -1;
-    m_qualityFallbackBitrate = -1;
-    m_qualityFallbackHeight = 0;
-}
-
 void AppController::resetVisibleModels()
 {
     m_prefetch->stop();
@@ -655,11 +702,12 @@ void AppController::resetVisibleModels()
     m_librariesLoading = false;
     m_libraryRetry.stop();
     m_libraryRetries = 0;
+    m_unconfirmedEmptyAccounts.clear();
     m_browse->clear();
     m_home->reset();
     m_content->reset();
     m_search->reset();
-    m_itemState->reset();
+    m_staleQueueItems.clear();
     m_libraryLoadGeneration.invalidate();
     m_libraryFilterOptionsGeneration.invalidate();
     m_catalog->cancelRequests(BrowseScope);
@@ -669,12 +717,10 @@ void AppController::resetVisibleModels()
     setErrorText({});
 }
 
-void AppController::revokeAccountIdentity(const QString& accountId)
+void AppController::revokeAccountIdentity(const QString& accountId, bool restarting)
 {
     if (m_shuttingDown)
         return;
-    m_playQueue->discardPersistedQueue();
-    m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
@@ -682,14 +728,24 @@ void AppController::revokeAccountIdentity(const QString& accountId)
         m_playbackLoadGeneration.invalidate();
         setPlaybackTransition(false);
     }
-    if (m_playingAccountId == accountId)
+    if (m_playingAccountId == accountId || SourceHub::belongsTo(m_player->playbackItemId(), accountId)) {
+        cancelSleepTimer();
         m_player->stopWithReason(QStringLiteral("account-identity-changed"));
+    }
     if (ownsPending)
         m_activePlaybackItem = {};
-    for (int row = m_playQueue->count() - 1; row >= 0; --row) {
-        if (m_provider->accountOf(m_playQueue->itemAt(row).id) == accountId)
-            m_playQueue->removeItem(row);
+    // Compared by the id itself: an account that did not start owns waiting rows.
+    const auto owned = [accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); };
+    if (restarting) {
+        m_itemState->suspendAccount(accountId);
+        m_playQueue->suspendItems(
+            owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+    } else {
+        m_itemState->forgetAccount(accountId);
+        m_playQueue->forgetItems(owned);
+        m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     }
+    m_group->forgetAccount(accountId);
     resetVisibleModels();
 }
 
@@ -707,7 +763,7 @@ void AppController::goHome()
     if (m_librariesLoading || hasMissingSourceLibraries())
         loadLibraries();
     else
-        refreshHomeRows();
+        m_home->refresh(m_libraries.libraries());
 }
 
 void AppController::openLibrary(int index)
@@ -1389,7 +1445,7 @@ void AppController::loadMoreCurrentItems()
     };
     const auto onError = [this](const std::exception_ptr& error) {
         m_browse->setLoadingMore(false);
-        showFailure(exceptionMessage(error));
+        showPageFailure(exceptionMessage(error));
     };
 
     Async::runLatest(this,
@@ -1761,12 +1817,10 @@ void AppController::playQueueCurrent(bool fromStart, std::optional<qint64> expli
     }
     setBusy(true, QStringLiteral("Negotiating playback…"));
     Async::runScoped(
-        this, startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt), []() {},
-        [this](const std::exception_ptr& error) {
-            setBusy(false);
-            showFailure(exceptionMessage(error));
-        },
-        "playback startup");
+        this,
+        startPlayback(item, false, false, -2, -2, false, muted ? std::optional(true) : std::nullopt, {},
+            !fromStart && !explicitPositionTicks),
+        []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback startup");
 }
 
 QCoro::Task<void> AppController::releaseLiveStream()
@@ -1779,7 +1833,7 @@ QCoro::Task<void> AppController::releaseLiveStream()
 
 QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPaused, bool forceTranscode,
     int audioStreamIndex, int subtitleStreamIndex, bool restartActive, std::optional<bool> initialMute,
-    std::optional<SeriesTrackPreferences> carriedTracks)
+    std::optional<SeriesTrackPreferences> carriedTracks, bool resumeQueueItem)
 {
     if (m_shuttingDown || stopIfSleepTimerExpired())
         co_return;
@@ -1809,6 +1863,18 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
                 co_return;
             session = std::move(*opened);
         } else {
+            if (resumeQueueItem && m_staleQueueItems.contains(playItem.id)) {
+                auto rows = co_await m_catalog->fetchItemsByIds(itemCoveredIds(playItem));
+                if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
+                    co_return;
+                if (rows.empty())
+                    throw std::runtime_error("source_unavailable");
+                const auto fresh = collapseMultiEpisodeItems(std::move(rows)).front();
+                playItem.resumeTicks = normalizedResumeTicks(fresh.resumeTicks, playItem.runtimeTicks);
+                m_activePlaybackItem.resumeTicks = playItem.resumeTicks;
+                m_staleQueueItems.remove(playItem.id);
+                m_playQueue->updateResumeTicks(playItem.id, playItem.resumeTicks);
+            }
             session = co_await m_playback->resolvePlayback(playItem, forceTranscode);
         }
     } catch (const std::exception&) {
@@ -1835,8 +1901,10 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     }
     // Another copy of the same title: stream indexes differ between files,
     // languages do not.
-    if (carriedTracks)
+    if (carriedTracks) {
+        session.switchingSource = true;
         session.seriesTrackPreferences = *carriedTracks;
+    }
     if (restartActive) {
         // Stop/navigation during negotiation must not resurrect this stream.
         if (!m_player->sessionActive() || m_activePlaybackItem.id != playItem.id) {
@@ -1957,6 +2025,22 @@ void AppController::shutdown()
     m_player->teardownMpv();
 }
 
+void AppController::finishReports(int timeoutMs)
+{
+    const auto busy = [this] { return m_player->reporter()->stopInFlight() || m_itemState->writesPending(); };
+    if (!busy())
+        return;
+    QEventLoop loop;
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (!busy())
+            loop.quit();
+    });
+    poll.start(10);
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+}
+
 void AppController::clearError()
 {
     setErrorText({});
@@ -2006,6 +2090,22 @@ void AppController::setErrorText(const QString& errorText)
     emit errorTextChanged();
 }
 
+void AppController::setStartupError(const QString& message)
+{
+    const QString resolved
+        = message.trimmed().isEmpty() ? QStringLiteral("Could not open the application database") : message.trimmed();
+    if (m_startupError == resolved)
+        return;
+    m_startupError = resolved;
+    setBusy(false);
+    emit startupErrorChanged();
+}
+
+void AppController::quitWithFailure()
+{
+    QCoreApplication::exit(1);
+}
+
 void AppController::showToast(const QString& message, bool isError)
 {
     if (!message.trimmed().isEmpty())
@@ -2017,9 +2117,31 @@ void AppController::showErrorToast(const QString& message)
     showToast(message, true);
 }
 
+void AppController::showPageErrorToast(const QString& message)
+{
+    if (!message.trimmed().isEmpty())
+        emit pageErrorToast(message);
+}
+
 void AppController::showFailure(const QString& detail, UserErrorFormatter::Context context)
 {
     showErrorToast(Diagnostics::userError(detail, context));
+}
+
+void AppController::showPageFailure(const QString& detail, UserErrorFormatter::Context context)
+{
+    showPageErrorToast(Diagnostics::userError(detail, context));
+}
+
+// A play that failed before it reached the player ends every loading state,
+// a queue step's included, and leaves the player showing the error.
+void AppController::playbackStartFailed(const std::exception_ptr& error)
+{
+    setPlaybackTransition(false);
+    setBusy(false);
+    const QString message = Diagnostics::userError(exceptionMessage(error));
+    m_player->reportStartFailure(message);
+    showErrorToast(message);
 }
 
 void AppController::showProblem(const QString& message, bool background)
@@ -2054,19 +2176,19 @@ void AppController::loadLibraries(bool retry)
     }
     const RequestGeneration::Token generation = m_libraryListGeneration.next();
     Async::runLatest(
-        this, m_provider->fetchLibraryListing(), m_libraryListGeneration, generation,
+        this, m_provider->fetchLibraryListing(m_libraries.libraries(), m_unconfirmedEmptyAccounts),
+        m_libraryListGeneration, generation,
         [this, retry](const SourceHub::LibraryListing& listing) {
+            m_unconfirmedEmptyAccounts = listing.unconfirmedEmptyAccounts;
             const std::vector<LibraryItem> previous = m_libraries.libraries();
             m_libraries.setLibraries(listing.libraries);
             if (!retry) {
                 setBusy(false);
-                refreshHomeRows();
                 m_librariesLoading = false;
-                m_home->setLibrariesLoading(false);
-            } else if (m_libraries.libraries() != previous) {
-                refreshHomeRows();
             }
-            if (listing.unavailableAccounts.isEmpty()) {
+            if (!retry || listing.complete() || m_libraries.libraries() != previous)
+                m_home->publishLibraries(m_libraries.libraries(), listing.unansweredAccounts());
+            if (listing.complete()) {
                 m_libraryRetries = 0;
                 return;
             }
@@ -2128,6 +2250,9 @@ QCoro::Task<AppController::BrowsePageResult> AppController::fetchCurrentBrowsePa
             descriptor, sourceOffset, kLibraryPageSize, plan.providerQuery, cursor, BrowseScope);
         if (!guard || !guard->m_libraryLoadGeneration.isCurrent(generation))
             co_return BrowsePageResult {};
+        // Check the source page before local filtering discards its total.
+        if (!cursor && missingFirstPage(page))
+            throw std::runtime_error("invalid_pagination");
         sourceOffset += static_cast<int>(page.items.size());
         if (!page.exhausted) {
             if (!page.nextCursor || page.nextCursor->isEmpty() || seen.contains(*page.nextCursor))
@@ -2154,7 +2279,9 @@ void AppController::showCurrentItemsPage(const PagedMovieItems& page, const QStr
         m_browse->setPage(page, cacheKey, append);
     } catch (const std::exception& error) {
         setBusy(false);
-        showFailure(QString::fromUtf8(error.what()));
+        const QString message = Diagnostics::userError(QString::fromUtf8(error.what()));
+        if (append || !m_browse->failLoad(message))
+            showPageErrorToast(message);
         return;
     }
     // Keep the warm cache in sync with what the user just saw so the next
@@ -2216,8 +2343,9 @@ void AppController::beginBrowse(BrowseLoad mode)
             showCurrentItemsPage(result.page, cacheKey, false);
         },
         [this](const std::exception_ptr& error) {
-            m_browse->setLoadingMore(false);
-            showFailure(exceptionMessage(error));
+            const QString message = Diagnostics::userError(exceptionMessage(error));
+            if (!m_browse->failLoad(message))
+                showPageErrorToast(message);
         });
 }
 
@@ -2281,16 +2409,19 @@ AppController::SourceAnalysis AppController::typedSourceAnalysis() const
 
 QVariantMap AppController::streamingQualitySource() const
 {
-    const SourceAnalysis source = typedSourceAnalysis();
+    // The last negotiation's source outlives its session (and a failed play
+    // never replaces it): only a running session has a source.
+    const bool active = m_player->sessionActive();
+    const SourceAnalysis source = active ? typedSourceAnalysis() : SourceAnalysis {};
     return {
-        { QStringLiteral("active"), m_player->sessionActive() },
-        { QStringLiteral("sourceId"), m_activeMediaSourceId },
+        { QStringLiteral("active"), active },
+        { QStringLiteral("sourceId"), active ? m_activeMediaSourceId : QString() },
         { QStringLiteral("bitrate"), source.bitrate },
         { QStringLiteral("width"), source.width },
         { QStringLiteral("height"), source.height },
         { QStringLiteral("qualityHeight"), source.qualityHeight },
         { QStringLiteral("resolution"), StreamQualityControl::describeResolution(source.qualityHeight) },
-        { QStringLiteral("playMethod"), m_activePlayMethod },
+        { QStringLiteral("playMethod"), active ? m_activePlayMethod : QString() },
     };
 }
 
@@ -2370,12 +2501,8 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
     // play() still tears it down synchronously before the new one begins.
     setBusy(true, QStringLiteral("Changing quality…"));
     Async::runScoped(
-        this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex), []() {},
-        [this](const std::exception_ptr& error) {
-            setBusy(false);
-            showFailure(exceptionMessage(error));
-        },
-        "playback quality change");
+        this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, true), []() {},
+        [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback quality change");
 }
 
 void AppController::handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,
