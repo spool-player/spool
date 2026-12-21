@@ -1235,6 +1235,17 @@ TestCase {
         }
     }
 
+    function test_groupDriftDoesNotAnnounceSpeed() {
+        capabilities.groupPlayback = true
+        group.enabled = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        player.effectivePlaybackSpeed = 1.03
+        const feedback = findChild(overlay, "playerSpeedFeedback")
+        verify(feedback && !feedback.visible)
+        player.effectivePlaybackSpeed = 1
+        verify(!feedback.visible)
+    }
+
     function test_renderErrorHasNoSoloRetryInGroup() {
         capabilities.groupPlayback = true
         group.enabled = true

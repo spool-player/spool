@@ -990,6 +990,20 @@ TestCase {
         }
     }
 
+    function test_speedKeepsEndsAtWholeOnPhone() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        playerMock.effectivePlaybackSpeed = 1.25
+        for (const width of [320, 412]) {
+            for (const scale of [100, 150]) {
+                resizePlayer(overlay, width, 915, scale)
+                const label = findChild(overlay, "seekDurationLabel")
+                verify(label.text.includes("Ends at") && !label.truncated, width + " @" + scale + "% " + label.text
+                       + " needs " + label.implicitWidth + " of " + label.width)
+                Screenshots.save(testCase, overlay, "ends-at-" + width + "-" + scale)
+            }
+        }
+    }
+
     function test_everyPlayerTargetKeepsTheFloor() {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)

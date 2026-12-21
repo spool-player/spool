@@ -17,6 +17,7 @@ Item {
     readonly property real hudReservedHeight: hud.visible ? hud.height + hud.anchors.bottomMargin + root.dp(16) : 0
     readonly property real backButtonRight: backButton.x + backButton.width
     readonly property real backButtonTop: backButton.y
+    readonly property real backButtonBottom: backButton.y + backButton.height
     property alias upNext: upNextCard
     property int lastPointerX: -1
     property int lastPointerY: -1

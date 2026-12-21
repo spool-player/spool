@@ -80,6 +80,7 @@ Item {
             font.weight: Font.Medium
         }
         AppText {
+            id: positionLabel
             objectName: "seekPositionLabel"
             visible: root.showElapsed
             Layout.leftMargin: root.hasLiveProgramme ? root.dp(12) : 0
@@ -112,12 +113,21 @@ Item {
             elide: Text.ElideRight
         }
     }
+    FontMetrics {
+        id: durationMetrics
+        font: durationLabel.font
+    }
     AppText {
         id: durationLabel
         objectName: "seekDurationLabel"
         anchors.right: parent.right
         anchors.top: parent.top
-        width: Math.min(implicitWidth, parent.width / 2)
+        // Leave the elapsed time intact. On a phone the clock can borrow
+        // space from the chapter title before we drop the speed.
+        readonly property real available: root.liveMode ? root.width / 2 : Math.max(0, root.width
+                                                                                    - positionLabel.implicitWidth
+                                                                                    - root.dp(20))
+        width: Math.min(Math.ceil(implicitWidth) + 1, available)
         maximumLineCount: 1
         elide: Text.ElideRight
         text: {
@@ -132,12 +142,15 @@ Item {
             }
             const duration = root.overlay.hasPlayer ? root.overlay.player.durationSeconds : 0
             const endsAt = root.endsAtText()
-            const parts = [root.overlay.formatClock(duration)]
-            if (speedText.length > 0)
-                parts.push(speedText)
-            if (endsAt.length > 0)
-                parts.push(endsAt)
-            return parts.join("  ·  ")
+            const clock = root.overlay.formatClock(duration)
+            const suffix = endsAt ? "  ·  " + endsAt : ""
+            if (speedText) {
+                const full = clock + "  ·  " + speedText + suffix
+                if (!endsAt || durationMetrics.advanceWidth(full) + root.dp(8) <= available)
+                    return full
+            }
+            const normal = clock + suffix
+            return endsAt && durationMetrics.advanceWidth(normal) + root.dp(8) > available ? endsAt : normal
         }
         color: Theme.textSecondary
         font.pixelSize: root.dp(22)

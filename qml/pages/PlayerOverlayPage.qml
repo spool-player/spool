@@ -1720,7 +1720,7 @@ FocusScope {
 
         function onEffectivePlaybackSpeedChanged() {
             const speed = Number(player.effectivePlaybackSpeed || 1)
-            if (!overlay.hasPlayer || !overlay.visible || !Number.isFinite(speed)) {
+            if (!overlay.hasPlayer || !overlay.visible || overlay.syncPlayActive || !Number.isFinite(speed)) {
                 overlay.lastObservedSpeed = Number.isFinite(speed) ? speed : 1
                 return
             }
@@ -1745,7 +1745,9 @@ FocusScope {
     Rectangle {
         objectName: "playerSpeedFeedback"
         anchors.top: parent.top
-        anchors.topMargin: overlay.dp(52)
+        anchors.topMargin: overlay.controlsVisible && x < chrome.backButtonRight + overlay.dp(8) ? chrome.backButtonBottom
+                                                                                                   + overlay.dp(8) :
+                                                                                                   overlay.dp(52)
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(Math.max(1, parent.width - overlay.dp(24)), speedLabel.implicitWidth + overlay.dp(32))
         height: Math.ceil(speedLabel.implicitHeight) + overlay.dp(20)
