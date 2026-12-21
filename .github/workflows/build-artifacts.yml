@@ -378,6 +378,20 @@ jobs:
         id: host-build
         run: nix develop .#native --profile "$RUNNER_TEMP/native-shell" -c bash tools/build-linux-release.sh
 
+      # The native shell already realised the exact CLI used by android-journey.
+      # Publishing just the tailored Qt closure leaves that encoder out.
+      - name: Publish the journey fixture encoder
+        if: ${{ github.repository == 'spool-player/spool' && github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && !inputs.cache_only }}
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [[ -z "$CACHIX_AUTH_TOKEN" ]]; then
+            echo "::warning::No Cachix upload token. Journey encoder was not published."
+            exit 0
+          fi
+          encoder="$(nix build --no-link --print-out-paths '.#journey-ffmpeg^bin')"
+          cachix push spool "$encoder"
+
       - name: Save Linux build cache
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && steps.linux-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
