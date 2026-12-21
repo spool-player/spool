@@ -773,7 +773,7 @@ FocusScope {
         if (action === "volume")
             return qsTr("App volume")
         if (action === "mute")
-            return hasPlayer && player.muted ? qsTr("On · App volume") : qsTr("Off · App volume")
+            return hasPlayer && player.muted ? qsTr("On") : qsTr("Off")
         if (action === "repeat")
             return repeatMode === "RepeatAll" ? "Queue" : repeatMode === "RepeatOne" ? "Current item" : "Off"
         if (action === "shuffle")
@@ -1196,7 +1196,7 @@ FocusScope {
 
     function adjustAppVolume(direction) {
         if (appVolumeAvailable)
-            player.setVolume(Math.max(0, Math.min(100, Math.round(player.volume) + direction * 5)))
+            player.adjustVolume(direction * 5)
     }
 
     function toggleNightMode() {

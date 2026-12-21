@@ -176,14 +176,6 @@
         <translation>App volume</translation>
     </message>
     <message>
-        <source>On · App volume</source>
-        <translation>On · App volume</translation>
-    </message>
-    <message>
-        <source>Off · App volume</source>
-        <translation>Off · App volume</translation>
-    </message>
-    <message>
         <source>Shuffle</source>
         <translation>Shuffle</translation>
     </message>

@@ -261,6 +261,9 @@ TestCase {
         function toggleMuted() {
             muted = !muted
         }
+        function adjustVolume(delta) {
+            volume = Math.max(0, Math.min(100, volume + delta))
+        }
         function setVolume(v) {
             volume = v
         }
@@ -1020,7 +1023,7 @@ TestCase {
             const muteIdx = touchOverlay.debugOptions.findIndex(o => o.action === "mute")
             verify(volumeIdx >= 0 && muteIdx >= 0, "touch menu must expose Volume and Mute rows")
             compare(touchOverlay.menuDetail(volumeIdx), "App volume")
-            verify(touchOverlay.menuDetail(muteIdx).indexOf("App volume") >= 0)
+            compare(touchOverlay.menuDetail(muteIdx), "Off")
 
             waitForRendering(touchOverlay)
             const menuPanel = Utils.find(touchOverlay, it => it.objectName === "playerOptionMenu")
@@ -1048,6 +1051,7 @@ TestCase {
             touchOverlay.activateMenuItem(muteIdx)
             verify(player.muted, "activating Mute toggles player.muted on")
             verify(touchOverlay.menuItemSelected(muteIdx))
+            compare(touchOverlay.menuDetail(muteIdx), "On")
             touchOverlay.activateMenuItem(muteIdx)
             verify(!player.muted, "activating Mute toggles player.muted off")
 
