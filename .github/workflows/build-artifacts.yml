@@ -155,6 +155,7 @@ jobs:
       key_webos_deps: ${{ steps.versions.outputs.key_webos_deps }}
       key_webos_build: ${{ steps.versions.outputs.key_webos_build }}
       key_windows_qt: ${{ steps.versions.outputs.key_windows_qt }}
+      compiler_week: ${{ steps.versions.outputs.compiler_week }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -164,6 +165,8 @@ jobs:
         run: |
           bash tools/toolchain-versions.sh --check
           bash tools/toolchain-versions.sh >> "$GITHUB_OUTPUT"
+          # Immutable archives roll weekly instead of once per commit.
+          echo "compiler_week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
   lint:
     name: Lint scripts
@@ -286,13 +289,27 @@ jobs:
         with:
           name: spool
           skipPush: true
+      - name: Restore sanitizer build inputs
+        if: ${{ !inputs.release }}
+        id: sanitizer-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: |
+            build/linux-sanitizers/mpv
+            build/linux-sanitizers/mpv-prefix
+            .ccache
+          key: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-${{ needs.toolchain.outputs.compiler_week }}
+          restore-keys: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-
       - name: Build instrumented production core and unified native tests
         id: sanitizer-build
         env:
           BUILD_ROOT: ${{ github.workspace }}/build/linux-sanitizers
+          CCACHE_MAXSIZE: 1G
           SPOOL_CMAKE_EXTRA_ARGS: -DSPOOL_SANITIZERS=ON
           SPOOL_BUILD_MEMORY_PER_JOB_MIB: 3072
-        run: nix develop .#native --profile "$RUNNER_TEMP/native-shell" -c bash tools/build-linux-release.sh
+        run: |
+          nix develop .#native --profile "$RUNNER_TEMP/native-shell" -c bash tools/build-linux-release.sh --tests-only
+          nix develop "$RUNNER_TEMP/native-shell" -c env CCACHE_DIR="$PWD/.ccache" ccache --show-stats
       - name: Exercise actual bounded decoder and provider-package consumer
         run: |
           nix develop .#native -c env \
@@ -309,6 +326,15 @@ jobs:
             UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             "$PWD/build/linux-sanitizers/app/spool-tests" \
             --child spoolet-admission --require-foreign-owner
+      - name: Save sanitizer build inputs
+        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && !inputs.release && steps.sanitizer-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: |
+            build/linux-sanitizers/mpv
+            build/linux-sanitizers/mpv-prefix
+            .ccache
+          key: ${{ steps.sanitizer-cache.outputs.cache-primary-key }}
       - name: Preserve sanitizer selector evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0

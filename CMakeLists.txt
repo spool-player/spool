@@ -561,7 +561,7 @@ if(SPOOL_SANITIZERS AND MSVC)
 endif()
 
 
-if(NOT SPOOL_DEV_BUILD)
+if(NOT SPOOL_DEV_BUILD AND NOT SPOOL_SANITIZERS)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT SPOOL_IPO_SUPPORTED OUTPUT SPOOL_IPO_ERROR)
     if(SPOOL_IPO_SUPPORTED)
@@ -572,7 +572,9 @@ if(NOT SPOOL_DEV_BUILD)
     else()
         message(STATUS "Interprocedural optimization unavailable: ${SPOOL_IPO_ERROR}")
     endif()
+endif()
 
+if(NOT SPOOL_DEV_BUILD)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         foreach(target IN LISTS SPOOL_TARGETS)
             target_compile_options(${target} PRIVATE -ffunction-sections -fdata-sections)
