@@ -63,14 +63,14 @@ Item {
             const items = count + (hasVol ? 1 : 0)
             const gaps = Math.max(0, items - 1) * rowGap
             const per = Math.floor((avail - (hasVol ? volW : 0) - gaps) / count)
-            return Math.max(1, Math.min(stackedTarget, per))
+            return Math.max(minTargetSize, Math.min(stackedTarget, per))
         }
 
         if (fits(allUtilities.length, minTargetSize, fullVolumeWidth)) {
             return {
                 "compactVolume": false,
                 "overflowActions": [],
-                "targetSize": Math.max(minTargetSize, targetFor(allUtilities.length, fullVolumeWidth)),
+                "targetSize": targetFor(allUtilities.length, fullVolumeWidth),
                 "spacing": rowGap
             }
         }
@@ -80,7 +80,7 @@ Item {
             return {
                 "compactVolume": true,
                 "overflowActions": [],
-                "targetSize": Math.max(minTargetSize, targetFor(allUtilities.length, volW)),
+                "targetSize": targetFor(allUtilities.length, volW),
                 "spacing": rowGap
             }
         }
@@ -98,18 +98,19 @@ Item {
                 return {
                     "compactVolume": true,
                     "overflowActions": overflow,
-                    "targetSize": Math.max(minTargetSize, targetFor(remaining, volW)),
+                    "targetSize": targetFor(remaining, volW),
                     "spacing": rowGap
                 }
             }
         }
 
-        const fallbackVolW = hasVol ? Math.min(volW, Math.max(1, Math.floor(avail / Math.max(1, remaining + 1)))) : 0
+        // Keep the last row at the floor and give up the gaps first.
+        const slots = remaining + (hasVol ? 1 : 0)
         return {
             "compactVolume": true,
             "overflowActions": overflow,
-            "targetSize": targetFor(remaining, fallbackVolW),
-            "spacing": rowGap
+            "targetSize": minTargetSize,
+            "spacing": Math.max(0, Math.floor((avail - slots * minTargetSize) / Math.max(1, slots - 1)))
         }
     }
     readonly property var overflowActions: utilityPlan.overflowActions
@@ -137,7 +138,7 @@ Item {
             return fullTarget
         const gaps = Math.max(0, count - 1) * transportSpacing
         const per = Math.floor((root.width - gaps) / count)
-        return Math.max(1, Math.min(stackedTarget, per))
+        return Math.max(minTargetSize, Math.min(stackedTarget, per))
     }
 
     Layout.fillWidth: true
@@ -193,7 +194,7 @@ Item {
         readonly property bool waitingForSyncPlay: action === "pause" && root.overlay.syncPlayWaiting
         readonly property string badge: !root.overlay.audioOnly && (action === "prevQueue" || action === "nextQueue")
                                         ? "EP" : action === "prevChapter" || action === "nextChapter" ? "CH" : ""
-        Layout.minimumWidth: 0
+        Layout.minimumWidth: root.singleRow ? 0 : root.minTargetSize
         Layout.preferredWidth: targetSize
         Layout.preferredHeight: targetSize
         radius: width / 2

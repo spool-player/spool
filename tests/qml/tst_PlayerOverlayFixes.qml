@@ -121,6 +121,7 @@ TestCase {
 
     QtObject {
         id: capabilities
+        property bool liveTv: true
         property bool streamQuality: true
         property bool segments: true
         property bool groupPlayback: false
@@ -423,6 +424,7 @@ TestCase {
         app.retryCalls = 0
         player.stopCalls = 0
         player.sessionActive = true
+        capabilities.liveTv = true
         player.live = false
         player.seekable = true
         player.fileLoaded = true
@@ -1111,6 +1113,20 @@ TestCase {
         capabilities.groupPlayback = true
         group.enabled = true
         verify(!overlay.debugOptions.some(o => o.action === "shuffle"), "group session hides Shuffle")
+    }
+
+    function test_noGuideWithoutLiveTv() {
+        capabilities.liveTv = false
+        player.live = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        let requests = 0
+        overlay.guideRequested.connect(() => ++requests)
+        settings.redButtonAction = "guide"
+        overlay.routeKey(Qt.Key_Red, "press", false)
+        overlay.routeKey(Qt.Key_Red, "release", false)
+        settings.redButtonAction = ""
+        compare(requests, 0)
+        verify(!overlay.utilityActions.includes("guide"))
     }
 
     function test_liveGuideTargetAndColorKeyAction() {

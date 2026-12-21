@@ -235,6 +235,8 @@ Item {
             overlay.playNext()
             break
         case "guide":
+            if (!overlay.guideAvailable)
+                return false
             overlay.openGuide()
             break
         case "showInfo":

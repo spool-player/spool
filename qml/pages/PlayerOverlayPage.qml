@@ -15,6 +15,7 @@ FocusScope {
     readonly property bool retryingPlayback: Boolean(App.playbackRetrying)
     readonly property bool retryButtonVisible: hasError && !retryingPlayback && !syncPlayActive
     readonly property bool liveStream: hasPlayer && player.live
+    readonly property bool guideAvailable: liveStream && Boolean(ProviderCapabilities.liveTv)
     readonly property bool canSeek: !liveStream || player.seekable
     readonly property bool chaptersAvailable: hasPlayer && canSeek && player.hasChapters
     readonly property string defaultZone: canSeek ? "timeline" : "actions"
@@ -244,7 +245,7 @@ FocusScope {
     readonly property int pauseActionIndex: Math.max(0, barActions.indexOf("pause"))
     readonly property var utilityActions: {
         const values = []
-        if (liveStream)
+        if (guideAvailable)
             values.push("guide")
         if (!audioOnly)
             values.push("subtitles")

@@ -25,6 +25,7 @@ TestCase {
         property bool sessionActive: true
         property bool visible: true
         property bool live: false
+        property bool seekable: false
         property bool paused: false
         property bool seeking: false
         property bool buffering: false
@@ -203,6 +204,7 @@ TestCase {
 
     QtObject {
         id: capabilitiesMock
+        property bool liveTv: true
         property bool groupPlayback: true
         property bool streamQuality: true
         property bool segments: false
@@ -318,6 +320,7 @@ TestCase {
 
     QtObject {
         id: liveTvMock
+        property string pendingNumber: ""
         property var accounts: [
             {
                 "id": "acct-1",
@@ -413,6 +416,8 @@ TestCase {
         Audit.applyViewport(ThemeModule.Metrics, 1280, 900, 100, false)
         ThemeModule.Metrics.keyboardFocusActive = true
         ThemeModule.Theme.reducedMotion = true
+        playerMock.live = false
+        playerMock.effectivePlaybackSpeed = 1
         playerMock.mediaKind = "video"
         playerMock.hasChapters = true
         playerMock.paused = false
@@ -989,14 +994,17 @@ TestCase {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         const bar = Utils.find(overlay, item => item.objectName === "playerTransportBar")
-        for (const kind of ["video", "audio"]) {
-            playerMock.mediaKind = kind
+        for (const kind of ["video", "audio", "live"]) {
+            playerMock.live = kind === "live"
+            playerMock.mediaKind = playerMock.live ? "video" : kind
             for (const width of [320, 360, 412]) {
                 for (const scale of [100, 150]) {
                     resizePlayer(overlay, width, 915, scale)
+                    if (playerMock.live)
+                        verify(bar.actionTarget("guide"))
                     tryVerify(() => !bar.singleRow && overlay.barActions.every(action => {
                         const target = bar.actionTarget(action)
-                        return target && target.width >= 44 && target.height >= 44
+                        return target && target.width >= bar.minTargetSize && target.height >= bar.minTargetSize
                     }), 5000, kind + " target below 44 px at " + width + " @" + scale + "%")
                     Screenshots.save(testCase, overlay, "player_" + kind + "_" + width + "_scale" + scale)
                 }
