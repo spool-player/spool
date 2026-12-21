@@ -127,7 +127,7 @@ a group, a label, the origins it may reach and its configuration. The key is the
 permanent identity: the same on every device, never containing a credential or an address, and a
 provider release must not change how it is built. Signing in again finds the account by module and
 key. The account's own ID is random and local to the device; its first eight hex digits scope every
-item ID, so a new account draws again until no existing account has them. Metadata lives in the durable
+item ID, so a new account draws again until no saved account, even one waiting for its source, has them. Metadata lives in the durable
 database (`providers/accounts/2`); configuration, which holds tokens, lives in the platform credential
 store and is read off the GUI thread. Accounts in the same group (users of one server) are
 alternatives: using one sets the others aside. Accounts in different groups are shown together.

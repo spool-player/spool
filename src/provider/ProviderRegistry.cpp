@@ -544,12 +544,13 @@ void ProviderRegistry::loadModules()
 QCoro::Task<void> ProviderRegistry::loadApprovals()
 {
     const QPointer<ProviderRegistry> guard(this);
-    const QString approvals = co_await m_database->loadSettingAsync(kApprovalsKey);
-    if (!guard)
+    const QVariantMap read = co_await m_database->loadValuesAsync({ kApprovalsKey, QString(ProviderOriginsKey) });
+    // A failed read is not "never saved": this session saves no approvals
+    // over the ones it could not read.
+    if (!guard || read.isEmpty())
         co_return;
-    const QString origins = co_await m_database->loadSettingAsync(QString(ProviderOriginsKey));
-    if (!guard)
-        co_return;
+    const QString approvals = read.value(kApprovalsKey).toString();
+    const QString origins = read.value(QString(ProviderOriginsKey)).toString();
     // Anything installed while these were read is newer than what they say.
     const QHash<QString, Approval> installed = std::exchange(m_approvals, {});
     const QJsonObject saved = QJsonDocument::fromJson(approvals.toUtf8()).object();
@@ -2535,10 +2536,11 @@ QString ProviderRegistry::accountScope(const QString& accountId)
 
 QString ProviderRegistry::newAccountId(const std::function<QUuid()>& draw) const
 {
+    const QSet<QString> kept = keptAccountIds();
     for (;;) {
         const QString id = draw().toString(QUuid::WithoutBraces);
-        if (std::none_of(m_accounts.cbegin(), m_accounts.cend(),
-                [&](const ProviderAccount& entry) { return accountScope(entry.id) == accountScope(id); }))
+        // Waiting and still-removing accounts keep their IDs too.
+        if (std::ranges::none_of(kept, [&](const QString& other) { return accountScope(other) == accountScope(id); }))
             return id;
     }
 }

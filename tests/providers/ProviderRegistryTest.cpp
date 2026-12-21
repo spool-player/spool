@@ -1160,6 +1160,31 @@ export function createSource(config, sourceHost) {
         open(registry);
         require(registry.grantedCapabilities(id) == Names { "search", "liveTv" }, "an approval survives a restart");
     }
+    // A read that fails says nothing about what was approved, so an install
+    // in that session writes nothing over it.
+    const QString approved = QCoro::waitFor(database.loadSettingAsync(approvals));
+    const auto alter = [&](const QString& sql) {
+        {
+            auto other = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("alter"));
+            other.setDatabaseName(directory.filePath(QStringLiteral("state.sqlite")));
+            require(other.open(), "the approvals database opens a second time");
+            QSqlQuery query(other);
+            require(query.exec(sql), "the approvals database is altered");
+            other.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("alter"));
+    };
+    alter(QStringLiteral("ALTER TABLE kv RENAME TO kv_away"));
+    {
+        ProviderRegistry registry(&database);
+        open(registry);
+        alter(QStringLiteral("ALTER TABLE kv_away RENAME TO kv"));
+        QCoro::waitFor(registry.install(
+            package("1.2.0", {}, { "search", "liveTv", "lanProbe" }), {}, {}, 0, ProviderApproval::Viewer));
+    }
+    QCoro::waitFor(database.schemaVersionAsync());
+    require(QCoro::waitFor(database.loadSettingAsync(approvals)) == approved,
+        "approvals that could not be read are not overwritten");
     database.saveSetting(approvals, older);
     database.saveSetting(QString(ProviderOriginsKey), QStringLiteral(R"({"fixture.test":{"channel":"official"}})"));
     {
@@ -1195,17 +1220,29 @@ void newAccountsNeverShareAScope()
     DatabaseManager database;
     require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "account ID database opens");
     require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "account ID fixture installs");
+    // An account whose source did not load comes back with its ID when the
+    // source is installed again.
+    const QString waiting = QStringLiteral("fe000000-0000-4000-8000-000000000000");
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(
+            QJsonObject { { "format", 2 },
+                { "accounts", QJsonArray { QJsonObject { { "id", waiting }, { "module", "fixture.absent" } } } } })
+                .toJson()));
     ProviderRegistry registry(&database);
     registry.setInstallDirectory(installs);
     registry.loadModules();
     QCoro::waitFor(registry.restore());
+    require(registry.keptAccountIds().contains(waiting), "the account without its source waits");
     const QString held = signIn(registry, QStringLiteral("alice"), QStringLiteral("server"));
-    const QUuid colliding(held.left(8) + QStringLiteral("-0000-4000-8000-000000000001"));
-    const QUuid distinct((held.startsWith(QLatin1Char('0')) ? QStringLiteral("1") : QStringLiteral("0")) + held.mid(1));
-    QList<QUuid> draws { colliding, distinct };
-    require(registry.newAccountId([&] { return draws.takeFirst(); }) == distinct.toString(QUuid::WithoutBraces)
+    const auto inScope
+        = [](const QString& scope) { return QUuid(scope + QStringLiteral("-0000-4000-8000-000000000001")); };
+    QString free = QStringLiteral("00000000");
+    for (char digit = '1'; free == ProviderRegistry::accountScope(held); ++digit)
+        free.fill(QLatin1Char(digit));
+    QList<QUuid> draws { inScope(ProviderRegistry::accountScope(held)), inScope(waiting.left(8)), inScope(free) };
+    require(registry.newAccountId([&] { return draws.takeFirst(); }) == inScope(free).toString(QUuid::WithoutBraces)
             && draws.isEmpty(),
-        "a new account never takes the scope of an existing one");
+        "a new account never takes the scope of an existing or a waiting one");
 }
 
 SPOOL_TEST_MAIN("provider-registry")
