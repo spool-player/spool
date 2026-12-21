@@ -54,7 +54,8 @@ TestCase {
             jumped(row)
         }
         function removeQueueItem(row) {
-            PlayQueue.removeItem(row)
+            if (!overlayFixture.syncPlayActive)
+                PlayQueue.removeItem(row)
             removed(row)
         }
         function previewQueueMoveRange(from, count, to) {
@@ -100,6 +101,7 @@ TestCase {
         SurfaceFixture.install("App", app)
     }
     function init() {
+        overlayFixture.syncPlayActive = false
         ThemeModule.Metrics.keyboardFocusActive = true
         ThemeModule.Theme.reducedMotion = true
         SurfaceFixture.resetQueue()
@@ -378,6 +380,33 @@ TestCase {
         verify(add.activeFocus)
     }
 
+    function test_groupRefusalCannotMoveFocusAfterClosing() {
+        overlayFixture.syncPlayActive = true
+        panel.focusRow(2)
+        panel.removeAtOutlineRow(2)
+        panel.dismissed()
+        tryVerify(() => returnFocus.activeFocus)
+        compare(panel.pendingRemoval, null)
+        panel.visible = true
+        panel.focusRow(0)
+        PlayQueue.removeItem(2)
+        tryCompare(list, "count", 3)
+        compare(list.currentIndex, 0)
+    }
+
+    function test_unrelatedGroupChangeCancelsRemovalFocus() {
+        overlayFixture.syncPlayActive = true
+        panel.focusRow(2)
+        panel.removeAtOutlineRow(2)
+        panel.focusRow(0)
+        returnFocus.forceActiveFocus()
+        PlayQueue.removeItem(3)
+        tryCompare(list, "count", 3)
+        waitForRendering(panel)
+        verify(returnFocus.activeFocus)
+        compare(list.currentIndex, 0)
+    }
+
     function test_removePlayingAndGroupSessionUsesSamePath() {
         // Playing item (row 0) uses App.removeQueueItem and keeps focus on row 0.
         panel.focusRow(0)
@@ -400,6 +429,8 @@ TestCase {
             panel.activate()
             compare(removeSpy.count, 2)
             compare(removeSpy.signalArguments[1][0], 2)
+            compare(list.count, 3)
+            PlayQueue.removeItem(2)
             tryCompare(list, "count", 2)
             compare(list.currentIndex, 1)
             verify(list.activeFocus)

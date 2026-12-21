@@ -35,7 +35,33 @@ FocusScope {
     property int grabbedOrigin: -1
     property bool pointerDragging: false
     property bool removeFocused: false
-    property int pendingRemovalOutlineRow: -1
+    property var pendingRemoval: null
+    onVisibleChanged: if (!visible)
+                          pendingRemoval = null
+
+    function entryId(index) {
+        const entry = queue.get(index)
+        return entry.playlistItemId || entry.movieId
+    }
+
+    // The group can refuse the request or change another row first. Only
+    // settle focus for the requested entry disappearing in this update.
+    Connections {
+        target: root.queue
+        function onQueueChanged() {
+            const request = root.pendingRemoval
+            root.pendingRemoval = null
+            if (!request || !root.visible || root.queue.count !== request.count - 1)
+                return
+            // Removing another row either leaves this entry where it was
+            // or shifts it one place toward the head.
+            if (root.overlay.syncPlayActive && ((request.index < root.queue.count && root.entryId(request.index)
+                                                 === request.id) || (request.index > 0 && root.entryId(request.index - 1)
+                                                                     === request.id)))
+                return
+            root.settleFocusAfterRemoval(request.row)
+        }
+    }
     readonly property bool reordering: grabbedRow >= 0
 
     signal dismissed
@@ -78,13 +104,13 @@ FocusScope {
         if (sourceRow < 0)
             return false
         removeFocused = false
-        const countBefore = list.count
-        pendingRemovalOutlineRow = outlineRow
-        App.removeQueueItem(sourceRow)
-        if (list.count !== countBefore) {
-            pendingRemovalOutlineRow = -1
-            settleFocusAfterRemoval(outlineRow)
+        pendingRemoval = {
+            "row": outlineRow,
+            "count": queue.count,
+            "index": sourceRow,
+            "id": entryId(sourceRow)
         }
+        App.removeQueueItem(sourceRow)
         return true
     }
 
@@ -454,12 +480,6 @@ FocusScope {
 
         onCurrentIndexChanged: root.removeFocused = false
         onCountChanged: {
-            if (root.pendingRemovalOutlineRow >= 0) {
-                const target = root.pendingRemovalOutlineRow
-                root.pendingRemovalOutlineRow = -1
-                root.settleFocusAfterRemoval(target)
-                return
-            }
             if (count <= 0) {
                 root.removeFocused = false
             } else if (currentIndex >= count) {
