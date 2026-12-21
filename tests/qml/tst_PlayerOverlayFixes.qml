@@ -285,6 +285,9 @@ TestCase {
         id: liveTv
         property var targetChannel: ({})
         property string pendingNumber: ""
+        function offers(itemId) {
+            return itemId === "mov-01"
+        }
         signal numberNotFound(string number)
     }
 
@@ -309,6 +312,7 @@ TestCase {
 
     QtObject {
         id: playQueue
+        signal queueChanged
         property int count: 2
         property int currentIndex: 0
         property bool hasPlaylistItems: true
@@ -1131,6 +1135,22 @@ TestCase {
         settings.redButtonAction = ""
         compare(requests, 0)
         verify(!overlay.utilityActions.includes("guide"))
+    }
+
+    function test_guideFollowsThePlayingAccount() {
+        player.live = true
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        verify(overlay.utilityActions.includes("guide"))
+        // Another account has Live TV, but this live stream has no guide.
+        app.playingItemId = "other:stream"
+        verify(!overlay.utilityActions.includes("guide"))
+        let requests = 0
+        overlay.guideRequested.connect(() => ++requests)
+        settings.redButtonAction = "guide"
+        overlay.routeKey(Qt.Key_Red, "press", false)
+        overlay.routeKey(Qt.Key_Red, "release", false)
+        settings.redButtonAction = ""
+        compare(requests, 0)
     }
 
     function test_liveGuideTargetAndColorKeyAction() {

@@ -136,6 +136,7 @@ TestCase {
 
     QtObject {
         id: queueMock
+        signal queueChanged
         property int count: 4
         property int currentIndex: 1
         property bool canGoPrevious: true
@@ -321,6 +322,9 @@ TestCase {
     QtObject {
         id: liveTvMock
         property string pendingNumber: ""
+        function offers(itemId) {
+            return itemId === "acct:item-1"
+        }
         property var accounts: [
             {
                 "id": "acct-1",
