@@ -48,6 +48,7 @@ jobs:
   platforms:
     needs: validate
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/build-artifacts.yml
