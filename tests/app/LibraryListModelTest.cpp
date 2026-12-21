@@ -103,6 +103,13 @@ SPOOL_TEST_MAIN("library-list-model")
     requireOrder(individuallyRestored, { b.id });
     require(individuallyRestored.hiddenLibraries().size() == 3, "individual unhide is persisted");
 
+    individuallyRestored.clear();
+    individuallyRestored.forgetLibraries([](const QString& id) { return id.startsWith("aaaaaaaa:"); });
+    require(individuallyRestored.hiddenLibraryIds() == QStringList { d.id }
+            && QSettings().value("home/hiddenLibraries").toStringList() == QStringList { d.id }
+            && QSettings().value("home/libraryOrder").toStringList() == QStringList { b.id, d.id },
+        "only removed slots disappear, even when both accounts are disconnected");
+
     QSettings().clear();
     auto shelf = library("cccccccc:popular");
     shelf.homeOnly = true;

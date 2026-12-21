@@ -457,8 +457,13 @@ ProviderRegistry::ProviderRegistry(DatabaseManager *database, QObject *parent)
 
 ProviderRegistry::~ProviderRegistry()
 {
-    if (m_networkSaveTimer.isActive() && m_database)
-        persist(false);
+    if (m_database && (m_saveAgain || m_networkSaveTimer.isActive())) {
+        // A pending removal can outlive the event loop. Its database future
+        // completes on the worker, so a final edit still follows its result.
+        const auto saving = std::exchange(m_removalSave, {});
+        const bool removed = saving && saving->result();
+        persist(m_saveAgain, removed ? m_removingAccounts.values() : QStringList {});
+    }
     for (const QString& id : m_running.keys())
         stop(id);
     // Each account save hands its credentials to m_credentialPool from the
@@ -590,11 +595,26 @@ QStringList ProviderRegistry::expectedAccountIds() const
     return ids;
 }
 
+QVariantList ProviderRegistry::waitingAccounts() const
+{
+    QVariantList rows;
+    for (const auto& row : m_unloadedAccounts) {
+        const auto entry = fromJson(row);
+        const auto name = entry.label.isEmpty() ? entry.module : entry.label;
+        const auto source = entry.detail.isEmpty() ? entry.module : entry.detail;
+        rows.append(QVariantMap { { QStringLiteral("id"), entry.id },
+            { QStringLiteral("label"), plainLine(name == source ? name : tr("%1 on %2").arg(name, source)) } });
+    }
+    return rows;
+}
+
 QString ProviderRegistry::keptAccountsNotice() const
 {
     if (m_restoreFailed)
         return tr("Your saved accounts could not be read. They were left unchanged, and accounts added now are not "
                   "kept. Restart Spool to try again.");
+    if (m_invalidAccountList)
+        return tr("Your saved account list was damaged. Spool kept a copy. You can sign in again.");
     if (m_unloadedAccounts.empty())
         return {};
     return m_unloadedAccounts.size() == 1
@@ -669,11 +689,41 @@ QCoro::Task<void> ProviderRegistry::restore()
     const QVariantMap read = co_await m_database->loadValuesAsync({ kAccountsKey });
     if (!guard)
         co_return;
-    m_restoreFailed = read.isEmpty();
-    if (m_restoreFailed)
-        reportProblem(keptAccountsNotice());
     const QString stored = read.value(kAccountsKey).toString();
-    const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    auto root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    m_restoreFailed = read.isEmpty() || root.value(QStringLiteral("format")).toInt(2) != 2;
+    if (m_restoreFailed) {
+        root = {};
+    } else if (!stored.isEmpty() && !root.value(QStringLiteral("accounts")).isArray()) {
+        // The same damage on a second launch needs no second copy. Never
+        // replace the original if the copy could not be committed.
+        const auto digest = QCryptographicHash::hash(stored.toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto backup = kAccountsKey + QStringLiteral("/invalid/") + QString::fromLatin1(digest);
+        auto saved = m_database->commitSetting(backup, stored);
+        const bool copied = co_await qCoro(saved).result();
+        if (!guard)
+            co_return;
+        m_restoreFailed = !copied;
+        m_invalidAccountList = copied;
+        root = {};
+    }
+    // Even a truncated list can contain complete account IDs. Read only
+    // these opaque strings, never restore a profile from damaged metadata.
+    const auto backups = co_await m_database->accountListBackups();
+    if (!guard)
+        co_return;
+    m_backupsReadable = backups.has_value();
+    m_backupAccounts.clear();
+    if (backups) {
+        static const QRegularExpression idField(QStringLiteral(R"re("id"\s*:\s*"([^"]+)")re"));
+        for (const auto& backup : *backups) {
+            auto fields = idField.globalMatch(backup);
+            while (fields.hasNext())
+                m_backupAccounts.insert(fields.next().captured(1));
+        }
+    }
+    if (accountListUnreadable())
+        reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
     m_activationOptions = root.value(QStringLiteral("activationOptions")).toObject().toVariantMap();
     m_startupChoices = root.value(QStringLiteral("startup")).toObject().toVariantMap();
@@ -927,14 +977,14 @@ void ProviderRegistry::commitSelection(const ProviderAccount& candidate)
         const bool conflict = family ? other.activationIdentity != candidate.activationIdentity
                                      : !candidate.group.isEmpty() && other.group == candidate.group;
         if (conflict) {
+            if (other.enabled)
+                revoked.append(other.id);
             other.enabled = false;
             retired.append(other.id);
-            if (family && m_running.value(other.id).provider)
-                revoked.append(other.id);
         }
     }
     for (const auto& id : revoked)
-        emit accountIdentityRevoked(id);
+        emit accountIdentityRevoked(id, true);
     for (const auto& id : retired)
         stop(id);
 }
@@ -949,7 +999,7 @@ QCoro::Task<void> ProviderRegistry::start(
         if (selectionGuard && select)
             emit selectionGuard->accountSelectionFinished(accountId, selected);
     });
-    if ((!saved && !replacement) || m_preparing.contains(accountId))
+    if ((!saved && !replacement) || m_preparing.contains(accountId) || removingAccount(accountId))
         co_return;
     ProviderAccount candidate = replacement ? *replacement : *saved;
     if (!m_modules.contains(candidate.module))
@@ -1248,7 +1298,7 @@ QCoro::Task<void> ProviderRegistry::start(
         handleEvent(preparedId, event.first, event.second);
 }
 
-void ProviderRegistry::stopPublished(const QString& sourceId)
+void ProviderRegistry::stopPublished(const QString& sourceId, bool signOut)
 {
     const auto running = m_running.find(sourceId);
     if (running == m_running.end())
@@ -1268,8 +1318,26 @@ void ProviderRegistry::stopPublished(const QString& sourceId)
     if (m_preparing.value(state.accountId) == sourceId)
         m_preparing.remove(state.accountId);
     cancelNetworkConsent(sourceId);
-    if (ScriptRuntime *runtime = m_modules.value(state.module).runtime)
-        runtime->removeSource(state.runtimeId);
+    if (ScriptRuntime *runtime = m_modules.value(state.module).runtime) {
+        // Detach immediately. Only after the local removal commits may the
+        // old instance end the server session, with a bounded lifetime.
+        if (signOut && state.provider) {
+            const auto finish = [runtime, id = state.runtimeId] { runtime->removeSource(id); };
+            auto *timeout = new QTimer(runtime);
+            timeout->setSingleShot(true);
+            connect(timeout, &QTimer::timeout, timeout, [timeout, finish] {
+                finish();
+                timeout->deleteLater();
+            });
+            timeout->start(3000);
+            Async::runScoped(
+                timeout, runtime->call(state.runtimeId, QStringLiteral("signOut")),
+                [timeout](QVariantMap) { timeout->start(0); },
+                [timeout](const std::exception_ptr&) { timeout->start(0); }, "provider sign out");
+        } else {
+            runtime->removeSource(state.runtimeId);
+        }
+    }
     emit contextSourceStopped(sourceId);
     emit capabilitiesChanged(sourceId);
     if (state.provider) {
@@ -1285,10 +1353,11 @@ void ProviderRegistry::stop(const QString& sourceId, bool revokeIdentity)
     const QString prepared = m_preparing.value(sourceId);
     if (!prepared.isEmpty())
         stopPublished(prepared);
-    if (revokeIdentity && m_running.value(sourceId).provider) {
-        const auto *entry = account(sourceId);
-        if (entry && !entry->activationFamily.isEmpty())
-            emit accountIdentityRevoked(sourceId);
+    if (const auto *entry = account(sourceId); revokeIdentity && entry && m_running.value(sourceId).provider) {
+        const bool protectedIdentity = !entry->activationFamily.isEmpty();
+        emit sourceRestarting(sourceId);
+        if (protectedIdentity)
+            emit accountIdentityRevoked(sourceId, true);
     }
     stopPublished(sourceId);
 }
@@ -1313,15 +1382,32 @@ void ProviderRegistry::restartModule(const QString& moduleId)
     Async::runScoped(this, startRestored(ids), [] { }, [](const std::exception_ptr&) { }, "provider restart");
 }
 
-void ProviderRegistry::persist(bool credentials)
+QFuture<bool> ProviderRegistry::persist(bool credentials, const QStringList& removed)
 {
-    // The saved list is unknown, so a save would drop the accounts in it.
     if (m_restoreFailed)
-        return;
+        return {};
+    // An intervening save must see either the committed removal or the
+    // restored account. Never queue a second, speculative account list.
+    // The continuation future can still be unstarted while SQLite is busy.
+    if (m_removalSave) {
+        m_saveAgain = true;
+        return {};
+    }
+    auto startup = m_startupChoices;
+    auto options = m_activationOptions;
+    auto endpoints = m_networkEndpoints;
+    const auto omit = [&](const ProviderAccount& entry) {
+        if (!removed.contains(entry.id))
+            return false;
+        retireProfile(entry, removed, startup, options, endpoints);
+        return true;
+    };
     QJsonArray rows;
     QSet<QString> ids;
     QHash<QString, QString> secrets;
     for (const ProviderAccount& account : m_accounts) {
+        if (omit(account))
+            continue;
         rows.append(toJson(account));
         ids.insert(account.id);
         // Never replace a temporarily unreadable keyring entry with {} when
@@ -1333,22 +1419,20 @@ void ProviderRegistry::persist(bool credentials)
                 QJsonDocument(QJsonObject::fromVariantMap(account.configuration)).toJson(QJsonDocument::Compact)));
     }
     for (const QJsonObject& row : m_unloadedAccounts) {
+        if (!removed.isEmpty() && omit(fromJson(row)))
+            continue;
         rows.append(row);
         ids.insert(row.value(QStringLiteral("id")).toString());
     }
-    const QStringList removed = credentials ? std::exchange(m_removedAccounts, {}) : QStringList {};
     QFuture<bool> saved = m_database->commitSetting(kAccountsKey,
         QString::fromUtf8(
             QJsonDocument(QJsonObject { { QStringLiteral("format"), 2 }, { QStringLiteral("accounts"), rows },
-                              { QStringLiteral("activationOptions"), QJsonObject::fromVariantMap(m_activationOptions) },
-                              { QStringLiteral("startup"), QJsonObject::fromVariantMap(m_startupChoices) },
+                              { QStringLiteral("activationOptions"), QJsonObject::fromVariantMap(options) },
+                              { QStringLiteral("startup"), QJsonObject::fromVariantMap(startup) },
                               { QStringLiteral("networkProfiles"), QJsonObject::fromVariantMap(m_networkProfiles) },
-                              { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(m_networkEndpoints) },
+                              { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(endpoints) },
                               { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } })
                 .toJson(QJsonDocument::Compact)));
-    // Queued behind the list, so they go only with a removal that was saved.
-    for (const QString& id : removed)
-        m_database->clearSeriesTrackPreferences(id);
     // The credential store follows the account list, never leads it: only
     // once the list is committed is a credential saved for an account it
     // adds or removed for one it drops. A list that was not saved (the disk
@@ -1357,26 +1441,27 @@ void ProviderRegistry::persist(bool credentials)
     // Runs where saved finishes, on the database thread, in commit order;
     // the destructor flushes the database before this pool goes.
     const QPointer<ProviderRegistry> guard(this);
-    saved.then(QtFuture::Launch::Sync,
+    return saved.then(QtFuture::Launch::Sync,
         [this, guard, credentials, ids, secrets, removed, stored = m_savedAccountIds](QFuture<bool> result) {
             const bool committed = result.resultCount() > 0 && result.result();
-            if (committed)
+            if (committed && removed.isEmpty())
                 QMetaObject::invokeMethod(
                     this,
                     [this, ids] {
                         m_savedAccountIds = ids;
                         m_accountListSaved = true;
+                        m_invalidAccountList = false;
                     },
                     Qt::QueuedConnection);
             if (!credentials)
-                return;
+                return committed;
             QHash<QString, QString> saving = secrets;
             const QStringList removing = committed ? removed : QStringList {};
             if (!committed)
                 saving.removeIf(
                     [&stored](QHash<QString, QString>::iterator entry) { return !stored.contains(entry.key()); });
             if (saving.isEmpty() && removing.isEmpty())
-                return;
+                return committed;
             // One thread, so saves land in the order they were made.
             Async::background(
                 [this, guard, saving, removing] {
@@ -1401,6 +1486,7 @@ void ProviderRegistry::persist(bool credentials)
                         Qt::QueuedConnection);
                 },
                 &m_credentialPool);
+            return committed;
         });
 }
 
@@ -1683,6 +1769,10 @@ QCoro::Task<void> ProviderRegistry::install(ProviderPackageContents package, std
         throw std::runtime_error(error.toStdString());
     const ScriptRuntime *before = m_modules.contains(id) ? m_modules[id].runtime : nullptr;
     registerPackage(package.manifest, QUrl::fromLocalFile(*directory + QLatin1Char('/')), false);
+    // Reading the credentials yielded to the viewer, who may have removed
+    // one of the waiting accounts in the meantime.
+    const auto kept = keptAccountIds();
+    std::erase_if(returning, [&](const auto& entry) { return !kept.contains(entry.id); });
     std::erase_if(m_unloadedAccounts, isKept);
     for (ProviderAccount& account : returning) {
         // Who is watching is asked at the next start, so nobody is chosen now.
@@ -1712,11 +1802,31 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
         co_await qCoro(previous).result();
     if (!guard)
         co_return;
-    clearGrants(moduleId);
     const ProviderModule *existing = module(moduleId);
-    if (!existing || (existing->bundled && !existing->overridesBundled) || existing->native)
+    if (existing && ((existing->bundled && !existing->overridesBundled) || existing->native))
         co_return;
-    const bool hadBundled = existing->overridesBundled;
+    const bool hadBundled = existing && existing->overridesBundled;
+    // Removing an update to a bundled source only changes its code.
+    // An actual uninstall also signs out disabled and still waiting accounts.
+    if (!hadBundled) {
+        QStringList ids;
+        for (const auto& entry : m_accounts) {
+            if (entry.module == moduleId)
+                ids.append(entry.id);
+        }
+        for (const auto& row : m_unloadedAccounts) {
+            if (row.value(QStringLiteral("module")).toString() == moduleId)
+                ids.append(row.value(QStringLiteral("id")).toString());
+        }
+        if (!ids.isEmpty() && !(co_await removeAccounts(ids, false)))
+            co_return;
+        if (!guard)
+            co_return;
+        existing = module(moduleId);
+    }
+    if (!existing)
+        co_return;
+    clearGrants(moduleId);
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
             stop(id, true);
@@ -1730,13 +1840,6 @@ QCoro::Task<void> ProviderRegistry::uninstall(QString moduleId)
     if (hadBundled) {
         loadModules();
         restartModule(moduleId);
-    } else {
-        for (const ProviderAccount& account : m_accounts) {
-            if (account.module == moduleId)
-                m_removedAccounts.append(account.id);
-        }
-        std::erase_if(m_accounts, [&](const ProviderAccount& account) { return account.module == moduleId; });
-        persist(true);
     }
     emit modulesChanged();
     emit accountsChanged();
@@ -2054,7 +2157,7 @@ void ProviderRegistry::cancelRuntimeScope(const QString& sourceId, const QString
 bool ProviderRegistry::sourceRunning(const QString& sourceId) const
 {
     const auto running = m_running.constFind(sourceId);
-    return running != m_running.cend() && (running->draft || running->provider);
+    return !removingAccount(sourceId) && running != m_running.cend() && (running->draft || running->provider);
 }
 
 int ProviderRegistry::inFlightOperations() const
@@ -2253,7 +2356,8 @@ QVariantList ProviderRegistry::accounts() const
             { QStringLiteral("providerName"), owner ? owner->manifest.name : account.module },
             { QStringLiteral("iconUrl"), owner ? owner->file(owner->manifest.icon) : QUrl() },
             { QStringLiteral("label"), account.label }, { QStringLiteral("detail"), account.detail },
-            { QStringLiteral("group"), account.group }, { QStringLiteral("enabled"), account.enabled },
+            { QStringLiteral("group"), account.group },
+            { QStringLiteral("enabled"), account.enabled && !removingAccount(account.id) },
             { QStringLiteral("running"), bool(m_running.value(account.id).provider) },
             { QStringLiteral("pendingEnabled"),
                 m_preparing.contains(account.id) && m_running.value(m_preparing.value(account.id)).enableOnCommit },
@@ -2739,6 +2843,8 @@ QString ProviderRegistry::finishSetup(const QString& draftId, const QVariantMap&
     for (const QString& origin : m_modules[moduleId].manifest.origins)
         candidate.origins.removeAll(QUrl(origin));
     const QString id = candidate.id;
+    if (removingAccount(id))
+        return {};
     if (existing == m_accounts.end()) {
         m_onboarding.insert(id);
         ProviderAccount pending = candidate;
@@ -2857,7 +2963,7 @@ QCoro::Task<QVariantMap> ProviderRegistry::pick(QString accountId, QVariantMap a
 void ProviderRegistry::useAccount(const QString& accountId)
 {
     const auto *chosen = account(accountId);
-    if (!chosen)
+    if (!chosen || removingAccount(accountId))
         return;
     if (m_expired.contains(accountId)) {
         reportProblem(QStringLiteral("Sign in to %1 again").arg(chosen->label));
@@ -2885,93 +2991,175 @@ void ProviderRegistry::useAccount(const QString& accountId)
 
 void ProviderRegistry::setAccountEnabled(const QString& accountId, bool enabled)
 {
+    if (removingAccount(accountId))
+        return;
     if (enabled) {
         useAccount(accountId);
         return;
     }
     if (ProviderAccount *entry = account(accountId)) {
-        entry->enabled = false;
+        const bool wasEnabled = std::exchange(entry->enabled, false);
         clearGrants(entry->module, entry->activationFamily);
-        if (!entry->activationFamily.isEmpty() && m_running.value(accountId).provider)
-            emit accountIdentityRevoked(accountId);
+        if (wasEnabled)
+            emit accountIdentityRevoked(accountId, true);
         stop(accountId);
         persist();
         emit accountsChanged();
     }
 }
 
+void ProviderRegistry::forgetAccount(const QString& accountId, bool signOut)
+{
+    ProviderAccount gone;
+    if (const auto *entry = account(accountId)) {
+        gone = *entry;
+    } else {
+        const auto waiting = std::ranges::find_if(m_unloadedAccounts,
+            [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
+        if (waiting == m_unloadedAccounts.end())
+            return;
+        gone = fromJson(*waiting);
+    }
+    clearGrants(gone.module, gone.activationFamily);
+    // Even a stopped or waiting account can own saved queue entries.
+    emit accountIdentityRevoked(accountId);
+    stopPublished(accountId, signOut);
+    std::erase_if(m_accounts, [&](const auto& entry) { return entry.id == accountId; });
+    std::erase_if(
+        m_unloadedAccounts, [&](const auto& row) { return row.value(QStringLiteral("id")).toString() == accountId; });
+
+    retireProfile(gone, {}, m_startupChoices, m_activationOptions, m_networkEndpoints);
+    if (!m_startupChoices.contains(profileSet(gone)))
+        m_awaitingChoice.remove(profileSet(gone));
+    m_failedAccounts.remove(accountId);
+    m_accountErrors.remove(accountId);
+    m_lockedAccounts.remove(accountId);
+    m_expired.remove(accountId);
+    m_onboarding.remove(accountId);
+    m_unavailableConfigurations.remove(accountId);
+    m_database->clearSeriesTrackPreferences(accountId);
+}
+
+void ProviderRegistry::retireProfile(const ProviderAccount& gone, const QStringList& removed, QVariantMap& startup,
+    QVariantMap& options, QVariantMap& endpoints) const
+{
+    // A pinned startup profile moves to the same person on another server.
+    const QString set = profileSet(gone);
+    QString replacement;
+    bool members = false;
+    const auto check = [&](const ProviderAccount& entry) {
+        if (removed.contains(entry.id))
+            return;
+        members |= profileSet(entry) == set;
+        if (sameProfile(entry, gone) && replacement.isEmpty())
+            replacement = entry.id;
+    };
+    for (const auto& entry : m_accounts)
+        check(entry);
+    for (const auto& row : m_unloadedAccounts)
+        check(fromJson(row));
+    auto choice = startup.value(set).toMap();
+    if (!members) {
+        startup.remove(set);
+        options.remove(familyKey(gone));
+    } else if (choice.value(QStringLiteral("account")).toString() == gone.id) {
+        if (replacement.isEmpty())
+            startup.remove(set);
+        else {
+            choice.insert(QStringLiteral("account"), replacement);
+            startup.insert(set, choice);
+        }
+    }
+    // Measurements belong to an endpoint. Another account on that server
+    // can reuse them without keeping the removed account's endpoint link.
+    endpoints.remove(gone.id);
+}
+
+QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut)
+{
+    const QPointer<ProviderRegistry> guard(this);
+    // Serialize removals, so each save knows which other profiles still
+    // share its server. Keep the original account live until its save lands.
+    QPromise<void> turn;
+    turn.start();
+    const auto previous = std::exchange(m_removalTail, turn.future());
+    const auto release = qScopeGuard([&turn] { turn.finish(); });
+    if (previous.isValid() && !previous.isFinished())
+        co_await qCoro(previous).result();
+    if (!guard)
+        co_return false;
+    const auto kept = keptAccountIds();
+    ids.removeIf([&](const auto& id) { return !kept.contains(id); });
+    if (ids.isEmpty())
+        co_return true;
+    if (m_restoreFailed || !m_database->unsavedReason().isEmpty()) {
+        reportProblem(
+            tr("Account not removed. ") + (m_restoreFailed ? keptAccountsNotice() : m_database->unsavedReason()));
+        co_return false;
+    }
+    for (const auto& id : ids) {
+        m_removingAccounts.insert(id);
+        if (const auto prepared = m_preparing.value(id); !prepared.isEmpty())
+            stopPublished(prepared);
+        emit accountRemovalStarted(id);
+    }
+    emit accountsChanged();
+    m_removalSave = persist(true, ids);
+    auto saved = *m_removalSave;
+    // The worker can answer a rejected write before this resumes, and QCoro
+    // then never suspends: the whole commit or rollback would land inside the
+    // caller's removeAccount(). Resume through the event loop so a staged
+    // removal is always its own turn, as an install activation already is.
+    const bool committed = co_await Async::deferred(saved);
+    if (!guard)
+        co_return false;
+    if (committed) {
+        // Publish the durable list and retire its identities in one turn.
+        // Observers of accountSaved() must never see a half-applied removal.
+        m_savedAccountIds = kept;
+        for (const auto& id : ids)
+            m_savedAccountIds.remove(id);
+        m_accountListSaved = true;
+        m_invalidAccountList = false;
+        QList<QUrl> removedOrigins;
+        QList<QUrl> keptOrigins;
+        const auto collect = [&](const ProviderAccount& entry) {
+            (ids.contains(entry.id) ? removedOrigins : keptOrigins).append(entry.origins);
+        };
+        for (const auto& entry : m_accounts)
+            collect(entry);
+        for (const auto& row : m_unloadedAccounts)
+            collect(fromJson(row));
+        for (const auto& id : ids) {
+            forgetAccount(id, signOut);
+            emit accountRemoved(id);
+        }
+        if (!removedOrigins.isEmpty())
+            emit accountOriginsRemoved(removedOrigins, keptOrigins);
+        if (keptAccountIds().isEmpty()) {
+            m_database->clearAccountListBackups();
+            m_backupAccounts.clear();
+            m_backupsReadable = true;
+            emit lastAccountRemoved();
+        }
+    } else {
+        reportProblem(tr("The account could not be removed. Try again."));
+    }
+    for (const auto& id : ids)
+        m_removingAccounts.remove(id);
+    m_removalSave = {};
+    emit accountsChanged();
+    if (std::exchange(m_saveAgain, false))
+        persist(true);
+    co_return committed;
+}
+
 void ProviderRegistry::removeAccount(const QString& accountId)
 {
-    if (!account(accountId) || m_removingAccounts.contains(accountId))
+    if (removingAccount(accountId) || !keptAccountIds().contains(accountId))
         return;
-    // Removed here alone, the account would come back next launch without its credential.
-    if (const QString unsaved = m_database->unsavedReason(); !unsaved.isEmpty()) {
-        reportProblem(QStringLiteral("Account not removed. ") + unsaved);
-        return;
-    }
-    m_removingAccounts.insert(accountId);
-    emit accountsChanged();
-    const auto forget = [this, accountId] {
-        if (const auto *entry = account(accountId)) {
-            clearGrants(entry->module, entry->activationFamily);
-            // Removal revokes every account, including native and already
-            // stopped sources, so none of its items stay in the queue or in
-            // what is saved of it.
-            emit accountIdentityRevoked(accountId);
-        }
-        stop(accountId);
-        m_networkEndpoints.remove(accountId);
-        if (const auto *removed = account(accountId)) {
-            const ProviderAccount gone = *removed;
-            const QString set = profileSet(gone);
-            std::erase_if(m_accounts, [&](const ProviderAccount& account) { return account.id == accountId; });
-            // A pinned startup profile moves to the same person on another
-            // server; otherwise the set falls back to its last-used viewer.
-            auto choice = m_startupChoices.value(set).toMap();
-            const auto other = std::find_if(m_accounts.cbegin(), m_accounts.cend(),
-                [&](const ProviderAccount& entry) { return sameProfile(entry, gone); });
-            if (choice.value(QStringLiteral("account")).toString() == accountId && other == m_accounts.cend()) {
-                m_startupChoices.remove(set);
-            } else if (choice.value(QStringLiteral("account")).toString() == accountId) {
-                choice.insert(QStringLiteral("account"), other->id);
-                m_startupChoices.insert(set, choice);
-            }
-            if (std::none_of(m_accounts.cbegin(), m_accounts.cend(),
-                    [&](const ProviderAccount& entry) { return profileSet(entry) == set; })) {
-                m_startupChoices.remove(set);
-                m_awaitingChoice.remove(set);
-            }
-        }
-        m_failedAccounts.remove(accountId);
-        m_accountErrors.remove(accountId);
-        m_lockedAccounts.remove(accountId);
-        m_expired.remove(accountId);
-        m_onboarding.remove(accountId);
-        m_unavailableConfigurations.remove(accountId);
-        m_removingAccounts.remove(accountId);
-        m_removedAccounts.append(accountId);
-        persist(true);
-        emit accountsChanged();
-    };
-    if (!m_running.value(accountId).provider)
-        return forget();
-    // The local removal must settle even when the server never replies.
-    QTimer::singleShot(3000, this, [this, accountId, forget] {
-        if (m_removingAccounts.contains(accountId))
-            forget();
-    });
-    // Best effort: let the server end the session too before it is dropped.
     Async::runScoped(
-        this, callSource(accountId, QStringLiteral("signOut")),
-        [this, accountId, forget](QVariantMap) {
-            if (m_removingAccounts.contains(accountId))
-                forget();
-        },
-        [this, accountId, forget](const std::exception_ptr&) {
-            if (m_removingAccounts.contains(accountId))
-                forget();
-        },
-        "provider sign out");
+        this, removeAccounts({ accountId }, true), [](bool) { }, [](const std::exception_ptr&) { }, "remove account");
 }
 
 void ProviderRegistry::cancelActivation(const QString& accountId)

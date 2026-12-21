@@ -5,7 +5,9 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 
+#include <QCryptographicHash>
 #include <QDebug>
+#include <QJsonDocument>
 #include <QSettings>
 #include <QTemporaryDir>
 
@@ -131,6 +133,27 @@ SPOOL_TEST_MAIN("browse-session-controller")
     require(restored.query().value(QStringLiteral("minRating")).toDouble() == 10.0
             && !restored.query().contains(QStringLiteral("yearFrom")),
         "persisted data is validated on read");
+
+    const auto otherView = Spool::libraryViewSettingsKey("test:account//opaque", opaque.id);
+    QSettings().setValue(otherView, savedView);
+    QSettings().remove(Spool::libraryViewSettingsGroup(account));
+    require(!QSettings().contains(Spool::libraryViewSettingsKey(account, opaque.id))
+            && !QSettings().contains(Spool::libraryViewSettingsKey(account, similar.id))
+            && QSettings().contains(otherView),
+        "all views of only the removed account are forgotten");
+
+    const auto pair = QJsonDocument::fromVariant(QVariantList { account, opaque.id }).toJson(QJsonDocument::Compact);
+    const auto previous = QStringLiteral("browse/libraryViews/v1/")
+        + QString::fromLatin1(QCryptographicHash::hash(pair, QCryptographicHash::Sha256).toHex());
+    const auto current = Spool::libraryViewSettingsKey(account, opaque.id);
+    QSettings().setValue(previous, savedView);
+    restored.enterLibrary(opaque, account);
+    require(restored.query() == savedView && QSettings().value(current).toMap() == savedView
+            && !QSettings().contains(previous),
+        "opening an existing library moves its complete sort and filter choices to the account key");
+    QSettings().setValue(previous, Spool::defaultLibraryQuery(opaque));
+    restored.enterLibrary(opaque, account);
+    require(restored.query() == savedView, "a previous view never overrides a current one");
 
     const MovieItem series = item(QStringLiteral("series"), QStringLiteral("Show"), QStringLiteral("Series"));
     require(!session.enterItem(series), "series detail is not represented as a generic browse page");

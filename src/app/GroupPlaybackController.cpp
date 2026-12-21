@@ -147,23 +147,32 @@ void GroupPlaybackController::send(const QString& action, QVariantMap arguments,
         "group request");
 }
 
+void GroupPlaybackController::forgetAccount(const QString& accountId)
+{
+    if (m_account == accountId)
+        clearGroup();
+    const bool removed = m_groups.removeIf(
+        [&](const QVariant& row) { return row.toMap().value(QStringLiteral("accountId")).toString() == accountId; });
+    if (m_loadingGroups.remove(accountId) || removed)
+        emit groupsChanged();
+}
+
 void GroupPlaybackController::refreshGroups()
 {
     const quint64 generation = ++m_refreshGeneration;
     m_groups.clear();
-    m_loadingGroups = 0;
+    m_loadingGroups.clear();
     for (Provider *source : m_hub->sources()) {
         if (!source->capabilities().testFlag(Provider::GroupPlayback))
             continue;
         const QString account = source->id();
         const QString label = source->displayName();
-        ++m_loadingGroups;
+        m_loadingGroups.insert(account);
         Async::runScoped(
             this, m_hub->call(account, QStringLiteral("groups")),
             [this, generation, account, label](QVariantMap result) {
-                if (generation != m_refreshGeneration)
+                if (generation != m_refreshGeneration || !m_loadingGroups.remove(account))
                     return;
-                --m_loadingGroups;
                 for (const QVariant& value : result.value(QStringLiteral("items")).toList()) {
                     QVariantMap group = value.toMap();
                     group.insert(
@@ -174,10 +183,9 @@ void GroupPlaybackController::refreshGroups()
                 }
                 emit groupsChanged();
             },
-            [this, generation](const std::exception_ptr&) {
-                if (generation != m_refreshGeneration)
+            [this, generation, account](const std::exception_ptr&) {
+                if (generation != m_refreshGeneration || !m_loadingGroups.remove(account))
                     return;
-                --m_loadingGroups;
                 emit groupsChanged();
             },
             "group list");
@@ -192,8 +200,13 @@ void GroupPlaybackController::createGroup(const QString& accountId, const QStrin
     m_account = accountId;
     Async::runScoped(
         this, m_hub->call(accountId, QStringLiteral("groupCreate"), { { QStringLiteral("name"), name } }),
-        [this](QVariantMap) { beginTimeSync(); },
-        [this](const std::exception_ptr& error) {
+        [this, accountId](QVariantMap) {
+            if (m_account == accountId)
+                beginTimeSync();
+        },
+        [this, accountId](const std::exception_ptr& error) {
+            if (m_account != accountId)
+                return;
             if (m_groupId.isEmpty())
                 m_account.clear();
             emit errorText(exceptionMessage(error));
@@ -211,7 +224,9 @@ void GroupPlaybackController::joinGroup(const QString& groupId)
     Async::runScoped(
         this,
         m_hub->call(account, QStringLiteral("groupJoin"), { { QStringLiteral("groupId"), SourceHub::rawId(groupId) } }),
-        [this, groupId](QVariantMap) {
+        [this, groupId, account](QVariantMap) {
+            if (m_account != account)
+                return;
             m_player->setSyncPlaybackSpeed(1.0);
             beginTimeSync();
             if (!m_groupId.isEmpty())
@@ -225,7 +240,9 @@ void GroupPlaybackController::joinGroup(const QString& groupId)
             emit groupChanged();
             sendPlayerBufferingState(true);
         },
-        [this](const std::exception_ptr& error) {
+        [this, account](const std::exception_ptr& error) {
+            if (m_account != account)
+                return;
             if (m_groupId.isEmpty())
                 m_account.clear();
             emit errorText(exceptionMessage(error));
@@ -671,6 +688,7 @@ void GroupPlaybackController::clearGroup()
     m_correctionTimer.stop();
     m_speedCorrectionActive = false;
     m_player->clearSyncPlaybackSpeed();
+    m_account.clear();
     m_groupId.clear();
     m_groupName.clear();
     m_groupState.clear();

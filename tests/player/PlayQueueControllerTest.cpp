@@ -122,6 +122,15 @@ void testPersistence()
     restored.clear();
     restored.flushPersistence();
     require(stored() == saved, "group queue replacement and clear never overwrite local state");
+    restored.forgetItems([](const QString& id) { return id.startsWith("89abcdef:"); });
+    PlayQueueController afterGroup;
+    afterGroup.setPersistenceDatabase(&database);
+    QCoro::waitFor(afterGroup.restorePersistedQueue(resolve));
+    require(afterGroup.count() == 3 && afterGroup.shuffled() && afterGroup.repeatMode() == "RepeatOne"
+            && afterGroup.itemAt(0).playlistItemId == "entry-a" && afterGroup.itemAt(1).playlistItemId == "duplicate-a"
+            && afterGroup.itemAt(2).id == entries[3].id,
+        "revocation during a group keeps every surviving occurrence in the saved queue");
+    database.saveSetting(key, saved);
     int resolutions = 0;
     QCoro::waitFor(restored.restorePersistedQueue([&](QStringList ids) {
         ++resolutions;
@@ -134,6 +143,8 @@ void testPersistence()
     restored.setRepeatMode(QStringLiteral("RepeatNone"));
     restored.flushPersistence();
     require(stored() == saved, "leaving a group cannot accidentally save its old queue");
+    restored.forgetItems([](const QString&) { return false; });
+    require(stored() == saved, "revoking an unrelated account leaves the saved queue untouched after a group");
     restored.clear();
     require(stored().isEmpty(), "explicit local clear wipes saved state");
     database.saveSetting(key, saved);
@@ -147,7 +158,11 @@ void testPersistence()
     restored.playNow(item(QStringLiteral("local-playlist:1"), QStringLiteral("Native file")));
     restored.flushPersistence();
     require(stored() == saved, "native file playlists do not overwrite the saved provider queue");
-    restored.discardPersistedQueue(); // Logout also clears state during external playback.
+    restored.forgetItems([](const QString& id) { return id.startsWith("0123abcd:"); });
+    require(stored().contains(entries[1].id) && !stored().contains(entries[0].id) && !stored().contains(entries[3].id)
+            && restored.currentItem().id == "local-playlist:1",
+        "revocation during local playback prunes only the revoked account from the saved queue");
+    restored.forgetItems([](const QString&) { return true; });
     require(stored().isEmpty(), "logout wipes saved state even while a group or native playlist owns the model");
     restored.setPersistenceEnabled(true);
     restored.playNow(entries, 0);
@@ -284,6 +299,41 @@ void testPersistence()
     database.saveSetting(key, saved);
     const QStringList all = savedIds();
     {
+        PlayQueueController mixed;
+        mixed.setPersistenceDatabase(&database);
+        QCoro::waitFor(mixed.restorePersistedQueue(resolve));
+        const auto ownsB = [&](const QString& id) { return id == entries[1].id; };
+        mixed.suspendItems(ownsB, [](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+            co_return PlayQueueController::ResolvedItems { {}, true, {} };
+        });
+        require(mixed.count() == 3 && mixed.itemAt(1).playlistItemId == "duplicate-a" && stored() == saved,
+            "locking one account keeps another account's queue visible and the original order saved");
+        QCoro::waitFor(mixed.retryDeferredRestore());
+        mixed.suspendItems([&](const QString& id) { return id == entries[0].id; }, resolve);
+        require(mixed.count() == 1 && mixed.itemAt(0).id == entries[3].id && stored() == saved,
+            "a second lock after a failed retry hides only its own rows");
+        QCoro::waitFor(mixed.retryDeferredRestore());
+        require(mixed.count() == 4 && mixed.currentIndex() == savedIndex && stored() == saved,
+            "both accounts return around the original cursor");
+    }
+    {
+        PlayQueueController continued;
+        bool recovered = false;
+        waitingQueue(continued, recovered);
+        continued.setShuffled(false);
+        continued.removeItem(0);
+        require(savedIds() == QStringList { "duplicate-a", "entry-b", "" },
+            "a waiting occurrence whose predecessor went away stays after the playing row");
+    }
+    {
+        PlayQueueController added;
+        bool recovered = false;
+        waitingQueue(added, recovered);
+        added.addToQueue(entries[1]);
+        require(savedIds().count(entries[1].playlistItemId) == 1 && savedIds().size() == 4,
+            "a waiting occurrence queued by the viewer is saved only once");
+    }
+    {
         PlayQueueController edited;
         bool recovered = false;
         waitingQueue(edited, recovered);
@@ -347,7 +397,7 @@ void testPersistence()
                 || state.value("items").toArray().at(state.value("currentIndex").toInt()).toObject().value("id")
                     == any.itemAt(any.currentIndex()).id;
             require(any.hasDeferredRestore() && size == any.count() + waits.size() && order.size() == size
-                    && !order.contains(size) && !order.contains(-1) && playingSaved
+                    && std::ranges::all_of(order, [size](int row) { return row >= 0 && row < size; }) && playingSaved
                     && std::ranges::all_of(waits, [&](const QString& id) { return ids.contains(id); }),
                 "no sequence of edits loses a waiting row or leaves an invalid queue");
         }
@@ -417,21 +467,25 @@ void testPersistence()
     }
 
     database.saveSetting(key, saved);
-    PlayQueueController bounded;
-    bounded.setPersistenceDatabase(&database);
-    int boundedCalls = 0;
-    QCoro::waitFor(bounded.restorePersistedQueue([&](QStringList) -> QCoro::Task<PlayQueueController::ResolvedItems> {
-        ++boundedCalls;
+    PlayQueueController late;
+    late.setPersistenceDatabase(&database);
+    bool authorized = false;
+    QCoro::waitFor(late.restorePersistedQueue([&](QStringList ids) -> QCoro::Task<PlayQueueController::ResolvedItems> {
+        if (authorized)
+            co_return co_await resolve(std::move(ids));
         co_return PlayQueueController::ResolvedItems { {}, true, { QStringLiteral("flapping-account") } };
     }));
-    for (int i = 0; i < PlayQueueController::kMaxDeferredRestoreRetries + 3; ++i)
-        QCoro::waitFor(bounded.retryDeferredRestore(QStringLiteral("flapping-account")));
-    require(boundedCalls == 1 + PlayQueueController::kMaxDeferredRestoreRetries && !bounded.hasDeferredRestore()
-            && stored() == saved,
-        "deferred in-session retries are strictly bounded and keep the snapshot for the next launch");
-    bounded.setRepeatMode(QStringLiteral("RepeatAll"));
+    for (int i = 0; i < 8; ++i)
+        QCoro::waitFor(late.retryDeferredRestore(QStringLiteral("flapping-account")));
+    require(!late.count() && late.hasDeferredRestore() && stored() == saved,
+        "repeated failed authorization keeps the private snapshot for this session");
+    late.setRepeatMode(QStringLiteral("RepeatAll"));
+    late.flushPersistence();
     require(QJsonDocument::fromJson(stored().toUtf8()).object().value("items").toArray().size() == 4,
-        "also when the viewer changes Repeat after the last retry");
+        "also when the viewer changes Repeat after many retries");
+    authorized = true;
+    QCoro::waitFor(late.retryDeferredRestore(QStringLiteral("flapping-account")));
+    require(late.count() == 4 && !late.hasDeferredRestore(), "a late authorization brings back the entire queue");
 
     database.saveSetting(key, saved);
     PlayQueueController userEdited;

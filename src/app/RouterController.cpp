@@ -178,6 +178,16 @@ void RouterController::setFrame(const QString& route, const QVariantMap& args, c
     persistSnapshot();
 }
 
+void RouterController::resetForViewerChange(bool active)
+{
+    QSettings().remove(QLatin1String(kSnapshotKey));
+    // Profiles & servers may be asking about the person taking over.
+    if (m_route == QStringLiteral("accounts"))
+        reset(m_route, m_args);
+    else
+        reset(active ? QStringLiteral("home") : QStringLiteral("accounts"));
+}
+
 void RouterController::reset(const QString& route, const QVariantMap& args)
 {
     const bool historyChanged = !m_stack.isEmpty() || !m_forwardStack.isEmpty();
@@ -259,7 +269,9 @@ void RouterController::finishRecovery()
 void RouterController::persistSnapshot()
 {
     m_checkpointTimer.stop();
-    if (!m_sessionStarted || !recoverableRoute(m_route))
+    if (!m_sessionStarted)
+        return;
+    if (!recoverableRoute(m_route))
         return;
 
     QVariantList safeStack;

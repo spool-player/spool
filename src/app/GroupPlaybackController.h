@@ -5,6 +5,7 @@
 
 #include <QCoroTask>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -129,7 +130,7 @@ public:
     }
     bool loadingGroups() const
     {
-        return m_loadingGroups > 0;
+        return !m_loadingGroups.isEmpty();
     }
     bool available() const;
     QString currentGroupId() const
@@ -199,6 +200,7 @@ public:
 
     // Lists the groups of every account that can host one.
     Q_INVOKABLE void refreshGroups();
+    void forgetAccount(const QString& accountId);
     Q_INVOKABLE void createGroup(const QString& accountId, const QString& name);
     // `groupId` is scoped to its account, as refreshGroups() lists it.
     Q_INVOKABLE void joinGroup(const QString& groupId) override;
@@ -265,7 +267,7 @@ private:
     QString m_groupState;
     QString m_groupStateReason;
     QVariantList m_groups;
-    int m_loadingGroups = 0;
+    QSet<QString> m_loadingGroups;
     quint64 m_refreshGeneration = 0;
     GroupClock m_clock;
     QTimer m_timeSyncTimer;

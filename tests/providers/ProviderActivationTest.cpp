@@ -369,12 +369,15 @@ SPOOL_TEST_MAIN("provider-activation")
         SourceHub hub(&registry);
         QPointer<ProviderUiContext> picker;
         QStringList revoked;
+        QStringList restarting;
         int publications = 0;
         QObject::connect(&registry, &ProviderRegistry::sourceStarted, [&](Provider *) { ++publications; });
         QObject::connect(&registry, &ProviderRegistry::componentRequested,
             [&](QObject *context) { picker = qobject_cast<ProviderUiContext *>(context); });
-        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const QString& id) {
+        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const QString& id, bool temporary) {
             require(hub.source(id), "destructive revocation is delivered before old identity detaches");
+            if (temporary)
+                restarting.append(id);
             revoked.append(id);
         });
         QCoro::waitFor(registry.restore());
@@ -415,6 +418,7 @@ SPOOL_TEST_MAIN("provider-activation")
         require(!failure(registry.callSource(a2, "hang")).isEmpty(), "watchdog interrupts the stalled operation");
         waitUntil([&] { return revoked.count(a) == 2 && revoked.count(a2) == 2; },
             "watchdog revokes all published identity sources before stopping the module");
+        require(restarting == revoked, "both update and interruption hide the queue without signing out");
         require(!registry.sourceRunning(a) && !registry.sourceRunning(a2)
                 && failure(registry.callSource(a, "state")) == "source_unavailable",
             "interrupted identity sources cannot supply old authenticated media");
@@ -464,6 +468,7 @@ export function createSource(config, host) {
         QCoro::waitFor(registry.uninstall("fixture.activation"));
         require(revoked.count(a) == 4 && revoked.count(a2) == 4 && !hub.source(a) && !hub.source(a2),
             "uninstall revokes published identities before removing their source and account metadata");
+        require(restarting.count(a) == 3 && restarting.count(a2) == 3, "uninstall ends the wait permanently");
     }
     QString owner, kid;
     {

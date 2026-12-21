@@ -24,6 +24,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -46,6 +48,7 @@ public:
     std::unique_ptr<NativeAppWindow> window;
     std::unique_ptr<PlayerController> player;
     std::unique_ptr<AppController> app;
+    ProviderPackageContents package;
     QString account;
     int errorToasts = 0;
 
@@ -54,7 +57,7 @@ public:
         require(directory.isValid(), "fixture directory");
         qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
         require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "fixture database");
-        auto package = ProviderFixture::package(QStringLiteral("fixture.app-controller"));
+        package = ProviderFixture::package(QStringLiteral("fixture.app-controller"));
         auto manifest = QJsonDocument::fromJson(package.files.value(QStringLiteral("manifest.json"))).object();
         auto capabilities = manifest.value(QStringLiteral("capabilities")).toArray();
         capabilities.append(QStringLiteral("itemActions"));
@@ -85,6 +88,7 @@ export function createSource(configuration, sourceHost) {
     let offline = false;
     let listing = 'full';
     let missingPage = false;
+    let expired = false;
     let reads = 0;
     const remoteState = {state: 'stopped', commands: ['play', 'stop']};
     return {
@@ -146,7 +150,9 @@ export function createSource(configuration, sourceHost) {
         },
         favorite() { return {}; },
         progress() { reports.push('clear'); return {}; },
+        expire(args) { expired = args.enabled; return {}; },
         items(args) {
+            if (expired) throw new Error('http_401');
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
         },
@@ -199,6 +205,8 @@ export function createSource(configuration, sourceHost) {
         window = std::make_unique<NativeAppWindow>(QStringLiteral("app-controller-test"));
         player = std::make_unique<PlayerController>(window.get(), hub->playback(), nullptr, QString());
         app = std::make_unique<AppController>(&database, hub.get(), nullptr, player.get());
+        QObject::connect(registry.get(), &ProviderRegistry::accountIdentityRevoked, app.get(),
+            &AppController::revokeAccountIdentity);
         // Phones default to refusing other devices; these tests are about what they send.
         app->settings()->setValue(QStringLiteral("remote/acceptCommands"), true);
         QObject::connect(app.get(), &AppController::toastMessage, [this](const QString&, bool isError) {
@@ -622,11 +630,189 @@ void queueFollowsSource()
 void signOutTakesOnlyItsOwnItems()
 {
     Fixture f;
-    f.app->playQueue()->playNow(f.movies(3), 0);
-    f.app->revokeAccountIdentity(QStringLiteral("fedcba98-0000-4000-8000-000000000009"));
+    const QString other = "fedcba98-0000-4000-8000-000000000009";
+    auto items = f.movies(3);
+    auto last = items.back();
+    last.id = SourceHub::scoped(other, "keep");
+    items.push_back(last);
+    const auto saved = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
+    f.app->playQueue()->playNow(items, 0);
+    f.app->playQueue()->flushPersistence();
+    f.app->revokeAccountIdentity(other);
+    require(!saved().contains(last.id) && saved().contains(f.scoped("m1")), "only that account leaves the saved queue");
     require(f.queue().size() == 3, "signing out of another account leaves the queue alone");
     f.app->revokeAccountIdentity(f.account);
     require(f.queue().isEmpty(), "signing out takes the account's own items out of the queue");
+    require(saved().isEmpty(), "the last sign-out also clears the saved queue");
+}
+
+void queueWaitsForSignIn()
+{
+    Fixture f;
+    PlayQueueController before;
+    before.setPersistenceDatabase(&f.database);
+    before.playNow(f.movies(2), 1);
+    before.flushPersistence();
+    const auto expire
+        = [&](bool enabled) { QCoro::waitFor(f.hub->call(f.account, "expire", { { "enabled", enabled } })); };
+    expire(true);
+    emit f.hub->startupSourcesReady();
+    auto *queue = f.app->playQueue();
+    waitUntil([&] { return queue->hasDeferredRestore(); }, "a rejected sign-in defers queue restoration");
+    require(
+        !queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+        "a 401 hides the queue without erasing it");
+    expire(false);
+    f.play();
+    emit f.hub->sourceAvailable(f.account);
+    turn(100);
+    require(!queue->count(), "restoration does not change the queue during playback");
+    f.player->stop();
+    waitUntil([&] { return queue->count() == 2 && queue->currentIndex() == 1; },
+        "renewed sign-in restores the saved row once playback stops");
+}
+
+void watchedWriteSurvivesUpdate()
+{
+    Fixture f;
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the old instance has not acknowledged the mark");
+    auto manifest = QJsonDocument::fromJson(f.package.files.value("manifest.json")).object();
+    manifest.insert("version", "1.1.0");
+    f.package.files["manifest.json"] = QJsonDocument(manifest).toJson();
+    f.package.manifest = *ProviderManifest::parse(f.package.files.value("manifest.json"));
+    QCoro::waitFor(f.registry->install(f.package));
+    waitUntil([&] { return f.registry->sourceRunning(f.account) && !f.app->itemState()->writesPending(); },
+        "the replacement account acknowledges the mark");
+    require(f.stats().value("played").toStringList() == QStringList { "m1" }, "the new source received the mark once");
+}
+
+void restartingAccountWaitsForAuthorization()
+{
+    Fixture f;
+    auto *queue = f.app->playQueue();
+    queue->playNow(f.movies(3), 1);
+    queue->setRepeatMode("RepeatAll");
+    f.app->revokeAccountIdentity(f.account, true);
+    const auto stored = [&] { return QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")); };
+    require(!queue->count() && queue->hasDeferredRestore() && stored().contains(f.scoped("m1")),
+        "a restart hides locked titles immediately and keeps their saved IDs");
+    emit f.hub->sourceAvailable(f.account);
+    waitUntil([&] { return queue->count() == 3; }, "an authorized source restores its queue");
+    require(queue->currentIndex() == 1 && queue->repeatMode() == "RepeatAll", "restart keeps the cursor and repeat");
+    f.app->revokeAccountIdentity(f.account, true);
+    f.registry->setAccountEnabled(f.account, false);
+    require(!queue->count() && stored().contains(f.scoped("m1")), "turning off hides and keeps a queue");
+    emit f.hub->sourceAvailable("another");
+    turn(100);
+    require(!queue->count() && stored().contains(f.scoped("m1")), "another account cannot reveal or prune hidden rows");
+    f.registry->setAccountEnabled(f.account, true);
+    waitUntil([&] { return queue->count() == 3; }, "turning the account back on restores the queue");
+}
+
+void switchProfiles()
+{
+    Fixture f;
+    const auto second = f.registry->finishSetup({},
+        { { "module", f.package.manifest.id }, { "account", "b" }, { "group", "a" }, { "label", "b" },
+            { "configuration", QVariantMap {} } });
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "second profile starts");
+    f.registry->useAccount(f.account);
+    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "first profile is selected");
+    auto *queue = f.app->playQueue();
+    queue->playNow(f.movies(2), 1);
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "first profile has a pending watched mark");
+    f.registry->useAccount(second);
+    waitUntil([&] { return f.registry->sourceRunning(second); }, "switch to second profile");
+    // A library request started before the switch can report recovery late.
+    emit f.hub->sourceAvailable(f.account);
+    turn(100);
+    require(!queue->count() && queue->currentEntry().isEmpty() && !f.app->itemState()->writesPending() && !f.errorToasts
+            && QCoro::waitFor(f.hub->call(second, "stats")).value("played").toList().isEmpty(),
+        "the second viewer sees no queue, pending writes or notice and receives no watched mark");
+    const auto secondId = SourceHub::scoped(second, "m0");
+    queue->playNow(QCoro::waitFor(f.hub->fetchItemsByIds({ secondId })), 0);
+    queue->flushPersistence();
+    require(queue->count() == 1 && queue->currentItem().id == secondId
+            && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+        "playing as a second viewer leaves the first viewer's saved rows alone");
+    f.registry->useAccount(f.account);
+    waitUntil([&] { return queue->count() == 2 && !f.app->itemState()->writesPending(); },
+        "switching back restores only the first profile and finishes its pending write");
+    require(queue->itemAt(1).id == f.scoped("m1") && f.stats().value("played").toStringList() == QStringList { "m1" },
+        "the first profile receives its own watched mark once");
+    queue->clear();
+    f.registry->useAccount(second);
+    waitUntil([&] { return queue->count() == 1 && queue->currentItem().id == secondId; },
+        "clearing a queue does not clear another profile's queue");
+}
+
+void failedRemovalKeepsViewer()
+{
+    Fixture f;
+    auto *queue = f.app->playQueue();
+    queue->playNow(f.movies(2), 1);
+    queue->flushPersistence();
+    const SeriesTrackScope scope { f.account, f.scoped("series") };
+    const SeriesTrackPreference off;
+    f.database.saveSeriesTrackPreference(scope, TrackKind::Subtitle, off);
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1 && f.registry->accountSaved(f.account); },
+        "fixture has a saved account and one unacknowledged write");
+    auto db = QSqlDatabase::addDatabase("QSQLITE", "fail-removal");
+    db.setDatabaseName(f.directory.filePath("state.sqlite"));
+    require(db.open(), "open the account database to reject the next removal");
+    const auto execute = [&](const QString& sql) {
+        QSqlQuery query(db);
+        require(query.exec(sql), "install or remove the failing account-list trigger");
+    };
+    execute("CREATE TRIGGER fail_removal BEFORE UPDATE ON kv WHEN new.key = 'providers/accounts/2' "
+            "BEGIN SELECT RAISE(ABORT, 'refuse removal'); END");
+    int removed = 0;
+    QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
+    f.registry->removeAccount(f.account);
+    require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
+    waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
+        "a rejected removal restores the viewer and queue in the same session");
+    require(!removed && queue->currentIndex() == 1 && f.registry->accountSaved(f.account)
+            && QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle == off
+            && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
+        "a failed save retires neither account, saved queue nor series preferences");
+    f.release("played:m1");
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the original mark is acknowledged");
+    require(f.stats().value("played").toStringList().contains("m1"), "a failed removal keeps the watched write");
+    execute("DROP TRIGGER fail_removal");
+    db = {};
+    QSqlDatabase::removeDatabase("fail-removal");
+    f.registry->removeAccount(f.account);
+    waitUntil([&] { return removed == 1; }, "the same removal can be retried");
+    require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
+            && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
+        "a saved retry removes the queue and track choice");
+}
+
+void uninstallForgetsQueue()
+{
+    Fixture f;
+    f.app->playQueue()->playNow(f.movies(2), 0);
+    f.app->playQueue()->flushPersistence();
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "an unacknowledged mark is pending at uninstall");
+    f.registry->setAccountEnabled(f.account, false);
+    QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
+    int published = 0;
+    QObject::connect(f.app->itemState(), &UserItemStateController::playedChanged, [&] { ++published; });
+    f.app->itemState()->resumeAccount(f.account);
+    turn(50);
+    require(!published && !f.app->itemState()->writesPending() && !f.errorToasts,
+        "a removed account never retries or publishes its held mark");
+    require(f.queue().isEmpty() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty(),
+        "uninstall clears the module's visible and saved queue");
 }
 
 void filteredFirstPage()
@@ -769,11 +955,25 @@ void stopAcceptance(bool reporting)
     }
 }
 
+void removalStopsOwnedPlayback()
+{
+    Fixture f;
+    f.play();
+    f.app->setSleepTimerMinutes(5);
+    f.app->revokeAccountIdentity("another-account");
+    require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed", "unrelated playback keeps its timer");
+    QCoro::waitFor(f.registry->uninstall("fixture.app-controller"));
+    require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "uninstall stops playback and its timer");
+}
+
 void lifecycle(QGuiApplication& application)
 {
     Fixture f;
     f.play();
+    f.app->playQueue()->addToQueue(f.movies(3).back());
     emit application.applicationStateChanged(Qt::ApplicationHidden);
+    require(QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m2")),
+        "hiding the app flushes the last queue edit before the debounce timer");
     turn(400);
     require(f.reports().contains("progress"), "hiding the application reports playback without waiting for a tick");
     emit application.applicationStateChanged(Qt::ApplicationActive);
@@ -805,6 +1005,12 @@ SPOOL_TEST_MAIN("app-controller")
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();
+    queueWaitsForSignIn();
+    watchedWriteSurvivesUpdate();
+    switchProfiles();
+    restartingAccountWaitsForAuthorization();
+    failedRemovalKeepsViewer();
+    uninstallForgetsQueue();
     confirmEmptyLibraries();
     filteredFirstPage();
     failedFeedPreservesState();
@@ -813,6 +1019,7 @@ SPOOL_TEST_MAIN("app-controller")
     editAfterFailedStop();
     stopAcceptance(true);
     stopAcceptance(false);
+    removalStopsOwnedPlayback();
     lifecycle(application);
     std::cout << "app-controller: shuffle, remote queueing, failed plays and browse refresh passed\n";
     return 0;

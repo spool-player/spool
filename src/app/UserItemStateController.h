@@ -40,7 +40,9 @@ public:
         const MovieItem& successor, quint64 reportId);
     // The reporter invokes this after draining the ending session's reports.
     void persistPlaybackWatched(const QString& itemId, quint64 reportId);
-    void reset();
+    void suspendAccount(const QString& accountId);
+    void resumeAccount(const QString& accountId);
+    void forgetAccount(const QString& accountId);
     // The source changed this item, from here or from another device. What
     // this session recorded for it gives way once our own writes have landed.
     void noteSourceChange(const QString& itemId);
@@ -70,8 +72,10 @@ private:
     struct ItemWrites {
         QQueue<PendingWrite> requests;
         RequestGeneration playbackRevision;
+        quint64 attempt = 0;
     };
 
+    bool suspended(const QString& itemId) const;
     void enqueueWrite(const QString& itemId, WriteKind kind, bool value, bool publish = true);
     void startNextWrite(const QString& itemId);
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
@@ -103,7 +107,9 @@ private:
     QHash<QString, PendingPlaybackWatched> m_pendingPlaybackWatched;
     // Manual writes serialize per item and publish only after server success.
     QHash<QString, ItemWrites> m_pendingWrites;
-    RequestGeneration m_writeGeneration;
+    QSet<QString> m_restarting;
+    quint64 m_attempt = 0;
+    RequestGeneration m_refreshGeneration;
     // Only the latest unsaved stop can still protect an item's position.
     QHash<QString, quint64> m_unacceptedStops;
     // Written a moment ago, by the write that will stop protecting them.

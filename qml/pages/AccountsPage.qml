@@ -268,6 +268,11 @@ FocusScope {
 
     function focusRows() {
         const rows = []
+        for (let i = 0; i < waitingRepeater.count; ++i) {
+            const button = waitingRepeater.itemAt(i)
+            if (button)
+                rows.push([button])
+        }
         for (const card of cards())
             rows.push(...card.stopRows())
         rows.push([addAccountButton])
@@ -624,6 +629,27 @@ FocusScope {
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
                 color: Theme.textSecondary
+            }
+
+            Repeater {
+                id: waitingRepeater
+                model: root.onboardingId.length ? [] : Providers.waitingAccounts
+                delegate: ActionButton {
+                    required property var modelData
+                    readonly property string focusKey: "person:" + modelData.id
+                    objectName: "removeWaiting:" + modelData.id
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.maximumWidth: content.width
+                    kind: "secondary"
+                    text: "Remove " + modelData.label + "…"
+                    onActiveFocusChanged: if (activeFocus)
+                                              root.lastFocus = focusKey
+                    onClicked: root.removingPerson = {
+                                   key: modelData.id,
+                                   label: modelData.label,
+                                   accounts: [modelData]
+                               }
+                }
             }
 
             AppText {

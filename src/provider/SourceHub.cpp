@@ -524,6 +524,8 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         }
     });
     connect(registry, &ProviderRegistry::sourceStarted, this, &SourceHub::addSource);
+    connect(registry, &ProviderRegistry::accountRemoved, this,
+        [this](const QString& id) { emit homeAccountRemoved(prefixOf(id)); });
     connect(registry, &ProviderRegistry::startupSourcesReady, this, &SourceHub::startupSourcesReady);
     // Every saved account has started or failed by now, so the launch burst
     // is over and Home need not wait out the rest of the settle window.
@@ -531,6 +533,8 @@ SourceHub::SourceHub(ProviderRegistry *registry, QObject *parent)
         if (m_settled.isActive())
             m_settled.start(0);
     });
+    connect(registry, &ProviderRegistry::accountRemovalStarted, this, &SourceHub::accountRemovalStarted);
+    connect(registry, &ProviderRegistry::sourceRestarting, this, &SourceHub::sourceRestarting);
     connect(registry, &ProviderRegistry::sourceStopped, this, &SourceHub::removeSource);
     connect(registry, &ProviderRegistry::accountsChanged, this, [this] {
         updateHomeAccounts();
@@ -705,9 +709,9 @@ void SourceHub::addSource(Provider *provider)
     connect(provider, &Provider::errorOccurred, this, &Provider::errorOccurred);
     connect(provider, &Provider::toastRequested, this, &Provider::toastRequested);
     pushPlaybackContext();
-    emit sourceAvailable(accountId);
     // A set-aside account joining for search changes nothing on screen.
     if (browse) {
+        emit sourceAvailable(accountId);
         emit browseSourcesChanged();
         refresh();
     }
@@ -767,7 +771,7 @@ bool SourceHub::accountEnabled(const QString& accountId) const
     const auto& accounts = m_registry->accountList();
     const auto found = std::find_if(accounts.begin(), accounts.end(), [&](const auto& a) { return a.id == accountId; });
     // A native source with no saved account (tests, the local folder) is browsed.
-    return found == accounts.end() || found->enabled;
+    return !m_registry->removingAccount(accountId) && (found == accounts.end() || found->enabled);
 }
 
 // Choosing another user of a server promotes an account that was already
@@ -780,6 +784,8 @@ void SourceHub::syncBrowse()
         if (entry.browse != browse) {
             changed = true;
             entry.browse = browse;
+            if (browse)
+                emit sourceAvailable(entry.accountId);
             if (entry.accountId == m_itemActionsAccount)
                 cancelItemActions();
             emit capabilitySupportChanged(entry.accountId);
@@ -962,7 +968,7 @@ void SourceHub::updateHomeAccounts()
             m_homeUnavailableAccounts.insert(id);
         nextStates.insert(id, state);
         const QString previous = m_accountConnectionStates.value(id);
-        if (state == QStringLiteral("active") && previous != state) {
+        if (state == QStringLiteral("active") && previous != state && accountEnabled(id)) {
             m_transientlyUnavailableAccounts.remove(id);
             if (!previous.isEmpty())
                 recovered.append(id);
@@ -2073,16 +2079,18 @@ QCoro::Task<SourceHub::ItemLookup> SourceHub::fetchItemLookup(QStringList itemId
 {
     const QPointer<SourceHub> guard(this);
     ItemLookup lookup;
-    const QStringList expected = m_registry ? m_registry->expectedAccountIds() : QStringList();
+    // Disabled profiles still own their saved items. Never ask a background
+    // source to resolve a title for a different viewer.
+    const auto expected = m_registry ? m_registry->keptAccountIds() : QSet<QString>();
     QHash<QString, QStringList> byAccount;
     for (const QString& id : std::as_const(itemIds)) {
-        if (const QString account = accountOf(id); source(account)) {
+        if (const QString account = accountOf(id); source(account) && accountEnabled(account)) {
             byAccount[account].append(rawId(id));
             continue;
         }
         // Not started, for example because its server is off. That says nothing about the item.
         for (const QString& account : expected) {
-            if (id == scoped(account, rawId(id)) && !lookup.transientFailedAccounts.contains(account))
+            if (belongsTo(id, account) && !lookup.transientFailedAccounts.contains(account))
                 lookup.transientFailedAccounts.append(account);
         }
     }

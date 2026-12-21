@@ -503,7 +503,7 @@ KeyRouter {
 
     function defaultRoute() {
         if (!root.signedIn)
-            return "addProvider"
+            return Providers.waitingAccounts.length > 0 ? "accounts" : "addProvider"
         return "home"
     }
 
@@ -952,7 +952,7 @@ KeyRouter {
             goHome()
             return true
         }
-        if (route === "home" || (route === "addProvider" && !root.signedIn))
+        if (route === "home" || (!root.signedIn && !Router.canPop && (route === "addProvider" || route === "accounts")))
             return backAtRoot()
         if (Router.canPop) {
             Router.pop(route === "personDetails" ? "itemDetails" : "home")

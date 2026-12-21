@@ -221,6 +221,32 @@ public:
         return result;
     }
 
+    std::optional<QStringList> accountListBackups()
+    {
+        QSqlQuery query(m_database);
+        query.prepare(QStringLiteral("SELECT value FROM kv WHERE key GLOB ?"));
+        query.addBindValue(QString(ProviderAccountsKey) + QStringLiteral("/invalid/*"));
+        if (!query.exec())
+            return std::nullopt;
+        QStringList result;
+        while (query.next())
+            result.append(query.value(0).toString());
+        if (query.lastError().isValid())
+            return std::nullopt;
+        return result;
+    }
+
+    void clearAccountListBackups()
+    {
+        if (!m_unsavedReason.isEmpty())
+            return;
+        QSqlQuery query(m_database);
+        query.prepare(QStringLiteral("DELETE FROM kv WHERE key GLOB ?"));
+        query.addBindValue(QString(ProviderAccountsKey) + QStringLiteral("/invalid/*"));
+        if (!query.exec())
+            stopSavingAfter(query.lastError());
+    }
+
     // Whether the value reached durable state.
     bool setValue(const QString& key, const QVariant& value)
     {
@@ -1012,6 +1038,15 @@ public:
         return {};
     }
 
+    void clearHomePayloads(const QString& prefix)
+    {
+        // A merged Home contains titles from every member. Its exact scope
+        // cannot be used again after removal. Other scopes are still valid.
+        QSqlQuery query(m_cacheDatabase);
+        runCacheQuery(query, QStringLiteral("DELETE FROM home_payload WHERE instr('+' || key || '+', '+' || ? || '+')"),
+            { prefix });
+    }
+
     void setHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)
     {
         const QByteArray encoded = QJsonDocument(payload).toJson(QJsonDocument::Compact);
@@ -1244,6 +1279,11 @@ QCoro::Task<QJsonObject> DatabaseManager::loadHomePayloadAsync(QString key, int 
         [worker, key, schemaVersion]() { return worker ? worker->homePayload(key, schemaVersion) : QJsonObject(); });
 }
 
+void DatabaseManager::clearHomePayloads(const QString& accountPrefix)
+{
+    invokeOnWorkerAsync([this, accountPrefix] { m_worker->clearHomePayloads(accountPrefix); });
+}
+
 void DatabaseManager::saveHomePayload(const QString& key, int schemaVersion, const QJsonObject& payload)
 {
     if (key.isEmpty() || payload.isEmpty())
@@ -1268,6 +1308,20 @@ QCoro::Task<QVariantMap> DatabaseManager::loadValuesAsync(QStringList keys)
     DatabaseWorker *worker = m_worker;
     co_return co_await workerTask(worker, [worker, keys]() { return worker ? worker->values(keys) : QVariantMap(); });
 }
+
+QCoro::Task<std::optional<QStringList>> DatabaseManager::accountListBackups()
+{
+    if (!co_await awaitInitialization())
+        co_return std::nullopt;
+    auto *worker = m_worker;
+    co_return co_await workerTask(worker, [worker] { return worker->accountListBackups(); });
+}
+
+void DatabaseManager::clearAccountListBackups()
+{
+    invokeOnWorkerAsync([worker = m_worker] { worker->clearAccountListBackups(); });
+}
+
 QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList keys)
 {
     if (!m_initializationFuture.isValid())
@@ -1288,6 +1342,16 @@ QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList key
 void DatabaseManager::saveSetting(const QString& key, const QString& value)
 {
     invokeOnWorkerAsync([this, key, value]() { m_worker->setValue(key, value); });
+}
+
+void DatabaseManager::updateSetting(const QString& key, std::function<QString(const QString&)> transform)
+{
+    invokeOnWorkerAsync([worker = m_worker, key, transform = std::move(transform)] {
+        const QString before = worker->value(key).toString();
+        const QString after = transform(before);
+        if (after != before)
+            worker->setValue(key, after);
+    });
 }
 
 QFuture<bool> DatabaseManager::commitSetting(const QString& key, const QString& value)

@@ -5,6 +5,7 @@
 #include "TestMain.h"
 #include "TestRequire.h"
 #include "TestWait.h"
+#include "app/AccountCleanup.h"
 #include "app/DownloadManager.h"
 #include "app/SettingsController.h"
 #include "app/SettingsSyncController.h"
@@ -20,6 +21,7 @@
 #include "providers/local/LocalProvider.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -322,6 +324,120 @@ void databaseSample(const QString& directory)
     require(!sync.enabled() && sync.accountId() == account, "settings sync choices load");
 }
 
+void removeWaitingAccount(const QString& directory, bool uninstall = false)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "waiting account database opens");
+    const QString key = QString(ProviderAccountsKey);
+    const QJsonObject waiting { { "id", account }, { "module", "fixture.absent" }, { "label", "Robin" },
+        { "detail", "Media" }, { "enabled", false } };
+    database.saveSetting(key,
+        QString::fromUtf8(
+            QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { waiting } } }).toJson()));
+    require(CredentialStore::save(account, u"{}"_s), "waiting account credential saved");
+    {
+        ProviderRegistry registry(&database);
+        QCoro::waitFor(registry.restore());
+        const auto rows = registry.waitingAccounts();
+        require(rows.size() == 1 && rows.first().toMap().value("label") == "Robin on Media",
+            "a waiting account is named without exposing its configuration");
+        QString revoked;
+        QObject::connect(&registry, &ProviderRegistry::accountIdentityRevoked, [&](const auto& id) { revoked = id; });
+        bool cleared = false;
+        QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
+        if (uninstall)
+            QCoro::waitFor(registry.uninstall("fixture.absent"));
+        else
+            registry.removeAccount(account);
+        SpoolTests::waitUntil([&] { return cleared; }, "the last saved removal clears the shared pictures");
+        require(registry.keptAccountIds().isEmpty() && revoked == account,
+            "even a disabled waiting account can be removed");
+    }
+    require(CredentialStore::load(account).isEmpty(), "the removed waiting account loses its credential");
+    const auto saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8()).object();
+    require(saved.value("accounts") == QJsonArray {}, "the waiting account does not return at the next start");
+}
+
+void removalClearsStores(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath("cache.sqlite")), "local state database opens");
+    const QUrl origin("https://test.invalid");
+    const QJsonObject row { { "id", account }, { "module", "spool.local" }, { "label", "Local" },
+        { "origins", QJsonArray { origin.toString() } } };
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", QJsonArray { row } } }).toJson()));
+    ProviderRegistry registry(&database);
+    const auto library = SourceHub::scoped(account, "library");
+    const auto view = libraryViewSettingsKey(account, library);
+    const auto legacy = u"browse/libraryViews/v1/legacy"_s;
+    QSettings settings;
+    settings.setValue(view, "saved");
+    settings.setValue(legacy, "old");
+    settings.setValue("home/libraryOrder", QStringList { library });
+    settings.setValue("home/hiddenLibraries", QStringList { library });
+    LibraryListModel libraries;
+    TlsTrustController trust;
+    const QSslCertificate cert(read(SpoolTests::fixturePath("tests/fixtures/tls-test-cert.pem")));
+    trust.rememberCertificate(origin, cert);
+    const auto bundle = writeTrustBundle(directory, trust.rememberedCertificatePems());
+    require(trust.isTrusted(origin, cert) && read(bundle).contains(cert.toPem()), "playback trusts the saved endpoint");
+    ArtworkService artwork(directory, 1024 * 1024, 1024 * 1024, 1, &trust);
+    const auto picture = QDir(directory).filePath("pictures/title");
+    require(QDir(directory).mkpath("pictures"), "a picture folder exists");
+    write(picture, "art");
+    connectAccountCleanup(registry, libraries, trust, artwork, directory, directory);
+    QCoro::waitFor(registry.restore());
+    const auto owned = localStateDirectory(directory, account);
+    const auto sibling = localStateDirectory(directory, "second");
+    const auto offline = QDir(directory).filePath("offline-state");
+    for (const auto& path : { owned, sibling, offline }) {
+        require(QDir().mkpath(path), "a local progress folder exists");
+        write(QDir(path).filePath("position.json"), "{}");
+    }
+    registry.removeAccount(account);
+    require(QDir(owned).exists(), "local progress remains until the removal commits");
+    SpoolTests::waitUntil([&] { return registry.keptAccountIds().isEmpty(); }, "removed local folder account");
+    require(!settings.contains(view) && !settings.contains(legacy), "one removal clears both generations of views");
+    require(libraries.hiddenLibraryIds().isEmpty() && settings.value("home/libraryOrder").toStringList().isEmpty()
+            && settings.value("home/hiddenLibraries").toStringList().isEmpty(),
+        "the removed library loses its order and hidden slots");
+    require(!trust.isTrusted(origin, cert) && (!QFile::exists(bundle) || !read(bundle).contains(cert.toPem())),
+        "removal forgets both the endpoint and its playback trust");
+    SpoolTests::waitUntil([&] { return !QFile::exists(picture); }, "the last saved removal clears the artwork cache");
+    require(!QDir(owned).exists() && QDir(sibling).exists("position.json") && QDir(offline).exists("position.json"),
+        "a saved removal erases only its local folder progress");
+}
+
+void sharedServerRemovals(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "shared server database opens");
+    const auto second = u"89abcdef-0000-4000-8000-000000000002"_s;
+    const QUrl server("https://media.invalid");
+    QJsonObject row { { "id", account }, { "module", "fixture.absent" },
+        { "origins", QJsonArray { server.toString() } } };
+    QJsonArray accounts { row };
+    row.insert("id", second);
+    accounts.append(row);
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(QJsonObject { { "format", 2 }, { "accounts", accounts } }).toJson()));
+    ProviderRegistry registry(&database);
+    QCoro::waitFor(registry.restore());
+    QList<bool> shared;
+    QObject::connect(&registry, &ProviderRegistry::accountOriginsRemoved, [&](const auto& removed, const auto& kept) {
+        require(removed.contains(server), "the removed server is identified");
+        shared.append(kept.contains(server));
+    });
+    registry.removeAccount(account);
+    registry.removeAccount(second);
+    SpoolTests::waitUntil([&] { return shared.size() == 2; }, "both account lists committed");
+    require(shared == QList<bool> { true, false }, "only the second committed removal can forget the shared server");
+}
+
 // A source that is missing for one start must not cost its accounts.
 void missingSource(const QString& directory)
 {
@@ -377,8 +493,11 @@ void missingSource(const QString& directory)
         SettingsController settings(&database, nullptr, nullptr);
         SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("sample-device"));
         QCoro::waitFor(sync.loadLocalAsync());
+        bool cleared = false;
+        QObject::connect(&registry, &ProviderRegistry::lastAccountRemoved, [&] { cleared = true; });
         registry.removeAccount(account);
-        SpoolTests::waitUntil([&] { return registry.accounts().isEmpty(); }, "another account is removed");
+        SpoolTests::waitUntil([&] { return !registry.accountSaved(account); }, "another account is removed");
+        require(!cleared && registry.accounts().isEmpty(), "a waiting account keeps the shared picture cache");
         QCoreApplication::processEvents();
         require(sync.accountId() == other && sync.status() == u"unloaded"_s,
             "settings sync waits for the kept account, and does not call it removed");
@@ -471,6 +590,63 @@ void missingDatabase(const QString& directory)
     require(read(file) != before, "history of an account the viewer removed still goes");
 }
 
+void damagedAccountList(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "account database opens");
+    const QString key(ProviderAccountsKey);
+    const QString damaged = uR"({"accounts":[{"id":"%1"},{"id":"truncated)"_s.arg(account);
+    const auto keys = QStringList { u"settingsSync/overrides"_s, u"settingsSync/audioFilterRecovery"_s };
+    const auto controls = uR"({"%1":{"key":"private","outputSecret":"secret"},"gone":{"key":"other"}})"_s.arg(account);
+    for (const auto& control : keys)
+        database.saveSetting(control, controls);
+    database.saveSetting(u"settingsSync/enabled"_s, u"false"_s);
+    database.saveSetting(key, damaged);
+    SettingsController settings(&database, nullptr, nullptr);
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    QCoro::waitFor(registry.restore());
+    require(
+        registry.accountListUnreadable() && !registry.accountListSaved() && !registry.keptAccountsNotice().isEmpty(),
+        "a damaged list is reported and cannot prove an account is gone");
+    SettingsSyncController sync(&settings, &database, &registry, nullptr, QByteArray("damaged-list"));
+    QCoro::waitFor(sync.loadLocalAsync());
+    for (const auto& control : keys)
+        require(QCoro::waitFor(database.loadSettingAsync(control)) == controls, "unreadable accounts keep sync state");
+    const auto id = registry.finishSetup({},
+        { { "module", "fixture.native" }, { "account", "new" }, { "label", "New" },
+            { "configuration", QVariantMap {} } });
+    SpoolTests::waitUntil([&] { return registry.accountSaved(id); }, "a new sign-in can be saved after making a copy");
+    const auto digest = QCryptographicHash::hash(damaged.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const auto backup = key + u"/invalid/"_s + QString::fromLatin1(digest);
+    require(QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
+            && QCoro::waitFor(database.loadSettingAsync(key)).contains(id),
+        "the new list and the unparseable text both survive");
+    const auto checkControls = [&] {
+        for (const auto& control : keys) {
+            const auto saved = QCoro::waitFor(database.loadSettingAsync(control));
+            require(saved.contains(account) && saved.contains("secret") && !saved.contains("gone"),
+                "only profiles named in the set-aside copy retain their sync exclusions and recovery secrets");
+        }
+    };
+    emit registry.accountsChanged();
+    checkControls();
+    ProviderRegistry reopened(&database);
+    addNativeSource(reopened, directory);
+    QCoro::waitFor(reopened.restore());
+    SettingsSyncController next(&settings, &database, &reopened, nullptr, QByteArray("next-session"));
+    QCoro::waitFor(next.loadLocalAsync());
+    checkControls();
+    reopened.removeAccount(id);
+    SpoolTests::waitUntil([&] { return reopened.keptAccountIds().isEmpty(); }, "last removal committed");
+    require(QCoro::waitFor(database.loadSettingAsync(backup, "missing")) == "missing",
+        "the last saved removal deletes the set-aside account list");
+    for (const auto& control : keys)
+        require(!QCoro::waitFor(database.loadSettingAsync(control)).contains(account),
+            "the last removal retires sync data protected by the copy");
+}
+
 // A read that fails says nothing about what was saved.
 void unreadableDatabase(const QString& directory)
 {
@@ -532,10 +708,20 @@ SPOOL_TEST_MAIN("state-files")
         return root.filePath(name);
     };
     qputenv("SPOOL_DATA_HOME", root.path().toUtf8());
+    qputenv("SPOOL_CACHE_HOME", root.path().toUtf8());
+    QCoreApplication::setOrganizationName("SpoolTests");
+    QCoreApplication::setApplicationName("StateFiles");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.path());
     historyRules(directory(u"history"_s));
     databaseSample(directory(u"database"_s));
     missingSource(directory(u"missing-source"_s));
+    removeWaitingAccount(directory(u"remove-waiting"_s));
+    removeWaitingAccount(directory(u"uninstall-waiting"_s), true);
+    removalClearsStores(directory(u"local-folders"_s));
+    sharedServerRemovals(directory(u"shared-server"_s));
     missingDatabase(directory(u"missing-database"_s));
+    damagedAccountList(directory(u"damaged-account-list"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
 
     DatabaseManager database;

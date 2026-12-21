@@ -117,6 +117,7 @@ SPOOL_TEST_MAIN("source-hub")
             "scoping keeps the source's own id");
         require(!hub.accountOf(library.id).isEmpty(), "every scoped id finds its account");
     }
+    require(!SourceHub::belongsTo({}, a) && !SourceHub::belongsTo({}, b), "empty playback has no owner");
     require(hub.accountOf(QStringLiteral("unscoped")).isEmpty()
             && SourceHub::rawId(QStringLiteral("unscoped")) == QStringLiteral("unscoped"),
         "unscoped ids belong to nobody");

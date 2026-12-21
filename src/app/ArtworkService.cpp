@@ -231,6 +231,15 @@ public:
         return parts.join(QStringLiteral("; "));
     }
 
+    void clearCache()
+    {
+        m_byteCache->clear();
+        if (m_network && m_network->cache())
+            m_network->cache()->clear();
+        else if (!m_cacheDirectory.isEmpty())
+            QDir(m_cacheDirectory).removeRecursively(); // No requests this session yet.
+    }
+
     void cancelAll()
     {
         m_renderQueue.clear();
@@ -1014,6 +1023,16 @@ void ArtworkService::cancelRequests()
     invokeWorker([](ArtworkFetchWorker *worker) { worker->cancelAll(); });
 }
 
+void ArtworkService::clearCache()
+{
+    cancelRequests();
+    m_byteCache->clear();
+    invokeWorker([](ArtworkFetchWorker *worker) { worker->clearCache(); });
+    // The thumbnail pool has one thread. Run behind any last writer.
+    if (!m_thumbnailDirectory.isEmpty())
+        m_thumbnailPool.start([directory = m_thumbnailDirectory] { QDir(directory).removeRecursively(); });
+}
+
 void ArtworkService::releaseMemory(bool aggressive)
 {
     cancelPrefetches();
@@ -1069,7 +1088,7 @@ int ArtworkService::requestImage(QUrl url, QSize requestedSize, ArtworkImageResp
             QString error;
             QByteArray bytes = localThumbnail(url, m_thumbnailDirectory, error);
             const qint64 fetched = monotonicNs() - started;
-            if (error.isEmpty())
+            if (error.isEmpty() && !cancelled->load())
                 m_byteCache->insert(key, bytes);
             QMetaObject::invokeMethod(
                 this,

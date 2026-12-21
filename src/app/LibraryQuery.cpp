@@ -119,13 +119,16 @@ QStringList libraryQueryStringList(const QVariantMap& query, const QString& key)
     return stringListFromVariantMap(query, key);
 }
 
+QString libraryViewSettingsGroup(const QString& accountId)
+{
+    // Hash each opaque ID separately. The whole account can be forgotten
+    // even if some of its libraries have been offline for months.
+    return QStringLiteral("browse/libraryViews/v2/") + keyDigest(accountId.toUtf8());
+}
+
 QString libraryViewSettingsKey(const QString& accountId, const QString& libraryId)
 {
-    // Use both opaque IDs as-is, including SourceHub's full library ID.
-    // Hash a structured pair so delimiter and QSettings path aliases cannot
-    // collapse distinct identities and nothing parses a scoped ID here.
-    return QStringLiteral("browse/libraryViews/v1/")
-        + keyDigest(QJsonDocument::fromVariant(QVariantList { accountId, libraryId }).toJson(QJsonDocument::Compact));
+    return libraryViewSettingsGroup(accountId) + QLatin1Char('/') + keyDigest(libraryId.toUtf8());
 }
 
 QVariantMap normalizedLibraryQuery(const QVariantMap& query)
