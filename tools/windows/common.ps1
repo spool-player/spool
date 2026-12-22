@@ -1,6 +1,33 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# Retry only transport faults. A bad pin or a local checkout error needs attention.
+function Invoke-DependencyDownload {
+    param(
+        [Parameter(Mandatory)] [string] $Name,
+        [Parameter(Mandatory)] [scriptblock] $Command,
+        [scriptblock] $BeforeRetry
+    )
+    $PSNativeCommandUseErrorActionPreference = $false
+    $delays = @(5, 15)
+    $transient = 'could not resolve host|connection (reset|refused|timed out)|timed out|early EOF|' +
+        'unexpected disconnect|TLS connection was non-properly terminated|curl (6|7|18|28|52|55|56|92)\b|' +
+        '(?:returned error: |HTTP (?:code )?)(429|5\d\d)\b'
+    for ($attempt = 0; ; $attempt++) {
+        $output = (& $Command 2>&1) -join "`n"
+        $code = $LASTEXITCODE
+        if ($code -eq 0) { return }
+        if ($attempt -eq $delays.Count -or $output -notmatch $transient) {
+            $detail = $output -replace 'https?://\S+', '<remote>'
+            throw "$Name failed (exit $code). $detail"
+        }
+        if ($BeforeRetry) { & $BeforeRetry }
+        $delay = $delays[$attempt] + (Get-Random -Minimum 0 -Maximum 3)
+        Write-Warning "$Name hit a network error. Retrying in $delay seconds."
+        Start-Sleep -Seconds $delay
+    }
+}
+
 function Import-MsvcEnvironment {
     if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
         $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

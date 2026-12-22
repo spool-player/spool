@@ -571,13 +571,13 @@ cmake_cache_has_stale_qt_prefix() {
   return 1
 }
 
-# cmake_build_app SRC BUILD_DIR [cmake configure args...]
+# cmake_configure_app SRC BUILD_DIR [cmake configure args...]
 #
-# Configure (Ninja) + build + install the app. Wipes BUILD_DIR first if its
+# Configure for Ninja. Wipes BUILD_DIR first if its
 # CMakeCache.txt points at a different source tree, a Qt package outside the
 # current CMAKE_PREFIX_PATH or active qtpaths installation, or a generated
 # Ninja rule references a collected Nix store dependency.
-cmake_build_app() {
+cmake_configure_app() {
   local src="$1" build="$2"
   shift 2
   local cmake_args=("$@")
@@ -633,6 +633,11 @@ cmake_build_app() {
     rm -f "$build"/*_autogen/timestamp
     printf '%s\n' "$configure_fingerprint" >"$configure_marker"
   fi
+}
+
+cmake_build_app() {
+  local build="$2"
+  cmake_configure_app "$@"
   local jobs
   jobs="$(recommended_parallel_jobs)"
   cmake --build "$build" --parallel "$jobs"
