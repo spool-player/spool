@@ -752,6 +752,34 @@ SPOOL_TEST_MAIN("settings-controller")
             "a failed start-up settings read must not drop the other servers' limits");
         require(warnings == 1, "a failed read explains once why settings cannot be saved");
     }
+    {
+        const QString key = QString::fromLatin1(Spool::AudioFilters::ProfileKey);
+        const QString unreadable = QStringLiteral(R"({"version":999})");
+        QCoro::waitFor(database.saveSettings({ { key, unreadable } }));
+        SettingsController older(&database, nullptr, nullptr);
+        int notices = 0;
+        QObject::connect(&older, &SettingsController::errorOccurred, [&] { ++notices; });
+        QCoro::waitFor(older.loadLocalAsync());
+        const auto error = older.removeAudioFilter(QString::fromLatin1(Spool::AudioFilters::SpeakerEqId));
+        QCoro::waitFor(
+            older.applyValues({ { key, Spool::AudioFilters::encodeProfile(Spool::AudioFilters::defaults(true)) } },
+                Spool::ChangeOrigin::User));
+        require(QCoro::waitFor(database.loadSettingAsync(key)) == unreadable && !error.isEmpty() && notices == 1,
+            "an unreadable audio profile is reported and refuses edits through the editor and settings");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
+    // A value written by a newer Spool that this build cannot represent: the
+    // repository rule is to leave it alone for that build, not rewrite it.
+    {
+        const QString key = QStringLiteral("playback/maxStreamingHeight");
+        QCoro::waitFor(database.saveSettings({ { key, QStringLiteral("1440") } }));
+        SettingsController older(&database, nullptr, nullptr);
+        QCoro::waitFor(older.loadLocalAsync());
+        require(older.value(key).toString() == QStringLiteral("0"), "use the default for an unknown height");
+        require(QCoro::waitFor(database.loadSettingAsync(key)) == QStringLiteral("1440"),
+            "a setting value this build does not know is left alone, not rewritten as the default");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
     database.shutdown();
     return EXIT_SUCCESS;
 }

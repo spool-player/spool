@@ -232,7 +232,7 @@ bool SettingsSyncController::accountActive() const
 bool SettingsSyncController::keyEnabled(const QString& key, const QVariant& value) const
 {
     const auto *spec = findSettingSpec(key);
-    if (!spec || !settingSupportedOnPlatform(*spec))
+    if (!spec || !settingSupportedOnPlatform(*spec) || !m_settings->settingReadable(key))
         return false;
     const auto policy = settingSyncPolicy(*spec, value);
     if (policy == SettingSyncPolicy::Never)

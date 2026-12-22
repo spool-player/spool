@@ -62,6 +62,23 @@ namespace {
         return *spec;
     }
 
+    bool canReadStoredValue(const SettingSpec& spec, const QString& stored, const QVariant& normalized)
+    {
+        if (stored.isEmpty() || spec.target == SettingTarget::AudioFilters
+            || serializedSettingValue(spec, normalized) == stored)
+            return true;
+        // Recognized spellings need not be the spelling we would write today.
+        const auto text = stored.trimmed().toLower();
+        if (spec.type == SettingType::Toggle)
+            return text == QLatin1String("true") || text == QLatin1String("false") || text == QLatin1String("yes")
+                || text == QLatin1String("no") || text == QLatin1String("1") || text == QLatin1String("0");
+        if (spec.target == SettingTarget::AudioLanguage || spec.target == SettingTarget::SubtitleLanguage)
+            return !normalized.toString().isEmpty();
+        if (spec.normalizer == SettingNormalizer::SubtitleColor)
+            return text == normalized.toString();
+        return false;
+    }
+
     bool externalStore(const SettingSpec& spec)
     {
         return spec.target == SettingTarget::Locale || spec.target == SettingTarget::LatencyGuard
@@ -494,6 +511,8 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
         return;
     }
     m_localReadFailed = false;
+    const bool alreadyReported = !m_unreadableSettings.isEmpty();
+    m_unreadableSettings.clear();
     m_serverOverrides.clear();
     const auto storedOverrides
         = QJsonDocument::fromJson(storedValues.value(QString::fromLatin1(kServerOverridesKey)).toByteArray())
@@ -552,6 +571,8 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
             const bool migrate = rawValue.toString().isEmpty() && legacyEnabled;
             m_hasSavedAudioFilterProfile = profile.has_value() || migrate;
             if (!profile) {
+                if (!rawValue.toString().isEmpty())
+                    m_unreadableSettings.insert(key);
                 const QString encoded
                     = migrate ? AudioFilters::encodeProfile(AudioFilters::defaults(true)) : defaultValue.toString();
                 m_values.insert(key, encoded);
@@ -562,14 +583,20 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
             }
         }
         const QVariant stored = !rawValue.isValid() || rawValue.toString().isEmpty() ? defaultValue : rawValue;
-        const QVariant normalized = normalizedSettingValue(spec, stored);
+        QVariant normalized = normalizedSettingValue(spec, stored);
+        // Never save a lossy conversion back over a newer build's choice.
+        if (!canReadStoredValue(spec, rawValue.toString(), normalized)) {
+            m_unreadableSettings.insert(key);
+            normalized = normalizedSettingValue(spec, defaultValue);
+        }
         m_values.insert(key, normalized);
         applySchemaValue(spec, normalized, false);
-
-        const QString serialized = serializedSettingValue(spec, normalized);
-        if (serialized != stored.toString())
-            m_database->saveSetting(key, serialized);
     }
+    if (!alreadyReported && !m_unreadableSettings.isEmpty())
+        emit errorOccurred(m_unreadableSettings.contains(QLatin1String(AudioFilters::ProfileKey))
+                ? tr("Spool couldn't read your saved audio chains. They're unchanged and editing is off this session.")
+                : tr("Spool couldn't read some settings. It will use defaults this session and keep your saved "
+                     "values."));
     bool tooltipCountValid = false;
     const int tooltipSessions
         = storedValues.value(QString::fromLatin1(kPlayerControlTooltipSessionsKey)).toInt(&tooltipCountValid);
@@ -677,7 +704,7 @@ QCoro::Task<void> SettingsController::applyValues(
     QVariantMap normalized;
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const SettingSpec *spec = findSettingSpec(it.key());
-        if (!spec || !spec->persisted)
+        if (!spec || !spec->persisted || !settingReadable(it.key()))
             continue;
         if (spec->target == SettingTarget::AudioFilters && !settingAcceptsValue(*spec, it.value()))
             continue;
@@ -1169,6 +1196,8 @@ AudioFilters::Stack& SettingsController::editableAudioFilterStack(
 
 QString SettingsController::commitAudioFilters(const AudioFilters::Profile& profile)
 {
+    if (!settingReadable(QLatin1String(AudioFilters::ProfileKey)))
+        return tr("Your saved audio chains couldn't be read. Changes can't be saved.");
     const QString error = AudioFilters::validateProfile(profile);
     if (error.isEmpty())
         setValue(QLatin1String(AudioFilters::ProfileKey), AudioFilters::encodeProfile(profile));

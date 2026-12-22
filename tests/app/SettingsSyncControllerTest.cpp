@@ -783,6 +783,18 @@ void audioLibrarySyncsByChainAndOutputsByDevice()
             && stats.value("snapshots").toMap().size() == 1 && first.state(key).value("status") == "synced",
         "chains and the default stack sync in the library document, with no device key before consent");
 
+    {
+        Replica older(server, "older");
+        const QString unreadable = QStringLiteral(R"({"version":999})");
+        QCoro::waitFor(older.database.saveSettings({ { key, unreadable } }));
+        QCoro::waitFor(older.settings->loadLocalAsync());
+        older.start();
+        require(QCoro::waitFor(older.database.loadSettingAsync(key)) == unreadable
+                && !chainNames(older).contains("Portable EQ")
+                && libraryRecords(server.stats(account)) == libraryRecords(stats),
+            "sync leaves an unreadable device profile and the account library alone");
+    }
+
     Replica second(server, "second");
     second.start();
     const auto row = second.settings->audioFilterStack({}).first().toMap();
