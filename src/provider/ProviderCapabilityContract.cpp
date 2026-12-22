@@ -1,5 +1,7 @@
 #include "ProviderCapabilityContract.h"
 
+#include <QRegularExpression>
+
 #include <algorithm>
 #include <iterator>
 #include <stdexcept>
@@ -34,12 +36,59 @@ namespace {
         "liveTv",
     };
 
-    bool known(const QString& name)
+    // Every name a host knew before installs recorded what was approved.
+    // Frozen: a name added to kCapabilities never belongs here, because no
+    // viewer agreed to it when such a host installed the package.
+    constexpr const char *kBeforeApprovalRecords[] = {
+        "search",
+        "userState",
+        "reporting",
+        "segments",
+        "groupPlayback",
+        "remoteControl",
+        "streamQuality",
+        "trickplay",
+        "speedTest",
+        "downloads",
+        "downloadTranscode",
+        "discovery",
+        "artworkOwners",
+        "suggestions",
+        "playbackPreferences",
+        "settingsStorage",
+        "itemActions",
+        "collectionEditing",
+        "playbackQueueReporting",
+        "remoteTargets",
+        "httpMetadata",
+        "originGrants",
+        "lanProbe",
+        "accountActivation",
+        "liveTv",
+    };
+
+    template <qsizetype Size> bool contains(const char *const (&names)[Size], const QString& name)
     {
-        return std::any_of(std::begin(kCapabilities), std::end(kCapabilities),
+        return std::any_of(std::begin(names), std::end(names),
             [&name](const char *candidate) { return name == QLatin1String(candidate); });
     }
 } // namespace
+
+bool known(const QString& name)
+{
+    return contains(kCapabilities, name);
+}
+
+bool knownBeforeApprovalRecords(const QString& name)
+{
+    return contains(kBeforeApprovalRecords, name);
+}
+
+bool wellFormed(const QString& name)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\A[a-z][A-Za-z0-9]{0,47}\\z"));
+    return pattern.match(name).hasMatch();
+}
 
 qsizetype capabilityCount()
 {
@@ -59,18 +108,33 @@ QVariantMap declarations(const QStringList& names)
     return result;
 }
 
+void validateOptional(const QStringList& optional, const QStringList& required)
+{
+    if (optional.size() > maximumNames)
+        throw std::runtime_error("invalid_capabilities");
+    for (qsizetype i = 0; i < optional.size(); ++i) {
+        if (!wellFormed(optional[i]) || required.contains(optional[i]) || optional.indexOf(optional[i]) != i)
+            throw std::runtime_error("invalid_capabilities");
+    }
+}
+
 QVariantMap decodeOffers(const QVariant& value)
 {
     if (value.metaType().id() != QMetaType::QVariantMap)
         throw std::runtime_error("invalid_capabilities");
     const QVariantMap offers = value.toMap();
-    if (offers.size() > static_cast<qsizetype>(std::size(kCapabilities)))
+    if (offers.size() > maximumNames)
         throw std::runtime_error("invalid_capabilities");
+    QVariantMap decoded;
     for (auto it = offers.cbegin(); it != offers.cend(); ++it) {
-        if (!known(it.key()) || it.value().metaType().id() != QMetaType::Bool)
+        // A name only a newer host knows says nothing about the ones this host does.
+        if (!known(it.key()))
+            continue;
+        if (it.value().metaType().id() != QMetaType::Bool)
             throw std::runtime_error("invalid_capabilities");
+        decoded.insert(it.key(), it.value());
     }
-    return offers;
+    return decoded;
 }
 
 QVariantMap intersect(const QVariantMap& declarations, const QVariantMap& offers)
