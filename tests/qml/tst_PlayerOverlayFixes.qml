@@ -1196,8 +1196,13 @@ TestCase {
         verify(overlay.utilityActions.indexOf("guide") >= 0, "live session exposes Guide utility action")
         compare(overlay.actionIcon("guide"), "live_tv")
         compare(overlay.actionTooltip("guide"), "Guide")
+        // Switching to live rebuilds the row. A delegate can exist before
+        // the layout has assigned its hit area.
+        tryVerify(() => {
+            const button = bar.actionTarget("guide")
+            return button && button.visible && button.width > 0 && button.height > 0
+        }, 5000, "transport bar lays out Guide on a live stream")
         const guideBtn = bar.actionTarget("guide")
-        verify(guideBtn, "transport bar renders Guide target on live stream")
 
         // Remote focus + OK triggers guideRequested.
         overlay.focusZone = "actions"
