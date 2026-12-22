@@ -605,18 +605,15 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
 
     MpvConfigPolicy configPolicy = validatedPlatformMpvConfigPolicy(m_mpvConfigMode, m_mpvConfigDirectory);
     if (!configPolicy.valid) {
-        qWarning() << "settings: invalid persisted mpv configuration policy; disabling custom config";
+        if (m_mpvConfigMode == QLatin1String("custom") && !m_localSettingsLoaded)
+            emit errorOccurred(
+                tr("The mpv configuration folder is unavailable. Custom configuration is off for this session."));
         m_mpvConfigMode = QStringLiteral("disabled");
-        m_mpvConfigDirectory.clear();
         m_values.insert(QStringLiteral("playback/mpvConfigMode"), m_mpvConfigMode);
-        m_values.insert(QStringLiteral("playback/mpvConfigDirectory"), m_mpvConfigDirectory);
-        m_database->saveSetting(QStringLiteral("playback/mpvConfigMode"), m_mpvConfigMode);
-        m_database->saveSetting(QStringLiteral("playback/mpvConfigDirectory"), m_mpvConfigDirectory);
-        configPolicy = validatedPlatformMpvConfigPolicy(m_mpvConfigMode, m_mpvConfigDirectory);
+        configPolicy = {};
     } else if (configPolicy.mode == MpvConfigPolicy::Mode::Custom && configPolicy.directory != m_mpvConfigDirectory) {
         m_mpvConfigDirectory = configPolicy.directory;
         m_values.insert(QStringLiteral("playback/mpvConfigDirectory"), m_mpvConfigDirectory);
-        m_database->saveSetting(QStringLiteral("playback/mpvConfigDirectory"), m_mpvConfigDirectory);
     }
 
     m_localSettingsLoaded = true;

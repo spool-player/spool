@@ -780,6 +780,36 @@ SPOOL_TEST_MAIN("settings-controller")
             "a setting value this build does not know is left alone, not rewritten as the default");
         QCoro::waitFor(database.saveSettings({ { key, QString() } }));
     }
+    // A custom mpv configuration folder that is only unavailable this launch
+    // (a USB drive not mounted yet) must keep the choice it was saved with.
+    {
+        const QString modeKey = QStringLiteral("playback/mpvConfigMode");
+        const QString dirKey = QStringLiteral("playback/mpvConfigDirectory");
+        const QString folder = directory.path() + QStringLiteral("/usb-mpv-config");
+        require(QDir().mkpath(folder), "custom mpv configuration folder");
+        SettingsController withConfig(&database, nullptr, nullptr);
+        QCoro::waitFor(withConfig.loadLocalAsync());
+        QCoro::waitFor(withConfig.applyValues(
+            { { modeKey, QStringLiteral("custom") }, { dirKey, folder } }, Spool::ChangeOrigin::User));
+        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == folder
+                && QCoro::waitFor(database.loadSettingAsync(modeKey)) == QStringLiteral("custom"),
+            "the custom mpv folder was saved");
+        require(QDir(folder).removeRecursively(), "the folder is unmounted for this launch");
+        SettingsController withoutFolder(&database, nullptr, nullptr);
+        int notices = 0;
+        QObject::connect(&withoutFolder, &SettingsController::errorOccurred, [&] { ++notices; });
+        QCoro::waitFor(withoutFolder.loadLocalAsync());
+        QCoro::waitFor(withoutFolder.loadLocalAsync());
+        require(notices == 1 && withoutFolder.value(modeKey) == "disabled", "disable custom config and explain once");
+        require(QCoro::waitFor(database.loadSettingAsync(dirKey)) == folder
+                && QCoro::waitFor(database.loadSettingAsync(modeKey)) == QStringLiteral("custom"),
+            "an mpv folder that is only unavailable keeps its saved choice");
+        require(QDir().mkpath(folder), "the drive returns");
+        SettingsController restored(&database, nullptr, nullptr);
+        QCoro::waitFor(restored.loadLocalAsync());
+        require(restored.value(modeKey) == "custom" && restored.value(dirKey) == folder,
+            "the saved folder is used on the next launch");
+    }
     database.shutdown();
     return EXIT_SUCCESS;
 }
