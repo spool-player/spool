@@ -1006,6 +1006,80 @@ TestCase {
         verify(panel.y + panel.height <= diag.height - 200, "Diagnostics moves to bottom-right above controls")
     }
 
+    function fitPointerViewport(preferredWidth = 960) {
+        // Desktop runners can clamp the Quick Test window below 1440 x 900.
+        testCase.width = Math.min(preferredWidth, testCase.Window.window.width)
+        testCase.height = Math.min(600, testCase.Window.window.height)
+        ThemeModule.Metrics.viewportWidth = testCase.width
+        ThemeModule.Metrics.viewportHeight = testCase.height
+    }
+
+    function test_settingsMenuScroll_data() {
+        return [
+                    {
+                        tag: "phone"
+                    },
+                    {
+                        tag: "tv"
+                    },
+                    {
+                        tag: "desktop"
+                    }
+                ]
+    }
+
+    function test_settingsMenuScroll(data) {
+        const previousTv = Platform.isTV
+        const previousTouch = Platform.touchscreen
+        try {
+            Platform.isTV = data.tag === "tv"
+            Platform.touchscreen = data.tag === "phone"
+            ThemeModule.Metrics.coarsePointer = Platform.touchscreen
+            fitPointerViewport(Platform.touchscreen ? 412 : 960)
+            const overlay = createTemporaryObject(overlayComponent, testCase)
+            verify(overlay)
+            overlay.openMenu("debug")
+            const view = Utils.list(findChild(overlay, "playerOptionMenu"))
+            verify(view)
+            waitForRendering(overlay)
+            verify(view.contentHeight > view.height)
+
+            // A stationary pointer must not take focus as rows scroll beneath it.
+            const x = view.width / 3
+            mouseMove(view, x, 10)
+            for (let i = 0; i < view.count; ++i) {
+                if (i > 0)
+                    verify(overlay.routeKey(Qt.Key_Down, "press", false))
+                waitForRendering(overlay)
+                compare(view.currentIndex, i)
+                const row = rectIn(view.currentItem, view)
+                verify(row.y >= -1 && row.y + row.height <= view.height + 1, "row " + i + " is fully visible")
+            }
+            // ListView refines its origin as it loads the taller stepper rows.
+            for (let notch = 0; notch < view.count && !view.atYBeginning; ++notch) {
+                mouseWheel(view, x, view.height / 2, 0, 120)
+                wait(120)
+            }
+            tryVerify(() => view.atYBeginning, 2000, "wheel returns to the first row")
+
+            const touch = touchEvent(view)
+            for (let drag = 0; drag < 6 && !view.atYEnd; ++drag) {
+                touch.press(0, view, x, view.height - 10).commit()
+                for (let step = 1; step <= 6; ++step) {
+                    wait(16)
+                    touch.move(0, view, x, view.height - 10 - (view.height - 20) * step / 6).commit()
+                }
+                touch.release(0, view, x, 10).commit()
+                tryVerify(() => !view.moving)
+            }
+            verify(view.atYEnd, "touch reaches the last row")
+            compare(overlay.menuKind, "debug")
+        } finally {
+            Platform.isTV = previousTv
+            Platform.touchscreen = previousTouch
+        }
+    }
+
     function test_volumeAndMuteRowsOnTouchAndTvOnly() {
         const previousTv = Platform.isTV
         const previousTouch = Platform.touchscreen
@@ -1180,6 +1254,7 @@ TestCase {
     }
 
     function test_liveGuideTargetAndColorKeyAction() {
+        fitPointerViewport()
         const overlay = createTemporaryObject(overlayComponent, testCase)
         verify(overlay)
         overlay.controlsVisible = true
@@ -1227,6 +1302,7 @@ TestCase {
     }
 
     function test_renderErrorPinsControlsAndFocusesRetry() {
+        fitPointerViewport()
         const previousTv = Platform.isTV
         const previousTouch = Platform.touchscreen
         Platform.isTV = true

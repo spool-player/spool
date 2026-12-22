@@ -833,7 +833,8 @@ Item {
                             else
                                 root.overlay.adjustPlaybackSpeed(1)
                         }
-                        onHovered: menuList.currentIndex = index
+                        // MenuRow paints hover separately. Scrolling or opening a
+                        // submenu under a resting pointer must not move focus.
                         onActivated: {
                             menuList.currentIndex = index
                             root.overlay.activateMenuItem(index)
