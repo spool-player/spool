@@ -532,6 +532,10 @@ SPOOL_TEST_MAIN("provider-store")
         require(refused, "and its registry has nowhere to install to");
     }
     {
+        const QString originsKey = QStringLiteral("providers/origins/1");
+        auto origins = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(originsKey)).toUtf8()).object();
+        origins.insert("fixture.file", QJsonObject { { "channel", "file" }, { "dismissedVersion", "2.0.0" } });
+        QCoro::waitFor(database.saveSettings({ { originsKey, QString::fromUtf8(QJsonDocument(origins).toJson()) } }));
         ProviderStore store(&registry, &database, &network, QUrl(QStringLiteral("https://store.test/")));
         problems.clear();
         QObject::connect(&store, &ProviderStore::problem, [&](const QString& message) { problems.append(message); });
@@ -633,6 +637,14 @@ SPOOL_TEST_MAIN("provider-store")
         store.installInspected(update.value("token").toString());
         waitUntil([&] { return installed.contains(id); }, "renewed consent installs a local update");
         require(registry.module(id)->manifest.version == "1.1.0", "the approved local update is active");
+        const auto saved = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(originsKey)).toUtf8())
+                               .object()
+                               .value(id)
+                               .toObject();
+        require(saved.value("channel") == "file" && saved.value("dismissedVersion") == "2.0.0"
+                && saved.value("previousVersion") == "1.0.0"
+                && update.value("warning").toString().contains("dismissed"),
+            "a file update explains and preserves the update channel and dismissed version");
         require(inspect(first).isEmpty() && registry.module(id)->manifest.version == "1.1.0",
             "a stale local version cannot delete the active newer installation");
         {

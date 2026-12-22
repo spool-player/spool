@@ -1296,6 +1296,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("warning"),
             old ? QStringLiteral("This local-file update is unverified and requires renewed trust. "
                                  "Its code can access saved account credentials and active accounts may restart. "
+                                 "Your update channel and any dismissed version will stay the same. "
                                  "The claimed publisher and file hash do not authenticate the publisher.")
                 : QStringLiteral("This local file is unverified. Installing trusts its JavaScript and QML code "
                                  "with credentials supplied to its accounts. The claimed publisher and file hash "
@@ -1387,8 +1388,11 @@ QCoro::Task<void> ProviderStore::installInspectedAsync(std::unique_ptr<Inspectio
             m_transferProgress.insert(id, row);
             emit busyChanged();
         }
-        m_origins.insert(id, { QStringLiteral("file"), {} });
-        m_records.insert(id, { now(), previousVersion, {} });
+        if (!m_origins.contains(id))
+            m_origins.insert(id, { QStringLiteral("file"), {} });
+        auto& record = m_records[id];
+        record.installedAt = now();
+        record.previousVersion = previousVersion;
         saveOrigins();
         m_fileInstalling = false;
         setBusy(id, {});
