@@ -821,6 +821,8 @@
       } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         android-emulator = (androidEnvironment pkgs).emulator;
         android-tv-emulator = (androidEnvironment pkgs).tvEmulator;
+        # Both native and android-journey need the full fixture encoder.
+        journey-ffmpeg = pkgs.lib.getBin (spoolFfmpegFor pkgs);
       });
 
       devShells = forAllSystems (pkgs:
