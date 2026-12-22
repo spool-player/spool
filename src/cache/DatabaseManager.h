@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QThread>
@@ -67,8 +68,7 @@ public:
     QCoro::Task<QString> loadSettingAsync(QString key, QString defaultValue = {});
     // Every key asked for, null when never saved; empty when the read failed.
     QCoro::Task<QVariantMap> loadValuesAsync(QStringList keys);
-    QCoro::Task<std::optional<QStringList>> accountListBackups();
-    void clearAccountListBackups();
+    QCoro::Task<std::optional<QSet<QString>>> backedUpAccountIds();
     QCoro::Task<StartupState> loadStartupStateAsync(QStringList keys);
     void saveSetting(const QString& key, const QString& value);
     // Serialize a read-modify-write with the other saves. The transform runs on the database thread.
@@ -76,7 +76,8 @@ public:
     // saveSetting, saying whether the value reached durable state. The future
     // finishes on the database thread, after every write queued before it;
     // false once the session saves nothing.
-    QFuture<bool> commitSetting(const QString& key, const QString& value);
+    // For the account list, retire removed viewers' private data in the same transaction.
+    QFuture<bool> commitSetting(const QString& key, const QString& value, const QStringList& removedAccounts = {});
     QCoro::Task<void> saveSettings(QVariantMap serializedValues);
     // Returns once every write queued so far has run.
     void flush();

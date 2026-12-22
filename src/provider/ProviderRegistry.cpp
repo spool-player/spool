@@ -707,21 +707,11 @@ QCoro::Task<void> ProviderRegistry::restore()
         m_invalidAccountList = copied;
         root = {};
     }
-    // Even a truncated list can contain complete account IDs. Read only
-    // these opaque strings, never restore a profile from damaged metadata.
-    const auto backups = co_await m_database->accountListBackups();
+    const auto backups = co_await m_database->backedUpAccountIds();
     if (!guard)
         co_return;
     m_backupsReadable = backups.has_value();
-    m_backupAccounts.clear();
-    if (backups) {
-        static const QRegularExpression idField(QStringLiteral(R"re("id"\s*:\s*"([^"]+)")re"));
-        for (const auto& backup : *backups) {
-            auto fields = idField.globalMatch(backup);
-            while (fields.hasNext())
-                m_backupAccounts.insert(fields.next().captured(1));
-        }
-    }
+    m_backupAccounts = backups.value_or(QSet<QString>());
     if (accountListUnreadable())
         reportProblem(keptAccountsNotice());
     m_accountListSaved = root.value(QStringLiteral("accounts")).isArray();
@@ -1442,7 +1432,8 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, const QStringList& rem
                               { QStringLiteral("networkProfiles"), QJsonObject::fromVariantMap(m_networkProfiles) },
                               { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(endpoints) },
                               { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } })
-                .toJson(QJsonDocument::Compact)));
+                .toJson(QJsonDocument::Compact)),
+        removed);
     // The credential store follows the account list, never leads it: only
     // once the list is committed is a credential saved for an account it
     // adds or removed for one it drops. A list that was not saved (the disk
@@ -3126,8 +3117,12 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         // Publish the durable list and retire its identities in one turn.
         // Observers of accountSaved() must never see a half-applied removal.
         m_savedAccountIds = kept;
-        for (const auto& id : ids)
+        for (const auto& id : ids) {
             m_savedAccountIds.remove(id);
+            m_backupAccounts.remove(id);
+            if (!m_backupsReadable)
+                m_removedSinceBackupFailure.insert(id);
+        }
         m_accountListSaved = true;
         m_invalidAccountList = false;
         QList<QUrl> removedOrigins;
@@ -3146,8 +3141,8 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         if (!removedOrigins.isEmpty())
             emit accountOriginsRemoved(removedOrigins, keptOrigins);
         if (keptAccountIds().isEmpty()) {
-            m_database->clearAccountListBackups();
             m_backupAccounts.clear();
+            m_removedSinceBackupFailure.clear();
             m_backupsReadable = true;
             emit lastAccountRemoved();
         }
