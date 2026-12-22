@@ -16,6 +16,10 @@ on:
   # The merge queue's candidate commit, which is exactly what lands on master.
   merge_group:
     types: [checks_requested]
+  schedule:
+    # Fill missing simulator and sanitizer caches and exercise Intel once a day.
+    # The weekly warm-caches caller sets cache_only and still warms every platform.
+    - cron: '17 5 * * *'
   workflow_dispatch:
     inputs:
       build_linux:
@@ -108,7 +112,7 @@ env:
   # repository quota and evict master's entries. Master's push run, on the
   # commit the queue just landed, writes what later runs restore. Merge groups
   # are not trusted builds either: they publish nothing, like pull requests.
-  SPOOL_CACHE_WRITE: ${{ inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+  SPOOL_CACHE_WRITE: ${{ inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
   SPOOL_TRUSTED_BUILD: ${{ !inputs.cache_only && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 concurrency:
   # Superseded PR builds release their runner slots for the new head. Every
@@ -122,9 +126,13 @@ jobs:
   toolchain:
     name: Toolchain versions
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     # Every PR and release path gets the artifact matrix. Other pushes run lint.
     if: ${{ inputs.release == true || github.event_name != 'push' || github.ref_name == 'master' || startsWith(github.ref_name, 'release/') }}
     outputs:
+      queue_passed: ${{ steps.queue.outputs.passed }}
       qt_version: ${{ steps.versions.outputs.qt_version }}
       qt_series: ${{ steps.versions.outputs.qt_series }}
       qt_build_tag: ${{ steps.versions.outputs.qt_build_tag }}
@@ -155,15 +163,36 @@ jobs:
       key_webos_deps: ${{ steps.versions.outputs.key_webos_deps }}
       key_webos_build: ${{ steps.versions.outputs.key_webos_build }}
       key_windows_qt: ${{ steps.versions.outputs.key_windows_qt }}
+      compiler_week: ${{ steps.versions.outputs.compiler_week }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 2
       - name: Read version pins and cache fingerprints
         id: versions
         run: |
           bash tools/toolchain-versions.sh --check
           bash tools/toolchain-versions.sh >> "$GITHUB_OUTPUT"
+          # Immutable archives roll weekly instead of once per commit.
+          echo "compiler_week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Check for completed queue coverage
+        id: queue
+        if: ${{ github.repository == 'spool-player/spool' && github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && !inputs.cache_only && vars.SPOOL_FULL_MASTER_CI != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        # Keep the first master build after a toolchain change as a cache writer.
+        # A missing base or a multi-commit push also gets the full matrix.
+        run: |
+          if [[ "$(git rev-parse --verify HEAD^)" == "$BEFORE" ]] &&
+             git diff --quiet "$BEFORE" HEAD -- flake.nix flake.lock mpv .github/actions \
+               tools/{manifests,apple,cmake,lib,patches,webos-native/patches} \
+               'tools/*streaming*' 'tools/toolchain-*' 'tools/build-*.sh' tools/ffmpeg-capabilities.py; then
+            python3 tools/ci/queue-coverage.py
+          else
+            echo 'Build inputs changed or base unavailable. Running full CI.'
+          fi
 
   lint:
     name: Lint scripts
@@ -234,6 +263,12 @@ jobs:
       - name: Check release artifacts stay separable from build inputs
         run: bash tools/check-release-artifacts.sh
 
+      - name: Test Windows dependency retries
+        run: pwsh -NoProfile -File tests/tools/DependencyDownloadTest.ps1
+
+      - name: Check artifact workflow policy
+        run: python3 tests/tools/ArtifactWorkflowPolicyTest.py
+
       - name: Check the toolchain pin is the only Qt and FFmpeg version
         run: bash tools/toolchain-versions.sh --check
 
@@ -262,7 +297,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: [lint, toolchain]
-    if: ${{ !inputs.cache_only && (github.event_name != 'workflow_dispatch' || inputs.build_linux) }}
+    if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_linux) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -286,13 +321,27 @@ jobs:
         with:
           name: spool
           skipPush: true
+      - name: Restore sanitizer build inputs
+        if: ${{ !inputs.release }}
+        id: sanitizer-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: |
+            build/linux-sanitizers/mpv
+            build/linux-sanitizers/mpv-prefix
+            .ccache
+          key: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-${{ needs.toolchain.outputs.compiler_week }}
+          restore-keys: linux-sanitizers-${{ runner.arch }}-${{ needs.toolchain.outputs.key_linux_build }}-
       - name: Build instrumented production core and unified native tests
         id: sanitizer-build
         env:
           BUILD_ROOT: ${{ github.workspace }}/build/linux-sanitizers
+          CCACHE_MAXSIZE: 1G
           SPOOL_CMAKE_EXTRA_ARGS: -DSPOOL_SANITIZERS=ON
           SPOOL_BUILD_MEMORY_PER_JOB_MIB: 3072
-        run: nix develop .#native --profile "$RUNNER_TEMP/native-shell" -c bash tools/build-linux-release.sh
+        run: |
+          nix develop .#native --profile "$RUNNER_TEMP/native-shell" -c bash tools/build-linux-release.sh --tests-only
+          nix develop "$RUNNER_TEMP/native-shell" -c env CCACHE_DIR="$PWD/.ccache" ccache --show-stats
       - name: Exercise actual bounded decoder and provider-package consumer
         run: |
           nix develop .#native -c env \
@@ -309,6 +358,15 @@ jobs:
             UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
             "$PWD/build/linux-sanitizers/app/spool-tests" \
             --child spoolet-admission --require-foreign-owner
+      - name: Save sanitizer build inputs
+        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.release && steps.sanitizer-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
+        with:
+          path: |
+            build/linux-sanitizers/mpv
+            build/linux-sanitizers/mpv-prefix
+            .ccache
+          key: ${{ steps.sanitizer-cache.outputs.cache-primary-key }}
       - name: Preserve sanitizer selector evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
@@ -324,7 +382,7 @@ jobs:
     name: Linux packages
     runs-on: ubuntu-24.04
     needs: [lint, toolchain]
-    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_linux }}
+    if: ${{ inputs.cache_only || (github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_linux)) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -377,6 +435,21 @@ jobs:
       - name: Build host app
         id: host-build
         run: nix develop .#native --profile "$RUNNER_TEMP/native-shell" -c bash tools/build-linux-release.sh
+
+      # The native shell already realised the exact CLI used by android-journey.
+      # Publishing just the tailored Qt closure leaves that encoder out.
+      - name: Publish the journey fixture encoder
+        continue-on-error: true
+        if: ${{ github.repository == 'spool-player/spool' && github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && !inputs.cache_only }}
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [[ -z "$CACHIX_AUTH_TOKEN" ]]; then
+            echo "::warning::No Cachix upload token. Journey encoder was not published."
+            exit 0
+          fi
+          encoder="$(nix build --no-link --print-out-paths '.#journey-ffmpeg^bin')"
+          cachix push spool "$encoder"
 
       - name: Save Linux build cache
         if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && steps.linux-build-cache.outputs.cache-hit != 'true' }}
@@ -754,7 +827,7 @@ jobs:
 
   macos-dmg:
     name: macOS DMG (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'x86_64' && 'macos-15-intel' || 'macos-15' }}
     needs: [lint, toolchain]
     if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_macos }}
     env:
@@ -770,11 +843,8 @@ jobs:
       # architecture should still let the other produce its DMG.
       fail-fast: false
       matrix:
-        # Pull requests and merge-queue entries build Apple Silicon only. The
-        # Intel leg runs the same suites for about 50 runner-minutes, a third
-        # of a run's Apple time under the 5-job macOS cap. Master pushes, tags,
-        # dispatches and cache warming still build and test it.
-        include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '[{"arch":"arm64","runner":"macos-15"}]' || '[{"arch":"arm64","runner":"macos-15"},{"arch":"x86_64","runner":"macos-15-intel"}]') }}
+        # Nightly checks Intel. A direct push or missing queue evidence gets both.
+        arch: ${{ fromJSON(github.event_name == 'schedule' && !inputs.cache_only && '["x86_64"]' || (contains(fromJSON('["pull_request","merge_group"]'), github.event_name) || needs.toolchain.outputs.queue_passed == 'true') && '["arm64"]' || '["arm64","x86_64"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -899,7 +969,7 @@ jobs:
           key: ${{ steps.macos-build-cache.outputs.cache-primary-key }}
 
       - name: Run macOS traditional and real GUI e2e tests
-        if: ${{ !inputs.cache_only }}
+        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' }}
         id: macos-tests
         continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         env:
@@ -1031,7 +1101,7 @@ jobs:
         run: bash tools/apple/runner-health.sh stop "$RUNNER_TEMP/runner-health"
 
       - name: Collect macOS crash reports and failed journey logs
-        if: ${{ !inputs.cache_only && always() }}
+        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && always() }}
         continue-on-error: true
         # A selector or product that dies on a signal leaves only "crashed" in
         # its log; ReportCrash's .ips holds the stack. Print the crashed thread
@@ -1048,7 +1118,7 @@ jobs:
             --output build/macos/app/crash-evidence
 
       - name: Retain native macOS test journals and selector logs
-        if: ${{ !inputs.cache_only && always() }}
+        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-macos-${{ matrix.arch }}-unified-tests
@@ -1073,6 +1143,7 @@ jobs:
     if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_ios }}
     uses: ./.github/workflows/ios-review.yml
     with:
+      queue_passed: ${{ needs.toolchain.outputs.queue_passed == 'true' }}
       release: ${{ inputs.release || false }}
       cache_only: ${{ inputs.cache_only || false }}
 
@@ -1081,6 +1152,7 @@ jobs:
     if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_tvos }}
     uses: ./.github/workflows/tvos.yml
     with:
+      queue_passed: ${{ needs.toolchain.outputs.queue_passed == 'true' }}
       release: ${{ inputs.release || false }}
       cache_only: ${{ inputs.cache_only || false }}
 
@@ -1088,7 +1160,7 @@ jobs:
     name: webOS IPK
     runs-on: ubuntu-24.04
     needs: [lint, toolchain]
-    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_webos }}
+    if: ${{ inputs.cache_only || (github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_webos)) }}
     env:
       WEBOS_TOOLCHAIN_OVERRIDE: ${{ inputs.webos_toolchain_archive_url || vars.WEBOS_TOOLCHAIN_ARCHIVE_URL }}
     steps:
@@ -1294,7 +1366,7 @@ jobs:
       matrix:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
     needs: [lint, toolchain]
-    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_android }}
+    if: ${{ inputs.cache_only || (github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_android)) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -1489,7 +1561,7 @@ jobs:
 
       - name: Build native host controller for Android application journeys
         id: android-test-host
-        if: ${{ !inputs.cache_only && matrix.abi == 'x86_64' }}
+        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && matrix.abi == 'x86_64' }}
         continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         run: |
           nix develop .#android-journey -c bash -euc '
@@ -1515,7 +1587,7 @@ jobs:
         run: nix develop "$RUNNER_TEMP/android-shell" -c bash tools/android/emulator-launch-test.sh
 
       - name: Retain Android phone and TV test receipts
-        if: ${{ !inputs.cache_only && !cancelled() && matrix.abi == 'x86_64' }}
+        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && !cancelled() && matrix.abi == 'x86_64' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-android-x86_64-unified-tests
@@ -1568,7 +1640,7 @@ jobs:
     # Every ABI leg reports under this one job name, so this waits for all of
     # them and then packages the two that a real device can run.
     needs: [android-apks, toolchain]
-    if: ${{ !inputs.cache_only && (github.event_name != 'workflow_dispatch' || inputs.build_android) }}
+    if: ${{ !inputs.cache_only && github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_android) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -1682,7 +1754,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 150
     needs: [lint, toolchain]
-    if: ${{ inputs.cache_only || github.event_name != 'workflow_dispatch' || inputs.build_windows }}
+    if: ${{ inputs.cache_only || (github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)) }}
     env:
       QT_VERSION: ${{ needs.toolchain.outputs.qt_version }}
       QT_ARCH: win64_${{ needs.toolchain.outputs.qt_windows_kit }}
@@ -1690,6 +1762,8 @@ jobs:
       SPOOL_QCORO_ROOT: C:\Qt\${{ needs.toolchain.outputs.qcoro_windows_prefix }}
       SCCACHE_DIR: ${{ github.workspace }}\.sccache
       SCCACHE_CACHE_SIZE: 1G
+      GIT_HTTP_LOW_SPEED_LIMIT: 1024
+      GIT_HTTP_LOW_SPEED_TIME: 120
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
@@ -1790,21 +1864,24 @@ jobs:
           version: v0.18.0
 
       - name: Restore Windows compiler cache
+        if: ${{ !inputs.release }}
         id: sccache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
           path: ${{ env.SCCACHE_DIR }}
-          key: windows-sccache-${{ steps.windows-tools.outputs.msvc }}-${{ github.sha }}
-          restore-keys: windows-sccache-${{ steps.windows-tools.outputs.msvc }}-
+          key: windows-sccache-v2-${{ steps.windows-tools.outputs.msvc }}-${{ needs.toolchain.outputs.compiler_week }}
+          restore-keys: windows-sccache-v2-${{ steps.windows-tools.outputs.msvc }}-
 
       - name: Build application
         shell: pwsh
         env:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
-        run: tools\windows\build.ps1 -Clean -UseSccache -CMakeArguments '-DSPOOL_TEST_RENDER_BACKEND=opengl'
+        run: |
+          tools\windows\build.ps1 -Clean -UseSccache -CMakeArguments '-DSPOOL_TEST_RENDER_BACKEND=opengl'
+          sccache --show-stats
 
       - name: Save Windows compiler cache
-        if: ${{ env.SPOOL_CACHE_WRITE == 'true' && !inputs.release && steps.sccache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.release && !inputs.cache_only && steps.sccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.0.3
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -1827,7 +1904,7 @@ jobs:
 
       - name: Run Windows traditional and real OpenGL GUI e2e tests
         id: windows-tests
-        if: ${{ !inputs.cache_only && steps.windows-test-runtime.outcome == 'success' }}
+        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && steps.windows-test-runtime.outcome == 'success' }}
         continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
         shell: pwsh
         run: tools\windows\test.ps1
@@ -1871,7 +1948,7 @@ jobs:
           retention-days: ${{ inputs.release && 1 || 7 }}
 
       - name: Retain native Windows test journals and selector logs
-        if: ${{ !inputs.cache_only && always() }}
+        if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' && always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
         with:
           name: internal-windows-x64-unified-tests

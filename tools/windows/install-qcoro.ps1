@@ -40,16 +40,22 @@ $scratch = if ($SourceDirectory) {
 $build = "$scratch-build"
 
 if (-not (Test-Path -LiteralPath (Join-Path $scratch '.git'))) {
-    if (Test-Path -LiteralPath $scratch) {
-        Remove-Item -LiteralPath $scratch -Recurse -Force
+    if ((Test-Path -LiteralPath $scratch) -and (Get-ChildItem -LiteralPath $scratch -Force)) {
+        throw 'Refusing to replace a non-empty QCoro source directory.'
     }
-    git clone --filter=blob:none --no-checkout https://github.com/danvratil/qcoro.git $scratch
-    if ($LASTEXITCODE -ne 0) { throw 'Cloning QCoro failed.' }
+    # Fetch only the pinned tree. Retrying a fetch doesn't require deleting a clone.
+    git init --quiet $scratch
+    if ($LASTEXITCODE -ne 0) { throw 'Initializing QCoro failed.' }
+    git -C $scratch remote add origin https://github.com/danvratil/qcoro.git
+    if ($LASTEXITCODE -ne 0) { throw 'Setting the QCoro remote failed.' }
 }
-git -C $scratch fetch --depth 1 origin $manifest.revision
-if ($LASTEXITCODE -ne 0) { throw "Fetching QCoro $($manifest.revision) failed." }
-git -C $scratch checkout --detach FETCH_HEAD
-if ($LASTEXITCODE -ne 0) { throw 'Checking out the pinned QCoro revision failed.' }
+Invoke-DependencyDownload 'Fetching QCoro' {
+    git -C $scratch fetch --depth 1 origin $manifest.revision
+}
+# An existing partial clone can still fetch missing blobs during checkout.
+Invoke-DependencyDownload 'Checking out QCoro' {
+    git -C $scratch checkout --detach $manifest.revision
+}
 
 # Only what the app links against: the coroutine wrappers for Core and Network.
 cmake -S $scratch -B $build -G Ninja `

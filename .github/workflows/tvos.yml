@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      queue_passed:
+        type: boolean
+        default: false
       cache_only:
         type: boolean
         default: false
@@ -29,13 +32,9 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
-      # Pull requests take one Apple runner per platform at a time so open
-      # PRs share the constrained macOS arm64 pool; master and tags fan out.
-      max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
-        # The device leg only compiles and packages an IPA nobody installs
-        # from a pull request; master pushes, tags and dispatches build it.
-        sdk: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name) && '["appletvsimulator"]' || '["appletvos","appletvsimulator"]') }}
+        # The queue covers the simulator. Master builds the missing device IPA.
+        sdk: ${{ fromJSON((contains(fromJSON('["pull_request","merge_group"]'), github.event_name) || (github.event_name == 'schedule' && !inputs.cache_only)) && '["appletvsimulator"]' || inputs.queue_passed && '["appletvos"]' || '["appletvos","appletvsimulator"]') }}
     env:
       APPLE_SDK: ${{ matrix.sdk }}
       APPLE_ARCH: arm64
@@ -43,7 +42,7 @@ jobs:
       APPLE_BUILD: build/apple/${{ matrix.sdk }}-arm64
       APPLE_MPV_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/mpv-prefix
       QT_TARGET_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-arm64/qt
-      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
+      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
       CODE_SIGNING_ALLOWED: "NO"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2

@@ -177,22 +177,35 @@ revision = f9fd3d20dff1cd84b7c74c8ae7f79711ad7736fa
 depth = 1
 '@ | Set-Content -LiteralPath (Join-Path $subprojects 'libass.wrap') -Encoding ascii
 
-    @'
+    $libplaceboRevision = '275f7dea27924cdd34ab2e6c20e448b6bc4fab65'
+    @"
 [wrap-git]
 url = https://code.videolan.org/videolan/libplacebo.git
-revision = 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+revision = $libplaceboRevision
 depth = 1
 clone-recursive = true
-'@ | Set-Content -LiteralPath (Join-Path $subprojects 'libplacebo.wrap') -Encoding ascii
+"@ | Set-Content -LiteralPath (Join-Path $subprojects 'libplacebo.wrap') -Encoding ascii
 
     # This pinned libplacebo revision uses project_source_root(), which points
     # at mpv when libplacebo is nested as a Meson subproject. Correct the path
     # in the disposable mirror so its bundled Python generators are found.
-    meson subprojects download libplacebo
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to download the pinned libplacebo source.' }
     $libplaceboRoot = Join-Path $subprojects 'libplacebo'
-    & git -C $libplaceboRoot submodule update --init --recursive
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize libplacebo submodules.' }
+    $existing = Test-Path -LiteralPath $libplaceboRoot
+    Invoke-DependencyDownload 'Downloading libplacebo' {
+        meson subprojects download libplacebo
+    } -BeforeRetry {
+        # Meson may treat a partial directory as an existing subproject.
+        if (-not $existing -and (Test-Path -LiteralPath $libplaceboRoot)) {
+            Remove-Item -LiteralPath $libplaceboRoot -Recurse -Force
+        }
+    }
+    $actual = git -C $libplaceboRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $actual -ne $libplaceboRevision) {
+        throw 'The libplacebo checkout does not match its pinned revision.'
+    }
+    Invoke-DependencyDownload 'Fetching libplacebo submodules' {
+        git -C $libplaceboRoot submodule update --init --recursive
+    }
     $libplaceboMeson = Join-Path $libplaceboRoot 'meson.build'
     $pythonExecutable = if (Get-Command py.exe -ErrorAction SilentlyContinue) {
         (& py.exe -3 -c 'import sys; print(sys.executable)').Trim()

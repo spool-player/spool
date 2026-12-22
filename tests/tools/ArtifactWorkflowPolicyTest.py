@@ -125,18 +125,104 @@ class ArtifactAdmission(unittest.TestCase):
                 self.assertEqual(actual, expected)
 
 
-class AppleRunnerShare(unittest.TestCase):
-    EVENTS = ("pull_request", "push", "workflow_dispatch", "schedule", "merge_group")
+class QueueCoverage(unittest.TestCase):
+    SCRIPT = runpy.run_path(str(ROOT / "tools/ci/queue-coverage.py"))
+    TEXT = (WORKFLOWS / "build-artifacts.yml").read_text()
 
-    def test_pull_requests_take_one_apple_runner_per_platform(self):
-        for workflow in ("ios-review.yml", "tvos.yml"):
-            (cap,) = expressions(workflow, "max-parallel")
-            for event in self.EVENTS:
-                with self.subTest(workflow=workflow, event=event):
-                    # Both legs of master, tag, dispatch and merge-queue runs start
-                    # together: the queue waits on them inside its check timeout.
-                    self.assertEqual(evaluate(cap, {"github.event_name": "event"}, event=event),
-                                     1 if event == "pull_request" else 2)
+    def test_only_an_ordinary_master_push_looks_up_queue_results(self):
+        step = self.TEXT.split("id: queue\n", 1)[1]
+        condition = re.search(r"if: \$\{\{ (.*?) \}\}", step).group(1)
+        names = {"github.repository": "repo", "github.event_name": "event", "github.ref": "ref",
+                 "inputs.release": "release", "inputs.cache_only": "warm", "vars.SPOOL_FULL_MASTER_CI": "full"}
+        normal = dict(repo="spool-player/spool", event="push", ref="refs/heads/master",
+                      release=False, warm=False, full="")
+        self.assertTrue(evaluate(condition, names, **normal))
+        for change in (dict(repo="fork/spool"), dict(ref="refs/heads/release/foo"), dict(ref="refs/tags/v1"),
+                       dict(release=True), dict(warm=True), dict(full="true"), dict(event="merge_group"),
+                       dict(event="workflow_dispatch"), dict(event="schedule"), dict(event="pull_request")):
+            with self.subTest(change=change):
+                self.assertFalse(evaluate(condition, names, **dict(normal, **change)))
+
+    def test_only_complete_same_attempt_evidence_is_reused(self):
+        run = dict(id=42, event="merge_group", head_sha="abc", head_branch="gh-readonly-queue/master/pr-1-abc",
+                   status="completed", conclusion="success", run_attempt=2)
+        jobs = [dict(name=name, conclusion="success", run_attempt=2, head_sha="abc",
+                     steps=[dict(name=step, conclusion="success") for step in steps])
+                for name, steps in self.SCRIPT["REQUIRED"].items()]
+
+        def verify(runs, records=jobs, extra=0):
+            def get(path):
+                if path.startswith("workflows/build-artifacts.yml/runs?"):
+                    self.assertIn("event=merge_group&head_sha=abc", path)
+                    return dict(total_count=len(runs), workflow_runs=runs)
+                self.assertTrue(path.startswith("runs/42/jobs?"))
+                return dict(total_count=len(records) + extra, jobs=records)
+            return self.SCRIPT["verified_run"]("abc", get)
+
+        self.assertEqual(verify([run]), 42)
+        for runs in ([], [run, run], [dict(run, head_sha="def")], [dict(run, event="push")],
+                     [dict(run, head_branch="gh-readonly-queue/other/pr-1-abc")],
+                     [dict(run, status="in_progress")], [dict(run, conclusion="failure")]):
+            self.assertIsNone(verify(runs))
+        self.assertIsNone(verify([run], extra=1))
+        self.assertIsNone(verify([run], jobs + [jobs[0]]))
+        for index, job in enumerate(jobs):
+            others = jobs[:index] + jobs[index + 1:]
+            self.assertIsNone(verify([run], others))
+            for change in (dict(conclusion="skipped"), dict(head_sha="def"), dict(run_attempt=1),
+                           dict(steps=[dict(step, conclusion="skipped") for step in job["steps"]])):
+                self.assertIsNone(verify([run], others + [dict(job, **change)]))
+
+    def test_lookup_failure_leaves_full_ci_enabled(self):
+        result = subprocess.run([sys.executable, str(ROOT / "tools/ci/queue-coverage.py")],
+                                env={"GITHUB_SHA": "abc", "PATH": ""}, check=True,
+                                capture_output=True, text=True)
+        self.assertIn("Running full CI", result.stdout)
+
+    def test_evidence_step_names_track_the_workflows(self):
+        workflows = self.TEXT + "".join((WORKFLOWS / name).read_text() for name in ("ios-review.yml", "tvos.yml"))
+        for steps in self.SCRIPT["REQUIRED"].values():
+            for step in steps:
+                self.assertIn(f"- name: {step}\n", workflows)
+
+    def test_nightly_skips_unrelated_builds_and_a_queue_hit_preserves_packages(self):
+        names = {"github.event_name": "event", "inputs.cache_only": "warm",
+                 "needs.toolchain.outputs.queue_passed": "passed"}
+        packages = {"linux-packages", "windows-x64", "webos-ipk", "android-apks", "android-universal-apk"}
+        nightly = {"ios", "tvos", "macos-dmg", "linux-sanitizers"}
+        for job in packages | nightly:
+            body = self.TEXT.split(f"\n  {job}:\n", 1)[1]
+            condition = re.search(r"^    if: \$\{\{ (.*?) \}\}", body, re.MULTILINE).group(1)
+            for event, warm, passed, expected in (
+                    ("schedule", False, "", job in nightly),
+                    ("schedule", True, "", job not in {"linux-sanitizers", "android-universal-apk"}),
+                    ("push", False, "true", job != "linux-sanitizers"),
+                    ("push", False, "", True), ("pull_request", False, "", True), ("merge_group", False, "", True)):
+                with self.subTest(job=job, event=event, warm=warm, passed=passed):
+                    self.assertEqual(evaluate(condition, names, event=event, warm=warm, passed=passed), expected)
+
+
+class AppleRunnerShare(unittest.TestCase):
+    def test_apple_matrices_cover_devices_after_the_queue_and_both_architectures_on_release(self):
+        names = {"github.event_name": "event", "inputs.cache_only": "warm", "inputs.queue_passed": "covered",
+                 "needs.toolchain.outputs.queue_passed": "passed"}
+        mac, = expressions("build-artifacts.yml", "arch")
+        for workflow, device, simulator in (("ios-review.yml", "iphoneos", "iphonesimulator"),
+                                            ("tvos.yml", "appletvos", "appletvsimulator")):
+            sdk, = [value for value in expressions(workflow, "sdk") if value.startswith("fromJSON(")]
+            for event, warm, covered, archs, sdks in (
+                    ("pull_request", False, False, ["arm64"], [simulator]),
+                    ("merge_group", False, False, ["arm64"], [simulator]),
+                    ("push", False, True, ["arm64"], [device]),
+                    ("schedule", False, False, ["x86_64"], [simulator]),
+                    ("schedule", True, False, ["arm64", "x86_64"], [device, simulator]),
+                    ("workflow_dispatch", False, False, ["arm64", "x86_64"], [device, simulator]),
+                    ("push", False, False, ["arm64", "x86_64"], [device, simulator])):
+                with self.subTest(workflow=workflow, event=event, warm=warm, covered=covered):
+                    values = dict(GITHUB_FUNCTIONS, event=event, warm=warm, covered=covered,
+                                  passed="true" if covered else "")
+                    self.assertEqual(evaluate(mac, names, **values), archs)
+                    self.assertEqual(evaluate(sdk, names, **values), sdks)
 
     def test_only_a_newer_pull_request_head_cancels_tvos(self):
         (cancel,) = expressions("tvos.yml", "cancel-in-progress")
@@ -172,6 +258,29 @@ class AppleRunnerShare(unittest.TestCase):
                     self.assertEqual(bool(evaluate(condition, names, ref=ref, release=release, hit=hit,
                                                    cancelled=lambda: False, hashFiles=lambda *_: "digest")),
                                      expected)
+
+
+class CompilerCache(unittest.TestCase):
+    def test_weekly_archives_only_saved_by_master_and_never_restored_for_release(self):
+        text = (WORKFLOWS / "build-artifacts.yml").read_text()
+        for label, step in (("Windows compiler cache", "sccache"), ("sanitizer build inputs", "sanitizer-cache")):
+            restore, save = [text.split(f"- name: {action} {label}\n")[1].split("\n      - ", 1)[0]
+                             for action in ("Restore", "Save")]
+            self.assertIn("if: ${{ !inputs.release }}", restore)
+            self.assertIn("needs.toolchain.outputs.compiler_week", restore)
+            self.assertNotIn("github.sha", restore)
+            self.assertIn(f"steps.{step}.outputs.cache-primary-key", save)
+            condition = re.search(r"if: \$\{\{ (.*?) \}\}", save).group(1)
+            names = {"github.ref": "ref", "github.event_name": "event", "inputs.release": "release",
+                     "inputs.cache_only": "warm", f"steps.{step}.outputs.cache-hit": "hit"}
+            base = dict(event="push", ref="refs/heads/master", warm=False, release=False, hit="false")
+            for change, expected in (({}, True), (dict(event="schedule"), step == "sanitizer-cache"),
+                                     (dict(event="pull_request"), False), (dict(event="merge_group"), False),
+                                     (dict(event="workflow_dispatch"), step == "sanitizer-cache"),
+                                     (dict(release=True), False),
+                                     (dict(ref="refs/heads/topic"), False), (dict(hit="true"), False)):
+                with self.subTest(step=step, change=change):
+                    self.assertEqual(evaluate(condition, names, **dict(base, **change)), expected)
 
 
 class GradleDependencyCache(unittest.TestCase):
@@ -366,12 +475,13 @@ class MergeQueue(unittest.TestCase):
         (trusted,) = expressions("build-artifacts.yml", "SPOOL_TRUSTED_BUILD")
         for workflow, expression in writes:
             for event, head, expected in (("merge_group", None, False), ("push", None, True),
+                                          ("schedule", None, True),
                                           ("pull_request", "spool-player/spool", True),
                                           ("pull_request", "fork/spool", False)):
                 with self.subTest(workflow=workflow, event=event, head=head):
                     self.assertEqual(bool(evaluate(expression, names, **dict(base, event=event, head=head))),
                                      expected)
-        for event, expected in (("merge_group", False), ("pull_request", False), ("push", True)):
+        for event, expected in (("merge_group", False), ("pull_request", False), ("push", True), ("schedule", False)):
             with self.subTest(trusted=event):
                 self.assertEqual(bool(evaluate(trusted, names, **dict(base, event=event))), expected)
 
