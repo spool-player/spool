@@ -33,6 +33,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTimeZone>
+#include <QTimer>
 
 #include <algorithm>
 #include <optional>
@@ -665,8 +666,24 @@ void damagedAccountList(const QString& directory)
         "failure to scrub a damaged copy rolls back the entire removal");
     checkControls();
     alter(state, u"DROP TRIGGER reject_backup"_s);
-    reopened.removeAccount(account);
-    SpoolTests::waitUntil([&] { return !reopened.keptAccountIds().contains(account); }, "one removal committed");
+    // Another connection can briefly own the writer lock. Reading the
+    // backup first and then trying to upgrade skips SQLite's busy timeout.
+    {
+        auto writer = QSqlDatabase::addDatabase(u"QSQLITE"_s, u"other-writer"_s);
+        writer.setDatabaseName(state);
+        require(writer.open(), "a competing writer opens the state database");
+        QSqlQuery transaction(writer);
+        require(transaction.exec(u"BEGIN IMMEDIATE"_s), "a competing writer holds the lock");
+        reopened.removeAccount(account);
+        bool released = false;
+        QTimer::singleShot(100, [&] {
+            require(transaction.exec(u"COMMIT"_s), "the competing writer releases the lock");
+            released = true;
+        });
+        SpoolTests::waitUntil([&] { return released && !reopened.removingAccount(account); }, "removal settles");
+        require(!reopened.keptAccountIds().contains(account), "a removal waits out a competing writer");
+    }
+    QSqlDatabase::removeDatabase(u"other-writer"_s);
     const auto copy = QCoro::waitFor(database.loadSettingAsync(backup));
     require(!copy.contains(account) && !copy.contains("Private name") && copy.contains(peer) && copy.contains("Peer")
             && !reopened.keepSyncState(account) && reopened.keepSyncState(peer),

@@ -503,7 +503,9 @@ private:
         if (const auto accounts = values.constFind(QString(ProviderAccountsKey));
             accounts != values.cend() && holdsAccounts(accounts.value().toString()))
             values.insert(QString(AccountSavedKey), QStringLiteral("1"));
-        QSqlError error = runStatement(m_database, QStringLiteral("BEGIN"));
+        // Reserve the writer before reading recovery data. SQLite cannot
+        // wait for a competing writer when upgrading a read transaction.
+        QSqlError error = runStatement(m_database, QStringLiteral("BEGIN IMMEDIATE"));
         if (error.isValid()) {
             qWarning() << "database: setting write failed" << error.text();
             stopSavingAfter(error);
