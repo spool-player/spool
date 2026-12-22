@@ -1020,6 +1020,10 @@ TestCase {
                 const label = findChild(overlay, "seekDurationLabel")
                 verify(label.text.includes("1:30:00") && label.text.includes("1.25×") && !label.truncated, width + " @"
                        + scale + "% " + label.text + " needs " + label.implicitWidth + " of " + label.width)
+                if (width === 320) {
+                    const chapter = findChild(overlay, "seekChapterTitle")
+                    verify(!chapter.visible || !chapter.truncated)
+                }
                 screenshot.save(testCase, overlay, "ends-at-" + width + "-" + scale)
             }
         }

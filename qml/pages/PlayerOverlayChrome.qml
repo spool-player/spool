@@ -205,12 +205,12 @@ Item {
                 color: Theme.overlayScrim
             }
             GradientStop {
-                position: 0.55
+                position: 0.45
                 color: Theme.overlayScrimMid
             }
             GradientStop {
                 position: 1
-                color: Theme.overlayScrimStrong
+                color: "#E0000000"
             }
         }
     }
@@ -781,8 +781,13 @@ Item {
                                                                                         rowDebugAction === "sleep"
                                                                                         ? "playerSleepDetail" : ""
                         compact: menuDialog.dropdown
-                        minimumRowHeight: root.overlay.touchscreenControls ? Math.max(48, Metrics.touchTargetPx) :
-                                                                             Metrics.touchTargetPx
+                        minimumRowHeight: {
+                            if (!root.overlay.touchscreenControls)
+                                return Metrics.touchTargetPx
+                            const target = Math.max(48, Metrics.touchTargetPx)
+                            // Account for MenuRow's vertical pill insets.
+                            return stepperVisible ? Math.max(target, root.dp(48)) + Metrics.scaled(8) : target
+                        }
                         labelElide: menuDialog.dropdown ? Text.ElideMiddle : Text.ElideRight
                         checked: root.overlay.menuItemSelected(index)
                         Accessible.role: Accessible.MenuItem

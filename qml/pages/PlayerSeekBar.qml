@@ -105,7 +105,11 @@ Item {
         AppText {
             objectName: "seekChapterTitle"
             Layout.fillWidth: true
-            visible: text.length > 0 && durationLabel.available - durationLabel.width - root.dp(12) >= root.dp(72)
+            visible: {
+                const space = durationLabel.available - durationLabel.width - root.dp(12)
+                const minimum = Math.max(root.dp(72), Math.min(implicitWidth, root.dp(112)))
+                return text.length > 0 && space >= minimum
+            }
             text: root.chapterTitle
             color: Theme.textSecondary
             font.pixelSize: root.dp(22)

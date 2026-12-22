@@ -252,7 +252,7 @@ Item {
                 Layout.alignment: toastContent.columns === 1 ? Qt.AlignRight : Qt.AlignVCenter
                 Layout.maximumWidth: Math.max(0, toastContent.width)
                 text: root.actionText
-                kind: "flat"
+                kind: "secondary"
                 onClicked: root.triggerAction()
             }
         }

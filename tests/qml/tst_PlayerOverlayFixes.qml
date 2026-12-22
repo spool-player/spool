@@ -1051,7 +1051,10 @@ TestCase {
                 const row = menuList.itemAtIndex(touchOverlay.debugOptions.findIndex(o => o.action === action))
                 for (const name of ["menuRowStepperDecrease", "menuRowStepperIncrease"]) {
                     const button = findChild(row, name)
-                    verify(button.width >= 48 && button.height >= 48, action + " touch target must be at least 48 dp")
+                    const target = Math.max(48, touchOverlay.dp(48))
+                    verify(button.width >= target && button.height >= target, action
+                           + " touch target must be at least 48 dp")
+                    verify(row.stepperPillHeight >= target, action + " pill must be at least 48 dp")
                 }
             }
             const speedLabel = Utils.find(menuPanel, it => it.visible && it.text === "Playback speed")
