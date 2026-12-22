@@ -911,5 +911,52 @@ export function createSource(config, sourceHost) {
         require(!QFileInfo::exists(completedPath) && restarted.libraryFiles().isEmpty(),
             "remove deletes downloaded media and offline inventory");
     }
+    // A download folder that is only unmounted: the finished file must not become
+    // something "Clear finished" throws away.
+    {
+        const QString ledger = root.filePath("unmounted-ledger");
+        require(QDir().mkpath(ledger), "unmounted ledger directory exists");
+        const QString folder = root.filePath("usb-downloads");
+        require(QDir().mkpath(folder), "usb download folder exists");
+        const QString file = folder + QStringLiteral("/kept.mkv");
+        {
+            QFile out(file);
+            require(out.open(QIODevice::WriteOnly) && out.write(media) == media.size(), "finished download file");
+        }
+        const QString detached = root.filePath("unmounted");
+        require(QDir().rename(folder, detached), "disconnect the download drive");
+        const QJsonObject job { { "id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
+            { "itemId", "unmounted-item" }, { "title", "Kept" }, { "destination", folder }, { "path", file },
+            { "state", "complete" }, { "received", QString::number(media.size()) },
+            { "total", QString::number(media.size()) } };
+        const QByteArray ledgerBytes = QJsonDocument(
+            QJsonObject { { QStringLiteral("version"), 2 }, { QStringLiteral("destination"), folder },
+                { QStringLiteral("jobs"),
+                    QJsonArray { job } } }).toJson();
+        QFile list(QDir(ledger).filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly) && list.write(ledgerBytes) > 0, "unmounted download ledger");
+        list.close();
+        DownloadManager unmounted(&hub, ledger);
+        require(unmounted.jobs().size() == 1, "the unmounted download is listed");
+        const auto id = job.value("id").toString();
+        const auto before = unmounted.jobs().first().toMap();
+        require(before.value("state") == "complete" && before.value("error").toString().contains("Drive not connected")
+                && unmounted.offlineItemId(id).isEmpty(),
+            "an unavailable download is still complete");
+        unmounted.retry(id);
+        unmounted.clearFinished();
+        require(unmounted.jobs().size() == 1 && unmounted.jobs().first().toMap() == before,
+            "retry and clear leave an unavailable download alone");
+        require(QDir().rename(detached, folder), "reconnect the download drive");
+        int refreshes = 0;
+        QObject::connect(&unmounted, &DownloadManager::libraryChanged, [&] { ++refreshes; });
+        unmounted.open();
+        require(refreshes == 1 && !unmounted.offlineItemId(id).isEmpty()
+                && unmounted.jobs().first().toMap().value("error").toString().isEmpty(),
+            "opening downloads makes a reconnected file playable without restarting");
+        unmounted.clearFinished();
+        require(unmounted.jobs().size() == 1 && unmounted.libraryFiles().size() == 1 && QFileInfo::exists(file),
+            "clearing finished downloads keeps a file whose folder was only unmounted");
+    }
     return 0;
 }

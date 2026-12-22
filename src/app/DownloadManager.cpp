@@ -50,6 +50,7 @@ struct DownloadManager::Job {
     QString error;
     qint64 received = 0;
     qint64 total = -1;
+    bool unavailable = false;
     bool stopped = false;
     bool checked = false;
     bool headersChecked = false;
@@ -190,8 +191,8 @@ QVariantList DownloadManager::jobs() const
         const auto job = m_jobs.value(id);
         rows.push_back(QVariantMap { { QStringLiteral("id"), id }, { QStringLiteral("itemId"), job->itemId },
             { QStringLiteral("title"), job->title }, { QStringLiteral("state"), job->state },
-            { QStringLiteral("error"), job->error }, { QStringLiteral("received"), job->received },
-            { QStringLiteral("total"), job->total },
+            { QStringLiteral("error"), job->unavailable ? tr("Drive not connected or file unavailable.") : job->error },
+            { QStringLiteral("received"), job->received }, { QStringLiteral("total"), job->total },
             { QStringLiteral("quality"), job->option.value(QStringLiteral("label")) } });
     }
     m_jobsSnapshot = rows;
@@ -239,6 +240,25 @@ void DownloadManager::open(const QString& itemId, const QStringList& coveredItem
         if (guard)
             emit toastRequested(m_problem, true);
         return;
+    }
+    // A removable drive can return after startup. Refresh the offline source
+    // when Downloads is opened, without polling or restarting a transfer.
+    QList<std::shared_ptr<Job>> returned;
+    for (const auto& job : m_jobs) {
+        if (job->unavailable && QFile(job->path).open(QIODevice::ReadOnly)) {
+            job->unavailable = false;
+            returned.append(job);
+        }
+    }
+    if (!returned.isEmpty()) {
+        resolveCanonicalPathsAsync(returned);
+        const QPointer<DownloadManager> guard(this);
+        emit changed();
+        if (!guard)
+            return;
+        emit libraryChanged();
+        if (!guard)
+            return;
     }
     m_selectionItemId = itemId;
     m_selectionCoveredIds = itemId.isEmpty() ? QStringList {} : coveredItemIds;
@@ -1075,7 +1095,7 @@ void DownloadManager::resolveCanonicalPathsAsync(const QList<std::shared_ptr<Job
 QString DownloadManager::offlineItemId(const QString& id) const
 {
     const auto job = m_jobs.value(id);
-    if (!job || job->state != QStringLiteral("complete"))
+    if (!job || job->state != QStringLiteral("complete") || job->unavailable)
         return {};
     // Normally resolved at completion or launch; this covers a play that
     // arrives before that resolve lands, or after the job's path changed.
@@ -1224,17 +1244,15 @@ void DownloadManager::restore()
             // resuming reopens it, or starts again from zero if it is gone.
             job->received = partial.open(QIODevice::ReadOnly) ? partial.size() : 0;
         }
-        QFile existing(job->path);
-        if (job->state == QStringLiteral("complete") && !existing.open(QIODevice::ReadOnly)) {
-            job->state = QStringLiteral("failed");
-            job->error = tr("The downloaded file is unavailable. Retry to download again.");
+        if (job->state == QStringLiteral("complete")) {
+            job->unavailable = !QFile(job->path).open(QIODevice::ReadOnly);
+            if (!job->unavailable)
+                complete.push_back(job);
         } else if (job->state == QStringLiteral("preparing") || job->state == QStringLiteral("downloading")
             || job->state == QStringLiteral("queued")) {
             job->state = QStringLiteral("paused");
             job->error.clear();
         }
-        if (job->state == QStringLiteral("complete"))
-            complete.push_back(job);
         m_jobs.insert(job->id, job);
         m_order.push_back(job->id);
     }
