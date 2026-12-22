@@ -224,6 +224,19 @@ class AppleRunnerShare(unittest.TestCase):
                     self.assertEqual(evaluate(mac, names, **values), archs)
                     self.assertEqual(evaluate(sdk, names, **values), sdks)
 
+    def test_a_release_tag_requires_the_intel_mac_suite_to_pass(self):
+        # A master push that reuses queue results builds only arm64, so the tag
+        # is where Intel is first tested; only Apple Silicon may merely warn.
+        text = (ROOT / ".github/workflows/build-artifacts.yml").read_text()
+        step = text.split("- name: Run macOS traditional and real GUI e2e tests", 1)[1].split("\n      - name:", 1)[0]
+        line, = [row for row in step.splitlines() if "continue-on-error:" in row]
+        expression = line.split("${{", 1)[1].rsplit("}}", 1)[0]
+        names = {"inputs.release": "release", "github.ref_type": "reftype", "matrix.arch": "arch"}
+        for arch, warns in (("arm64", True), ("x86_64", False)):
+            with self.subTest(arch=arch):
+                self.assertEqual(evaluate(expression, names, true=True, release=True, reftype="tag", arch=arch), warns)
+        self.assertFalse(evaluate(expression, names, true=True, release=False, reftype="branch", arch="arm64"))
+
     def test_only_a_newer_pull_request_head_cancels_tvos(self):
         (cancel,) = expressions("tvos.yml", "cancel-in-progress")
 

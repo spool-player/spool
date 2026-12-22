@@ -1060,6 +1060,191 @@ void savedAccountDetailFollowsDescribe()
     }
 }
 
+// Optional capabilities: what an install, an unreviewed update and a host
+// update grant, and what waits for the viewer. The provider sees only what is
+// granted.
+void optionalCapabilityApproval()
+{
+    stage("optional capabilities: installs, updates, host updates and the viewer's answer");
+    QTemporaryDir directory;
+    require(directory.isValid(), "optional capability temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    const QString id = QStringLiteral("fixture.test");
+    const QString approvals = QStringLiteral("providers/approvals/1");
+    DatabaseManager database;
+    require(
+        database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "optional capability database opens");
+    const auto package = [&](const char *version, const QJsonArray& required, const QJsonArray& optional) {
+        auto contents = ProviderFixture::withManifest(ProviderFixture::package(id, QLatin1String(version)),
+            { { "capabilities", required }, { "optionalCapabilities", optional } });
+        contents.files["logic/provider.mjs"] = R"JS(
+export function createSource(config, sourceHost) {
+    const all = function(value) { return {capabilities: {search: true, liveTv: value, lanProbe: value}}; };
+    return {
+        describe() { return all(true); },
+        state() { return {capabilities: sourceHost.capabilities}; },
+        withdraw() { sourceHost.emit('capabilitiesChanged', all(false)); return {}; },
+        signOut() { return {}; }
+    };
+}
+)JS";
+        return contents;
+    };
+    const auto open = [&](ProviderRegistry& registry) {
+        registry.setInstallDirectory(installs);
+        registry.loadModules();
+        QCoro::waitFor(registry.restore());
+    };
+    const auto seen = [](ProviderRegistry& registry, const QString& account) {
+        return QCoro::waitFor(registry.callSource(account, "state")).value("capabilities").toMap().keys();
+    };
+    using Names = QStringList;
+    QString alice;
+    {
+        ProviderRegistry registry(&database);
+        open(registry);
+        QCoro::waitFor(registry.install(
+            package("1.0.0", { "search" }, { "liveTv", "fromANewerHost" }), {}, {}, 0, ProviderApproval::Viewer));
+        alice = signIn(registry, QStringLiteral("alice"), QStringLiteral("server"));
+        require(seen(registry, alice) == Names { "liveTv", "search" } && registry.hasCapability(alice, "liveTv"),
+            "a provider the viewer installed gets the optional capabilities this host has, and only those");
+        QCoro::waitFor(registry.callSource(alice, "withdraw"));
+        waitUntil([&] { return !registry.hasCapability(alice, "liveTv"); }, "an optional capability is withdrawn");
+        for (const QVariant& value : registry.modules()) {
+            const QVariantMap row = value.toMap();
+            if (row.value("id") == id)
+                require(row.value("unknownCapabilities").toStringList() == Names { "fromANewerHost" }
+                        && row.value("awaitingCapabilities").toStringList().isEmpty(),
+                    "what this version of Spool does not have is listed, and asks for nothing");
+        }
+
+        // Nobody reviewed this update: it keeps what it had and gains nothing.
+        const auto next = package("1.1.0", {}, { "search", "liveTv", "lanProbe" });
+        require(registry.addedCapabilities(next.manifest) == Names { "lanProbe" },
+            "an update adds the optional capabilities the installed release was not granted");
+        QCoro::waitFor(registry.install(next));
+        waitUntil([&] { return registry.sourceRunning(alice); }, "the updated account runs");
+        require(seen(registry, alice) == Names { "liveTv", "search" }
+                && registry.capabilitiesAwaitingApproval(id) == Names { "lanProbe" },
+            "an unreviewed update waits for the viewer with its new capability, not with ones it already had");
+        registry.declineCapabilities(id, { "lanProbe" });
+        require(registry.capabilitiesAwaitingApproval(id).isEmpty() && seen(registry, alice).size() == 2,
+            "a declined capability stays absent and is not asked for again");
+        require(registry.addedCapabilities(package("1.2.0", {}, { "search", "lanProbe" }).manifest).isEmpty()
+                && registry.addedCapabilities(package("1.2.0", { "lanProbe" }, {}).manifest) == Names { "lanProbe" },
+            "a declined capability holds up no later update, until one requires it");
+    }
+    QCoro::waitFor(database.schemaVersionAsync());
+    const QString recorded = QCoro::waitFor(database.loadSettingAsync(approvals));
+
+    // A host update: the host that installed the package recorded the names it
+    // knew, and liveTv was not among them.
+    const QString older = QStringLiteral(R"({"fixture.test":{"approved":["search"],"declined":[]}})");
+    database.saveSetting(approvals, older);
+    {
+        ProviderRegistry registry(&database);
+        open(registry);
+        waitUntil([&] { return registry.sourceRunning(alice); }, "the account runs after a host update");
+        require(seen(registry, alice) == Names { "search" } && !registry.hasCapability(alice, "liveTv")
+                && registry.capabilitiesAwaitingApproval(id) == Names { "liveTv", "lanProbe" },
+            "a community package does not gain what the new host recognises");
+        registry.approveCapabilities(id, { "liveTv", "groupPlayback" });
+        waitUntil([&] { return registry.hasCapability(alice, "liveTv"); }, "approving restarts the account with it");
+        require(seen(registry, alice) == Names { "liveTv", "search" }
+                && registry.capabilitiesAwaitingApproval(id) == Names { "lanProbe" },
+            "only the names the viewer was shown, and the package asks for, are approved");
+    }
+    {
+        ProviderRegistry registry(&database);
+        open(registry);
+        require(registry.grantedCapabilities(id) == Names { "search", "liveTv" }, "an approval survives a restart");
+    }
+    // A read that fails says nothing about what was approved, so an install
+    // in that session writes nothing over it.
+    const QString approved = QCoro::waitFor(database.loadSettingAsync(approvals));
+    const auto alter = [&](const QString& sql) {
+        {
+            auto other = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("alter"));
+            other.setDatabaseName(directory.filePath(QStringLiteral("state.sqlite")));
+            require(other.open(), "the approvals database opens a second time");
+            QSqlQuery query(other);
+            require(query.exec(sql), "the approvals database is altered");
+            other.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("alter"));
+    };
+    alter(QStringLiteral("ALTER TABLE kv RENAME TO kv_away"));
+    {
+        ProviderRegistry registry(&database);
+        open(registry);
+        alter(QStringLiteral("ALTER TABLE kv_away RENAME TO kv"));
+        QCoro::waitFor(registry.install(
+            package("1.2.0", {}, { "search", "liveTv", "lanProbe" }), {}, {}, 0, ProviderApproval::Viewer));
+    }
+    QCoro::waitFor(database.schemaVersionAsync());
+    require(QCoro::waitFor(database.loadSettingAsync(approvals)) == approved,
+        "approvals that could not be read are not overwritten");
+    database.saveSetting(approvals, older);
+    database.saveSetting(QString(ProviderOriginsKey), QStringLiteral(R"({"fixture.test":{"channel":"official"}})"));
+    {
+        ProviderRegistry registry(&database);
+        open(registry);
+        waitUntil([&] { return registry.sourceRunning(alice); }, "the official account runs after a host update");
+        require(seen(registry, alice) == Names { "lanProbe", "liveTv", "search" }
+                && registry.capabilitiesAwaitingApproval(id).isEmpty(),
+            "an official package gets what the new host recognises without asking");
+    }
+    database.saveSetting(QString(ProviderOriginsKey), QStringLiteral(R"({"fixture.test":{"channel":"community"}})"));
+    database.saveSetting(approvals, QString());
+    {
+        ProviderRegistry registry(&database);
+        open(registry);
+        require(
+            registry.grantedCapabilities(id).contains("liveTv") && registry.capabilitiesAwaitingApproval(id).isEmpty(),
+            "an install without a record is approved for what hosts knew before there were records");
+        QCoro::waitFor(registry.uninstall(id));
+    }
+    require(!recorded.isEmpty() && !QCoro::waitFor(database.loadSettingAsync(approvals)).contains(id),
+        "removing a provider removes what was approved for it");
+}
+
+// SourceHub scopes every item ID with the first eight digits of its account's.
+void newAccountsNeverShareAScope()
+{
+    stage("account IDs: a scope already in use is drawn again");
+    QTemporaryDir directory;
+    require(directory.isValid(), "account ID temporary directory");
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", directory.filePath(QStringLiteral("credentials")).toUtf8());
+    const QString installs = directory.filePath(QStringLiteral("providers"));
+    DatabaseManager database;
+    require(database.initialize(directory.filePath(QStringLiteral("cache.sqlite"))), "account ID database opens");
+    require(ProviderPackage::install(ProviderFixture::package(), installs).has_value(), "account ID fixture installs");
+    // An account whose source did not load comes back with its ID when the
+    // source is installed again.
+    const QString waiting = QStringLiteral("fe000000-0000-4000-8000-000000000000");
+    database.saveSetting(QString(ProviderAccountsKey),
+        QString::fromUtf8(QJsonDocument(
+            QJsonObject { { "format", 2 },
+                { "accounts", QJsonArray { QJsonObject { { "id", waiting }, { "module", "fixture.absent" } } } } })
+                .toJson()));
+    ProviderRegistry registry(&database);
+    registry.setInstallDirectory(installs);
+    registry.loadModules();
+    QCoro::waitFor(registry.restore());
+    require(registry.keptAccountIds().contains(waiting), "the account without its source waits");
+    const QString held = signIn(registry, QStringLiteral("alice"), QStringLiteral("server"));
+    const auto inScope
+        = [](const QString& scope) { return QUuid(scope + QStringLiteral("-0000-4000-8000-000000000001")); };
+    QString free = QStringLiteral("00000000");
+    for (char digit = '1'; free == ProviderRegistry::accountScope(held); ++digit)
+        free.fill(QLatin1Char(digit));
+    QList<QUuid> draws { inScope(ProviderRegistry::accountScope(held)), inScope(waiting.left(8)), inScope(free) };
+    require(registry.newAccountId([&] { return draws.takeFirst(); }) == inScope(free).toString(QUuid::WithoutBraces)
+            && draws.isEmpty(),
+        "a new account never takes the scope of an existing or a waiting one");
+}
+
 SPOOL_TEST_MAIN("provider-registry")
 {
     QCoreApplication app(argc, argv);
@@ -1100,6 +1285,8 @@ SPOOL_TEST_MAIN("provider-registry")
     deviceNameForLaterRuntimes();
     savedAccountDetailFollowsDescribe();
     accountHealth();
+    optionalCapabilityApproval();
+    newAccountsNeverShareAScope();
     stage("legacy migration, sign-in and source calls");
     QTemporaryDir directory;
     require(directory.isValid(), "temporary directory");
@@ -1902,12 +2089,19 @@ export function createSource() {
         "new account offers refresh the existing provider");
     require(hub.capabilities().testFlag(Provider::SpeedTest) && !registry.hasCapability(extendedCarol, "itemActions"),
         "account offers cannot grant undeclared capabilities");
-    for (const QVariant& invalidOffer : { QVariant(QVariantMap { { "suggestions", true }, { "unknown", true } }),
-             QVariant(QVariantMap { { "suggestions", true }, { "speedTest", 1 } }), QVariant(QVariantList {}),
-             QVariant(QStringLiteral("suggestions")), QVariant::fromValue(nullptr) }) {
+    QCoro::waitFor(registry.callSource(
+        extendedCarol, "offers", { { "capabilities", QVariantMap { { "speedTest", true }, { "unknown", true } } } }));
+    waitUntil([&] { return !registry.hasCapability(extendedCarol, "suggestions"); }, "a new offer map arrives");
+    require(registry.hasCapability(extendedCarol, "speedTest") && !registry.hasCapability(extendedCarol, "unknown"),
+        "an offer only a newer host knows is ignored and the known ones stand");
+    QCoro::waitFor(registry.callSource(extendedCarol, "offers",
+        { { "capabilities", QVariantMap { { "suggestions", true }, { "speedTest", true } } } }));
+    waitUntil([&] { return registry.hasCapability(extendedCarol, "suggestions"); }, "and replaced in turn");
+    for (const QVariant& invalidOffer : { QVariant(QVariantMap { { "suggestions", true }, { "speedTest", 1 } }),
+             QVariant(QVariantList {}), QVariant(QStringLiteral("suggestions")), QVariant::fromValue(nullptr) }) {
         QCoro::waitFor(registry.callSource(extendedCarol, "offers", { { "capabilities", invalidOffer } }));
         waitUntil([&] { return !registry.hasCapability(extendedCarol, "suggestions"); },
-            "unknown or malformed offers withdraw the whole account offer");
+            "malformed offers withdraw the whole account offer");
         QCoro::waitFor(registry.callSource(extendedCarol, "offers",
             { { "capabilities", QVariantMap { { "suggestions", true }, { "speedTest", true } } } }));
         waitUntil([&] { return registry.hasCapability(extendedCarol, "suggestions"); },
