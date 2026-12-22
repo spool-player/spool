@@ -314,6 +314,7 @@ private:
     int m_displayLatencyMs = 0;
     QString m_currentAudioOutput;
     bool m_localSettingsLoaded = false;
+    bool m_localReadFailed = false;
     RequestGeneration m_audioOutputLoadGeneration;
     QString m_audioOutputMode = QStringLiteral("auto");
     QString m_renderQuality = QStringLiteral("balanced");

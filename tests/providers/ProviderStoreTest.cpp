@@ -16,6 +16,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSet>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -260,6 +262,31 @@ SPOOL_TEST_MAIN("provider-store")
     registry.setInstallDirectory(directory.filePath(QStringLiteral("providers")));
     registry.loadModules();
     QCoro::waitFor(registry.restore());
+
+    {
+        const QString key = QStringLiteral("providers/origins/1");
+        const QString saved = QStringLiteral(
+            R"({"kept":{"channel":"url","feed":"https://example.test/feed.json","dismissedVersion":"2"}})");
+        QCoro::waitFor(database.saveSettings({ { key, saved } }));
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "origins-fault");
+        db.setDatabaseName(directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail the origins read");
+        ProviderStore store(&registry, &database, &network, QUrl("https://store.test/"));
+        int notices = 0;
+        QObject::connect(&store, &ProviderStore::problem, [&] { ++notices; });
+        // The database worker processes reads in order. Restore the table after the first read.
+        QCoro::waitFor(database.loadSettingAsync(key));
+        require(QSqlQuery(db).exec("ALTER TABLE unavailable RENAME TO kv"), "restore the origins table");
+        store.uninstall("other");
+        QCoro::waitFor(database.loadSettingAsync(key));
+        require(QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8())
+                == QJsonDocument::fromJson(saved.toUtf8()),
+            "an origins read failure cannot erase another source's feed and dismissal");
+        require(notices == 1, "a failed origins read is reported once");
+        db = {};
+        QSqlDatabase::removeDatabase("origins-fault");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
 
     {
         const QUrl pendingBase(QStringLiteral("https://pending.test/"));

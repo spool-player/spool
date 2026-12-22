@@ -732,6 +732,26 @@ SPOOL_TEST_MAIN("settings-controller")
         fault.close();
     }
     QSqlDatabase::removeDatabase(QStringLiteral("facade-fault"));
+    // The start-up snapshot: DatabaseManager::values() answers an empty map when its
+    // SELECT fails (a damaged page, an I/O error), which is not "nothing was saved".
+    {
+        const QString key = QStringLiteral("playback/maxStreamingHeight");
+        const QString overridesKey = QStringLiteral("playback/serverOverrides-v2");
+        SettingsController startup(&database, nullptr, nullptr);
+        QCoro::waitFor(startup.loadLocalAsync());
+        startup.setServerValue(key, QStringLiteral("720"), QStringLiteral("server-a"));
+        startup.setServerValue(key, QStringLiteral("480"), QStringLiteral("server-b"));
+        require(QCoro::waitFor(database.loadSettingAsync(overridesKey)).contains(QStringLiteral("server-b")),
+            "each server's limit was saved");
+        int warnings = 0;
+        QObject::connect(&startup, &SettingsController::errorOccurred, [&] { ++warnings; });
+        startup.applyLocalValues({});
+        startup.applyLocalValues({});
+        startup.setServerValue(key, QStringLiteral("1080"), QStringLiteral("server-a"));
+        require(QCoro::waitFor(database.loadSettingAsync(overridesKey)).contains(QStringLiteral("server-b")),
+            "a failed start-up settings read must not drop the other servers' limits");
+        require(warnings == 1, "a failed read explains once why settings cannot be saved");
+    }
     database.shutdown();
     return EXIT_SUCCESS;
 }

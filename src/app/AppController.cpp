@@ -663,6 +663,10 @@ QCoro::Task<void> AppController::initializeAsync()
         co_return;
     }
 
+    if (startupState.values.isEmpty()) {
+        setStartupError(tr("Spool couldn't read your saved settings. Restart Spool to try again."));
+        co_return;
+    }
     QString deviceId = std::move(startupState.deviceId);
     if (deviceId.isEmpty()) {
         deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);

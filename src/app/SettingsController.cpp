@@ -371,7 +371,7 @@ void SettingsController::retainServerOverrides(const QStringList& accountIds)
 
 void SettingsController::persistServerOverrides()
 {
-    if (m_database)
+    if (m_database && !m_localReadFailed)
         m_database->saveSetting(QString::fromLatin1(kServerOverridesKey),
             QString::fromUtf8(QJsonDocument::fromVariant(m_serverOverrides).toJson(QJsonDocument::Compact)));
     emit serverOverridesChanged();
@@ -486,6 +486,14 @@ QString SettingsController::stepDownRenderQuality()
 
 void SettingsController::applyLocalValues(const QVariantMap& storedValues)
 {
+    // A successful snapshot includes even the keys that have never been saved.
+    if (storedValues.isEmpty()) {
+        if (!std::exchange(m_localReadFailed, true))
+            emit errorOccurred(
+                tr("Spool couldn't read your settings. Changes won't be saved. Restart Spool to try again."));
+        return;
+    }
+    m_localReadFailed = false;
     m_serverOverrides.clear();
     const auto storedOverrides
         = QJsonDocument::fromJson(storedValues.value(QString::fromLatin1(kServerOverridesKey)).toByteArray())
@@ -635,7 +643,7 @@ void SettingsController::loadSubtitleLanguages() const
 
 void SettingsController::completePlayerControlTooltipSession()
 {
-    if (m_playerControlTooltipSessions >= kPlayerControlTooltipSessionLimit)
+    if (m_localReadFailed || m_playerControlTooltipSessions >= kPlayerControlTooltipSessionLimit)
         return;
     ++m_playerControlTooltipSessions;
     m_database->saveSetting(
@@ -659,6 +667,8 @@ void SettingsController::submitValues(QVariantMap values, ChangeOrigin origin)
 QCoro::Task<void> SettingsController::applyValues(
     QVariantMap values, ChangeOrigin origin, QVariantMap additionalSerializedSettings)
 {
+    if (m_localReadFailed)
+        co_return;
     if (origin == ChangeOrigin::Preview) {
         for (auto it = values.cbegin(); it != values.cend(); ++it)
             previewValue(it.key(), it.value());

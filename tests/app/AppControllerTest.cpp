@@ -994,6 +994,19 @@ SPOOL_TEST_MAIN("app-controller")
 #endif
     QGuiApplication application(argc, argv);
     std::setlocale(LC_NUMERIC, "C"); // mpv refuses any other.
+    {
+        Fixture f;
+        auto db = QSqlDatabase::addDatabase("QSQLITE", "startup-read");
+        db.setDatabaseName(f.directory.filePath("state.sqlite"));
+        require(db.open() && QSqlQuery(db).exec("ALTER TABLE kv RENAME TO unavailable"), "fail startup snapshot");
+        f.app->initialize();
+        waitUntil([&] { return f.app->initialized() || !f.app->startupError().isEmpty(); }, "startup settles");
+        require(!f.app->initialized() && !f.app->startupError().isEmpty(),
+            "a failed settings read stops startup before creating a new identity");
+        require(QSqlQuery(db).exec("ALTER TABLE unavailable RENAME TO kv"), "restore settings");
+        db = {};
+        QSqlDatabase::removeDatabase("startup-read");
+    }
     shuffleStartsAnywhere();
     remoteControlSwitchRefusesOtherDevices();
     shuffleToRemoteKeepsLocalQueue();

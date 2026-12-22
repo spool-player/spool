@@ -1335,7 +1335,10 @@ QCoro::Task<StartupState> DatabaseManager::loadStartupStateAsync(QStringList key
     co_return co_await workerTask(worker, [worker, keys, initialization]() {
         if (!worker || !initialization.result())
             return StartupState {};
-        return StartupState { worker->value(QStringLiteral("client/deviceId")).toString(), worker->values(keys) };
+        const auto deviceKey = QStringLiteral("client/deviceId");
+        auto values = worker->values(keys + QStringList { deviceKey });
+        const auto deviceId = values.take(deviceKey).toString();
+        return StartupState { deviceId, std::move(values) };
     });
 }
 

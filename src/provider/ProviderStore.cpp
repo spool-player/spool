@@ -291,11 +291,18 @@ QCoro::Task<void> ProviderStore::loadOrigins()
     if (m_originsLoaded)
         co_return;
     QPointer<ProviderStore> guard(this);
-    const QString stored = co_await m_database->loadSettingAsync(kOriginsKey);
+    const auto values = co_await m_database->loadValuesAsync(QStringList { kOriginsKey });
     // Two callers may race here; the first one to finish wins.
     if (!guard || m_originsLoaded)
         co_return;
-    const QJsonObject root = QJsonDocument::fromJson(stored.toUtf8()).object();
+    const auto stored = values.value(kOriginsKey).toByteArray();
+    const auto document = QJsonDocument::fromJson(stored);
+    if (values.isEmpty() || (!stored.isEmpty() && !document.isObject())) {
+        if (!std::exchange(m_originsReadReported, true))
+            reportProblem(tr("Spool couldn't read your sources' update settings. Try again later."));
+        co_return;
+    }
+    const auto root = document.object();
     for (auto it = root.begin(); it != root.end(); ++it) {
         const QJsonObject origin = it.value().toObject();
         const QString channel = origin.value(QStringLiteral("channel")).toString();
@@ -963,7 +970,7 @@ void ProviderStore::uninstall(const QString& id)
     const auto remove = [](ProviderStore *self, QString id) -> QCoro::Task<void> {
         QPointer<ProviderStore> guard(self);
         co_await self->loadOrigins();
-        if (!guard || !self->m_registry)
+        if (!guard || !self->m_registry || !self->m_originsLoaded)
             co_return;
         self->m_origins.remove(id);
         self->m_records.remove(id);
@@ -1194,7 +1201,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
     co_await loadOrigins();
     if (!guard)
         co_return;
-    if (generation != m_inspectionGeneration) {
+    if (!m_originsLoaded || generation != m_inspectionGeneration) {
         m_inspecting = false;
         setBusy(QStringLiteral("file"), {});
         emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
@@ -1444,6 +1451,8 @@ QCoro::Task<void> ProviderStore::installEntry(
     QPointer<ProviderStore> guard(this);
     co_await loadOrigins();
     if (!guard)
+        co_return;
+    if (!m_originsLoaded)
         co_return;
     const auto refused = [background, &id](const char *code) {
         if (background)
@@ -1994,6 +2003,8 @@ QCoro::Task<void> ProviderStore::checkAsync(QString trigger)
 
 void ProviderStore::saveOrigins()
 {
+    if (!m_originsLoaded)
+        return;
     QJsonObject root;
     for (auto it = m_origins.cbegin(); it != m_origins.cend(); ++it)
         root.insert(it.key(),
