@@ -34,7 +34,8 @@ Item {
                                          === Image.Error
 
     function artworkSource(url) {
-        if (url.indexOf("http://") === 0 || url.indexOf("https://") === 0 || url.indexOf("spool-thumbnail:") === 0)
+        if (url.indexOf("http://") === 0 || url.indexOf("https://") === 0 || url.indexOf("spool-thumbnail:") === 0
+                || url.indexOf("spool-artwork:") === 0)
             return "image://artwork/" + encodeURIComponent(url)
         return url
     }
