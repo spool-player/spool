@@ -221,9 +221,14 @@ void DownloadManager::setEnabled(bool enabled)
         return;
     const QPointer<DownloadManager> guard(this);
     m_enabled = enabled;
-    if (!enabled)
-        cancelAll();
-    else
+    if (!enabled) {
+        const auto ids = m_order;
+        for (const auto& id : ids) {
+            pause(id);
+            if (!guard)
+                return;
+        }
+    } else
         m_problem.clear();
     if (guard)
         emit enabledChanged();

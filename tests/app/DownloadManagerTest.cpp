@@ -371,6 +371,11 @@ export function createSource(config, sourceHost) {
             "pause persists partial file, offset and validators");
         require(!readFile(QDir(ledger).filePath("downloads.json")).contains("account-secret"),
             "manifest never retains negotiated credentials");
+        downloads->setEnabled(false);
+        require(QFileInfo(saved.value("temporary").toString()).size() == offset
+                && downloads->statusFor(item).value("state") == "paused",
+            "turning Allow downloads off keeps a partial download and its row");
+        downloads->setEnabled(true);
         downloads->resume(pausedId);
         require(completedBytes(item) == media, "206 pause/resume appends exact bytes");
         require(requests[path].size() == 2
@@ -665,7 +670,13 @@ export function createSource(config, sourceHost) {
         waitUntil([&] { return downloads.statusFor(cancelItem).value("received").toLongLong() > 0; },
             "cancel transfer starts");
         const QString cancelledId = downloads.statusFor(cancelItem).value("id").toString();
+        const auto received = downloads.statusFor(cancelItem).value("received");
         downloads.setEnabled(false);
+        downloads.resume(cancelledId);
+        require(downloads.statusFor(cancelItem).value("state") == "paused"
+                && downloads.statusFor(cancelItem).value("received") == received,
+            "turning downloads off pauses a transfer and blocks resume without losing progress");
+        downloads.cancel(cancelledId);
         require(downloads.statusFor(cancelItem).value("state").toString() == "cancelled",
             "cancel is explicit and terminal");
         require(QDir(destination).entryList(QDir::Files).size() == 1,
