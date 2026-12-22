@@ -382,6 +382,71 @@ void excludedLocalEditSurvivesReEnabling()
         "a change made while a setting was excluded survives re-enabling its sync");
 }
 
+void conflictsAfterSyncPause()
+{
+    Server server;
+    const auto account = server.add("both");
+    const auto labels = QStringLiteral("theme/railLabels");
+    const auto language = QStringLiteral("audio/language");
+    const auto french = QLocale::languageToCode(QLocale::French, QLocale::ISO639Part2);
+    const auto german = QLocale::languageToCode(QLocale::German, QLocale::ISO639Part2);
+    {
+        Replica first(server, "paused");
+        first.start();
+        first.edit(labels, "Always"); // Still unsent when sync stops.
+        first.sync->setEnabled(false);
+        first.edit(language, french);
+        first.database.flush();
+    }
+    Replica other(server, "other");
+    other.start();
+    other.edit(labels, "Never");
+    other.edit(language, german);
+    other.edit("theme/reducedMotion", true);
+    other.cycle();
+    {
+        Replica resumed(server, "paused");
+        resumed.load();
+        resumed.sync->setEnabled(true);
+        resumed.cycle();
+        resumed.cycle();
+        const auto conflicts = resumed.sync->settingConflicts();
+        require(conflicts.size() == 2 && conflicts.value(labels).toMap().value("device") == "Always"
+                && conflicts.value(labels).toMap().value("account") == "Never"
+                && conflicts.value(language).toMap().value("device") == "French"
+                && conflicts.value(language).toMap().value("account") == "German",
+            "sync resumption asks about both native and document edits after a restart");
+        require(resumed.settings->value("theme/reducedMotion").toBool() && resumed.settings->value(labels) == "Always"
+                && resumed.settings->value(language) == french && remoteValue(server.stats(account), labels) == "Never"
+                && server.stats(account).value("native").toMap().value("audioLanguage") == german,
+            "unopposed changes flow while conflicts leave both copies untouched");
+    }
+    Replica restarted(server, "paused");
+    restarted.start();
+    require(restarted.sync->settingConflicts().size() == 2, "unanswered choices survive a restart");
+    restarted.sync->resolveSettingConflict(labels, false);
+    restarted.sync->resolveSettingConflict(language, true);
+    restarted.cycle();
+    require(restarted.settings->value(labels) == "Never" && remoteValue(server.stats(account), labels) == "Never"
+            && server.stats(account).value("native").toMap().value("audioLanguage") == french
+            && restarted.sync->settingConflicts().isEmpty(),
+        "each answer selects only that setting's winner");
+    restarted.sync->setSettingEnabled(labels, false);
+    restarted.edit(labels, "Always");
+    other.edit(labels, "On focus");
+    other.cycle();
+    restarted.sync->resetSettingOverrides();
+    restarted.cycle();
+    require(restarted.sync->settingConflicts().contains(labels), "reset asks again on a later conflict");
+    other.edit(labels, "Never");
+    other.cycle();
+    restarted.sync->resolveSettingConflict(labels, true);
+    restarted.cycle();
+    require(
+        restarted.sync->settingConflicts().contains(labels) && remoteValue(server.stats(account), labels) == "Never",
+        "a choice cannot overwrite another change made since the prompt");
+}
+
 void optOutSourceAndRestart()
 {
     Server server;
@@ -404,8 +469,13 @@ void optOutSourceAndRestart()
     replica->sync->setSettingEnabled("theme/reducedMotion", true);
     replica->cycle();
     require(replica->settings->value("theme/reducedMotion").toBool()
-            && remoteValue(server.stats(a), "theme/reducedMotion").toBool(),
-        "re-enable stamps the excluded edit after the latest remote clock");
+            && !remoteValue(server.stats(a), "theme/reducedMotion").toBool()
+            && replica->sync->settingConflicts().contains("theme/reducedMotion"),
+        "a newer account stamp waits for a choice when the excluded setting was edited");
+    replica->sync->resolveSettingConflict("theme/reducedMotion", true);
+    replica->cycle();
+    require(remoteValue(server.stats(a), "theme/reducedMotion").toBool() && replica->sync->settingConflicts().isEmpty(),
+        "choosing this device sends the excluded edit");
     replica->edit("theme/reducedMotion", false);
     replica->cycle();
 
@@ -1460,6 +1530,7 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     weakConvergenceAndCas();
     unsentEditSurvivesSyncPause();
     excludedLocalEditSurvivesReEnabling();
+    conflictsAfterSyncPause();
     optOutSourceAndRestart();
     invalidLocalState();
     removalDuringLoad();

@@ -36,6 +36,15 @@ TestCase {
             anchors.fill: parent
             visible: false
         }
+        Shell.KeyRouter {
+            anchors.fill: parent
+            activeTarget: conflictPrompt.item
+            focus: conflictPrompt.active
+            Shell.SettingsConflictPrompt {
+                id: conflictPrompt
+                syncController: SettingsSync
+            }
+        }
         Shell.ProviderSurface {
             id: surface
             anchors.fill: parent
@@ -197,15 +206,46 @@ TestCase {
         cycle()
         compare(Settings.values["theme/reducedMotion"], false)
         compare(record("first", "theme/reducedMotion"), true)
+        Settings.setValue("theme/railLabels", "Always")
+        tryCompare(Settings.values, "theme/railLabels", "Always")
+        Integration.changeAccountSetting("first", "theme/railLabels", "Never")
         SettingsSync.resetSettingOverrides()
         cycle()
         verify(!SettingsSync.customized)
         verify(state("theme/reducedMotion").enabled)
-        // Resetting exclusions sends the edit made on this device.
+        // Only reduced motion changed here alone. Navigation labels changed on both devices.
+        compare(record("first", "theme/railLabels"), "Never")
+        compare(Settings.values["theme/railLabels"], "Always")
+        tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
+        const description = conflictPrompt.item.Accessible.description
+        for (const text of ["Navigation labels", "This device · Always", "Account · Never"])
+            verify(description.includes(text), description)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !conflictPrompt.active)
+        compare(SettingsSync.status, "conflict")
+        compare(record("first", "theme/railLabels"), "Never")
+        cycle()
+        tryVerify(() => conflictPrompt.item && conflictPrompt.item.buttons[0].activeFocus)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => !conflictPrompt.active && Settings.values["theme/railLabels"] === "Never")
         compare(Settings.values["theme/reducedMotion"], false)
         tryVerify(() => !record("first", "theme/reducedMotion") && state("theme/reducedMotion").status === "synced",
         10000)
         verify(!state("playback/maxStreamingHeight").enabled)
+
+        SettingsSync.setSettingEnabled("theme/railLabels", false)
+        Settings.setValue("theme/railLabels", "Always")
+        Integration.changeAccountSetting("first", "theme/railLabels", "On focus")
+        SettingsSync.setSettingEnabled("theme/railLabels", true)
+        cycle()
+        tryVerify(() => conflictPrompt.item)
+        const keepHere = conflictPrompt.item.buttons[1]
+        const touch = touchEvent(keepHere)
+        touch.press(0, keepHere).commit()
+        touch.release(0, keepHere).commit()
+        tryVerify(() => !conflictPrompt.active && record("first", "theme/railLabels") === "Always", 10000)
 
         // Account replacement during a delayed HTTP snapshot cannot apply A's
         // in-flight response to B or alter the explicitly selected sync source.

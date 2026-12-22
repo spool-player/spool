@@ -34,7 +34,8 @@ FocusScope {
                                                  unsupported: "Choose account",
                                                  offline: "Retry now",
                                                  error: "Retry now",
-                                                 saveFailed: "Retry saving"
+                                                 saveFailed: "Retry saving",
+                                                 conflict: "Review changes"
                                              })[status] || ""
     readonly property var categories: {
         const groups = []
@@ -96,7 +97,7 @@ FocusScope {
             shell.openProviderScreen(accountController.beginSetup(account.moduleId))
         else if ((status === "inactive" || status === "failed") && account)
             accountController.useAccount(account.id)
-        else if (status === "offline" || status === "error" || status === "saveFailed")
+        else if (status === "offline" || status === "error" || status === "saveFailed" || status === "conflict")
             syncController.retry()
         else
             openAccountPicker()

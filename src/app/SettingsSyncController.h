@@ -35,6 +35,7 @@ class SettingsSyncController final : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString problemDetail READ problemDetail NOTIFY changed)
     Q_PROPERTY(bool customized READ customized NOTIFY changed)
+    Q_PROPERTY(QVariantMap settingConflicts READ settingConflicts NOTIFY changed)
     Q_PROPERTY(bool accountChangePending READ accountChangePending NOTIFY changed)
     Q_PROPERTY(QString pendingAccountId READ pendingAccountId NOTIFY changed)
     Q_PROPERTY(QString accountChangeWarning READ accountChangeWarning NOTIFY changed)
@@ -95,6 +96,9 @@ public:
     Q_INVOKABLE void setSettingEnabled(const QString& key, bool enabled);
     Q_INVOKABLE void setSettingsEnabled(const QStringList& keys, bool enabled);
     Q_INVOKABLE void resetSettingOverrides();
+    QVariantMap settingConflicts() const;
+    Q_INVOKABLE void resolveSettingConflict(const QString& key, bool keepDevice);
+    Q_INVOKABLE void deferSettingConflicts();
     Q_INVOKABLE void setAudioFilterRecoveryEnabled(bool enabled);
     // "account", "device" or "merge": how this device's audio chains meet the
     // account's when they first differ.
@@ -167,6 +171,7 @@ private:
     void committed(const QVariantMap& values);
     void persistenceFailed();
     void setIntent(const QString& key, const QVariant& value, bool provisional);
+    bool needsChoice(const QString& key, QVariantMap& row, const SettingsSyncDocument::Entry& observed);
     void observeDocument(const Entries& observed, const QMap<QString, quint64>& readGenerations);
     Entries documentToWrite(const Entries& observed) const;
     QVariantMap applications(const QVariantMap& candidates);
@@ -239,7 +244,11 @@ private:
     QString m_storageProblem;
     QVariantMap m_overrides;
     QVariantMap m_keys;
+    // Only observed account entries belong here. Pending local stamps live
+    // with their intents so a pause cannot hide the last account clock.
     Entries m_replica;
+    Entries m_conflicts;
+    bool m_conflictsDeferred = false;
     QString m_counter = QStringLiteral("0");
     QSet<QString> m_nativeWritable;
     bool m_nativeKnown = false;

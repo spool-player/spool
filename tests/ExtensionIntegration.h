@@ -152,6 +152,17 @@ public:
     {
         return states.value(identity);
     }
+    Q_INVOKABLE void changeAccountSetting(QString identity, QString key, QVariant value)
+    {
+        auto& state = states[identity];
+        auto document = state.value("document").toMap();
+        auto entries = document.value("entries").toMap();
+        const auto clock = entries.value(key).toMap().value("clock").toULongLong() + 100000;
+        entries.insert(key,
+            QVariantMap { { "value", value }, { "clock", QString::number(clock) }, { "nonce", QString(32, 'a') } });
+        document.insert("entries", entries);
+        state.insert("document", document);
+    }
     Q_INVOKABLE void setReadDelay(int delay)
     {
         delayRead = delay;
