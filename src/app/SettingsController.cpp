@@ -595,8 +595,7 @@ void SettingsController::applyLocalValues(const QVariantMap& storedValues)
     if (!alreadyReported && !m_unreadableSettings.isEmpty())
         emit errorOccurred(m_unreadableSettings.contains(QLatin1String(AudioFilters::ProfileKey))
                 ? tr("Spool couldn't read your saved audio chains. They're unchanged and editing is off this session.")
-                : tr("Spool couldn't read some settings. It will use defaults this session and keep your saved "
-                     "values."));
+                : tr("Spool couldn't read some settings. Your saved values are kept until you change them."));
     bool tooltipCountValid = false;
     const int tooltipSessions
         = storedValues.value(QString::fromLatin1(kPlayerControlTooltipSessionsKey)).toInt(&tooltipCountValid);
@@ -701,7 +700,9 @@ QCoro::Task<void> SettingsController::applyValues(
     QVariantMap normalized;
     for (auto it = values.cbegin(); it != values.cend(); ++it) {
         const SettingSpec *spec = findSettingSpec(it.key());
-        if (!spec || !spec->persisted || !settingReadable(it.key()))
+        if (!spec || !spec->persisted
+            || (!settingReadable(it.key())
+                && (origin != ChangeOrigin::User || spec->target == SettingTarget::AudioFilters)))
             continue;
         if (spec->target == SettingTarget::AudioFilters && !settingAcceptsValue(*spec, it.value()))
             continue;
@@ -739,7 +740,9 @@ QCoro::Task<void> SettingsController::applyValues(
             m_pendingApplications.remove(it.key());
             serialized.insert(applicationKey(it.key()), QString());
         }
-        if (value(it.key()) == it.value() && !hadPending)
+        // Picking the fallback explicitly also replaces an unreadable value.
+        const bool replacing = m_unreadableSettings.remove(it.key());
+        if (!replacing && value(it.key()) == it.value() && !hadPending)
             continue;
         m_commitGenerations.insert(it.key(), generation);
         changed.insert(it.key(), it.value());

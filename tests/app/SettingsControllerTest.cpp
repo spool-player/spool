@@ -768,8 +768,7 @@ SPOOL_TEST_MAIN("settings-controller")
             "an unreadable audio profile is reported and refuses edits through the editor and settings");
         QCoro::waitFor(database.saveSettings({ { key, QString() } }));
     }
-    // A value written by a newer Spool that this build cannot represent: the
-    // repository rule is to leave it alone for that build, not rewrite it.
+    // Only an explicit edit can replace a newer build's unreadable setting.
     {
         const QString key = QStringLiteral("playback/maxStreamingHeight");
         QCoro::waitFor(database.saveSettings({ { key, QStringLiteral("1440") } }));
@@ -778,6 +777,18 @@ SPOOL_TEST_MAIN("settings-controller")
         require(older.value(key).toString() == QStringLiteral("0"), "use the default for an unknown height");
         require(QCoro::waitFor(database.loadSettingAsync(key)) == QStringLiteral("1440"),
             "a setting value this build does not know is left alone, not rewritten as the default");
+        QCoro::waitFor(older.applyValues({ { key, "1080" } }, Spool::ChangeOrigin::RemoteSync));
+        require(!older.settingReadable(key) && QCoro::waitFor(database.loadSettingAsync(key)) == "1440",
+            "sync cannot overwrite an unreadable value");
+        QCoro::waitFor(older.applyValues({ { key, "720" } }, Spool::ChangeOrigin::User));
+        require(older.settingReadable(key) && older.value(key) == "720"
+                && QCoro::waitFor(database.loadSettingAsync(key)) == "720",
+            "the viewer can replace an unreadable setting and resume syncing it");
+        QCoro::waitFor(database.saveSettings({ { key, "1440" } }));
+        QCoro::waitFor(older.loadLocalAsync());
+        QCoro::waitFor(older.applyValues({ { key, "0" } }, Spool::ChangeOrigin::User));
+        require(older.settingReadable(key) && QCoro::waitFor(database.loadSettingAsync(key)) == "0",
+            "explicitly picking the fallback value also replaces the unreadable setting");
         QCoro::waitFor(database.saveSettings({ { key, QString() } }));
     }
     // A custom mpv configuration folder that is only unavailable this launch
