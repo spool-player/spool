@@ -169,6 +169,7 @@ probe_pm() {
 }
 SPOOL_E2E_ANDROID_TV=
 leanback_feature=
+android_path=
 while ((SECONDS < deadline)); do
   if android_path="$(probe_pm path android)" && [[ "$android_path" == package:?* ]]; then
     # pm has-feature returns status 1 for a genuine negative answer.
