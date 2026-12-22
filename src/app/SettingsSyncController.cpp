@@ -405,8 +405,9 @@ QString SettingsSyncController::status() const
             return QStringLiteral("error");
         if (busy())
             return QStringLiteral("syncing");
-        for (const auto& value : m_keys)
-            if (value.toMap().contains(QStringLiteral("intent")))
+        for (auto it = m_keys.cbegin(); it != m_keys.cend(); ++it)
+            if (it.value().toMap().contains(QStringLiteral("intent"))
+                && keyEnabled(it.key(), m_settings->value(it.key())))
                 return QStringLiteral("pending");
         return QStringLiteral("synced");
     }

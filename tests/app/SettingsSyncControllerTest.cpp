@@ -373,6 +373,7 @@ void excludedLocalEditSurvivesReEnabling()
     replica.cycle();
     require(!replica.settings->value("theme/reducedMotion").toBool(), "the local change stays while excluded");
     require(remoteValue(server.stats(account), "theme/reducedMotion").toBool(), "an excluded setting is never pushed");
+    require(replica.sync->status() == "synced", "an excluded edit does not leave sync permanently pending");
     // Turning that setting's sync back on must not throw the change away.
     replica.sync->setSettingEnabled("theme/reducedMotion", true);
     replica.cycle();

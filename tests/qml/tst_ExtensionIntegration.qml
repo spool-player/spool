@@ -201,7 +201,10 @@ TestCase {
         cycle()
         verify(!SettingsSync.customized)
         verify(state("theme/reducedMotion").enabled)
-        compare(Settings.values["theme/reducedMotion"], true)
+        // Resetting exclusions sends the edit made on this device.
+        compare(Settings.values["theme/reducedMotion"], false)
+        tryVerify(() => !record("first", "theme/reducedMotion") && state("theme/reducedMotion").status === "synced",
+        10000)
         verify(!state("playback/maxStreamingHeight").enabled)
 
         // Account replacement during a delayed HTTP snapshot cannot apply A's
