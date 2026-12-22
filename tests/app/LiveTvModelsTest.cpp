@@ -181,6 +181,7 @@ public:
             QTimer::singleShot(0, [done] { done->finish(); });
         auto future = done->future();
         co_await qCoro(future).waitForFinished();
+        co_return {};
     }
 };
 
