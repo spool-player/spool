@@ -1344,28 +1344,38 @@ void retryFailedLooseFile(const QString& directory, NativeAppWindow& window)
     const QUrl first(SpoolTests::audioSession(directory, "first", 1).url);
     const QUrl missing = QUrl::fromLocalFile(QDir(directory).filePath("missing.wav"));
     const QUrl tail(SpoolTests::audioSession(directory, "tail", 3).url);
+    int errors = 0;
+    QObject::connect(&app, &AppController::toastMessage, [&](const QString&, bool error) {
+        if (error)
+            ++errors;
+    });
     app.playExternalFiles({ first, missing, tail }, false, 0, true);
-    waitUntil([&] { return !player.sessionActive(); }, "the missing second file ends playback");
-    require(retryAvailable() && player.title() == "missing.wav",
-        "a failed entry stays available for retry instead of silently skipping to the tail");
+    waitUntil([&] { return !player.sessionActive() || (player.fileLoaded() && player.title() == "tail.wav"); },
+        "the missing middle file is skipped");
+    require(player.sessionActive() && !retryAvailable() && errors == 1,
+        "a broken entry reports a plain error and the following track plays");
+    app.stopPlayback();
+    app.playExternalFiles({ first, missing }, false, 0, true);
+    waitUntil([&] { return !player.sessionActive(); }, "a missing final entry ends playback");
+    require(retryAvailable() && player.title() == "missing.wav", "the last failed entry is retryable");
     SpoolTests::audioSession(directory, "missing", 10);
     app.retryPlayback();
     require(app.playbackRetrying() && !retryAvailable(), "local retry consumes the action once");
     waitUntil([&] { return player.fileLoaded(); }, "the repaired file plays");
     const auto entries = player.localPlaylistEntries();
-    require(!app.playbackRetrying() && player.title() == "missing.wav" && entries.size() == 2
-            && entries.last().toMap().value("title") == "tail.wav",
-        "retry starts with the failed file and keeps the remaining entries");
+    require(!app.playbackRetrying() && player.title() == "missing.wav" && entries.size() == 1,
+        "retry starts with the failed final file");
     app.stopPlayback();
 
     const QUrl unavailable = QUrl::fromLocalFile(QDir(directory).filePath("unavailable.wav"));
-    app.playExternalFiles({ unavailable, tail }, false, 70'000'000, true);
+    app.playExternalFiles({ unavailable }, false, 70'000'000, true);
     waitUntil([&] { return !player.sessionActive() && retryAvailable(); }, "missing loose file fails");
     SpoolTests::audioSession(directory, "unavailable", 15);
     app.retryPlayback();
     waitUntil([&] { return player.sampledPositionSeconds().has_value(); }, "loose retry begins playing");
     require(player.sampledPositionSeconds().value_or(0) >= 6.9, "loose retry resumes at seven seconds");
     require(player.title() == "unavailable.wav" && player.positionSeconds() < 9, "the same file resumes");
+    app.playExternalFiles({ tail }, true, 0, true);
     player.stepLocalPlaylist(1);
     waitUntil(
         [&] {

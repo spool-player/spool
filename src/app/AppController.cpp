@@ -195,6 +195,9 @@ AppController::AppController(
         else
             m_playQueue->clear();
     });
+    connect(m_player, &PlayerController::localEntrySkipped, this, [this](const QString& message) {
+        showErrorToast(Diagnostics::userError(message, UserErrorFormatter::Context::Playback));
+    });
     connect(m_player, &PlayerController::localEntryEnded, this, [this] {
         // mpv clears the playlist before the failure notification arrives.
         if (!m_player->errorText().isEmpty())
@@ -564,7 +567,7 @@ AppController::AppController(
     connect(m_player, &PlayerController::playbackStateChanged, this, [this]() {
         // The old renderer can still report state while a replacement is
         // negotiating. A new render failure must re-enable its own button.
-        if (m_playbackRetrying && m_busy)
+        if (m_busy && (m_playbackRetrying || m_qualityFallbackBitrate >= 0))
             return;
         if (m_player->fileLoaded() && m_player->errorText().isEmpty())
             m_qualityFallbackBitrate = -1;
@@ -578,7 +581,9 @@ AppController::AppController(
     });
     connect(m_player, &PlayerController::streamSelectionChanged, this,
         [this](int audioStreamIndex, int subtitleStreamIndex) {
-            // Kept so a quality change can renegotiate onto the same tracks.
+            // A previous item may still be playing behind a failed negotiation.
+            if (m_player->playbackItemId() != m_activePlaybackItem.id)
+                return;
             m_activeAudioStreamIndex = audioStreamIndex;
             m_activeSubtitleStreamIndex = subtitleStreamIndex;
         });
@@ -604,22 +609,10 @@ AppController::AppController(
                 m_retryPositionTicks = positionTicks;
             // A quality the server cannot deliver should cost the viewer the
             // quality, not the thing they were watching.
-            if (!syncPlayActive && m_qualityFallbackBitrate >= 0) {
-                const qint64 restoredBitrate = m_qualityFallbackBitrate;
-                const int restoredHeight = m_qualityFallbackHeight;
-                m_qualityFallbackBitrate = -1;
-                m_qualityFallbackHeight = 0;
-                if (m_quality)
-                    m_quality->setOverride(restoredBitrate, restoredHeight);
-                else {
-                    m_genericBitrateOverride = restoredBitrate;
-                    m_genericHeightOverride = restoredHeight;
-                }
-                emit streamingQualityChanged();
+            if (restorePreviousQuality() && !syncPlayActive) {
                 const MovieItem resumeItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
-                setPlaybackRetrying(true);
                 setBusy(true, QStringLiteral("Restoring the previous quality…"));
-                showErrorToast(QStringLiteral("That quality could not be played; keeping the previous one."));
+                setPlaybackRetrying(true);
                 Async::runScoped(
                     this,
                     startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, false, retryMute),
@@ -643,9 +636,8 @@ AppController::AppController(
             m_codecFallbackAttempted = true;
             const MovieItem retryItem = PlaybackFailurePolicy::retryItem(m_activePlaybackItem, positionTicks);
             m_player->teardownMpv();
-            setPlaybackRetrying(true);
             setBusy(true, QStringLiteral("Trying a compatible server stream…"));
-            showToast(QStringLiteral("Direct playback was not supported; retrying once with server transcoding."));
+            setPlaybackRetrying(true);
             Async::runScoped(
                 this, startPlayback(retryItem, false, true, audioStreamIndex, subtitleStreamIndex, false, retryMute),
                 []() {}, [this](const std::exception_ptr& error) { playbackStartFailed(error); },
@@ -1040,6 +1032,7 @@ RequestGeneration::Token AppController::cancelPendingPlaybackRequests(bool cance
     // Item details, album/episode expansion and negotiation are stages of the
     // same play request. A newer request or Stop retires every earlier stage.
     const auto generation = m_playbackLoadGeneration.next();
+    m_qualityFallbackBitrate = -1;
     ++m_albumQueueGeneration;
     ++m_episodeQueueGeneration;
     m_episodeQueuePending = false;
@@ -1970,6 +1963,12 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
     } catch (const std::exception&) {
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
+        // An unresolved new item has no tracks of its own. A failed source
+        // switch, by contrast, returns to the copy that is still playing.
+        if (!restartActive && !carriedTracks && audioStreamIndex == -2 && subtitleStreamIndex == -2) {
+            m_activeAudioStreamIndex = -2;
+            m_activeSubtitleStreamIndex = -2;
+        }
         // The channel before this one is already gone; nothing is left to
         // play behind the error.
         if (liveChannel && m_player->liveStreamReleased())
@@ -2025,8 +2024,12 @@ QCoro::Task<void> AppController::startPlayback(MovieItem playItem, bool startPau
         if (!guard || !m_playbackLoadGeneration.isCurrent(generation))
             co_return;
     }
-    m_activeAudioStreamIndex = session.audioStreamIndex;
-    m_activeSubtitleStreamIndex = session.subtitleStreamIndex;
+    // A session's -1 defaults are not track choices. Keep the requested
+    // indexes until streamSelectionChanged reports this item's actual tracks.
+    if (!forceTranscode) {
+        m_activeAudioStreamIndex = audioStreamIndex;
+        m_activeSubtitleStreamIndex = subtitleStreamIndex;
+    }
     session.repeatMode = inGroup() ? QString() : m_playQueue->repeatMode();
     session.shuffled = m_playQueue->shuffled();
     m_activeMediaSourceId = session.mediaSourceId;
@@ -2239,8 +2242,13 @@ void AppController::playbackStartFailed(const std::exception_ptr& error)
     setPlaybackRetrying(false);
     setBusy(false);
     const QString message = Diagnostics::userError(exceptionMessage(error), UserErrorFormatter::Context::Playback);
-    if (m_player->sessionActive() && !m_player->errorText().isEmpty())
-        return; // The failed renderer still owns the message and retry button.
+    if (m_player->sessionActive() && m_player->playbackItemId() == m_activePlaybackItem.id) {
+        // Renegotiation left the current stream intact. A failed renderer
+        // already owns its message and retry button.
+        if (m_player->errorText().isEmpty())
+            showErrorToast(message);
+        return;
+    }
     m_player->reportStartFailure(message);
     offerPlaybackRetry(message);
 }
@@ -2571,6 +2579,22 @@ QVariantList AppController::streamingQualityOptions() const
     return options;
 }
 
+bool AppController::restorePreviousQuality()
+{
+    if (m_qualityFallbackBitrate < 0)
+        return false;
+    const auto bitrate = std::exchange(m_qualityFallbackBitrate, -1);
+    const auto height = std::exchange(m_qualityFallbackHeight, 0);
+    if (m_quality)
+        m_quality->setOverride(bitrate, height);
+    else {
+        m_genericBitrateOverride = bitrate;
+        m_genericHeightOverride = height;
+    }
+    emit streamingQualityChanged();
+    return true;
+}
+
 void AppController::selectStreamingQuality(qint64 bitrate, int height)
 {
     const qint64 previousBitrate = m_quality ? m_quality->bitrateOverride() : m_genericBitrateOverride;
@@ -2603,7 +2627,11 @@ void AppController::selectStreamingQuality(qint64 bitrate, int height)
     setBusy(true, QStringLiteral("Changing quality…"));
     Async::runScoped(
         this, startPlayback(resumeItem, false, false, audioStreamIndex, subtitleStreamIndex, true), []() {},
-        [this](const std::exception_ptr& error) { playbackStartFailed(error); }, "playback quality change");
+        [this](const std::exception_ptr& error) {
+            restorePreviousQuality();
+            playbackStartFailed(error);
+        },
+        "playback quality change");
 }
 
 void AppController::handlePlaybackStopped(const QString& itemId, qint64 positionTicks, bool watched, bool reachedEnd,

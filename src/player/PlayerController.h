@@ -51,6 +51,7 @@ class PlatformPerformanceSampler;
 class PlayerController final : public QObject {
     Q_OBJECT
     friend struct AppleMediaControlsTestAccess;
+    friend struct AppControllerTestAccess;
     friend struct PlayerControllerTestAccess;
     friend struct LocalCommandServerTestAccess;
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
@@ -448,6 +449,7 @@ signals:
     void playbackSpeedChanged();
     void effectivePlaybackSpeedChanged();
     void localPlaylistChanged();
+    void localEntrySkipped(const QString& message);
     void localEntryEnded(const QString& entryId, qint64 positionTicks, bool completed);
 
 public:

@@ -36,6 +36,15 @@
 
 using namespace Spool;
 
+namespace Spool {
+struct AppControllerTestAccess {
+    static const PlaybackSession& session(const PlayerController& player)
+    {
+        return player.m_session;
+    }
+};
+} // namespace Spool
+
 namespace {
 using SpoolTests::require;
 using SpoolTests::waitUntil;
@@ -80,6 +89,7 @@ export function createSource(configuration, sourceHost) {
     // Replies the test holds back, by call ('items:m1', 'resolve:m1'), so it
     // decides which of two requests finishes first.
     const held = {};
+    let media = '';
     function gated(call, reply) {
         if (!held[call])
             return reply();
@@ -163,9 +173,16 @@ export function createSource(configuration, sourceHost) {
             return gated('items:' + args.ids.join(','),
                 () => ({items: args.ids.map(id => items[id]).filter(Boolean), exhausted: true}));
         },
+        setMedia(args) {
+            media = args.url;
+            items.m1.type = 'Audio';
+            return {};
+        },
         resolve(args) {
             starts.push(args.positionTicks);
             resolved.push(args.itemId + '@' + String(args.positionTicks));
+            if (media && args.itemId === 'm1')
+                return {url: media, playMethod: 'DirectPlay'};
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -278,12 +295,31 @@ export function createSource(configuration, sourceHost) {
         return stats().value(QStringLiteral("reports")).toStringList();
     }
 
-    void play()
+    void setMedia(const QString& url)
+    {
+        QCoro::waitFor(hub->call(account, "setMedia", { { "url", url } }));
+    }
+
+    QString enableAudio()
+    {
+        app->settings()->setValue("playback/threadedStreaming", false);
+        const auto audio = SpoolTests::audioSession(directory.path(), "silent", 60);
+        setMedia(audio.url);
+        configureSilentPlayback();
+        return audio.url;
+    }
+
+    void configureSilentPlayback()
     {
         QFile config(directory.filePath(QStringLiteral("mpv.conf")));
         require(config.open(QIODevice::WriteOnly) && config.write("ao=null\n") == 8, "silent playback config");
         config.close();
         player->setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory.path() });
+    }
+
+    void play()
+    {
+        configureSilentPlayback();
         auto session = SpoolTests::audioSession(directory.path(), QStringLiteral("audio"), 60);
         session.itemId = scoped(QStringLiteral("m1"));
         session.startTimeTicks = 100'000'000;
@@ -1002,6 +1038,64 @@ void lifecycle(QGuiApplication& application)
         "application exit stops playback and drains the held stop");
 }
 
+void failedQualityChangeKeepsPlaying()
+{
+    Fixture f;
+    f.enableAudio();
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return f.player->fileLoaded(); }, "provider audio starts");
+    f.player->setPaused(true);
+    f.player->setFileAudioDelayMs(125);
+    f.setMedia({});
+    f.app->selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return !f.busy() && f.errorToasts == 1; }, "quality negotiation reports its failure");
+    require(f.retryMessage().isEmpty() && f.player->sessionActive() && f.player->errorText().isEmpty(),
+        "a failed quality change reports a plain error over the still active session");
+    f.app->retryPlayback();
+    require(!f.busy() && f.player->paused() && f.player->fileAudioDelayMs() == 125
+            && f.stats().value("resolved").toList().size() == 2,
+        "retry cannot restart the paused stream or discard its delay");
+    require(f.app->streamingQualityOptions().front().toMap().value("selected").toBool(),
+        "a rejected quality restores the previous override");
+    f.app->stopPlayback();
+}
+
+void retryUsesTrackDefaults(bool failLoad)
+{
+    Fixture f;
+    const auto media = f.enableAudio();
+    f.setMedia(failLoad ? QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString() : QString());
+    emit f.player->streamSelectionChanged(3, 7);
+    f.app->playItemId(f.scoped("m1"));
+    waitUntil([&] { return !f.retryMessage().isEmpty(); }, "failed negotiation or load offers retry");
+    f.setMedia(media);
+    f.app->retryPlayback();
+    waitUntil([&] { return f.player->sessionActive(); }, "the retry negotiates successfully");
+    const auto& session = AppControllerTestAccess::session(*f.player);
+    require(!session.restoreStreamSelection && session.audioStreamIndex == -1 && session.subtitleStreamIndex == -1,
+        "retry before track selection leaves both indexes to defaults and remembered preferences");
+    f.app->stopPlayback();
+}
+
+void groupRestoresFailedQuality()
+{
+    Fixture f;
+    f.enableAudio();
+    f.app->group()->joinGroup(f.scoped("room"));
+    waitUntil([&] { return f.app->group()->enabled(); }, "quality fixture joins the group");
+    f.app->playQueue()->playNow(f.movies(2), 1, false);
+    emit f.app->group()->queuePlaybackRequested(0);
+    waitUntil([&] { return f.player->fileLoaded(); }, "group audio starts");
+    const auto missing = QUrl::fromLocalFile(f.directory.filePath("missing.wav")).toString();
+    f.setMedia(missing);
+    f.app->selectStreamingQuality(1'000'000, 0);
+    waitUntil([&] { return !f.busy() && !f.player->sessionActive(); }, "replacement fails to load");
+    require(f.app->group()->enabled() && f.retryMessage().isEmpty() && !f.app->playbackRetrying()
+            && f.app->streamingQualityOptions().front().toMap().value("selected").toBool()
+            && f.stats().value("resolved").toList().size() == 2,
+        "a group restores the original quality without restarting independently");
+}
+
 void retryPlaybackPreservesPositionLiveEdgeAndQueue()
 {
     Fixture f;
@@ -1043,11 +1137,17 @@ void retryPlaybackPreservesPositionLiveEdgeAndQueue()
         "manual retry preserves queue order and current index");
 
     // 2. Automatic codec fallback sets playbackRetrying until it gives up.
+    int extraToasts = 0;
+    const auto notice
+        = QObject::connect(f.app.get(), &AppController::toastMessage, [&](const QString&, bool) { ++extraToasts; });
     f.hold(QStringLiteral("resolve:m1"));
     emit f.player->playbackLoadFailed(
         f.scoped(QStringLiteral("m1")), 250'000'000, QStringLiteral("Unsupported codec"), true, -1, -1, std::nullopt);
     waitUntil([&] { return f.heldCalls(QStringLiteral("resolve:m1")) == 1; }, "codec fallback auto-retry started");
     require(f.app->property("playbackRetrying").toBool(), "playbackRetrying is true while Spool retries on its own");
+    QObject::disconnect(notice);
+    require(extraToasts == 0 && !f.app->property("busyText").toString().isEmpty(),
+        "codec fallback explains itself in the busy notice without queuing a stale toast");
     f.release(QStringLiteral("resolve:m1"));
     waitUntil([&] { return !f.retryMessage().isEmpty(); }, "codec fallback attempt fails");
     require(!f.app->property("playbackRetrying").toBool(), "playbackRetrying clears once auto-retry fails");
@@ -1124,6 +1224,10 @@ SPOOL_TEST_MAIN("app-controller")
     editAfterFailedStop();
     stopAcceptance(true);
     stopAcceptance(false);
+    retryUsesTrackDefaults(false);
+    retryUsesTrackDefaults(true);
+    failedQualityChangeKeepsPlaying();
+    groupRestoresFailedQuality();
     retryPlaybackPreservesPositionLiveEdgeAndQueue();
     groupOwnsPlaybackRetry();
     removalStopsOwnedPlayback();

@@ -4742,11 +4742,14 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                                                m_positionTracker.position(), m_positionTracker.duration())
                         == PlaybackFailurePolicy::FileEnd::Completed;
                     if (failed) {
-                        // Keep the failed entry and its successors available for retry.
-                        // A healthy boundary still advances gaplessly inside mpv.
-                        mpvCommand({ QByteArrayLiteral("stop") });
-                        return failLoad(QStringLiteral("Playback failed: %1")
-                                .arg(QString::fromUtf8(mpv_error_string(endFileError))));
+                        const auto message = QStringLiteral("Playback failed: %1")
+                                                 .arg(QString::fromUtf8(mpv_error_string(endFileError)));
+                        // Let mpv advance normally. Only the last entry ends
+                        // the session and can offer a retry.
+                        if (m_localPlaylistEntries.isEmpty()
+                            || m_localPlaylistEntries.last().toMap().value("current").toBool())
+                            return failLoad(message);
+                        emit localEntrySkipped(message);
                     }
                     emit localEntryEnded(QString::number(m_localEntryId),
                         playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);

@@ -386,6 +386,7 @@ private:
     bool inGroup() const;
     void groupOrLocalTogglePause();
     void setPlaybackTransition(bool transition);
+    bool restorePreviousQuality();
     void playbackStartFailed(const std::exception_ptr& error);
     QString queueEntryId(int index) const;
     bool enqueueForGroup(const MovieItem& item, bool queueNext);
@@ -472,8 +473,9 @@ private:
     QString m_activePlayMethod;
     QString m_playingAccountId;
     bool m_retryQueueWhenStopped = false;
-    int m_activeAudioStreamIndex = -1;
-    int m_activeSubtitleStreamIndex = -1;
+    // -2 leaves track selection to preferences. -1 explicitly disables subtitles.
+    int m_activeAudioStreamIndex = -2;
+    int m_activeSubtitleStreamIndex = -2;
     RebufferMonitor m_rebuffer;
     QElapsedTimer m_rebufferClock;
     QTimer m_rebufferTick;

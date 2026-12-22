@@ -155,12 +155,24 @@ TestCase {
         signal pageErrorToast(string message)
         property string playbackRetryMessage: ""
         property bool playbackRetrying: false
+        property string busyText: ""
         property int attempts: 0
         function retryPlayback() {
             ++attempts
             playbackRetryMessage = ""
             playbackRetrying = true
         }
+    }
+
+    function test_automaticRetryShowsItsReasonWhileBusy() {
+        toast.app = fakeApp
+        fakeApp.busyText = "Restoring the previous quality…"
+        fakeApp.playbackRetrying = true
+        const shown = toast.message
+        fakeApp.playbackRetrying = false
+        fakeApp.busyText = ""
+        compare(shown, "Restoring the previous quality…")
+        compare(toast.message, "")
     }
 
     function test_playbackFailureTakesOneRemotePress() {
