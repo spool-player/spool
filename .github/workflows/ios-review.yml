@@ -8,6 +8,9 @@ on:
         default: false
   workflow_call:
     inputs:
+      queue_passed:
+        type: boolean
+        default: false
       cache_only:
         type: boolean
         default: false
@@ -26,24 +29,17 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # Pull requests take one Apple runner per platform at a time so open
-      # PRs share the constrained macOS arm64 pool; master and tags fan out.
-      max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
-        include:
-          - sdk: iphonesimulator
-            arch: arm64
-            qt_kit: ios_simulator_arm64
-          - sdk: iphoneos
-            arch: arm64
-            qt_kit: ios_device
+        arch: [arm64]
+        # The queue covers the simulator. Master builds the missing device IPA.
+        sdk: ${{ fromJSON((contains(fromJSON('["pull_request","merge_group"]'), github.event_name) || (github.event_name == 'schedule' && !inputs.cache_only)) && '["iphonesimulator"]' || inputs.queue_passed && '["iphoneos"]' || '["iphoneos","iphonesimulator"]') }}
     env:
       APPLE_SYSTEM: iOS
       APPLE_SDK: ${{ matrix.sdk }}
       APPLE_ARCH: ${{ matrix.arch }}
       APPLE_BUILD: build/apple/${{ matrix.sdk }}-${{ matrix.arch }}
       APPLE_MPV_PREFIX: ${{ github.workspace }}/build/apple/${{ matrix.sdk }}-${{ matrix.arch }}/mpv-prefix
-      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
+      SPOOL_CACHE_WRITE: ${{ (inputs.cache_only || github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && !inputs.release }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
         with:
@@ -91,7 +87,7 @@ jobs:
         id: apple
         with:
           sdk: ${{ matrix.sdk }}
-          ios-kit: ${{ matrix.qt_kit }}
+          ios-kit: ${{ matrix.sdk == 'iphoneos' && 'ios_device' || 'ios_simulator_arm64' }}
           cache-write: ${{ env.SPOOL_CACHE_WRITE }}
       - name: Restore iOS media dependencies
         id: media
