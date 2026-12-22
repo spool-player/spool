@@ -344,6 +344,28 @@ SPOOL_TEST_MAIN("provider-store")
                           QStringLiteral("1.0.0"), QStringLiteral("https://feed.test/linked.tar.zst"))))
             .toJson());
 
+    {
+        const auto key = QStringLiteral("providers/origins/1");
+        const auto damaged = QStringLiteral("{damaged");
+        QCoro::waitFor(database.saveSettings({ { key, damaged } }));
+        QCoro::waitFor(registry.install(ProviderFixture::package("fixture.removable")));
+        ProviderStore store(&registry, &database, &network, QUrl("https://store.test/"));
+        int notices = 0;
+        QObject::connect(&store, &ProviderStore::problem, [&] { ++notices; });
+        store.refresh(true);
+        waitUntil([&] { return !store.loading() && notices == 1; }, "the damaged update settings are reported");
+        for (int attempt = 1; attempt <= 2; ++attempt) {
+            store.install("fixture.test");
+            QCoro::waitFor(database.loadSettingAsync(key));
+            require(notices == attempt + 1 && !registry.module("fixture.test"),
+                "every install refused for unreadable origins explains why");
+        }
+        store.uninstall("fixture.removable");
+        QCoro::waitFor(database.loadSettingAsync(key));
+        waitUntil([&] { return !registry.module("fixture.removable"); }, "damaged origins allow uninstall");
+        require(QCoro::waitFor(database.loadSettingAsync(key)) == damaged, "uninstall preserves unreadable origins");
+        QCoro::waitFor(database.saveSettings({ { key, QString() } }));
+    }
     QStringList installed;
     QStringList problems;
     {

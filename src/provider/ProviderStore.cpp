@@ -970,10 +970,12 @@ void ProviderStore::uninstall(const QString& id)
     const auto remove = [](ProviderStore *self, QString id) -> QCoro::Task<void> {
         QPointer<ProviderStore> guard(self);
         co_await self->loadOrigins();
-        if (!guard || !self->m_registry || !self->m_originsLoaded)
+        if (!guard || !self->m_registry)
             co_return;
-        self->m_origins.remove(id);
-        self->m_records.remove(id);
+        if (self->m_originsLoaded) {
+            self->m_origins.remove(id);
+            self->m_records.remove(id);
+        }
         self->m_reviews.remove(id);
         self->m_approved.remove(id);
         self->m_lastInstalls.remove(id);
@@ -1204,7 +1206,10 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
     if (!m_originsLoaded || generation != m_inspectionGeneration) {
         m_inspecting = false;
         setBusy(QStringLiteral("file"), {});
-        emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
+        if (generation == m_inspectionGeneration)
+            failInspection(requestId, tr("Can't install this source because its update settings couldn't be read."));
+        else
+            emit fileInspectionFinished(requestId, {}, QStringLiteral("Provider inspection cancelled"));
         co_return;
     }
     const quint64 revision = m_registryRevision;
@@ -1456,8 +1461,10 @@ QCoro::Task<void> ProviderStore::installEntry(
     co_await loadOrigins();
     if (!guard)
         co_return;
-    if (!m_originsLoaded)
+    if (!m_originsLoaded) {
+        reportProblem(tr("Can't install this source because its update settings couldn't be read."), background);
         co_return;
+    }
     const auto refused = [background, &id](const char *code) {
         if (background)
             qWarning("providers: %s: background install refused: %s", qPrintable(id), code);
