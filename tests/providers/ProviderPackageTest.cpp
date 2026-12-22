@@ -117,9 +117,28 @@ SPOOL_TEST_MAIN("provider-package-unpack")
             && !withField("version", QString(61, QLatin1Char('9')) + QStringLiteral(".0.0"))
             && !withField("version", "1.0.0-.") && !withField("icon", "assets/icon.svg?extra"),
         "manifest text, URLs, and version components are validated before review");
-    require(!withField("ui", "ui/Login.qml") && !withField("ui", QJsonObject { { "unknown", "ui/Login.qml" } })
-            && !withField("ui", QJsonObject { { "login", 42 } }),
-        "UI roles and their declared file types are checked");
+    require(!withField("ui", "ui/Login.qml") && !withField("ui", QJsonObject { { "login", 42 } })
+            && !withField("ui", QJsonObject { { "wizard", "ui/../Wizard.qml" } })
+            && !withField("ui", QJsonObject { { "wizard", "ui/Wizard.mjs" } }),
+        "a UI role's file is checked whether or not this host mounts the role");
+    const auto newerScreens
+        = withField("ui", QJsonObject { { "login", "ui/Login.qml" }, { "wizard", "ui/Wizard.qml" } });
+    require(newerScreens && newerScreens->ui == QMap<QString, QString> { { "login", "ui/Login.qml" } },
+        "a screen only a newer host mounts is ignored");
+    const auto optional = withField("optionalCapabilities", QJsonArray { "liveTv", "fromANewerHost" });
+    require(optional && optional->capabilities.isEmpty()
+            && optional->knownOptionalCapabilities() == QStringList { "liveTv" }
+            && optional->unknownOptionalCapabilities() == QStringList { "fromANewerHost" },
+        "optional capabilities may name what only a newer host has");
+    require(withField("optionalCapabilities", QJsonArray {}).has_value(), "an empty optional list is valid");
+    for (const QJsonValue& value : { QJsonValue("liveTv"), QJsonValue(QJsonObject {}), QJsonValue(QJsonValue::Null),
+             QJsonValue(QJsonArray { "liveTv", "liveTv" }), QJsonValue(QJsonArray { "liveTv", 1 }),
+             QJsonValue(QJsonArray { "Live TV" }) })
+        require(!withField("optionalCapabilities", value), "a malformed optional list refuses the package");
+    QJsonObject twice = QJsonDocument::fromJson(manifest()).object();
+    twice.insert("capabilities", QJsonArray { "liveTv" });
+    twice.insert("optionalCapabilities", QJsonArray { "liveTv" });
+    require(!ProviderManifest::parse(QJsonDocument(twice).toJson()), "a capability is either required or optional");
     const QJsonObject action { { "id", "rename" }, { "label", "Rename" } };
     require(!withField("actions", QJsonArray { action, action })
             && !withField("actions", QJsonArray { QJsonObject { { "id", "rename" } } })
