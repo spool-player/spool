@@ -495,44 +495,62 @@ Item {
                 overlay: root.overlay
             }
 
-            GridLayout {
+            Surface {
                 id: errorRow
                 objectName: "playerErrorRow"
-                Layout.fillWidth: true
+                readonly property int padding: root.dp(12)
                 visible: root.overlay.hasError
-                columns: hud.compactHud ? 1 : 2
-                columnSpacing: root.dp(16)
-                rowSpacing: root.dp(10)
+                baseColor: Theme.errorPanel
+                border.color: Qt.alpha(Theme.errorText, 0.35)
+                Layout.fillWidth: hud.compactHud
+                Layout.maximumWidth: hudColumn.width
+                implicitWidth: errorContent.implicitWidth + padding * 2
+                implicitHeight: errorContent.implicitHeight + padding * 2
 
-                AppText {
-                    objectName: "playerErrorText"
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                    text: root.overlay.hasPlayer ? root.overlay.player.errorText : ""
-                    color: Theme.errorText
-                    font.pixelSize: root.dp(18)
-                    wrapMode: Text.Wrap
-                }
+                GridLayout {
+                    id: errorContent
+                    anchors.fill: parent
+                    anchors.margins: errorRow.padding
+                    columns: hud.compactHud ? 1 : 2
+                    columnSpacing: root.dp(16)
+                    rowSpacing: root.dp(10)
 
-                AppText {
-                    objectName: "playerRetryingLabel"
-                    visible: root.overlay.retryingPlayback
-                    Layout.alignment: hud.compactHud ? Qt.AlignLeft : (Qt.AlignRight | Qt.AlignVCenter)
-                    text: qsTr("Trying again...")
-                    color: Theme.textSecondary
-                    font.pixelSize: root.dp(18)
-                    font.weight: Font.DemiBold
-                }
+                    AppText {
+                        objectName: "playerErrorText"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: root.overlay.hasPlayer ? root.overlay.player.errorText : ""
+                        color: Theme.errorText
+                        opacity: root.overlay.retryingPlayback ? 0.6 : 1
+                        font.pixelSize: root.dp(18)
+                        wrapMode: Text.Wrap
+                    }
 
-                ActionButton {
-                    id: retryButton
-                    objectName: "playerRetryButton"
-                    visible: root.overlay.retryButtonVisible
-                    Layout.alignment: hud.compactHud ? Qt.AlignLeft : (Qt.AlignRight | Qt.AlignVCenter)
-                    kind: "primary"
-                    text: qsTr("Try again")
-                    focused: root.overlay.isControlsActive() && root.overlay.focusZone === "errorRetry"
-                    onClicked: root.overlay.retryPlayback()
+                    RowLayout {
+                        visible: root.overlay.retryingPlayback
+                        spacing: root.dp(8)
+                        BusySpinner {
+                            Layout.preferredWidth: root.dp(20)
+                            Layout.preferredHeight: root.dp(20)
+                        }
+                        AppText {
+                            objectName: "playerRetryingLabel"
+                            text: qsTr("Trying again...")
+                            color: Theme.textPrimary
+                            font.pixelSize: root.dp(18)
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    ActionButton {
+                        objectName: "playerRetryButton"
+                        visible: root.overlay.retryButtonVisible
+                        Layout.fillWidth: hud.compactHud
+                        kind: "primary"
+                        text: qsTr("Try again")
+                        focused: root.overlay.isControlsActive() && root.overlay.focusZone === "errorRetry"
+                        onClicked: root.overlay.retryPlayback()
+                    }
                 }
             }
         }
@@ -762,7 +780,9 @@ Item {
                                                                         === "shuffle" ? "playerShuffleDetail" :
                                                                                         rowDebugAction === "sleep"
                                                                                         ? "playerSleepDetail" : ""
-                        compact: menuDialog.dropdown || root.overlay.touchscreenControls
+                        compact: menuDialog.dropdown
+                        minimumRowHeight: root.overlay.touchscreenControls ? Math.max(48, Metrics.touchTargetPx) :
+                                                                             Metrics.touchTargetPx
                         labelElide: menuDialog.dropdown ? Text.ElideMiddle : Text.ElideRight
                         checked: root.overlay.menuItemSelected(index)
                         Accessible.role: Accessible.MenuItem

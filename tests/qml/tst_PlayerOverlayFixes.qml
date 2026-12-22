@@ -805,6 +805,8 @@ TestCase {
         compare(Utils.find(seekBar, it => it.objectName === "seekPositionLabel").text, "0:01")
         compare(durationLabel.text, "")
         compare(overlay.overlayTitle, "", "Live title line is empty when no programme title")
+        liveTv.targetChannel = {}
+        verify(!findChild(banner, "liveChannelName").visible, "a blank channel name takes no space")
     }
 
     function liveOverlay(seekable) {
@@ -1017,6 +1019,12 @@ TestCase {
                    "desktop menu must not show Volume or Mute rows")
 
             // Touch: Volume stepper (0..100 step 5) + Mute toggle with "App volume".
+            testCase.width = 412
+            testCase.height = 915
+            ThemeModule.Metrics.viewportWidth = 412
+            ThemeModule.Metrics.viewportHeight = 915
+            ThemeModule.Metrics.zoomPercent = 150
+            ThemeModule.Metrics.coarsePointer = true
             Platform.isTV = false
             Platform.touchscreen = true
             const touchOverlay = createTemporaryObject(overlayComponent, testCase)
@@ -1039,6 +1047,15 @@ TestCase {
             waitForRendering(touchOverlay)
             const volRow = menuList.itemAtIndex(volumeIdx)
             verify(volRow && volRow.stepperVisible)
+            for (const action of ["speed", "volume"]) {
+                const row = menuList.itemAtIndex(touchOverlay.debugOptions.findIndex(o => o.action === action))
+                for (const name of ["menuRowStepperDecrease", "menuRowStepperIncrease"]) {
+                    const button = findChild(row, name)
+                    verify(button.width >= 48 && button.height >= 48, action + " touch target must be at least 48 dp")
+                }
+            }
+            const speedLabel = Utils.find(menuPanel, it => it.visible && it.text === "Playback speed")
+            verify(speedLabel && !speedLabel.truncated, "stack the stepper before truncating Playback speed")
             compare(volRow.stepperText, "100%")
             volRow.decreaseRequested()
             compare(player.volume, 95)
@@ -1060,6 +1077,12 @@ TestCase {
             verify(!player.muted, "activating Mute toggles player.muted off")
 
             // TV remote: Left/Right on Volume steps by 5; OK on Mute toggles mute.
+            testCase.width = 1440
+            testCase.height = 900
+            ThemeModule.Metrics.viewportWidth = 1440
+            ThemeModule.Metrics.viewportHeight = 900
+            ThemeModule.Metrics.zoomPercent = 100
+            ThemeModule.Metrics.coarsePointer = false
             Platform.isTV = true
             Platform.touchscreen = false
             player.volume = 50
@@ -1220,6 +1243,8 @@ TestCase {
             verify(errText && errText.visible && errText.text === "Video output failed.")
             verify(retryBtn && retryBtn.visible, "Try again button must be visible on error")
             compare(retryBtn.text, "Try again")
+            verify(retryBtn.mapToItem(errText, 0, 0).x <= errText.implicitWidth + overlay.dp(32),
+                   "keep the retry action next to the error on a wide screen")
             verify(retryBtn.focused, "Try again button must be focused when error appears")
             verify(!retryingLbl || !retryingLbl.visible)
 

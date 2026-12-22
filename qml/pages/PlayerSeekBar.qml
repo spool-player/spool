@@ -105,7 +105,7 @@ Item {
         AppText {
             objectName: "seekChapterTitle"
             Layout.fillWidth: true
-            visible: text.length > 0
+            visible: text.length > 0 && durationLabel.available - durationLabel.width - root.dp(12) >= root.dp(72)
             text: root.chapterTitle
             color: Theme.textSecondary
             font.pixelSize: root.dp(22)
@@ -122,8 +122,8 @@ Item {
         objectName: "seekDurationLabel"
         anchors.right: parent.right
         anchors.top: parent.top
-        // Leave the elapsed time intact. On a phone the clock can borrow
-        // space from the chapter title before we drop the speed.
+        // Reserve elapsed time first. Duration and speed take precedence
+        // over the finish time and chapter title on a narrow screen.
         readonly property real available: root.liveMode ? root.width / 2 : Math.max(0, root.width
                                                                                     - positionLabel.implicitWidth
                                                                                     - root.dp(20))
@@ -138,19 +138,16 @@ Item {
                     liveParts.push(speedText)
                 if (root.overlay.liveUntil.length > 0)
                     liveParts.push(root.overlay.liveUntil)
-                return liveParts.join("  ·  ")
+                return liveParts.join(" · ")
             }
             const duration = root.overlay.hasPlayer ? root.overlay.player.durationSeconds : 0
             const endsAt = root.endsAtText()
             const clock = root.overlay.formatClock(duration)
-            const suffix = endsAt ? "  ·  " + endsAt : ""
-            if (speedText) {
-                const full = clock + "  ·  " + speedText + suffix
-                if (!endsAt || durationMetrics.advanceWidth(full) + root.dp(8) <= available)
-                    return full
-            }
-            const normal = clock + suffix
-            return endsAt && durationMetrics.advanceWidth(normal) + root.dp(8) > available ? endsAt : normal
+            const summary = speedText ? clock + " · " + speedText : clock
+            const full = summary + " · " + endsAt
+            if (endsAt && durationMetrics.advanceWidth(full) + root.dp(8) <= available)
+                return full
+            return durationMetrics.advanceWidth(summary) + 1 <= available ? summary : clock
         }
         color: Theme.textSecondary
         font.pixelSize: root.dp(22)

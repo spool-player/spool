@@ -34,7 +34,8 @@ FocusScope {
     // mpv's software volume/mute scales PCM buffers on webOS (Starfish/Pulse/ALSA),
     // iOS/tvOS (AudioUnit) and Android (AudioTrack/OpenSL ES), except when SPDIF
     // passthrough sends undecoded bitstreams straight to the receiver.
-    readonly property bool appVolumeAvailable: !desktopControlsAvailable && hasPlayer && !player.audioPassthroughEnabled
+    readonly property bool appVolumeAvailable: (!desktopControlsAvailable || overflowUtilityActions.indexOf("volume")
+                                                >= 0) && hasPlayer && !player.audioPassthroughEnabled
     readonly property int currentSyncDelayMs: syncTarget === "audioOutput" ? Settings.audioDelayMs : syncTarget
                                                                              === "subtitle" ? player.subtitleDelayMs :
                                                                                               player.fileAudioDelayMs

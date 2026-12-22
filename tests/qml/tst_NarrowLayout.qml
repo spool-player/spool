@@ -20,6 +20,11 @@ TestCase {
 
     property var activatedCalls: []
 
+    // Grab the whole overlay, including the part beyond the test window.
+    TestScreenshot {
+        id: screenshot
+    }
+
     QtObject {
         id: playerMock
         property bool sessionActive: true
@@ -453,6 +458,11 @@ TestCase {
             width: 412
             height: 915
             visible: true
+            Rectangle {
+                anchors.fill: parent
+                z: -100
+                color: "white"
+            }
         }
     }
 
@@ -994,16 +1004,23 @@ TestCase {
         }
     }
 
-    function test_speedKeepsEndsAtWholeOnPhone() {
+    function test_chapterNeedsReadableSpace() {
+        const overlay = createTemporaryObject(overlayComponent, testCase)
+        resizePlayer(overlay, 360, 915, 150)
+        const chapter = findChild(overlay, "seekChapterTitle")
+        verify(!chapter.visible || chapter.width >= overlay.dp(72), "avoid a bare ellipsis beside the clock")
+    }
+
+    function test_durationAndSpeedTakePriorityOnPhone() {
         const overlay = createTemporaryObject(overlayComponent, testCase)
         playerMock.effectivePlaybackSpeed = 1.25
         for (const width of [320, 412]) {
             for (const scale of [100, 150]) {
                 resizePlayer(overlay, width, 915, scale)
                 const label = findChild(overlay, "seekDurationLabel")
-                verify(label.text.includes("Ends at") && !label.truncated, width + " @" + scale + "% " + label.text
-                       + " needs " + label.implicitWidth + " of " + label.width)
-                Screenshots.save(testCase, overlay, "ends-at-" + width + "-" + scale)
+                verify(label.text.includes("1:30:00") && label.text.includes("1.25×") && !label.truncated, width + " @"
+                       + scale + "% " + label.text + " needs " + label.implicitWidth + " of " + label.width)
+                screenshot.save(testCase, overlay, "ends-at-" + width + "-" + scale)
             }
         }
     }
@@ -1020,11 +1037,16 @@ TestCase {
                     resizePlayer(overlay, width, 915, scale)
                     if (playerMock.live)
                         verify(bar.actionTarget("guide"))
+                    verify(bar.utilityPlan.spacing >= 4 && bar.transportSpacing >= 4, "leave space between targets")
+                    verify(bar.minTargetSize >= 48)
+                    if (playerMock.live && width === 320)
+                        verify(overlay.debugOptions.some(entry => entry.action === "volume"),
+                               "volume remains available in settings")
                     tryVerify(() => !bar.singleRow && overlay.barActions.every(action => {
                         const target = bar.actionTarget(action)
                         return target && target.width >= bar.minTargetSize && target.height >= bar.minTargetSize
-                    }), 5000, kind + " target below 44 px at " + width + " @" + scale + "%")
-                    Screenshots.save(testCase, overlay, "player_" + kind + "_" + width + "_scale" + scale)
+                    }), 5000, kind + " target below 48 px at " + width + " @" + scale + "%")
+                    screenshot.save(testCase, overlay, "player_" + kind + "_" + width + "_scale" + scale)
                 }
             }
         }
@@ -1043,7 +1065,7 @@ TestCase {
                 tryVerify(() => bar.singleRow, 5000, kind + " bar split at " + size[0])
                 tryCompare(hud, "height", overlay.dp(kind === "audio" ? 176 : 276))
                 verify(overlay.barActions.every(action => bar.actionTarget(action).width <= bar.fullTarget))
-                Screenshots.save(testCase, overlay, "player_" + kind + "_" + size[0])
+                screenshot.save(testCase, overlay, "player_" + kind + "_" + size[0])
             }
         }
         playerMock.mediaKind = "video"
