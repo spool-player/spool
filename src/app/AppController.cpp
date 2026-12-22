@@ -118,9 +118,11 @@ AppController::AppController(
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
     });
     const auto retryQueue = [this](const QString& accountId) {
+        const bool rolledBack = m_stagedRemovals.remove(accountId);
         if (m_shuttingDown || !m_playQueue->hasDeferredRestore())
             return;
-        if (m_player->sessionActive()) {
+        // Only a failed removal is restoring the queue of this very session.
+        if (m_player->sessionActive() && !rolledBack) {
             m_retryQueueWhenStopped = true;
             return;
         }
@@ -223,8 +225,15 @@ AppController::AppController(
     m_search = new SearchController(provider->search(), m_prefetch, this);
     m_itemState = new UserItemStateController(
         provider->itemState(), m_browse, m_home, m_content, m_search, m_catalog, this, player->reporter());
-    connect(provider, &SourceHub::accountRemovalStarted, this,
-        [this](const QString& id) { revokeAccountIdentity(id, true); });
+    // A rejected save can reveal the queue again. Leave playback, its
+    // timer and the group alone until the registry commits the removal.
+    connect(provider, &SourceHub::accountRemovalStarted, this, [this](const QString& id) {
+        if (m_shuttingDown)
+            return;
+        m_stagedRemovals.insert(id);
+        suspendAccountItems(id);
+        resetVisibleModels();
+    });
     connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
     connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
         // A request from the previous viewer can finish after the switch.
@@ -721,10 +730,18 @@ void AppController::resetVisibleModels()
     setErrorText({});
 }
 
+void AppController::suspendAccountItems(const QString& accountId)
+{
+    m_itemState->suspendAccount(accountId);
+    m_playQueue->suspendItems([accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); },
+        [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+}
+
 void AppController::revokeAccountIdentity(const QString& accountId, bool restarting)
 {
     if (m_shuttingDown)
         return;
+    m_stagedRemovals.remove(accountId);
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
@@ -738,15 +755,12 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
     }
     if (ownsPending)
         m_activePlaybackItem = {};
-    // Compared by the id itself: an account that did not start owns waiting rows.
-    const auto owned = [accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); };
     if (restarting) {
-        m_itemState->suspendAccount(accountId);
-        m_playQueue->suspendItems(
-            owned, [this](QStringList ids) { return resolveQueueItems(m_provider, std::move(ids)); });
+        suspendAccountItems(accountId);
     } else {
         m_itemState->forgetAccount(accountId);
-        m_playQueue->forgetItems(owned);
+        // Compared by the id itself: an account that did not start owns waiting rows.
+        m_playQueue->forgetItems([accountId](const QString& id) { return SourceHub::belongsTo(id, accountId); });
         m_playQueue->setRepeatMode(QStringLiteral("RepeatNone"));
     }
     m_group->forgetAccount(accountId);

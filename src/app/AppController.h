@@ -314,6 +314,7 @@ private:
     void setErrorText(const QString& errorText);
     QCoro::Task<void> initializeAsync();
     void resetVisibleModels();
+    void suspendAccountItems(const QString& accountId);
     // A retry refreshes Home only when the list changes or becomes complete.
     void loadLibraries(bool retry = false);
     bool hasMissingSourceLibraries() const;
@@ -454,6 +455,7 @@ private:
     int m_activeSourceWidth = 0;
     QString m_activePlayMethod;
     QString m_playingAccountId;
+    QSet<QString> m_stagedRemovals;
     bool m_retryQueueWhenStopped = false;
     int m_activeAudioStreamIndex = -1;
     int m_activeSubtitleStreamIndex = -1;

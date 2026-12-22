@@ -772,12 +772,16 @@ void failedRemovalKeepsViewer()
     };
     execute("CREATE TRIGGER fail_removal BEFORE UPDATE ON kv WHEN new.key = 'providers/accounts/2' "
             "BEGIN SELECT RAISE(ABORT, 'refuse removal'); END");
+    f.play();
+    f.app->setSleepTimerMinutes(5);
     int removed = 0;
     QObject::connect(f.registry.get(), &ProviderRegistry::accountRemoved, [&] { ++removed; });
     f.registry->removeAccount(f.account);
     require(!queue->count() && !f.app->itemState()->writesPending(), "removal immediately hides the viewer's state");
     waitUntil([&] { return queue->count() == 2 && f.registry->sourceRunning(f.account); },
         "a rejected removal restores the viewer and queue in the same session");
+    require(f.player->sessionActive() && f.app->sleepTimerMode() == "timed",
+        "a rejected removal leaves playback and its sleep timer running");
     require(!removed && queue->currentIndex() == 1 && f.registry->accountSaved(f.account)
             && QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle == off
             && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).contains(f.scoped("m1")),
@@ -790,6 +794,7 @@ void failedRemovalKeepsViewer()
     QSqlDatabase::removeDatabase("fail-removal");
     f.registry->removeAccount(f.account);
     waitUntil([&] { return removed == 1; }, "the same removal can be retried");
+    require(!f.player->sessionActive() && f.app->sleepTimerMode() == "off", "the saved removal stops playback");
     require(!queue->count() && QCoro::waitFor(f.database.loadSettingAsync("playback/localQueue")).isEmpty()
             && !QCoro::waitFor(f.database.loadSeriesTrackPreferences(scope)).subtitle,
         "a saved retry removes the queue and track choice");
