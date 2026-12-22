@@ -1045,6 +1045,7 @@ void failedQualityChangeKeepsPlaying()
     f.app->playItemId(f.scoped("m1"));
     waitUntil([&] { return f.player->fileLoaded(); }, "provider audio starts");
     f.player->setPaused(true);
+    waitUntil([&] { return f.player->paused(); }, "the player acknowledges pause before the quality change");
     f.player->setFileAudioDelayMs(125);
     f.setMedia({});
     f.app->selectStreamingQuality(1'000'000, 0);
