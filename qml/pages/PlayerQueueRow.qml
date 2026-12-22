@@ -53,10 +53,10 @@ Item {
     // play or remove and no duration that would mean anything.
     readonly property bool showsEntry: !folded
 
-    // Trailing actions appear on hover, on the highlighted/selected row, or
-    // while focused by a remote, matching MediaListRow.
-    readonly property bool actionsVisible: showsEntry && !reordering && (highlighted || removeFocused || (
-                                                                             pointerEnabled && rowHover.hovered))
+    // Tapping a row starts playback, so touch must expose Remove up front.
+    readonly property bool actionsVisible: showsEntry && !reordering && (Platform.touchscreen || highlighted
+                                                                         || removeFocused || (pointerEnabled
+                                                                                              && rowHover.hovered))
 
     signal activated
     signal selectRequested
@@ -103,7 +103,7 @@ Item {
     // as one block without being pushed out of line.
     Rectangle {
         visible: row.inGroup
-        x: -overlay.dp(4)
+        x: overlay.dp(4)
         y: row.dividerHeight
         width: Math.max(1, overlay.dp(2))
         height: row.height - row.dividerHeight
@@ -163,18 +163,18 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            anchors.leftMargin: -overlay.dp(8)
-            anchors.rightMargin: -overlay.dp(8)
             radius: Theme.radiusSmall
             color: row.grabbed ? Theme.focusedFill : (row.highlighted && !row.unfolded) ? Theme.bgHover : row.unfolded
                                                                                           ? Qt.alpha(Theme.accentPanel,
                                                                                                      0.35) : "transparent"
             border.width: row.grabbed || (row.highlighted && !row.unfolded) ? Theme.focusBorderWidth : 0
-            border.color: row.grabbed ? Theme.accent : Qt.alpha(Theme.accent, 0.55)
+            border.color: Theme.accent
         }
 
         RowLayout {
             anchors.fill: parent
+            anchors.leftMargin: overlay.dp(8)
+            anchors.rightMargin: overlay.dp(8)
             spacing: overlay.dp(12)
 
             Item {
@@ -236,12 +236,10 @@ Item {
 
         Rectangle {
             anchors.fill: parent
-            anchors.leftMargin: -overlay.dp(8)
-            anchors.rightMargin: -overlay.dp(8)
             radius: Theme.radiusSmall
             color: row.grabbed ? Theme.focusedFill : row.highlighted ? Theme.bgHover : "transparent"
             border.width: row.grabbed || (row.highlighted && !row.removeFocused) ? Theme.focusBorderWidth : 0
-            border.color: row.grabbed ? Theme.accent : Qt.alpha(Theme.accent, 0.55)
+            border.color: Theme.accent
         }
 
         // Where a dragged row would land if it were let go now.
@@ -249,8 +247,6 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.leftMargin: -overlay.dp(8)
-            anchors.rightMargin: -overlay.dp(8)
             height: Math.max(2, overlay.dp(2))
             radius: height / 2
             visible: row.dropTarget
@@ -259,6 +255,8 @@ Item {
 
         RowLayout {
             anchors.fill: parent
+            anchors.leftMargin: overlay.dp(8)
+            anchors.rightMargin: overlay.dp(8)
             spacing: overlay.dp(12)
 
             // Position, or the state that replaces it: playing, or picked up.
@@ -296,7 +294,7 @@ Item {
                 Layout.preferredHeight: row.artHeight
                 imageUrl: Art.url(row.entry, row.artworkKind(), Math.round(row.artWidth * 2))
                 fallbackIcon: row.audio ? "music_note" : row.entryType === "Episode" ? "tv" : "movie"
-                fallbackTint: Theme.bgHover
+                fallbackTint: row.highlighted ? Theme.bgRaised : Theme.bgHover
 
                 // Resume position, on the artwork where the eye already is.
                 Rectangle {
@@ -349,8 +347,7 @@ Item {
                 font.pixelSize: Metrics.metaSizePx
             }
 
-            // Reached via Right then OK on a remote, or directly on hover /
-            // selection / touch long-press. Focus stays on the list so Up/Down
+            // Right then OK on a remote. Focus stays on the list so Up/Down
             // still moves row-by-row.
             IconButton {
                 id: removeButton
@@ -358,7 +355,7 @@ Item {
                 visible: row.actionsVisible
                 focusPolicy: Qt.NoFocus
                 chromeless: !row.removeFocused
-                selected: row.removeFocused
+                focused: row.removeFocused
                 iconName: "delete"
                 accessibleName: qsTr("Remove from queue")
                 Accessible.focused: row.highlighted && row.removeFocused && visible

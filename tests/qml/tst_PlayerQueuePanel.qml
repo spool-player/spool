@@ -304,11 +304,15 @@ TestCase {
             panel.focusRow(1)
             tryVerify(() => list.currentItem !== null && !list.currentItem.pointerEnabled)
             const row = list.currentItem
+            PlayQueue.shuffled = true
+            const shuffle = findChild(panel, "queueShuffleButton")
             const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
             verify(remove)
             verify(remove.visible)
             verify(panel.routeKey(Qt.Key_Right, "press", false))
             verify(row.removeFocused)
+            compare(shuffle.background.border.width, 0, "shuffle state must not look like focus")
+            compare(remove.background.border.width, ThemeModule.Theme.focusBorderWidth)
             verify(panel.routeKey(Qt.Key_Left, "press", false))
             verify(!row.removeFocused)
             compare(dismissSpy.count, 0)
@@ -326,7 +330,17 @@ TestCase {
         }
     }
 
-    function test_touchSelectedRowExposesRemoveWithoutHover() {
+    function test_rowRingFitsTheList() {
+        const row = list.currentItem
+        waitForRendering(row)
+        const ring = Utils.find(row, item => item.border && item.border.width > 0 && item.visible && item.width
+                                             >= row.width)
+        verify(ring)
+        const left = ring.mapToItem(list, 0, 0).x
+        verify(left >= 0 && left + ring.width <= list.width, "the list must not clip either side of the ring")
+    }
+
+    function test_touchRowsExposeRemoveWithoutHover() {
         const previousTouch = Platform.touchscreen
         Platform.touchscreen = true
         try {
@@ -336,20 +350,20 @@ TestCase {
             const remove = Utils.find(row, item => item.accessibleName === "Remove from queue")
             verify(remove)
             verify(remove.visible)
-            // Long-press on an unselected row selects it and reveals Remove without playing.
+            // A stationary hold still selects the row without playing it.
             const otherRow = list.itemAtIndex(0)
             verify(otherRow)
-            otherRow.selectRequested()
+            const otherRemove = Utils.find(otherRow, item => item.accessibleName === "Remove from queue")
+            verify(otherRemove && otherRemove.visible, "touch users see Remove before selecting the row")
+            mousePress(otherRow, otherRow.width / 2, otherRow.height / 2)
+            tryCompare(list, "currentIndex", 0)
+            mouseRelease(otherRow, otherRow.width / 2, otherRow.height / 2)
             compare(list.currentIndex, 0)
             compare(jumpSpy.count, 0)
-            const otherRemove = Utils.find(otherRow, item => item.accessibleName === "Remove from queue")
-            verify(otherRemove && otherRemove.visible)
 
-            panel.focusRow(2)
-            tryVerify(() => list.currentItem !== null && list.currentIndex === 2)
-            const selectedRemove = Utils.find(list.currentItem, item => item.accessibleName === "Remove from queue")
-            verify(selectedRemove && selectedRemove.visible)
-            mouseClick(selectedRemove, selectedRemove.width / 2, selectedRemove.height / 2)
+            // Remove a different row directly without first jumping to it.
+            mouseClick(remove, remove.width / 2, remove.height / 2)
+            compare(jumpSpy.count, 0)
             compare(removeSpy.count, 1)
             compare(removeSpy.signalArguments[0][0], 2)
             tryCompare(list, "count", 3)

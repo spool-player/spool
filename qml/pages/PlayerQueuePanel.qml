@@ -424,7 +424,8 @@ FocusScope {
             anchors.right: closeButton.visible ? closeButton.left : parent.right
             anchors.rightMargin: closeButton.visible ? Metrics.scaled(4) : 0
             anchors.top: parent.top
-            chromeless: !selected
+            // Shuffle stays accented, but only remote focus gets a ring.
+            chromeless: true
             selected: Boolean(root.queue && root.queue.shuffled)
             iconName: "shuffle"
             accessibleName: selected ? qsTr("Turn off shuffle") : qsTr("Shuffle queue")
