@@ -314,6 +314,7 @@ signals:
     void sourceAvailable(const QString& accountId);
     void sourceRestarting(const QString& accountId);
     void accountRemovalStarted(const QString& accountId);
+    void accountRemovalFailed(const QString& accountId);
     void browseSourcesChanged();
     void homeProvidersChanged();
     void homeAccountRemoved(const QString& prefix);

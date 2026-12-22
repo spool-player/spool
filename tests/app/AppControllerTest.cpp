@@ -789,6 +789,21 @@ void failedRemovalKeepsViewer()
     f.release("played:m1");
     waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the original mark is acknowledged");
     require(f.stats().value("played").toStringList().contains("m1"), "a failed removal keeps the watched write");
+    // No source becomes available when a disabled viewer's removal fails.
+    // A later sign-in during playback is a normal deferred restore.
+    f.player->stop();
+    f.registry->setAccountEnabled(f.account, false);
+    f.registry->removeAccount(f.account);
+    waitUntil([&] { return !f.registry->removingAccount(f.account); }, "the disabled viewer's removal fails");
+    f.play();
+    f.registry->setAccountEnabled(f.account, true);
+    waitUntil([&] { return f.registry->sourceRunning(f.account); }, "the viewer signs back in");
+    turn(100);
+    require(!queue->count(), "a later sign-in cannot restore a failed removal's queue over ongoing playback");
+    f.player->stop();
+    waitUntil([&] { return queue->count() == 2; }, "stopping playback restores the queue after sign-in");
+    f.play();
+    f.app->setSleepTimerMinutes(5);
     execute("DROP TRIGGER fail_removal");
     db = {};
     QSqlDatabase::removeDatabase("fail-removal");

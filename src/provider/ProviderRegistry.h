@@ -26,6 +26,7 @@
 namespace Spool {
 
 class DatabaseManager;
+struct AccountRemoval;
 class PortableProvider;
 class Provider;
 class ProviderUiContext;
@@ -256,6 +257,7 @@ signals:
     void sourceStopped(const QString& accountId);
     void sourceRestarting(const QString& accountId);
     void accountRemovalStarted(const QString& accountId);
+    void accountRemovalFailed(const QString& accountId);
     void sourceScopeCancelled(const QString& sourceId, const QString& scope);
     void accountIdentityRevoked(const QString& accountId, bool restarting = false);
     void activationConfigurationChanged(const QString& accountId);
@@ -342,7 +344,7 @@ private:
     void restartModule(const QString& moduleId, bool retryInterrupted = false);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
-    QFuture<bool> persist(bool credentials = false, const QStringList& removed = {});
+    QFuture<bool> persist(bool credentials = false, std::shared_ptr<AccountRemoval> removal = {});
     void handleCredentialSaveResults(const QStringList& succeeded, const QStringList& failed);
     void registerPackage(ProviderManifest manifest, QUrl root, bool bundled);
     void handleEvent(const QString& sourceId, const QString& type, const QVariantMap& payload);

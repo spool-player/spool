@@ -455,7 +455,6 @@ private:
     int m_activeSourceWidth = 0;
     QString m_activePlayMethod;
     QString m_playingAccountId;
-    QSet<QString> m_stagedRemovals;
     bool m_retryQueueWhenStopped = false;
     int m_activeAudioStreamIndex = -1;
     int m_activeSubtitleStreamIndex = -1;

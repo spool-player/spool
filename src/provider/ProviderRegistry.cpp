@@ -462,7 +462,7 @@ ProviderRegistry::~ProviderRegistry()
         // completes on the worker, so a final edit still follows its result.
         const auto saving = std::exchange(m_removalSave, {});
         const bool removed = saving && saving->result();
-        persist(m_saveAgain, removed ? m_removingAccounts.values() : QStringList {});
+        persist(m_saveAgain, removed ? std::make_shared<AccountRemoval>(m_removingAccounts.values()) : nullptr);
     }
     for (const QString& id : m_running.keys())
         stop(id);
@@ -1382,7 +1382,7 @@ void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrup
     Async::runScoped(this, startRestored(ids), [] { }, [](const std::exception_ptr&) { }, "provider restart");
 }
 
-QFuture<bool> ProviderRegistry::persist(bool credentials, const QStringList& removed)
+QFuture<bool> ProviderRegistry::persist(bool credentials, std::shared_ptr<AccountRemoval> removal)
 {
     if (m_restoreFailed)
         return {};
@@ -1396,9 +1396,12 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, const QStringList& rem
     auto startup = m_startupChoices;
     auto options = m_activationOptions;
     auto endpoints = m_networkEndpoints;
+    const auto removed = removal ? removal->ids : QStringList {};
     const auto omit = [&](const ProviderAccount& entry) {
         if (!removed.contains(entry.id))
             return false;
+        if (!entry.module.isEmpty() && !entry.key.isEmpty())
+            removal->identities.insert({ entry.module, entry.key });
         retireProfile(entry, removed, startup, options, endpoints);
         return true;
     };
@@ -1433,7 +1436,7 @@ QFuture<bool> ProviderRegistry::persist(bool credentials, const QStringList& rem
                               { QStringLiteral("networkEndpoints"), QJsonObject::fromVariantMap(endpoints) },
                               { QStringLiteral("lanApproved"), QJsonArray::fromStringList(m_lanApprovedModules) } })
                 .toJson(QJsonDocument::Compact)),
-        removed);
+        removal);
     // The credential store follows the account list, never leads it: only
     // once the list is committed is a credential saved for an account it
     // adds or removed for one it drops. A list that was not saved (the disk
@@ -3104,7 +3107,8 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         emit accountRemovalStarted(id);
     }
     emit accountsChanged();
-    m_removalSave = persist(true, ids);
+    const auto removal = std::make_shared<AccountRemoval>(ids);
+    m_removalSave = persist(true, removal);
     auto saved = *m_removalSave;
     // The worker can answer a rejected write before this resumes, and QCoro
     // then never suspends: the whole commit or rollback would land inside the
@@ -3117,7 +3121,7 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         // Publish the durable list and retire its identities in one turn.
         // Observers of accountSaved() must never see a half-applied removal.
         m_savedAccountIds = kept;
-        for (const auto& id : ids) {
+        for (const auto& id : removal->ids) {
             m_savedAccountIds.remove(id);
             m_backupAccounts.remove(id);
             if (!m_backupsReadable)
@@ -3153,6 +3157,9 @@ QCoro::Task<bool> ProviderRegistry::removeAccounts(QStringList ids, bool signOut
         m_removingAccounts.remove(id);
     m_removalSave = {};
     emit accountsChanged();
+    if (!committed)
+        for (const auto& id : ids)
+            emit accountRemovalFailed(id);
     if (std::exchange(m_saveAgain, false))
         persist(true);
     co_return committed;

@@ -16,6 +16,7 @@
 #include "../media/MediaTypes.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -28,6 +29,13 @@ class DatabaseWorker;
 // that never stored it (nor a legacy profile) never had a sign-in, which is
 // how startup tells a wrongly reset database from one the user emptied.
 inline constexpr QLatin1StringView ProviderAccountsKey("providers/accounts/2");
+
+// The registry supplies the saved IDs and provider identities. The database
+// adds matching IDs from damaged copies before the commit future completes.
+struct AccountRemoval {
+    QStringList ids;
+    QSet<std::pair<QString, QString>> identities;
+};
 
 struct StartupState {
     QString deviceId;
@@ -77,7 +85,7 @@ public:
     // finishes on the database thread, after every write queued before it;
     // false once the session saves nothing.
     // For the account list, retire removed viewers' private data in the same transaction.
-    QFuture<bool> commitSetting(const QString& key, const QString& value, const QStringList& removedAccounts = {});
+    QFuture<bool> commitSetting(const QString& key, const QString& value, std::shared_ptr<AccountRemoval> removal = {});
     QCoro::Task<void> saveSettings(QVariantMap serializedValues);
     // Returns once every write queued so far has run.
     void flush();

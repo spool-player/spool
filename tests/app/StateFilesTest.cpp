@@ -601,8 +601,8 @@ void damagedAccountList(const QString& directory)
     const QString key(ProviderAccountsKey);
     const auto peer = u"4567cdef-0000-4000-8000-000000000002"_s;
     const auto damaged
-        = uR"({"accounts":[{"id":"%1","label":"Private name"},{"id":"%2","label":"Peer"},{"id":"truncated)"_s.arg(
-            account, peer);
+        = uR"({"accounts":[{"id":"%1","key":"viewer","label":"Private name","module":"fixture.native"},)"
+          R"({"id":"%2","key":"viewer","label":"Peer","module":"fixture.other"},{"id":"truncated)"_s.arg(account, peer);
     const auto keys = QStringList { u"settingsSync/overrides"_s, u"settingsSync/audioFilterRecovery"_s };
     const auto controls
         = uR"({"%1":{"key":"private","outputSecret":"secret"},"%2":{"key":"peer"},"gone":{"key":"other"}})"_s.arg(
@@ -640,28 +640,33 @@ void damagedAccountList(const QString& directory)
     };
     emit registry.accountsChanged();
     checkControls();
-    // One of the damaged list's viewers is also present in the saved list.
-    auto current = QJsonDocument::fromJson(QCoro::waitFor(database.loadSettingAsync(key)).toUtf8()).object();
-    auto rows = current.value("accounts").toArray();
-    rows.append(
-        QJsonObject { { "id", account }, { "module", "fixture.native" }, { "key", "viewer" }, { "enabled", false } });
-    current.insert("accounts", rows);
-    database.saveSetting(key, QString::fromUtf8(QJsonDocument(current).toJson()));
+    const auto returning = registry.finishSetup({},
+        { { "module", "fixture.native" }, { "account", "viewer" }, { "label", "Returning" },
+            { "configuration", QVariantMap {} } });
+    SpoolTests::waitUntil([&] { return registry.accountSaved(returning); }, "a returning viewer signs in again");
+    require(returning != account, "a new sign-in has a different local ID");
     const auto ledger = u"settingsSync/state/"_s + account;
     database.saveSetting(ledger, "private ledger");
+    const auto partial = key + u"/invalid/partial"_s;
+    const auto prior = u"4567cdef-0000-4000-8000-000000000003"_s;
+    database.saveSetting(partial,
+        uR"({"accounts":[{"id":"%1","key":"viewer","label":"Old account","module":"fixture.native","origins":[)"_s.arg(
+            prior));
+    const auto fragment = key + u"/invalid/fragment"_s;
+    database.saveSetting(fragment, uR"({"accounts":[{"activationIdentity":"Private fragment","detail":)"_s);
     ProviderRegistry reopened(&database);
     addNativeSource(reopened, directory);
     QCoro::waitFor(reopened.restore());
-    SettingsSyncController next(&settings, &database, &reopened, nullptr, QByteArray("next-session"));
-    QCoro::waitFor(next.loadLocalAsync());
+    // No sync controller on this registry. The removal transaction itself
+    // must clean the controls and ledger, even if sync never loads.
     checkControls();
     const auto state = QDir(directory).filePath(u"state.sqlite"_s);
     alter(state,
         u"CREATE TRIGGER reject_backup BEFORE UPDATE ON kv WHEN old.key GLOB 'providers/accounts/2/invalid/*' "
         "BEGIN SELECT RAISE(ABORT, 'cannot redact copy'); END"_s);
-    reopened.removeAccount(account);
-    SpoolTests::waitUntil([&] { return !reopened.removingAccount(account); }, "failed removal settles");
-    require(reopened.accountSaved(account) && QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
+    reopened.removeAccount(returning);
+    SpoolTests::waitUntil([&] { return !reopened.removingAccount(returning); }, "failed removal settles");
+    require(reopened.accountSaved(returning) && QCoro::waitFor(database.loadSettingAsync(backup)) == damaged
             && QCoro::waitFor(database.loadSettingAsync(ledger)) == "private ledger",
         "failure to scrub a damaged copy rolls back the entire removal");
     checkControls();
@@ -674,20 +679,24 @@ void damagedAccountList(const QString& directory)
         require(writer.open(), "a competing writer opens the state database");
         QSqlQuery transaction(writer);
         require(transaction.exec(u"BEGIN IMMEDIATE"_s), "a competing writer holds the lock");
-        reopened.removeAccount(account);
+        reopened.removeAccount(returning);
         bool released = false;
         QTimer::singleShot(100, [&] {
             require(transaction.exec(u"COMMIT"_s), "the competing writer releases the lock");
             released = true;
         });
-        SpoolTests::waitUntil([&] { return released && !reopened.removingAccount(account); }, "removal settles");
-        require(!reopened.keptAccountIds().contains(account), "a removal waits out a competing writer");
+        SpoolTests::waitUntil([&] { return released && !reopened.removingAccount(returning); }, "removal settles");
+        require(!reopened.keptAccountIds().contains(returning), "a removal waits out a competing writer");
     }
     QSqlDatabase::removeDatabase(u"other-writer"_s);
     const auto copy = QCoro::waitFor(database.loadSettingAsync(backup));
     require(!copy.contains(account) && !copy.contains("Private name") && copy.contains(peer) && copy.contains("Peer")
             && !reopened.keepSyncState(account) && reopened.keepSyncState(peer),
-        "a saved removal retires only that viewer from the damaged copy");
+        "a new sign-in retires only that module and viewer from the damaged copy");
+    require(!QCoro::waitFor(database.loadSettingAsync(partial)).contains(prior) && !reopened.keepSyncState(prior),
+        "a truncated row with a complete module and key also identifies the viewer");
+    require(!QCoro::waitFor(database.loadSettingAsync(fragment)).contains("Private fragment"),
+        "removal drops private fragments that end before the viewer ID");
     for (const auto& control : keys) {
         const auto saved = QCoro::waitFor(database.loadSettingAsync(control));
         require(!saved.contains(account) && !saved.contains("secret") && saved.contains(peer),
@@ -701,6 +710,8 @@ void damagedAccountList(const QString& directory)
         require(!restored.keepSyncState(account) && restored.keepSyncState(peer),
             "a restart cannot bring back the removed viewer from the damaged copy");
     }
+    SettingsSyncController next(&settings, &database, &reopened, nullptr, QByteArray("next-session"));
+    QCoro::waitFor(next.loadLocalAsync());
     reopened.removeAccount(id);
     SpoolTests::waitUntil([&] { return reopened.keptAccountIds().isEmpty(); }, "last removal committed");
     require(QCoro::waitFor(database.loadSettingAsync(backup, "missing")) == "missing",
@@ -708,6 +719,27 @@ void damagedAccountList(const QString& directory)
     for (const auto& control : keys)
         require(!QCoro::waitFor(database.loadSettingAsync(control)).contains(peer),
             "the last removal retires the remaining sync data protected by the copy");
+}
+
+void damagedSyncControls(const QString& directory)
+{
+    qputenv("SPOOL_CREDENTIAL_STORE_DIR", QDir(directory).filePath(u"credentials"_s).toUtf8());
+    DatabaseManager database;
+    require(database.initialize(QDir(directory).filePath(u"cache.sqlite"_s)), "damaged controls database opens");
+    ProviderRegistry registry(&database);
+    addNativeSource(registry, directory);
+    QCoro::waitFor(registry.restore());
+    const auto id = registry.finishSetup({},
+        { { "module", "fixture.native" }, { "account", "viewer" }, { "label", "Viewer" },
+            { "configuration", QVariantMap {} } });
+    SpoolTests::waitUntil([&] { return registry.accountSaved(id); }, "save the viewer before damaging sync");
+    const auto control = u"settingsSync/audioFilterRecovery"_s;
+    database.saveSetting(control, uR"({"%1":{"outputSecret":"private")"_s.arg(id));
+    registry.removeAccount(id);
+    SpoolTests::waitUntil([&] { return !registry.removingAccount(id); }, "damaged controls removal settles");
+    require(!registry.accountSaved(id) && !QCoro::waitFor(database.loadSettingAsync(control)).contains("private")
+            && database.unsavedReason().isEmpty() && database.commitSetting("unrelated", "later").result(),
+        "damaged sync controls cannot block removal or stop later saves");
 }
 
 // A read that fails says nothing about what was saved.
@@ -784,6 +816,7 @@ SPOOL_TEST_MAIN("state-files")
     removalClearsStores(directory(u"local-folders"_s));
     sharedServerRemovals(directory(u"shared-server"_s));
     missingDatabase(directory(u"missing-database"_s));
+    damagedSyncControls(directory(u"damaged-controls"_s));
     damagedAccountList(directory(u"damaged-account-list"_s));
     unreadableDatabase(directory(u"unreadable-database"_s));
 

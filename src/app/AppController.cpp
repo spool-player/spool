@@ -117,8 +117,7 @@ AppController::AppController(
             }),
             [] {}, [](const std::exception_ptr&) {}, "restore local queue");
     });
-    const auto retryQueue = [this](const QString& accountId) {
-        const bool rolledBack = m_stagedRemovals.remove(accountId);
+    const auto retryQueue = [this](const QString& accountId, bool rolledBack = false) {
         if (m_shuttingDown || !m_playQueue->hasDeferredRestore())
             return;
         // Only a failed removal is restoring the queue of this very session.
@@ -230,9 +229,14 @@ AppController::AppController(
     connect(provider, &SourceHub::accountRemovalStarted, this, [this](const QString& id) {
         if (m_shuttingDown)
             return;
-        m_stagedRemovals.insert(id);
         suspendAccountItems(id);
         resetVisibleModels();
+    });
+    connect(provider, &SourceHub::accountRemovalFailed, this, [this, retryQueue](const QString& id) {
+        // Only this rollback can restore during playback. A disabled viewer
+        // may not become available again until a much later sign-in.
+        if (m_player->sessionActive() && m_provider->accountEnabled(id) && m_provider->source(id))
+            retryQueue(id, true);
     });
     connect(provider, &SourceHub::sourceRestarting, m_itemState, &UserItemStateController::suspendAccount);
     connect(provider, &SourceHub::sourceAvailable, this, [this, retryQueue](const QString& id) {
@@ -741,7 +745,6 @@ void AppController::revokeAccountIdentity(const QString& accountId, bool restart
 {
     if (m_shuttingDown)
         return;
-    m_stagedRemovals.remove(accountId);
     // The registry emits this before removing the old source, while opaque IDs
     // still resolve through the hub. Unrelated providers retain their playback.
     const bool ownsPending = m_provider->accountOf(m_activePlaybackItem.id) == accountId;
