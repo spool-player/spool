@@ -23,6 +23,7 @@ class BrowseSessionController;
 class HomeModelController;
 class SearchController;
 struct MovieItem;
+struct UserState;
 
 class UserItemStateController final : public QObject {
     Q_OBJECT
@@ -48,6 +49,12 @@ public:
     void noteSourceChange(const QString& itemId);
     // The app was away for a while, so any item may have changed.
     void refreshFromSource();
+    // This account's changes may have gone unannounced. A source that says so
+    // in a row is asked once per few seconds.
+    void refreshAccount(const QString& accountId);
+    // The source changed this item and says what it holds now. False when
+    // rows it may join or leave have to be fetched again.
+    bool noteSourceState(const QString& itemId, const UserState& state);
     // The player covers the pages: fetch what changed when it is gone.
     void setRefreshHeld(bool held);
     void playbackStopAccepted(quint64 reportId);
@@ -81,7 +88,10 @@ private:
     void finishWrite(const QString& itemId, const PendingWrite& write, RequestGeneration::Token generation,
         const std::exception_ptr& error = {});
     void resolveCoveredIds(const MovieItem& item, quint64 reportId);
-    bool unsaved(const QString& itemId) const;
+    // `acceptedStop`: a stop report the source has answered.
+    bool unsaved(const QString& itemId, quint64 acceptedStop = 0) const;
+    bool applySourceState(const QString& itemId, const UserState& state, quint64 acceptedStop = 0);
+    void startAccountRefresh();
     void release(const std::function<bool(const QString&)>& released);
     void scheduleRefresh();
     void settle(const QStringList& ids);
@@ -118,6 +128,9 @@ private:
     // Changed at the source, waiting for our own writes of the same item.
     QSet<QString> m_waitingChanges;
     bool m_allChanged = false;
+    QSet<QString> m_changedAccounts;
+    QSet<QString> m_staleAccounts;
+    QTimer m_staleTimer;
     bool m_refreshHeld = false;
     QTimer m_refreshTimer;
 };

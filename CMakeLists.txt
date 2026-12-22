@@ -413,6 +413,8 @@ set(SPOOL_SHELL_SOURCES
     src/provider/ProviderExtensionData.cpp
     src/provider/ProviderExtensionData.h
     src/provider/ProviderLogging.h
+    src/provider/PlaybackReply.cpp
+    src/provider/PlaybackReply.h
     src/provider/ProviderIssue.cpp
     src/provider/ProviderIssue.h
     src/provider/ProviderMediaPage.cpp

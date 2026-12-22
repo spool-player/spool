@@ -84,7 +84,8 @@ export function createSource(configuration, sourceHost) {
     }
     const browses = [];
     const remoteCommands = [];
-    const played = [], reports = [], starts = [];
+    const played = [], reports = [], starts = [], advances = [];
+    let ending = false;
     let offline = false;
     let listing = 'full';
     let missingPage = false;
@@ -113,6 +114,8 @@ export function createSource(configuration, sourceHost) {
                 sourceHost.emit('changed', {itemId: id});
             return {};
         },
+        announce(args) { sourceHost.emit(args.type, args.payload); return {}; },
+        endPlays() { ending = true; return {}; },
         position(args) {
             items[args.id].resumeTicks = String(args.ticks);
             offline = !!args.offline;
@@ -127,7 +130,8 @@ export function createSource(configuration, sourceHost) {
         report(args) {
             return gated(args.event + ':' + args.itemId, () => {
                 reports.push(args.event);
-                return {};
+                return ending ? {ended: {code: 'stream_limit', severity: 'error',
+                    summary: 'Too many streams are playing.'}} : {};
             });
         },
         rename(args) { items[args.id].title = args.title; return {}; },
@@ -142,7 +146,7 @@ export function createSource(configuration, sourceHost) {
             const waiting = {};
             for (const call in held)
                 waiting[call] = held[call].length;
-            return {reports, starts, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
+            return {reports, starts, advances, reads, browses: browses, remoteCommands: remoteCommands, played: played, held: waiting};
         },
         details(args) { return {item: items[args.itemId]}; },
         played(args) {
@@ -158,6 +162,7 @@ export function createSource(configuration, sourceHost) {
         },
         resolve(args) {
             starts.push(args.positionTicks);
+            advances.push(args.itemId + (args.autoAdvance ? ' advance' : ''));
             // Negotiation fails, so a test can see whether the app still owned
             // the request when it ended.
             return gated('resolve:' + args.itemId, () => { throw new Error('playback_unavailable'); });
@@ -314,6 +319,11 @@ export function createSource(configuration, sourceHost) {
         app->browse()->setShowing(true);
         waitUntil([&] { return !app->browse()->loadingMore() && app->browse()->rowCount() > 0; },
             "the library's first page shows");
+    }
+
+    void announce(const QString& type, const QVariantMap& payload = {})
+    {
+        QCoro::waitFor(hub->call(account, QStringLiteral("announce"), { { "type", type }, { "payload", payload } }));
     }
 
     void changeItems(const QStringList& ids)
@@ -588,6 +598,109 @@ void itemChangesRefreshOpenDetails()
     f.changeItems({ QStringLiteral("m2") });
     waitUntil([&] { return f.app->content()->detailItem().title == QStringLiteral("Renamed"); },
         "the open details follow the change");
+}
+
+// A change that carries the item's state needs no fetch; one that does not, or
+// that cannot be read, still gets one. An event this build does not know is
+// ignored.
+void sourceStatesReplaceFetches()
+{
+    Fixture f;
+    f.position(100'000'000);
+    f.app->home()->refreshPlaybackRows();
+    auto *rows = f.app->home()->resumeItems();
+    waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
+    turn(700);
+    const auto reads = [&] { return f.stats().value("reads").toInt(); };
+    const auto settled = [&] {
+        turn(900);
+        return reads();
+    };
+    const int before = settled();
+    f.announce("somethingNewer", { { "itemId", "m1" }, { "userState", QVariantMap { { "played", true } } } });
+    require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000 && !f.errorToasts,
+        "an unknown event changes nothing");
+
+    f.announce("changed",
+        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    require(rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "the announced position shows at once");
+    require(settled() == before && rows->count() == 1 && rows->get(0).resumeTicks == 300'000'000, "and needs no fetch");
+    f.announce("changed", { { "itemId", "m1" }, { "userState", QVariantMap { { "played", "yes" } } } });
+    waitUntil([&] { return reads() > before && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000; },
+        "a state that cannot be read is an ordinary change");
+
+    // A mark still on its way to the source outranks what it announces.
+    f.hold("played:m1");
+    f.app->itemState()->setPlayed(f.scoped("m1"), true);
+    waitUntil([&] { return f.heldCalls("played:m1") == 1; }, "the viewer's mark is on its way");
+    f.announce("changed",
+        { { "itemId", "m1" }, { "userState", QVariantMap { { "played", false }, { "resumeTicks", "300000000" } } } });
+    require(settled() && rows->count() == 1 && rows->get(0).resumeTicks == 100'000'000,
+        "nothing the source announces is applied over an unsaved mark");
+    f.position(0);
+    f.release("played:m1");
+    waitUntil([&] { return !f.app->itemState()->writesPending(); }, "the mark lands");
+}
+
+// However often a source says it may have missed changes, its lists are read
+// at once and then at most every few seconds.
+void staleSourcesAreReadOnceABurst()
+{
+    Fixture f;
+    f.position(100'000'000);
+    f.app->home()->refreshPlaybackRows();
+    auto *rows = f.app->home()->resumeItems();
+    waitUntil([&] { return rows->count() == 1 && !f.app->home()->loading(); }, "resume shelf loaded");
+    turn(700);
+    const auto reads = [&] { return f.stats().value("reads").toInt(); };
+    const int before = reads();
+    f.position(200'000'000);
+    f.announce("userStateStale");
+    waitUntil(
+        [&] { return rows->count() == 1 && rows->get(0).resumeTicks == 200'000'000; }, "a stale account is read again");
+    const int first = reads();
+    for (int i = 0; i < 5; ++i)
+        f.announce("userStateStale");
+    turn(1500);
+    require(first > before && reads() == first, "a burst waits");
+    waitUntil([&] { return reads() > first; }, "and is read once afterwards");
+    const int second = reads();
+    turn(1500);
+    require(reads() == second, "one read answers the whole burst");
+}
+
+// A source is told which plays the viewer did not ask for.
+void advancingSaysSo()
+{
+    Fixture f;
+    const auto resolved = [&](qsizetype count) {
+        waitUntil([&] { return f.stats().value("advances").toList().size() == count && !f.busy(); }, "a play resolves");
+        return f.stats().value("advances").toStringList().last();
+    };
+    f.app->playQueue()->playNow(f.movies(4), 0);
+    f.app->playQueueItem(1);
+    require(resolved(1) == "m1", "a queued item the viewer picked is a play of its own");
+    f.play();
+    f.player->seek(59.5);
+    require(resolved(2) == "m2 advance", "an item that ended moves on by itself");
+    f.app->playQueueNext();
+    require(resolved(3) == "m3 advance", "\"next\" continues the queue");
+    f.app->playQueuePrevious();
+    require(resolved(4) == "m2", "\"previous\" does not");
+}
+
+void sourceEndedPlayExplainsItself()
+{
+    Fixture f;
+    f.app->playQueue()->playNow(f.movies(3), 1);
+    f.play();
+    QCoro::waitFor(f.hub->call(f.account, "endPlays"));
+    f.player->setPaused(true);
+    waitUntil([&] { return !f.player->sessionActive() && f.errorToasts == 1; }, "the source ends the play");
+    turn(300);
+    require(f.player->errorText() == "Too many streams are playing." && f.reports().count("stop") == 1
+            && f.stats().value("advances").toList().isEmpty() && f.current() == "m1",
+        "the viewer sees why, the play stops once and the queue stays where it is");
 }
 
 // Closing the app waits for a write on its way to the source, but not forever.
@@ -1002,6 +1115,10 @@ SPOOL_TEST_MAIN("app-controller")
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
     itemChangesRefreshOpenDetails();
+    sourceStatesReplaceFetches();
+    staleSourcesAreReadOnceABurst();
+    advancingSaysSo();
+    sourceEndedPlayExplainsItself();
     quittingFinishesReports();
     queueFollowsSource();
     signOutTakesOnlyItsOwnItems();

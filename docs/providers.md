@@ -746,6 +746,12 @@ controls intact. Ambiguous duplicate selection is not advertised on key-only pee
 Advanced navigation/text commands remain provider-owned operations; their thin
 picker adapters configure the shared, precompiled `ProviderRemoteControls` surface.
 
+Library pictures of a source with `artworkHeaders` use account-scoped
+`spool-artwork://account-<prefix>/image/<address>` resources. `SourceHub` adds the
+headers natively, so QML never holds them. A `DiskCachePartition` per fingerprint of
+those headers keeps such pictures in the shared artwork cache, apart from everyone
+else's at the same address.
+
 Protected playback previews use account-scoped `spool-artwork://` resources,
 resolved privately by `SourceHub`. `TrickplayService` loads local and remote
 sprite sheets or whole BIF sequences on a dedicated worker. Sheets fitting

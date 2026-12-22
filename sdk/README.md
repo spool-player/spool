@@ -275,6 +275,25 @@ media rows; home cards and details request the image from that owner.
 Do not attach a parent's tag to a child without its owner ID. Series posters
 and album covers retain their existing `seriesId`/`albumId` ownership.
 
+## Artwork headers
+
+`describe().artworkHeaders` is sent with every picture made from the `artwork`
+template, so the token can leave the address:
+
+```js
+return { artwork: server + "/items/{itemId}/images/{type}?tag={tag}",
+         artworkHeaders: { Authorization: "Bearer " + token }, capabilities };
+```
+
+- They go only to origins the account was granted by name; a manifest `*` does not
+  count. Elsewhere the picture is fetched without them.
+- A redirect to another origin is refused.
+- Pictures stay on disk under their address and a fingerprint of the headers, so
+  accounts never share one and a new token fetches them again. Neither the
+  headers nor their values are written to disk.
+- A host up to 0.12 ignores the field. While such hosts matter, keep the token in
+  the address unless the server also serves pictures without one.
+
 ## Seek previews
 
 Declare and offer `trickplay`. Return `resolve().trickplay` for the selected
@@ -312,6 +331,27 @@ closed contexts see an empty map. Gate optional controls with
 `provider.capabilities.feature === true`. A flag never authorizes a request:
 the native host and provider must still enforce account permissions and consent.
 Private `activate` is never callable through `request()` or `requestList()`.
+
+## Watch state
+
+A `report` may be answered with `{}`. Two fields say more:
+
+- `ended` is an `AccountIssue` for a play the server stopped, such as one over its
+  stream limit. Spool stops, shows `summary` and does not resolve again. It still
+  sends one `stop`, so the server can free what it holds.
+- `userState` is what the server now holds for the item, by its own rules. Spool
+  shows it unless a change of the viewer's own is still on its way.
+
+`changed` with `userState` saves the requests a bare `changed` costs. Emit
+`userStateStale` when changes may have been missed, for example when a socket
+reconnects.
+
+### Clocks
+
+`at`, and every time in an event, is the server's clock. `deviceAt` is this
+device's, which may be wrong by hours: use it for the time between two reports, and
+correct it by the server's `Date` before comparing it with a server time. Never
+store a time later than the server's now.
 
 ## Account health
 
@@ -451,7 +491,7 @@ a feature cannot publish results from a call started before withdrawal.
 Capability-gated operations fail with `unsupported_capability` before provider
 execution when unavailable. Providers must also enforce current server/viewer
 permissions inside operations and source-level background work. For example,
-`userState` gates `favorite`, `played` and `progress`; `reporting` gates `report`;
+`userState` gates `favorite`, `played`, `progress` and `pastPlays`; `reporting` gates `report`;
 `playbackPreferences` gates `preferencesRead`/`preferencesWrite`; and
 `settingsStorage` gates `dataInfo`/`dataRead`/`dataWrite`/`dataDelete`.
 Unrecognized custom operation names still belong to the provider's own policy.
