@@ -971,7 +971,9 @@ jobs:
       - name: Run macOS traditional and real GUI e2e tests
         if: ${{ !inputs.cache_only && needs.toolchain.outputs.queue_passed != 'true' }}
         id: macos-tests
-        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' }}
+        # Master pushes that reuse queue results build only arm64, so a tag is
+        # where Intel is first tested: its suite must pass, not just warn.
+        continue-on-error: ${{ inputs.release == true && github.ref_type == 'tag' && matrix.arch != 'x86_64' }}
         env:
           SPOOL_RENDER_API: opengl
         run: |
