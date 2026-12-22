@@ -954,6 +954,7 @@ export function createSource(config, sourceHost) {
         require(before.value("state") == "complete" && before.value("error").toString().contains("Drive not connected")
                 && unmounted.offlineItemId(id).isEmpty(),
             "an unavailable download is still complete");
+        require(unmounted.libraryFiles().isEmpty(), "unavailable files stay out of the offline library");
         unmounted.retry(id);
         unmounted.clearFinished();
         require(unmounted.jobs().size() == 1 && unmounted.jobs().first().toMap() == before,
@@ -968,6 +969,24 @@ export function createSource(config, sourceHost) {
         unmounted.clearFinished();
         require(unmounted.jobs().size() == 1 && unmounted.libraryFiles().size() == 1 && QFileInfo::exists(file),
             "clearing finished downloads keeps a file whose folder was only unmounted");
+    }
+    {
+        const auto ledger = root.filePath("missing-document");
+        require(QDir().mkpath(ledger), "missing document ledger directory");
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QJsonObject job { { "id", id }, { "itemId", "missing" }, { "path", "content://fixture/gone" },
+            { "state", "complete" } };
+        QFile list(QDir(ledger).filePath("downloads.json"));
+        require(list.open(QIODevice::WriteOnly)
+                && list.write(QJsonDocument(QJsonObject { { "version", 2 }, { "jobs", QJsonArray { job } } }).toJson())
+                    > 0,
+            "missing document ledger");
+        list.close();
+        DownloadManager missing(&hub, ledger);
+        require(missing.jobs().size() == 1, "the missing document can be managed");
+        missing.remove(id);
+        require(missing.jobs().isEmpty() && missing.statusFor("missing").isEmpty(),
+            "removing a missing Android document frees its download slot");
     }
     return 0;
 }

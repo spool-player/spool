@@ -207,7 +207,7 @@ QVariantList DownloadManager::libraryFiles() const
     QVariantList files;
     for (const auto& id : m_order) {
         const auto job = m_jobs.value(id);
-        if (job->state == QStringLiteral("complete"))
+        if (job->state == QStringLiteral("complete") && !job->unavailable)
             files.push_back(QVariantMap { { QStringLiteral("path"), job->path },
                 { QStringLiteral("metadata"), job->metadata }, { QStringLiteral("size"), job->received } });
     }
@@ -1013,7 +1013,7 @@ void DownloadManager::remove(const QString& id)
     if (!job || !job->stopped)
         return;
     const bool content = job->path.startsWith(QStringLiteral("content://"));
-    if (job->state == QStringLiteral("complete")
+    if (job->state == QStringLiteral("complete") && !job->unavailable
         && !(content ? AndroidDownloadStorage::removeFile(QUrl(job->path)) : QFile::remove(job->path))
         && (content || QFileInfo::exists(job->path))) {
         m_problem = tr("Could not remove the downloaded file.");
@@ -1021,7 +1021,7 @@ void DownloadManager::remove(const QString& id)
         return;
     }
     discardPartial(job);
-    if (!job->path.isEmpty() && !content)
+    if (!job->unavailable && !job->path.isEmpty() && !content)
         QFile::remove(job->path + QStringLiteral(".spool.json"));
     m_jobs.remove(id);
     m_order.removeAll(id);
