@@ -582,12 +582,9 @@ void SettingsSyncController::resetKey(const QString& key)
     m_replica.remove(key);
     m_deferred.remove(key);
     m_confirmed.remove(key);
-    if (key == AudioFilterKey) {
-        // Keep the last composed library so edits made while paused can be diffed.
-        m_libraryConfirmed = false;
-        m_libraryChoice.clear();
-        m_libraryChoicePending = false;
-    }
+    // A deletion while paused is local until the viewer chooses how to rejoin.
+    if (key == AudioFilterKey)
+        resetLibrary();
     m_settings->cancelRemoteApplications(key);
 }
 
@@ -1414,7 +1411,10 @@ bool SettingsSyncController::deviceDocumentAllowed() const
 
 bool SettingsSyncController::deviceDocumentDeletionPending() const
 {
-    return m_settings->settingReadable(AudioFilterKey) && !deviceDocumentAllowed() && m_storageAvailable
+    // A read failure alone cannot revoke consent. Explicit opt-outs still do.
+    const bool revoked = !m_enabled || !audioFilterRecoveryEnabled()
+        || !m_overrides.value(m_accountId).toMap().value(AudioFilterKey, true).toBool();
+    return revoked && m_storageAvailable
         && m_audioFilterRecovery.value(m_accountId).toMap().contains(QStringLiteral("key"));
 }
 

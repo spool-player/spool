@@ -76,8 +76,12 @@ FocusScope {
         return result
     }
 
+    readonly property var modal: confirmation.item || libraryConfirmation.item || libraryPicker.item || picker.item
+    readonly property bool modalVisible: Boolean(modal)
+
     function focusEntry() {
-        InputKeys.focus(recovery.visible ? recovery : list)
+        if (!modal)
+            InputKeys.focus(recovery.visible ? recovery : list)
     }
     function openAccountPicker() {
         if (accounts.length)
@@ -119,21 +123,8 @@ FocusScope {
         }
     }
     function back() {
-        if (syncController.accountChangePending) {
-            syncController.confirmAccountChange(false)
-            InputKeys.focus(list)
-            return true
-        }
-        if (libraryPicker.active) {
-            libraryChoiceDismissed = true
-            InputKeys.focus(list)
-            return true
-        }
-        if (choosingAccount) {
-            choosingAccount = false
-            InputKeys.focus(list)
-            return true
-        }
+        if (modal)
+            return modal.back()
         if (advancedExpanded) {
             advancedExpanded = false
             list.currentIndex = 2
@@ -143,10 +134,8 @@ FocusScope {
         return false
     }
     function activate() {
-        if (confirmation.item)
-            confirmation.item.activate()
-        else if (picker.item)
-            picker.item.activate()
+        if (modal)
+            modal.activate()
         else if (recovery.activeFocus)
             recover()
         else if (chooseAnother.activeFocus)
@@ -157,10 +146,8 @@ FocusScope {
             activateRow(list.currentIndex)
     }
     function routeKey(key, phase, repeat) {
-        if (confirmation.item)
-            return confirmation.item.routeKey(key, phase, repeat)
-        if (picker.item)
-            return picker.item.routeKey(key, phase, repeat)
+        if (modal)
+            return modal.routeKey(key, phase, repeat)
         if (phase !== "press")
             return InputKeys.isDirection(key)
         const buttons = [recovery, chooseAnother, recommended].filter(button => button.visible)
@@ -386,6 +373,7 @@ FocusScope {
         z: 200
         sourceComponent: OptionPickerDialog {
             visible: true
+            anchorItem: list
             title: "Choose sync account"
             options: root.accounts.map(account => String(account.syncLabel) + (account.connectionState === "active"
                                                                                ? "" : account.needsSignIn
@@ -412,6 +400,7 @@ FocusScope {
         z: 205
         sourceComponent: OptionPickerDialog {
             visible: true
+            anchorItem: list
             title: root.syncController.audioLibraryChoiceProblem.length ? root.syncController.audioLibraryChoiceProblem :
                                                                           qsTr("This account already has audio chains")
             options: [root.libraryChoiceCounts.account > 0 ? qsTr(

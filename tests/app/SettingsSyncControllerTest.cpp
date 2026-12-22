@@ -802,6 +802,74 @@ AudioFilters::Profile profileOf(Replica& replica)
     return *profile;
 }
 
+void pausedChainDeletionNeedsConsent()
+{
+    Server server;
+    const auto account = server.add("paused chains");
+    const auto key = QString::fromLatin1(AudioFilters::ProfileKey);
+    const auto g2 = QString::fromLatin1(AudioFilters::G2Id);
+    Replica first(server, "desktop");
+    first.start();
+    auto profile = AudioFilters::defaults();
+    profile.filters.first().name = "My chain";
+    first.edit(key, AudioFilters::encodeProfile(profile));
+    first.cycle();
+    Replica second(server, "tv");
+    second.start();
+    for (bool all : { false, true }) {
+        const auto toggle = [&](bool on) {
+            if (all)
+                second.sync->setEnabled(on);
+            else
+                second.sync->setSettingEnabled(key, on);
+        };
+        toggle(false);
+        require(second.settings->removeAudioFilter(g2).isEmpty(), "delete an excluded chain locally");
+        toggle(true);
+        second.cycle();
+        first.cycle();
+        require(second.sync->audioLibraryChoicePending() && profileOf(first).find(g2)
+                && !libraryValue(server.stats(account), "chain/" + g2).isNull(),
+            "rejoining a library asks before uploading a deletion made while paused");
+        second.sync->resolveAudioLibraryChoice("account");
+        second.cycle();
+        require(profileOf(second).find(g2), "choosing the account restores the deleted chain");
+    }
+}
+
+void unreadableProfileBackup()
+{
+    Server server;
+    const auto account = server.add("unreadable", { { "cas", true } });
+    const auto key = QString::fromLatin1(AudioFilters::ProfileKey);
+    for (bool disableSync : { false, true }) {
+        Replica replica(server, disableSync ? "disable-sync" : "disable-recovery", "device");
+        replica.start();
+        auto profile = AudioFilters::defaults();
+        profile.outputs.insert(
+            AudioFilters::outputKey("speakers"), { "Speakers", { { profile.filters.first().id, true } } });
+        replica.edit(key, AudioFilters::encodeProfile(profile));
+        replica.sync->setAudioFilterRecoveryEnabled(true);
+        replica.cycle();
+        const auto stats = server.stats(account);
+        require(stats.value("snapshots").toMap().size() == 2, "an output stack is backed up alongside the library");
+        const auto before = stats.value("snapshotDeletes").toInt();
+        QCoro::waitFor(replica.database.saveSettings({ { key, R"({"version":999})" } }));
+        QCoro::waitFor(replica.settings->loadLocalAsync());
+        replica.cycle();
+        require(server.stats(account).value("snapshotDeletes").toInt() == before,
+            "an unreadable audio profile alone leaves its backup intact");
+        const int cycles = replica.cycles;
+        if (disableSync)
+            replica.sync->setEnabled(false);
+        else
+            replica.sync->setAudioFilterRecoveryEnabled(false);
+        waitUntil([&] { return replica.cycles > cycles && !replica.sync->busy(); }, "revocation triggers a sync cycle");
+        require(server.stats(account).value("snapshotDeletes").toInt() == before + 1,
+            "explicit revocation removes the backup even when the profile is unreadable");
+    }
+}
+
 void audioLibrarySyncsByChainAndOutputsByDevice()
 {
     const QString key = QString::fromLatin1(AudioFilters::ProfileKey);
@@ -1403,6 +1471,8 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     boundedFutureKeysSurviveRestart();
     unavailableNativePreferencesUseSpoolStorage();
     automaticSelectionPrefersStorage();
+    pausedChainDeletionNeedsConsent();
+    unreadableProfileBackup();
     audioLibrarySyncsByChainAndOutputsByDevice();
     audioLibraryDegradesInsteadOfStalling();
     audioLibraryMergeStaysComposable();
