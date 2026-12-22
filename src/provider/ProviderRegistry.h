@@ -338,7 +338,7 @@ private:
     QCoro::Task<void> startRestored(QStringList ids);
     // Adds the stored configuration to each account, or marks it unavailable.
     QCoro::Task<std::vector<ProviderAccount>> withConfigurations(std::vector<ProviderAccount> accounts);
-    void restartModule(const QString& moduleId);
+    void restartModule(const QString& moduleId, bool retryInterrupted = false);
     // Account metadata goes to the database; configuration, which holds
     // credentials, goes to the platform credential store when it changed.
     QFuture<bool> persist(bool credentials = false, const QStringList& removed = {});

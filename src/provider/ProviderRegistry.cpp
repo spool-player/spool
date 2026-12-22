@@ -1362,15 +1362,25 @@ void ProviderRegistry::stop(const QString& sourceId, bool revokeIdentity)
     stopPublished(sourceId);
 }
 
-void ProviderRegistry::restartModule(const QString& moduleId)
+void ProviderRegistry::restartModule(const QString& moduleId, bool retryInterrupted)
 {
-    clearGrants(moduleId);
+    if (!retryInterrupted)
+        clearGrants(moduleId);
     for (const QString& id : m_running.keys()) {
         if (m_running.value(id).module == moduleId)
             stop(id, true);
     }
     ProviderModule& module = m_modules[moduleId];
-    delete std::exchange(module.runtime, nullptr);
+    auto *previous = std::exchange(module.runtime, nullptr);
+    if (retryInterrupted && previous) {
+        // Only retrying the same installed code may carry its in-memory
+        // approvals into the replacement runtime.
+        for (auto& grant : m_activationGrants) {
+            if (grant.runtime == previous)
+                grant.runtime = runtimeFor(module);
+        }
+    }
+    delete previous;
     module.failed = false;
     QStringList ids;
     for (const ProviderAccount& account : m_accounts) {
@@ -2277,7 +2287,6 @@ void ProviderRegistry::handleEvent(const QString& runtimeId, const QString& type
 
 void ProviderRegistry::handleInterrupted(const QString& moduleId)
 {
-    clearGrants(moduleId);
     ProviderModule& module = m_modules[moduleId];
     module.failed = true;
     for (const QString& id : m_running.keys()) {
@@ -2496,7 +2505,7 @@ void ProviderRegistry::retryAccount(const QString& accountId)
         emit accountsChanged();
     const ProviderModule *owner = module(entry->module);
     if (owner && owner->failed) {
-        restartModule(entry->module);
+        restartModule(entry->module, true);
         return;
     }
     if (!entry->enabled) {
