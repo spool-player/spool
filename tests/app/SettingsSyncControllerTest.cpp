@@ -337,6 +337,50 @@ void weakConvergenceAndCas()
     require(casWrites.last().toMap().contains("expectedRevision"), "CAS uses the actual backend revision");
 }
 
+void unsentEditSurvivesSyncPause()
+{
+    Server server;
+    const auto account = server.add("pause");
+    const auto key = QStringLiteral("theme/reducedMotion");
+    {
+        Replica replica(server, "paused");
+        replica.start();
+        replica.edit(key, true);
+        replica.sync->setEnabled(false);
+        replica.database.flush();
+        require(!remoteValue(server.stats(account), key).toBool(), "the edit was not sent before switching sync off");
+    }
+    Replica resumed(server, "paused");
+    resumed.load();
+    require(!resumed.sync->enabled(), "sync stays off across restart");
+    resumed.sync->setEnabled(true);
+    resumed.cycle();
+    require(resumed.settings->value(key).toBool() && remoteValue(server.stats(account), key).toBool(),
+        "an unsent change survives turning sync off, restarting and turning it back on");
+}
+
+void excludedLocalEditSurvivesReEnabling()
+{
+    Server server;
+    const auto account
+        = server.add("exclude-restore", { { "document", document({ { "theme/reducedMotion", entry(true) } }) } });
+    Replica replica(server, "exclude-restore-local");
+    replica.start();
+    require(replica.settings->value("theme/reducedMotion").toBool(), "the remote value bootstraps");
+    // The viewer stops syncing one setting, then changes it on this device.
+    replica.sync->setSettingEnabled("theme/reducedMotion", false);
+    replica.edit("theme/reducedMotion", false);
+    replica.cycle();
+    require(!replica.settings->value("theme/reducedMotion").toBool(), "the local change stays while excluded");
+    require(remoteValue(server.stats(account), "theme/reducedMotion").toBool(), "an excluded setting is never pushed");
+    // Turning that setting's sync back on must not throw the change away.
+    replica.sync->setSettingEnabled("theme/reducedMotion", true);
+    replica.cycle();
+    require(!replica.settings->value("theme/reducedMotion").toBool()
+            && !remoteValue(server.stats(account), "theme/reducedMotion").toBool(),
+        "a change made while a setting was excluded survives re-enabling its sync");
+}
+
 void optOutSourceAndRestart()
 {
     Server server;
@@ -358,7 +402,11 @@ void optOutSourceAndRestart()
         "opted-out writes carry latest remote records, never a retained local winner");
     replica->sync->setSettingEnabled("theme/reducedMotion", true);
     replica->cycle();
-    require(!replica->settings->value("theme/reducedMotion").toBool(), "re-enable is remote-first");
+    require(replica->settings->value("theme/reducedMotion").toBool()
+            && remoteValue(server.stats(a), "theme/reducedMotion").toBool(),
+        "re-enable stamps the excluded edit after the latest remote clock");
+    replica->edit("theme/reducedMotion", false);
+    replica->cycle();
 
     server.configure(a, { { "options", QVariantMap { { "offline", true } } } });
     replica->edit("theme/reducedMotion", true);
@@ -402,6 +450,8 @@ void optOutSourceAndRestart()
     require(server.stats(a).value("writes").toList().size() == writes, "disabled restart performs no network writes");
     replica->sync->setEnabled(true);
     replica->cycle();
+    require(!remoteValue(server.stats(a), "theme/reducedMotion").toBool(),
+        "an edit made while sync was off survives re-enabling after restart");
     server.registry->removeAccount(a);
     waitUntil([&] { return !replica->sync->busy(); }, "removed source pauses");
     require(replica->sync->accountId() == a && !replica->sync->summary().isEmpty(),
@@ -1339,6 +1389,8 @@ SPOOL_TEST_MAIN("settings-sync-controller")
     bootstrapAndChannels();
     provisionalAndReadbackRaces();
     weakConvergenceAndCas();
+    unsentEditSurvivesSyncPause();
+    excludedLocalEditSurvivesReEnabling();
     optOutSourceAndRestart();
     invalidLocalState();
     removalDuringLoad();

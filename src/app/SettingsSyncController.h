@@ -156,7 +156,7 @@ private:
     QVariantMap serializedLedger() const;
     QVariantMap serializedControls() const;
     void restoreLedger(const QString& serialized);
-    void resetKey(const QString& key, bool cancelApplications = true);
+    void resetKey(const QString& key);
     void invalidate();
     void reconcileAccounts();
     void selectAccount(const QString& accountId);

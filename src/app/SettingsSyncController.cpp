@@ -563,7 +563,6 @@ void SettingsSyncController::restoreLedger(const QString& serialized)
         if (!intent.isEmpty() && !valueSupported(it.key(), intent.value(QStringLiteral("value"))))
             row.remove(QStringLiteral("intent"));
         if (!m_enabled || !keyEnabled(it.key(), m_settings->value(it.key()))) {
-            row.remove(QStringLiteral("intent"));
             row.insert(QStringLiteral("bootstrap"), true);
             m_replica.remove(it.key());
         }
@@ -571,20 +570,24 @@ void SettingsSyncController::restoreLedger(const QString& serialized)
     }
 }
 
-void SettingsSyncController::resetKey(const QString& key, bool cancelApplications)
+void SettingsSyncController::resetKey(const QString& key)
 {
+    // A toggle discards the old remote baseline, never a pending local edit.
+    // Bootstrap stamps that edit after observing the account's latest clock.
     auto row = m_keys.value(key).toMap();
-    row.remove(QStringLiteral("intent"));
     row.remove(QStringLiteral("policyPaused"));
     row.insert(QStringLiteral("bootstrap"), true);
     m_keys.insert(key, row);
     m_replica.remove(key);
     m_deferred.remove(key);
     m_confirmed.remove(key);
-    if (key == AudioFilterKey)
-        resetLibrary();
-    if (cancelApplications)
-        m_settings->cancelRemoteApplications(key);
+    if (key == AudioFilterKey) {
+        // Keep the last composed library so edits made while paused can be diffed.
+        m_libraryConfirmed = false;
+        m_libraryChoice.clear();
+        m_libraryChoicePending = false;
+    }
+    m_settings->cancelRemoteApplications(key);
 }
 
 void SettingsSyncController::resetLibrary()
@@ -1046,24 +1049,24 @@ QVariantMap SettingsSyncController::prepareLocalCommit(const QVariantMap& values
             m_libraryConfirmed = false;
             continue;
         }
-        if (!m_enabled || m_accountId.isEmpty() || !keyEnabled(it.key(), it.value())) {
-            resetKey(it.key(), false);
-            if (spec->syncPolicy == SettingSyncPolicy::PortableDefault
-                && settingSyncPolicy(*spec, it.value()) == SettingSyncPolicy::DeviceOptIn) {
-                auto paused = m_keys.value(it.key()).toMap();
-                paused.insert(QStringLiteral("policyPaused"), true);
-                m_keys.insert(it.key(), paused);
-            }
+        if (m_accountId.isEmpty())
+            continue;
+        const bool enabled = keyEnabled(it.key(), it.value());
+        // A device-only font is an automatic policy change. Returning to a
+        // portable font still takes the remote baseline unless explicitly excluded.
+        const bool deviceFont = !enabled && spec->syncPolicy == SettingSyncPolicy::PortableDefault
+            && settingSyncPolicy(*spec, it.value()) == SettingSyncPolicy::DeviceOptIn;
+        if (deviceFont || (enabled && row.value(QStringLiteral("policyPaused")).toBool())) {
+            row.remove(QStringLiteral("intent"));
+            row.insert(QStringLiteral("bootstrap"), true);
+            row.insert(QStringLiteral("policyPaused"), deviceFont);
+            m_keys.insert(it.key(), row);
+            m_replica.remove(it.key());
+            m_confirmed.remove(it.key());
             continue;
         }
-        if (row.value(QStringLiteral("policyPaused")).toBool()) {
-            // Returning from a device font is a policy re-enable, not a new
-            // clocked preference that may defeat the requested remote baseline.
-            resetKey(it.key(), false);
-            continue;
-        }
-        const bool provisional
-            = row.value(QStringLiteral("bootstrap"), true).toBool() || backend(it.key()) == QStringLiteral("none");
+        const bool provisional = !m_enabled || !enabled || row.value(QStringLiteral("bootstrap"), true).toBool()
+            || backend(it.key()) == QStringLiteral("none");
         setIntent(it.key(), it.value(), provisional);
     }
     return serializedLedger();
@@ -1410,7 +1413,7 @@ bool SettingsSyncController::deviceDocumentAllowed() const
 
 bool SettingsSyncController::deviceDocumentDeletionPending() const
 {
-    return !deviceDocumentAllowed() && m_storageAvailable
+    return m_settings->settingReadable(AudioFilterKey) && !deviceDocumentAllowed() && m_storageAvailable
         && m_audioFilterRecovery.value(m_accountId).toMap().contains(QStringLiteral("key"));
 }
 
