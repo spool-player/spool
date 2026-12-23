@@ -2356,6 +2356,48 @@ void AppController::refreshBrowse()
     beginBrowse(available ? BrowseLoad::Refresh : BrowseLoad::Reset);
 }
 
+QVariantMap AppController::browsePlace() const
+{
+    const BrowseDescriptor descriptor = m_browse->descriptor();
+    if (!descriptor.isValid())
+        return {};
+    return { { QStringLiteral("browseKind"), m_browse->viewKind() }, { QStringLiteral("browseId"), descriptor.id },
+        { QStringLiteral("browseName"), m_browse->title() },
+        { QStringLiteral("browseCollection"), m_browse->libraryCollectionType() } };
+}
+
+bool AppController::returnToBrowse(const QVariantMap& place)
+{
+    const QString kind = place.value(QStringLiteral("browseKind")).toString();
+    const QString id = place.value(QStringLiteral("browseId")).toString();
+    const QString name = place.value(QStringLiteral("browseName")).toString();
+    const QString collectionType = place.value(QStringLiteral("browseCollection")).toString();
+    if (kind.isEmpty())
+        return false;
+    const BrowseDescriptor current = m_browse->descriptor();
+    // A genre or studio has no ID of its own; its name and kind of title tell it apart.
+    if (current.isValid() && m_browse->viewKind() == kind && current.id == id
+        && (!id.isEmpty() || (m_browse->title() == name && m_browse->libraryCollectionType() == collectionType)))
+        return false;
+    if (kind == QStringLiteral("library"))
+        return openLibraryById(id);
+    if (kind == QStringLiteral("genre") || kind == QStringLiteral("studio")) {
+        openNamedCollection(kind, name, collectionType);
+        return true;
+    }
+    static const QHash<QString, QString> containers { { QStringLiteral("playlist"), QStringLiteral("Playlist") },
+        { QStringLiteral("boxset"), QStringLiteral("BoxSet") }, { QStringLiteral("folder"), QStringLiteral("Folder") },
+        { QStringLiteral("artist"), QStringLiteral("MusicArtist") } };
+    MovieItem container;
+    container.id = id;
+    container.title = name;
+    container.itemType = containers.value(kind);
+    if (id.isEmpty() || !m_browse->enterItem(container))
+        return false;
+    beginBrowse();
+    return true;
+}
+
 void AppController::openNamedCollection(const QString& kind, const QString& value, const QString& collectionType)
 {
     const QString name = value.trimmed();

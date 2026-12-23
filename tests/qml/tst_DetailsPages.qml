@@ -22,6 +22,7 @@ TestCase {
     property var seriesOpens: []
     property var personOpens: []
     property var detailOpens: []
+    property var collectionOpens: []
 
     QtObject {
         id: sources
@@ -66,6 +67,9 @@ TestCase {
             testCase.plays.push(["playEpisodicContainer", seriesId, seasonId])
         }
         function cancelEpisodicPlaybackSelection() {
+        }
+        function openNamedCollection(kind, name) {
+            testCase.collectionOpens.push([kind, name])
         }
     }
 
@@ -150,6 +154,11 @@ TestCase {
     QtObject {
         id: router
         signal routeChanged
+        // As RouterController: kept with the frame on screen, unannounced.
+        property var kept: ({})
+        function checkpoint(args) {
+            Object.assign(kept, args)
+        }
     }
 
     QtObject {
@@ -185,6 +194,20 @@ TestCase {
         }
         function openItemMenu() {
             return true
+        }
+        property var left: []
+        function show(nextRoute, args) {
+            router.kept = Object.assign({}, args)
+            routeArgs = args
+            route = nextRoute
+            router.routeChanged()
+        }
+        function pushRoute(nextRoute) {
+            left.push(Object.assign({}, routeArgs, router.kept))
+            show(nextRoute, {})
+        }
+        function pop() {
+            show("itemDetails", left.pop())
         }
     }
 
@@ -248,6 +271,9 @@ TestCase {
         seriesOpens = []
         personOpens = []
         detailOpens = []
+        collectionOpens = []
+        shellFixture.left = []
+        router.kept = ({})
         seasonsModel.clear()
         seasonOptionsModel.clear()
         similarModel.clear()
@@ -359,6 +385,104 @@ TestCase {
         const bar = findChild(page, "detailTechnicalBar")
         verify(bar)
         compare(bar.visible, data.shown)
+    }
+
+    function chipFilm() {
+        return {
+            "movieId": "film",
+            "itemType": "Movie",
+            "title": "Film",
+            "playable": true,
+            "genres": ["Drama", "Comedy"],
+            "studios": ["Fixture Pictures"]
+        }
+    }
+    function selectedChips() {
+        return allItems(page, item => item.visible && item.selected === true && typeof item.text === "string").map(item
+                                                                                                                   => item.text)
+    }
+
+    function test_backFromAChipReturnsToIt_data() {
+        return [
+                    {
+                        tag: "resident page",
+                        rebuilt: false
+                    },
+                    {
+                        tag: "rebuilt page",
+                        rebuilt: true
+                    }
+                ]
+    }
+    function test_backFromAChipReturnsToIt(data) {
+        openDetails(chipFilm())
+        press(page, Qt.Key_Down)
+        compare(page.focusZone, "metadata")
+        page.activate()
+        press(page, Qt.Key_Right)
+        compare(selectedChips(), ["Comedy"])
+        page.activate()
+        compare(collectionOpens, [["genre", "Comedy"]])
+        compare(shellFixture.route, "libraryGrid")
+        compare(shellFixture.left.length, 1, "the title stays behind the genre's grid")
+
+        if (data.rebuilt) {
+            page.destroy()
+            wait(0)
+            content.detailItem = ({})
+            content.detailItemBusy = true
+            shellFixture.pop()
+            page = createTemporaryObject(detailsComponent, testCase)
+            page.forceActiveFocus()
+            tryVerify(() => page.orderedActions()[0].activeFocus)
+            content.detailItem = chipFilm()
+            content.detailItemBusy = false
+        } else {
+            shellFixture.pop()
+        }
+        tryVerify(() => page.focusZone === "metadata" && selectedChips().join() === "Comedy")
+        page.activate()
+        compare(collectionOpens.length, 2)
+        compare(collectionOpens[1], ["genre", "Comedy"], "the chip has the focus, not just its look")
+
+        shellFixture.pop()
+        tryVerify(() => page.focusZone === "metadata")
+        verify(!page.routeKey(Qt.Key_Back, "press", false) && !page.back(), "Back carries on past the title")
+        press(page, Qt.Key_Left)
+        compare(selectedChips(), ["Drama"])
+        verify(page.back(), "Back first leaves chips the viewer has moved between")
+
+        // Only the visit that opened the chip comes back to it.
+        shellFixture.pushRoute("playerStandIn")
+        shellFixture.pop()
+        tryVerify(() => page.focusZone === "actions")
+        compare(selectedChips(), [])
+    }
+
+    function test_chipThatOpensNothingIsNotReturnedTo() {
+        const film = chipFilm()
+        film.people = [
+                    {
+                        "name": "Uncredited",
+                        "type": "Director"
+                    }
+                ]
+        openDetails(film)
+        const chip = visibleTexts(page).find(item => item.text === "Uncredited")
+        verify(chip)
+        mouseClick(chip)
+        compare(shellFixture.route, "itemDetails")
+        verify(!router.kept.rowKey)
+    }
+
+    function test_backFromATappedChipReturnsToIt() {
+        openDetails(chipFilm())
+        const chip = visibleTexts(page).find(item => item.text === "Fixture Pictures")
+        verify(chip)
+        mouseClick(chip)
+        compare(collectionOpens, [["studio", "Fixture Pictures"]])
+        shellFixture.pop()
+        tryVerify(() => page.focusZone === "metadata" && selectedChips().join() === "Fixture Pictures")
     }
 
     function test_typeLabelsCoverProviderSchemaAndPassThroughUnknown() {

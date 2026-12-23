@@ -607,6 +607,38 @@ void editedPlaylistRefreshesInPlace()
     require(f.browses() == before + 1 && fewest == 19, "one fetch replaces the rows without blanking the grid");
 }
 
+// One grid serves every listing. Back to a grid another visit replaced shows
+// what was there, not whatever was browsed last.
+void backShowsTheListingLeft()
+{
+    Fixture f;
+    f.openLibrary();
+    const QVariantMap library = f.app->browsePlace();
+    const auto browses = f.browses();
+    require(!f.app->returnToBrowse(library) && f.browses() == browses, "a listing still there is left alone");
+
+    const auto shows = [&](const QString& kind, const QString& title) {
+        return f.app->browse()->viewKind() == kind && f.app->browse()->title() == title;
+    };
+    f.app->openNamedCollection(QStringLiteral("genre"), QStringLiteral("Drama"), QStringLiteral("movies"));
+    const QVariantMap genre = f.app->browsePlace();
+    openPlaylist(f);
+    const QVariantMap list = f.app->browsePlace();
+
+    require(f.app->returnToBrowse(library) && shows(QStringLiteral("library"), QStringLiteral("Films")),
+        "Back shows the library again");
+    waitUntil([&] { return !f.app->browse()->loadingMore() && f.app->browse()->rowCount() == 20; },
+        "the library's rows return");
+    require(f.app->returnToBrowse(genre) && shows(QStringLiteral("genre"), QStringLiteral("Drama"))
+            && f.app->browse()->libraryCollectionType() == QStringLiteral("movies"),
+        "Forward shows the genre again");
+    require(f.app->returnToBrowse(list) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip"))
+            && f.app->browse()->containerId() == f.scoped(QStringLiteral("list")),
+        "a playlist returns as an editable list");
+    require(!f.app->returnToBrowse({}) && shows(QStringLiteral("playlist"), QStringLiteral("Road trip")),
+        "a route with no recorded place changes nothing");
+}
+
 // An item changed on another device while its details are open.
 void itemChangesRefreshOpenDetails()
 {
@@ -1032,6 +1064,7 @@ SPOOL_TEST_MAIN("app-controller")
     remotePlayThenAppendInAnyReplyOrder();
     itemChangesRefreshOnlyTheGridOnScreen();
     editedPlaylistRefreshesInPlace();
+    backShowsTheListingLeft();
     itemChangesRefreshOpenDetails();
     quittingFinishesReports();
     queueFollowsSource();

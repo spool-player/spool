@@ -265,6 +265,20 @@ FocusScope {
                           })
     }
 
+    function rememberPlace() {
+        Router.checkpoint(Object.assign({
+                                            focusIndex: Math.max(0, grid.currentIndex)
+                                        }, App.browsePlace()))
+    }
+
+    // The listing this route was left on has replaced a later one: go to the
+    // row it was left at, now or once its rows arrive.
+    function returnToPlace(index) {
+        savedIndex = Math.max(0, index)
+        gridReveal.reset()
+        grid.restoreIndex()
+    }
+
     function currentLibraryModelIndex() {
         const currentId = String(Browse.libraryId || "")
         const count = libraryCount()

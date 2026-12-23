@@ -2838,6 +2838,28 @@ int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)
         journey.command({ "key", "back" });
         journey.awaitRoute("libraryGrid", "reopened movie did not return to the library before downloading");
 
+        // A genre chip opens its titles over the details; Back retraces the
+        // way there, chip and library included.
+        fixturePhase = QStringLiteral("genre-chip-return");
+        const auto browseShows = [&](int count) {
+            return !journey.state()["browseLoading"].toBool()
+                && journey.command({ "items", "browse" })["count"].toInt(-1) == count;
+        };
+        journey.activate(byItem(itemId, "libraryResultsGrid"));
+        journey.awaitRoute("itemDetails", "the movie did not reopen for its genre", itemId);
+        journey.activate(byLabel("Journey Genre", "shellRouteStack"), true);
+        journey.awaitRoute("libraryGrid", "the genre chip did not open its titles");
+        journey.await([&] { return browseShows(1); }, "the genre grid did not list its one movie");
+        journey.command({ "key", "back" });
+        journey.awaitRoute("itemDetails", "Back from a genre did not return to the movie it was opened from", itemId);
+        journey.command({ "key", "ok" });
+        journey.awaitRoute("libraryGrid", "Back from a genre did not leave the focus on its chip");
+        journey.command({ "key", "back" });
+        journey.awaitRoute("itemDetails", "a second Back from the genre did not return to the movie", itemId);
+        journey.command({ "key", "back" });
+        journey.awaitRoute("libraryGrid", "Back from the movie did not return to its library");
+        journey.await([&] { return browseShows(2); }, "Back to the library still showed the genre's titles");
+
         // Open and operate the real item-menu/download dialog; list is only an observer.
         fixturePhase = QStringLiteral("movie-download");
         journey.activate(byItem(itemId, "libraryResultsGrid"), false, true);
