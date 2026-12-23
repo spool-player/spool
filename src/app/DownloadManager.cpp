@@ -1013,10 +1013,12 @@ void DownloadManager::remove(const QString& id)
     if (!job || !job->stopped)
         return;
     const bool content = job->path.startsWith(QStringLiteral("content://"));
-    // The drive or document may have returned since Downloads was opened.
+    // The drive or document may have returned since Downloads was opened, and
+    // a drive can return read-only. Keep the row while its file is there. A
+    // document that was already unavailable cannot be told from a missing one.
     if (job->state == QStringLiteral("complete")
         && !(content ? AndroidDownloadStorage::removeFile(QUrl(job->path)) : QFile::remove(job->path))
-        && !job->unavailable && (content || QFileInfo::exists(job->path))) {
+        && (content ? !job->unavailable : QFileInfo::exists(job->path))) {
         m_problem = tr("Could not remove the downloaded file.");
         emit changed();
         return;

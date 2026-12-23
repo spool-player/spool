@@ -978,6 +978,14 @@ export function createSource(config, sourceHost) {
         openList.open();
         require(openList.libraryFiles().isEmpty(), "the drive is missing when Downloads opens");
         require(QDir().rename(detached, folder), "reconnect while Downloads stays open");
+        // A drive pulled without ejecting often comes back read-only.
+        QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        if (!QFileInfo(folder).isWritable()) {
+            openList.remove(id);
+            require(openList.jobs().size() == 1 && QFileInfo::exists(file) && !openList.problem().isEmpty(),
+                "Remove keeps and reports a file that a read-only drive would not delete");
+        }
+        QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         openList.remove(id);
         require(openList.jobs().isEmpty() && !QFileInfo::exists(file) && !sidecar.exists(),
             "Remove deletes the file and metadata from a drive reconnected while Downloads was open");
