@@ -1236,6 +1236,7 @@ public:
             };
             app.setStandardOutputFile(privateLog("app.stdout.log"));
             app.setStandardErrorFile(privateLog("app.stderr.log"));
+            app.setWorkingDirectory(QFileInfo(screenshotPath).absolutePath());
             app.start(executable,
                 QStringList { "--instance", instance, "--data-dir", environment.value("SPOOL_DATA_HOME"),
                     "--provider-store", origin + '/' }
@@ -2512,8 +2513,9 @@ QProcessEnvironment isolatedEnvironment(const QString& directory)
 }
 
 namespace AppJourney {
-// A fresh install started with a file plays it, and a second start with
-// another file plays that one in the app that is already open.
+// A fresh install started with files plays them, and a second start with
+// another file plays that one in the app that is already open. After "--" a
+// name is a file even when it reads like an option of Spool or of Qt.
 void playsFilesFromTheCommandLine(const QString& app, const QString& control, const QString& origin,
     const QString& film, const QString& artifactDirectory)
 {
@@ -2521,9 +2523,10 @@ void playsFilesFromTheCommandLine(const QString& app, const QString& control, co
     require(QDir().mkpath(directory), "command-line journey directory could not be created");
     const auto environment = isolatedEnvironment(directory);
     const QString second = directory + "/second film.mkv";
-    require(QFile::copy(film, second), "second media fixture could not be copied");
+    for (const QString& name : { second, directory + "/--platform", directory + "/--version" })
+        require(QFile::copy(film, name), "media fixture could not be copied");
     Journey journey(control, environment, directory);
-    journey.launch(app, origin, {}, { film });
+    journey.launch(app, origin, {}, { "--", "--platform", film });
     const auto plays = [&](const QString& name) {
         journey.await(
             [&] {
@@ -2533,9 +2536,20 @@ void playsFilesFromTheCommandLine(const QString& app, const QString& control, co
             },
             "a file named on the command line did not play");
     };
-    plays("journey");
-    ::run(app, { "--data-dir", environment.value("SPOOL_DATA_HOME"), second }, environment);
+    plays("--platform");
+    const auto launchAgain = [&](const QStringList& arguments) {
+        QProcess later;
+        later.setProcessEnvironment(environment);
+        later.setWorkingDirectory(directory);
+        later.setStandardErrorFile(QProcess::nullDevice());
+        later.start(app, QStringList { "--data-dir", environment.value("SPOOL_DATA_HOME") } + arguments);
+        require(later.waitForStarted(5000) && finish(later, 15000) && later.exitCode() == 0,
+            "a second launch did not hand over its file");
+    };
+    launchAgain({ second });
     plays("second film");
+    launchAgain({ "--", "--version" });
+    plays("--version");
 }
 
 int run(int argc, char **argv, MediaBrowserFixture::Flavour flavour)

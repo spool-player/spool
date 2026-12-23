@@ -105,6 +105,7 @@
 #include <QWebSocket>
 #include <qqml.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <clocale>
@@ -806,6 +807,13 @@ int main(int argc, char **argv)
     g_startupTimer.start();
     g_previousTerminateHandler = std::set_terminate(terminateHandler);
     QElapsedTimer& startupTimer = g_startupTimer;
+#if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
+    const QStringList launched = launchArguments(argc, argv);
+#endif
+    // What follows "--" is a file or link, whatever it looks like. Nothing
+    // that reads options may see it, and neither may Qt.
+    argc = int(
+        std::find_if(argv + std::min(argc, 1), argv + argc, [](const char *it) { return !strcmp(it, "--"); }) - argv);
     bool launchTest = false;
     QString launchTestNonce;
     int automationPort = -1;
@@ -859,7 +867,7 @@ int main(int argc, char **argv)
     }
     QList<QUrl> launchUrls;
 #if !defined(SPOOL_WEBOS) && !defined(SPOOL_ANDROID) && !defined(SPOOL_APPLE_MOBILE)
-    const Spool::OpenArguments open = Spool::parseOpenArguments(launchArguments(argc, argv), QDir::currentPath());
+    const Spool::OpenArguments open = Spool::parseOpenArguments(launched, QDir::currentPath());
     if (open.help) {
         std::fputs(kUsage, stdout);
         return 0;
