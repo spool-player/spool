@@ -969,6 +969,18 @@ export function createSource(config, sourceHost) {
         unmounted.clearFinished();
         require(unmounted.jobs().size() == 1 && unmounted.libraryFiles().size() == 1 && QFileInfo::exists(file),
             "clearing finished downloads keeps a file whose folder was only unmounted");
+
+        QFile sidecar(file + QStringLiteral(".spool.json"));
+        require(sidecar.open(QIODevice::WriteOnly), "create download metadata");
+        sidecar.close();
+        require(QDir().rename(folder, detached), "disconnect before opening Downloads");
+        DownloadManager openList(&hub, ledger);
+        openList.open();
+        require(openList.libraryFiles().isEmpty(), "the drive is missing when Downloads opens");
+        require(QDir().rename(detached, folder), "reconnect while Downloads stays open");
+        openList.remove(id);
+        require(openList.jobs().isEmpty() && !QFileInfo::exists(file) && !sidecar.exists(),
+            "Remove deletes the file and metadata from a drive reconnected while Downloads was open");
     }
     {
         const auto ledger = root.filePath("missing-document");

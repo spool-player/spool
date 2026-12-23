@@ -1013,15 +1013,16 @@ void DownloadManager::remove(const QString& id)
     if (!job || !job->stopped)
         return;
     const bool content = job->path.startsWith(QStringLiteral("content://"));
-    if (job->state == QStringLiteral("complete") && !job->unavailable
+    // The drive or document may have returned since Downloads was opened.
+    if (job->state == QStringLiteral("complete")
         && !(content ? AndroidDownloadStorage::removeFile(QUrl(job->path)) : QFile::remove(job->path))
-        && (content || QFileInfo::exists(job->path))) {
+        && !job->unavailable && (content || QFileInfo::exists(job->path))) {
         m_problem = tr("Could not remove the downloaded file.");
         emit changed();
         return;
     }
     discardPartial(job);
-    if (!job->unavailable && !job->path.isEmpty() && !content)
+    if (!job->path.isEmpty() && !content)
         QFile::remove(job->path + QStringLiteral(".spool.json"));
     m_jobs.remove(id);
     m_order.removeAll(id);
