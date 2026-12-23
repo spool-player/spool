@@ -254,6 +254,20 @@ namespace {
     }
 } // namespace
 
+QStringList ProviderManifest::knownOptionalCapabilities() const
+{
+    QStringList names = optionalCapabilities;
+    names.removeIf([](const QString& name) { return !ProviderCapabilityContract::known(name); });
+    return names;
+}
+
+QStringList ProviderManifest::unknownOptionalCapabilities() const
+{
+    QStringList names = optionalCapabilities;
+    names.removeIf(&ProviderCapabilityContract::known);
+    return names;
+}
+
 std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, QString *error)
 {
     if (json.size() > maxBytes) {
@@ -309,6 +323,22 @@ std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, 
         fail(error, QStringLiteral("manifest.capabilities is invalid (invalid_capabilities)"));
         return std::nullopt;
     }
+    const QJsonValue optional = root.value(QStringLiteral("optionalCapabilities"));
+    const QJsonArray optionalNames = optional.toArray();
+    bool validOptional = optional.isUndefined() || optional.isArray();
+    for (const QJsonValue& value : optionalNames) {
+        validOptional = validOptional && value.isString();
+        manifest.optionalCapabilities.append(value.toString());
+    }
+    try {
+        ProviderCapabilityContract::validateOptional(manifest.optionalCapabilities, manifest.capabilities);
+    } catch (const std::runtime_error&) {
+        validOptional = false;
+    }
+    if (!validOptional) {
+        fail(error, QStringLiteral("manifest.optionalCapabilities is invalid (invalid_capabilities)"));
+        return std::nullopt;
+    }
     const QJsonValue origins = root.value(QStringLiteral("origins"));
     if (!origins.isUndefined() && (!origins.isArray() || origins.toArray().size() > 128)) {
         fail(error, QStringLiteral("manifest.origins is invalid"));
@@ -338,13 +368,18 @@ std::optional<ProviderManifest> ProviderManifest::parse(const QByteArray& json, 
     const QJsonObject ui = uiValue.toObject();
     for (auto it = ui.begin(); it != ui.end(); ++it) {
         const QString path = it.value().toString();
-        if ((it.key() != QLatin1String("login") && it.key() != QLatin1String("settings")
-                && it.key() != QLatin1String("picker"))
-            || !validPath(path) || !path.endsWith(QStringLiteral(".qml"))) {
-            fail(error, QStringLiteral("manifest.ui names an invalid role or file"));
+        if (!validPath(path) || !path.endsWith(QStringLiteral(".qml"))) {
+            fail(error, QStringLiteral("manifest.ui names an invalid file"));
             return std::nullopt;
         }
-        manifest.ui.insert(it.key(), it.value().toString());
+        // A screen only a newer host mounts does not stop this one.
+        if (it.key() != QLatin1String("login") && it.key() != QLatin1String("settings")
+            && it.key() != QLatin1String("picker")) {
+            qInfo("providers: %s: ignoring unknown ui role %s", qPrintable(manifest.id),
+                ProviderCapabilityContract::wellFormed(it.key()) ? qPrintable(it.key()) : "(malformed)");
+            continue;
+        }
+        manifest.ui.insert(it.key(), path);
     }
     const QJsonValue actions = root.value(QStringLiteral("actions"));
     if (!actions.isUndefined() && (!actions.isArray() || actions.toArray().size() > 128)) {

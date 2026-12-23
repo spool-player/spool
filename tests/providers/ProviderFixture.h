@@ -104,6 +104,22 @@ inline Spool::ProviderPackageContents package(
     return contents;
 }
 
+// The same package with manifest fields replaced.
+inline Spool::ProviderPackageContents withManifest(Spool::ProviderPackageContents contents, const QJsonObject& changes)
+{
+    const QString path = QStringLiteral("manifest.json");
+    QJsonObject manifest = QJsonDocument::fromJson(contents.files.value(path)).object();
+    for (auto it = changes.begin(); it != changes.end(); ++it)
+        manifest.insert(it.key(), it.value());
+    contents.files.insert(path, QJsonDocument(manifest).toJson());
+    QString error;
+    const auto parsed = Spool::ProviderManifest::parse(contents.files.value(path), &error);
+    if (!parsed)
+        qFatal("provider fixture manifest is invalid: %s", qPrintable(error));
+    contents.manifest = *parsed;
+    return contents;
+}
+
 // The package as the store serves it.
 inline QByteArray archive(const Spool::ProviderPackageContents& contents)
 {

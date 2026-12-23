@@ -5,11 +5,21 @@
 
 namespace Spool::ProviderCapabilityContract {
 
-// The current package schema has a bounded, closed set of capability names.
-// Declarations are true flags; account offers must contain actual booleans.
-// Malformed declarations/offers throw invalid_capabilities.
+// This host's set of capability names is closed: a package requiring any other
+// is refused. Optional declarations and account offers may name more, up to
+// maximumNames; what this host does not know is dropped. Malformed
+// declarations and offers throw invalid_capabilities.
+inline constexpr qsizetype maximumNames = 64;
 qsizetype capabilityCount();
+bool known(const QString& name);
+// The syntax of a capability name, known or not.
+bool wellFormed(const QString& name);
+// Approved without a record: installs older than approval records had these.
+bool knownBeforeApprovalRecords(const QString& name);
+// Declarations are true flags.
 QVariantMap declarations(const QStringList& names);
+void validateOptional(const QStringList& optional, const QStringList& required);
+// The offers for names this host knows; those must be actual booleans.
 QVariantMap decodeOffers(const QVariant& value);
 QVariantMap intersect(const QVariantMap& declarations, const QVariantMap& offers);
 
