@@ -37,6 +37,7 @@ class RemoteTargetsController final : public QObject {
     Q_PROPERTY(bool queueHasMore READ queueHasMore NOTIFY queueChanged)
     Q_PROPERTY(bool queueBusy READ queueBusy NOTIFY queueChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool commandBusy READ commandBusy NOTIFY busyChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY problemChanged)
     Q_PROPERTY(bool trickplayAvailable READ trickplayAvailable NOTIFY trickplayChanged)
     Q_PROPERTY(bool chooserVisible READ chooserVisible NOTIFY visibilityChanged)
@@ -91,7 +92,11 @@ public:
     }
     bool busy() const
     {
-        return m_connecting || !m_inFlightAction.isEmpty() || m_listActive > 0;
+        return m_connecting || commandBusy() || m_listActive > 0;
+    }
+    bool commandBusy() const
+    {
+        return !m_inFlightAction.isEmpty();
     }
     QString problem() const
     {
@@ -196,7 +201,7 @@ private:
     quint64 m_readSerial = 0;
     bool m_connecting = false;
     QString m_inFlightAction;
-    QVariantMap m_pendingSeek;
+    QList<QVariantMap> m_pendingAdjustments;
     bool m_readBusy = false;
     bool m_readAgain = false;
     bool m_controlsVisible = false;

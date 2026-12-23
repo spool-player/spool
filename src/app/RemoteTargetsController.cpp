@@ -493,7 +493,7 @@ void RemoteTargetsController::disconnectTarget()
     m_runtime.clear();
     m_optimistic.clear();
     m_ackSequence.reset();
-    m_pendingSeek.clear();
+    m_pendingAdjustments.clear();
     m_inFlightAction.clear();
     m_connecting = m_readBusy = m_readAgain = false;
     m_pendingTarget.clear();
@@ -570,7 +570,7 @@ void RemoteTargetsController::requestState()
 {
     if (!m_foreground || m_selection.targetId.isEmpty() || m_connecting)
         return;
-    if (m_readBusy || !m_inFlightAction.isEmpty()) {
+    if (m_readBusy || commandBusy()) {
         m_readAgain = true;
         return;
     }
@@ -725,7 +725,7 @@ void RemoteTargetsController::beginOptimistic(const QVariantMap& command)
 
 QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantMap value)
 {
-    if (!isCurrent(selected) || selected.targetId.isEmpty() || m_connecting || !m_inFlightAction.isEmpty())
+    if (!isCurrent(selected) || selected.targetId.isEmpty() || m_connecting || commandBusy())
         co_return false;
     const auto name = value.value("action").toString();
     if (!m_state.value("commands").toStringList().contains(name)) {
@@ -774,11 +774,15 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
         if (result.contains("commandSequence"))
             m_ackSequence = result.value("commandSequence").toULongLong();
         m_inFlightAction.clear();
-        if (!m_pendingSeek.isEmpty()) {
-            // Keep the command lane occupied until the latest destination lands.
-            auto pending = std::exchange(m_pendingSeek, {});
-            send(std::move(pending));
-        } else {
+        // A target can withdraw a capability before its queued command
+        // starts. Drain refused adjustments until one starts or we are idle.
+        while (!commandBusy() && !m_pendingAdjustments.isEmpty()) {
+            const auto pending = m_pendingAdjustments.takeFirst();
+            send(pending);
+            if (!commandBusy())
+                m_optimistic.remove(pending.value("action") == "seek" ? "positionTicks" : "volume");
+        }
+        if (!commandBusy()) {
             emit busyChanged();
             requestState();
         }
@@ -789,7 +793,7 @@ QCoro::Task<bool> RemoteTargetsController::command(Selection selected, QVariantM
         if (!guard || !isCurrent(selected))
             co_return false;
         m_inFlightAction.clear();
-        m_pendingSeek.clear();
+        m_pendingAdjustments.clear();
         m_optimistic.clear();
         m_ackSequence.reset();
         emit busyChanged();
@@ -811,7 +815,7 @@ void RemoteTargetsController::seekRelativeMs(qint64 delta)
     if (m_position.isEmpty())
         return;
     const qint64 maximum = m_runtime.toLongLong() > 0 ? m_runtime.toLongLong() : std::numeric_limits<qint64>::max();
-    qint64 ticks = std::clamp(m_position.toLongLong(), qint64(0), maximum);
+    qint64 ticks = std::clamp(predictedPositionTicks(), qint64(0), maximum);
     if (delta > 0)
         ticks = delta > (maximum - ticks) / 10000 ? maximum : ticks + delta * 10000;
     else if (delta < 0)
@@ -821,7 +825,8 @@ void RemoteTargetsController::seekRelativeMs(qint64 delta)
 
 void RemoteTargetsController::send(QVariantMap value)
 {
-    if (value.value("action").toString() == QStringLiteral("seek")) {
+    const auto action = value.value("action").toString();
+    if (action == "seek") {
         bool ok = false;
         qint64 ticks = value.value("positionTicks").toString().toLongLong(&ok);
         if (!ok)
@@ -832,18 +837,24 @@ void RemoteTargetsController::send(QVariantMap value)
         if (runtime > 0)
             ticks = std::min(ticks, runtime);
         value.insert("positionTicks", QString::number(ticks));
-        if (!m_inFlightAction.isEmpty()) {
-            // A skip on the old timeline must never seek into a new item.
-            if (m_inFlightAction == "next" || m_inFlightAction == "previous" || m_inFlightAction == "play"
-                || m_inFlightAction == "queuePlay" || m_inFlightAction == "stop"
-                || !m_state.value("commands").toStringList().contains("seek"))
-                return;
-            // Both surfaces and media keys seek from the same optimistic clock.
-            // Never send concurrent writes that could arrive out of order.
-            m_pendingSeek = value;
-            beginOptimistic(value);
+        // A skip on the old timeline must never seek into a new item.
+        if (m_inFlightAction == "next" || m_inFlightAction == "previous" || m_inFlightAction == "play"
+            || m_inFlightAction == "queuePlay" || m_inFlightAction == "stop")
             return;
-        }
+    }
+    if (commandBusy() && (action == "seek" || action == "volume")) {
+        if (!m_state.value("commands").toStringList().contains(action))
+            return;
+        // Retain the latest value of each slider in request order. All
+        // surfaces see it immediately, but only one write runs at a time.
+        const auto pending = std::find_if(m_pendingAdjustments.begin(), m_pendingAdjustments.end(),
+            [&](const QVariantMap& adjustment) { return adjustment.value("action") == action; });
+        if (pending == m_pendingAdjustments.end())
+            m_pendingAdjustments.append(value);
+        else
+            *pending = value;
+        beginOptimistic(value);
+        return;
     }
     Async::runScoped(
         this, command(m_selection, std::move(value)), [](bool) {},
