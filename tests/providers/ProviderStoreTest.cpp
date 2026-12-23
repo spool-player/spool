@@ -754,6 +754,21 @@ SPOOL_TEST_MAIN("provider-store")
                 "a provider link asks for consent, naming where it came from, before anything installs");
             store.cancelInspection(preview.value("token").toString());
         }
+        // The question names the host the code came from, not only the link's.
+        const QByteArray sharedEntry = routes.value("/shared.test/spool-provider.json");
+        routes.insert("/packages.test/fixture.szo", shared);
+        routes.insert("/shared.test/spool-provider.json",
+            QByteArray(sharedEntry).replace("https://shared.test/", "https://packages.test/"));
+        const QVariantMap elsewhere = inspectLink(feedLink).value("preview").toMap();
+        require(elsewhere.value("host") == "packages.test" && elsewhere.value("linkHost") == "shared.test",
+            "a feed's package on another host is named as coming from there");
+        store.cancelInspection(elsewhere.value("token").toString());
+        redirects.insert("/shared.test/moved.szo", "https://packages.test/fixture.szo");
+        const QVariantMap moved
+            = inspectLink(QUrl(QStringLiteral("https://shared.test/moved.szo"))).value("preview").toMap();
+        require(moved.value("host") == "packages.test" && moved.value("linkHost") == "shared.test",
+            "a redirected package is named as coming from where it was served");
+        store.cancelInspection(moved.value("token").toString());
         publish(first);
         const QVariantMap tampered = inspectLink(feedLink);
         require(tampered.value("preview").toMap().isEmpty() && !tampered.value("error").toString().isEmpty(),

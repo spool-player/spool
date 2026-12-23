@@ -185,17 +185,18 @@ FocusScope {
     }
     function packageDescription() {
         const p = preview
+        const source = p.host ? "download from " + String(p.host) + (p.linkHost && p.linkHost !== p.host
+                                                                     ? ", through a link on " + String(p.linkHost) :
+                                                                       "") : "local file"
         return "Provider: " + String(p.name || "") + "\nID: " + String(p.id || "") + "\nPublisher (not verified): " + String(
-                    p.publisher || "Not supplied") + "\nSource: " + (p.host ? "download from " + String(p.host) :
-                                                                              "local file")
-                + " — unverified executable provider code" + "\nInstalled source: " + String(p.installedProvenance
-                                                                                             || "Not installed")
-                + "\nVersion: " + (p.isUpdate ? String(p.installedVersion) + " → " : "") + String(p.version || "") + "\n\n" + String(
-                    p.summary || "") + "\n\n" + describeList("Capabilities", p.capabilities) + describeList(
-                    "Network origins", p.origins) + describeList("Added capabilities", p.addedCapabilities)
-                + describeList("Removed capabilities", p.removedCapabilities) + describeList("Added origins",
-                                                                                             p.addedOrigins)
-                + describeList("Removed origins", p.removedOrigins)
+                    p.publisher || "Not supplied") + "\nSource: " + source + " — unverified executable provider code"
+                + "\nInstalled source: " + String(p.installedProvenance || "Not installed") + "\nVersion: " + (
+                    p.isUpdate ? String(p.installedVersion) + " → " : "") + String(p.version || "") + "\n\n" + String(
+                    p.summary || "") + "\n\n" + describeList("Capabilities", p.capabilities) + describeList("Network origins",
+                                                                                                            p.origins)
+                + describeList("Added capabilities", p.addedCapabilities) + describeList("Removed capabilities",
+                                                                                         p.removedCapabilities)
+                + describeList("Added origins", p.addedOrigins) + describeList("Removed origins", p.removedOrigins)
                 + "SHA-256 (byte integrity only, not publisher authentication):\n" + String(p.sha256 || "") + "\n\n"
                 + String(p.warning
                          || "Installing a provider runs code that may access accounts and credentials you approve. Active accounts may restart. Install only if you trust this exact file.")

@@ -396,8 +396,8 @@ QUrl ProviderStore::feedUrlFor(const QString& input)
     return url;
 }
 
-QCoro::Task<QByteArray> ProviderStore::fetch(
-    QUrl url, qint64 limit, QString transferId, std::shared_ptr<bool> cancelled, bool conditional, bool *unchanged)
+QCoro::Task<QByteArray> ProviderStore::fetch(QUrl url, qint64 limit, QString transferId,
+    std::shared_ptr<bool> cancelled, bool conditional, bool *unchanged, QUrl *servedFrom)
 {
     // Every way a download gives up says so in words and numbers, never the
     // address: the check's own line says what was being fetched.
@@ -480,6 +480,8 @@ QCoro::Task<QByteArray> ProviderStore::fetch(
                 co_return m_answers.value(url).body;
             }
             if (status >= 200 && status < 300) {
+                if (servedFrom)
+                    *servedFrom = request.url();
                 if (conditional) {
                     const QByteArray etag = reply->rawHeader("ETag");
                     if (etag.isEmpty() || etag.size() > 256)
@@ -1248,6 +1250,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
     const quint64 revision = m_registryRevision;
     const bool link = !deviceFile(url);
     QByteArray downloaded;
+    QUrl servedFrom;
     QString expected;
     if (link) {
         QString problem;
@@ -1261,7 +1264,7 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
                 package = QUrl(text(entry, "url"));
                 expected = text(entry, "sha256");
             }
-            downloaded = co_await fetch(package, ProviderPackage::maxArchiveBytes);
+            downloaded = co_await fetch(package, ProviderPackage::maxArchiveBytes, {}, {}, false, nullptr, &servedFrom);
         } catch (const std::exception&) {
             problem = QStringLiteral("Couldn't download that provider. Check the link and your connection.");
         }
@@ -1363,7 +1366,9 @@ QCoro::Task<void> ProviderStore::inspectFileAsync(QUrl url, quint64 generation, 
         { QStringLiteral("version"), manifest.version },
         { QStringLiteral("installedVersion"), old ? old->manifest.version : QString() },
         { QStringLiteral("provenance"), link ? QStringLiteral("link") : QStringLiteral("local-file") },
-        { QStringLiteral("host"), link ? url.host() : QString() },
+        // Who served the code, and who the viewer was sent by: a feed or a
+        // redirect may name a package on somebody else's host.
+        { QStringLiteral("host"), servedFrom.host() }, { QStringLiteral("linkHost"), link ? url.host() : QString() },
         { QStringLiteral("installedProvenance"), provenance(manifest.id) },
         { QStringLiteral("isUpdate"), old != nullptr }, { QStringLiteral("capabilities"), manifest.capabilities },
         { QStringLiteral("origins"), manifest.origins },

@@ -119,13 +119,26 @@ TestCase {
         store.fileInspectionFinished("inspect-1", {
                                          "token": "approve-me",
                                          "id": "fixture.x",
-                                         "host": "store.invalid"
+                                         "host": "store.invalid",
+                                         "linkHost": "store.invalid"
                                      }, "")
         compare(dialog.phase, "consent")
         compare(store.installs.length, 0)
-        verify(dialog.packageDescription().includes("download from store.invalid"))
+        verify(dialog.packageDescription().includes("download from store.invalid —"))
         dialog.back()
         compare(store.installs.length, 0)
         verify(!dialog.opened)
+    }
+
+    function test_aPackageFromAnotherHostNamesBothHosts() {
+        dialog.submitUrls(["https://feed.invalid/spool-provider.json"], true)
+        store.answer(["https://feed.invalid/spool-provider.json"], [])
+        store.fileInspectionFinished("inspect-1", {
+                                         "token": "approve-me",
+                                         "id": "fixture.x",
+                                         "host": "packages.invalid",
+                                         "linkHost": "feed.invalid"
+                                     }, "")
+        verify(dialog.packageDescription().includes("download from packages.invalid, through a link on feed.invalid —"))
     }
 }

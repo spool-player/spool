@@ -226,7 +226,7 @@ private:
     // conditional: send If-None-Match with this process's last answer; a 304
     // returns that answer and sets *unchanged.
     QCoro::Task<QByteArray> fetch(QUrl url, qint64 limit, QString transferId = {}, std::shared_ptr<bool> cancelled = {},
-        bool conditional = false, bool *unchanged = nullptr);
+        bool conditional = false, bool *unchanged = nullptr, QUrl *servedFrom = nullptr);
     struct CatalogAnswer {
         QVariantList entries;
         bool unchanged = false;
