@@ -8,6 +8,7 @@
 #include "app/UserItemStateController.h"
 #include "cache/DatabaseManager.h"
 #include "common/TlsTrust.h"
+#include "common/UserErrorFormatter.h"
 #include "platform/NativeAppWindow.h"
 #include "platform/PlatformPaths.h"
 #include "player/AudioFilters.h"
@@ -1392,6 +1393,28 @@ void localPlaylistLifecycle(const QString& directory, NativeAppWindow& window)
     waitUntil([&] { return !player.sessionActive() && !player.errorText().isEmpty(); },
         "a real zero-entry playlist is rejected with an error instead of remaining active and preparing");
     player.teardownMpv();
+
+    // What the viewer reads, after the formatter that replaces raw player errors.
+    PlayerController unplayable(&window, nullptr, nullptr, {});
+    unplayable.setMpvConfigPolicy({ MpvConfigPolicy::Mode::Custom, directory });
+    const auto problemWith = [&](const QUrl& url) {
+        unplayable.playLocalFiles({ url });
+        waitUntil([&] { return !unplayable.sessionActive() && !unplayable.errorText().isEmpty(); },
+            "an unplayable file ends");
+        return UserErrorFormatter::format(unplayable.errorText(), UserErrorFormatter::Context::Playback);
+    };
+    QFile notes(directory + QStringLiteral("/notes.txt"));
+    require(notes.open(QIODevice::WriteOnly) && notes.write("not a film\n") > 0, "text fixture writes");
+    notes.close();
+    require(problemWith(QUrl::fromLocalFile(notes.fileName())).contains(QStringLiteral("isn't a video or audio file")),
+        "a file of another kind says so");
+    QTcpServer closed;
+    require(closed.listen(QHostAddress::LocalHost), "a free port is found");
+    const QUrl deadLink(QStringLiteral("http://127.0.0.1:%1/film.mkv").arg(closed.serverPort()));
+    closed.close();
+    require(problemWith(deadLink).contains(QStringLiteral("couldn't open that link")),
+        "a link that cannot be reached is blamed on the link");
+    unplayable.teardownMpv();
 }
 #endif
 } // namespace

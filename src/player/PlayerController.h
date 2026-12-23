@@ -26,7 +26,7 @@
 #include <QUrl>
 #include <QVariant>
 
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
 #include <QFile>
 #endif
 
@@ -621,9 +621,16 @@ private:
     TrickplayService *m_trickplay = nullptr;
     PlaybackSession m_session;
     PlaybackReporter m_reporter;
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    // Files another app lends for this session. Android plays the descriptor
+    // of a content:// address; iOS allows the path while the file is held.
+    struct LentFile {
+        std::unique_ptr<QFile> file;
+        QString name;
+    };
+    const LentFile *borrowFile(const QUrl& url);
     // Declared before the lifecycle so its destructor also runs after mpv's.
-    QFile m_contentPlaybackFile;
+    std::vector<LentFile> m_lentFiles;
 #endif
     MpvLifecycle m_mpvLifecycle;
     quint64 m_mpvTeardownGeneration = 0;

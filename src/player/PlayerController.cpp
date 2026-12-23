@@ -445,6 +445,23 @@ namespace {
         mpv_get_property_async(core, 0, "audio-device-list", MPV_FORMAT_NODE);
     }
 
+    // Why a loose file or link did not play. Nobody published it, so there is no
+    // server to blame and no other version to suggest.
+    QString localPlaybackProblem(int error, const QString& url)
+    {
+        switch (error) {
+        case MPV_ERROR_UNKNOWN_FORMAT:
+        case MPV_ERROR_NOTHING_TO_PLAY:
+            return QStringLiteral("This isn't a video or audio file that Spool can play.");
+        case MPV_ERROR_LOADING_FAILED:
+            return url.startsWith(QLatin1String("http"), Qt::CaseInsensitive)
+                ? QStringLiteral("Spool couldn't open that link. Check the address and your connection.")
+                : QStringLiteral("Spool couldn't read that file.");
+        default:
+            return QStringLiteral("Playback failed: %1").arg(QString::fromUtf8(mpv_error_string(error)));
+        }
+    }
+
 } // namespace
 // This is a value snapshot, not a worker-side view of the controller. The
 // worker and its queued completion own it until initialization finishes.
@@ -714,15 +731,15 @@ void PlayerController::teardownMpv(bool async)
 #ifdef Q_OS_ANDROID
     // fd:// borrows QFile's descriptor. Keep it open until mpv has actually
     // finished destroying the stream, not merely dispatched destroyAsync().
-    async = async && !m_contentPlaybackFile.isOpen();
+    async = async && m_lentFiles.empty();
 #endif
     if (!async) {
         m_mpvLifecycle.destroy();
     } else if (auto retirement = m_mpvLifecycle.destroyAsync(); retirement.valid()) {
         m_retiringMpv = std::move(retirement);
     }
-#ifdef Q_OS_ANDROID
-    m_contentPlaybackFile.close();
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    m_lentFiles.clear();
 #endif
     m_adoptedMpvMetadata.reset();
     m_appliedRequestHeaders.clear();
@@ -1822,6 +1839,11 @@ void PlayerController::playLocalFiles(const QList<QUrl>& urls, qint64 startTicks
     PlaybackSession session;
     session.url = urls.first().toString(QUrl::FullyEncoded);
     session.title = urls.first().fileName();
+#ifdef Q_OS_ANDROID
+    // A content address ends in a number; its provider knows the file's name.
+    if (urls.first().scheme() == QLatin1String("content"))
+        session.title = QFileInfo(session.url).fileName();
+#endif
     session.playMethod = QStringLiteral("DirectPlay");
     session.startTimeTicks = startTicks;
     if (muted)
@@ -2163,13 +2185,12 @@ void PlayerController::completePlaySessionLoad(
     }
 #ifdef Q_OS_ANDROID
     const QUrl contentUrl(session.url);
-    if (contentUrl.scheme() == QLatin1String("content")) {
-        m_contentPlaybackFile.setFileName(contentUrl.toString(QUrl::FullyEncoded));
-        if (!m_contentPlaybackFile.open(QIODevice::ReadOnly) || m_contentPlaybackFile.handle() < 0
-            || lseek(m_contentPlaybackFile.handle(), 0, SEEK_SET) == static_cast<off_t>(-1))
+    if (!m_localPlaylist && contentUrl.scheme() == QLatin1String("content")) {
+        const LentFile *lent = borrowFile(contentUrl);
+        if (!lent || lseek(lent->file->handle(), 0, SEEK_SET) == static_cast<off_t>(-1))
             return failLoad(
                 QStringLiteral("The downloaded file could not be opened for seekable playback. Check folder access."));
-        urlBytes = QByteArrayLiteral("fd://") + QByteArray::number(m_contentPlaybackFile.handle());
+        urlBytes = QByteArrayLiteral("fd://") + QByteArray::number(lent->file->handle());
     }
 #endif
     if (m_localPlaylist) {
@@ -2250,11 +2271,11 @@ void PlayerController::failLoad(const QString& message)
 {
     m_mpvLifecycle.cancelFileLoad();
     m_errorText = message;
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     // mpv never opened fd:// for a load that failed before or at loadfile, so
     // the descriptor can close now and the core can still retire off the GUI
     // thread: teardownMpv destroys it synchronously while the file is open.
-    m_contentPlaybackFile.close();
+    m_lentFiles.clear();
 #endif
     // The END_FILE order: the stop report may synchronously start a successor,
     // so the teardown is scheduled against this core before it goes out. A
@@ -2263,6 +2284,19 @@ void PlayerController::failLoad(const QString& message)
     stopProgressReporting(true);
 }
 
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+const PlayerController::LentFile *PlayerController::borrowFile(const QUrl& url)
+{
+    const QString location = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
+    auto file = std::make_unique<QFile>(location);
+    if (!file->open(QIODevice::ReadOnly) || file->handle() < 0)
+        return nullptr;
+    // A content address says nothing; its provider knows the file's name.
+    m_lentFiles.push_back({ std::move(file), QFileInfo(location).fileName() });
+    return &m_lentFiles.back();
+}
+#endif
+
 bool PlayerController::loadLocalFiles(const QList<QUrl>& urls)
 {
     auto *handle = m_mpvLifecycle.handle();
@@ -2270,8 +2304,19 @@ bool PlayerController::loadLocalFiles(const QList<QUrl>& urls)
         return false;
     for (const QUrl& url : urls) {
         // Preserve local/UNC paths. Playlist interpretation and expansion belong to mpv.
-        const QByteArray path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
-        const QString suffix = QFileInfo(url.path()).suffix().toLower();
+        QByteArray path = (url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded)).toUtf8();
+        QString name = url.path();
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+        if (url.isLocalFile() || url.scheme() == QLatin1String("content")) {
+            const LentFile *lent = borrowFile(url);
+            if (!lent)
+                return false;
+            name = lent->name;
+            if (!url.isLocalFile())
+                path = QByteArrayLiteral("fd://") + QByteArray::number(lent->file->handle());
+        }
+#endif
+        const QString suffix = QFileInfo(name).suffix().toLower();
         const bool playlist
             = suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8") || suffix == QStringLiteral("pls");
         const char *command[] = { playlist ? "loadlist" : "loadfile", path.constData(), "append", nullptr };
@@ -2313,9 +2358,17 @@ void PlayerController::refreshLocalPlaylist()
             }
             row.insert(QStringLiteral("current"),
                 row.value(QStringLiteral("id")).toString() == QString::number(m_localEntryId));
-            if (!row.contains(QStringLiteral("title")))
-                row.insert(
-                    QStringLiteral("title"), QFileInfo(row.value(QStringLiteral("filename")).toString()).fileName());
+            if (!row.contains(QStringLiteral("title"))) {
+                const QString filename = row.value(QStringLiteral("filename")).toString();
+                QString title = QFileInfo(filename).fileName();
+#ifdef Q_OS_ANDROID
+                for (const LentFile& lent : m_lentFiles) {
+                    if (filename == QStringLiteral("fd://%1").arg(lent.file->handle()))
+                        title = lent.name;
+                }
+#endif
+                row.insert(QStringLiteral("title"), title);
+            }
             entries.append(row);
         }
     }
@@ -4725,8 +4778,7 @@ void PlayerController::handleMpvEvent(mpv_event *event, quint64 generation, mpv_
                                                m_positionTracker.position(), m_positionTracker.duration())
                         == PlaybackFailurePolicy::FileEnd::Completed;
                     if (failed)
-                        m_errorText = QStringLiteral("Playback failed: %1")
-                                          .arg(QString::fromUtf8(mpv_error_string(endFileError)));
+                        m_errorText = localPlaybackProblem(endFileError, m_session.url);
                     emit localEntryEnded(QString::number(m_localEntryId),
                         playbackPositionTicks(m_positionTracker.confirmedPosition()), completed);
                 }
