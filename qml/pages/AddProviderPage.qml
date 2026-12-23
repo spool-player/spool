@@ -534,6 +534,10 @@ FocusScope {
                 }
             }
         }
+
+        TouchScroll {
+            view: flick
+        }
     }
 
     Loader {

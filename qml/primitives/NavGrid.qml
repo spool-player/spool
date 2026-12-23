@@ -10,6 +10,11 @@ GridView {
 
     // Shrinking the model must not leave the view a stale pending row.
     PendingRowGuard {}
+    property bool pullable: false
+    TouchScroll {
+        view: root
+        pullable: root.pullable
+    }
 
     signal edgeUp
     signal accepted(int index)

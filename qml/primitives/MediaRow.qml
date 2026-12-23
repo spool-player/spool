@@ -497,6 +497,7 @@ FocusScope {
             useSeriesPoster: root.useSeriesPoster
             preferEpisodeTitle: root.preferEpisodeTitle
             focused: root.keyboardFocusActive && root.focusVisible && card.index === listView.currentIndex
+            pressed: cardTap.showPressed && cardTap.pressedIndex === card.index
             moving: (root.moveMode && card.index === root.currentIndex) || (root.dragActive && card.index
                                                                             === root.dragTargetIndex)
             opacity: root.dragActive && card.index === root.dragSourceIndex ? 0.3 : 1
@@ -671,6 +672,9 @@ FocusScope {
 
         // Removing cards must not leave the row a stale pending card.
         PendingRowGuard {}
+        TouchScroll {
+            view: listView
+        }
 
         highlightFollowsCurrentItem: true
         highlightMoveDuration: 16
@@ -710,11 +714,11 @@ FocusScope {
             height: listView.height
             z: 3
 
-            TapHandler {
+            TouchTapHandler {
+                id: cardTap
                 enabled: !root.moveMode
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                gesturePolicy: TapHandler.DragThreshold
-                longPressThreshold: 0.52
+                longPressThreshold: Metrics.longPressSeconds
                 property int pressedIndex: -1
                 property string pressedIdentity: ""
                 property bool pressedWhileMoving: false
@@ -744,7 +748,7 @@ FocusScope {
                         root.shell.finishItemMenuOpeningGesture()
                     }
                 }
-                onTapped: (eventPoint, button) => {
+                onActivated: (eventPoint, button) => {
                     if (held || pressedWhileMoving || listView.moving || !stillPressedCard())
                         return
                     root.pointerSelected()

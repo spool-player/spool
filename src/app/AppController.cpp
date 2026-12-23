@@ -789,6 +789,11 @@ void AppController::goHome()
         m_home->refresh(m_libraries.libraries());
 }
 
+void AppController::refreshLibrary()
+{
+    refreshBrowse();
+}
+
 void AppController::openLibrary(int index)
 {
     openLibraryById(m_libraries.libraryAt(index).id);

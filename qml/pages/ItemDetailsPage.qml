@@ -2729,6 +2729,10 @@ FocusScope {
                 }
             }
         }
+
+        TouchScroll {
+            view: detailsFlick
+        }
     }
 
     TechnicalDetailsBar {

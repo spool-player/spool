@@ -33,6 +33,9 @@ ListView {
 
     // Shrinking the model must not leave the view a stale pending row.
     PendingRowGuard {}
+    TouchScroll {
+        view: root
+    }
 
     function entryAt(index) {
         if (index < 0 || index >= count)

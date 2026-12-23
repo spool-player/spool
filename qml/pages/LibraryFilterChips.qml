@@ -122,5 +122,9 @@ FocusScope {
                 }
             }
         }
+
+        TouchScroll {
+            view: list
+        }
     }
 }

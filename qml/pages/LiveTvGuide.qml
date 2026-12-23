@@ -407,6 +407,10 @@ FocusScope {
                     color: Theme.accent
                     opacity: 0.8
                 }
+
+                TouchScroll {
+                    view: rows
+                }
             }
         }
     }

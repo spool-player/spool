@@ -110,7 +110,9 @@ Item {
         anchors.leftMargin: -Metrics.scaled(8)
         anchors.rightMargin: -Metrics.scaled(8)
         radius: Theme.radiusSmall
-        color: row.highlighted ? Theme.bgHover : hover.hovered ? Qt.alpha(Theme.bgHover, 0.5) : "transparent"
+        color: row.highlighted || tap.showPressed ? Theme.bgHover : hover.hovered ? Qt.alpha(Theme.bgHover, 0.5) :
+                                                                                    "transparent"
+
         border.width: row.highlighted && row.actionIndex < 0 ? Theme.focusBorderWidth : 0
         border.color: Theme.accent
     }
@@ -245,8 +247,9 @@ Item {
         }
     }
 
-    TapHandler {
-        onTapped: {
+    TouchTapHandler {
+        id: tap
+        onActivated: {
             row.actionIndex = -1
             row.activated()
         }

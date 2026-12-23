@@ -90,23 +90,43 @@ QtObject {
     // where nine millimetres works out smaller; a dense panel takes the
     // millimetres instead.
     readonly property int touchTargetPx: coarsePointer ? Math.max(44, Math.round(9 * pixelsPerMm)) : 0
+    // Menus rise from the bottom edge where a popup would cover the page and
+    // sit out of the thumb's reach: a phone held upright, not a tablet.
+    readonly property bool sheetMenus: mobileLayout && lane(viewportWidth) === "compact"
+    // How long a finger rests before it means a menu. Handsets have a system
+    // setting for it, which some people need to be longer.
+    readonly property real longPressSeconds: mobileLayout ? Qt.styleHints.mousePressAndHoldInterval / 1000 : 0.52
     readonly property int controlHeightPx: Math.max(touchTargetPx, scaled(48))
     // The selection ring is read from touching distance, so it gets a physical
     // floor too — two pixels is a hairline on a phone panel.
     readonly property int focusRingPx: Math.max(scaled(2), coarsePointer ? Math.round(0.5 * pixelsPerMm) : 0)
     // The panel density Qt's flick defaults were drawn against, near enough.
     readonly property real referencePixelsPerMm: 3.8
-    // Touch flings need to coast between swipes rather than brake like remote
-    // navigation. Keep the physical distance consistent across panel densities.
     readonly property real densityRatio: Math.max(1, pixelsPerMm / referencePixelsPerMm)
-    readonly property int flickDecelerationPx: Math.round((coarsePointer ? 750 : 1500) * densityRatio)
-    readonly property int maximumFlickVelocityPx: Math.round((coarsePointer ? 6000 : 2500) * densityRatio)
+    // Pixels in one Android dp, 1/160 inch. A handset lays out in dp already.
+    readonly property real dpPx: mobileLayout ? 1 : pixelsPerMm * 25.4 / 160
+    // Touch views get a rate per throw from TouchScroll; this is the middle of
+    // that range, for a view without one.
+    readonly property int flickDecelerationPx: coarsePointer ? flingDecelerationPx(2000 * dpPx) : Math.round(1500
+                                                                                                             * densityRatio)
+    readonly property int maximumFlickVelocityPx: Math.round(coarsePointer ? 8000 * dpPx : 2500 * densityRatio)
     readonly property int sectionGapPx: scaled(28)
     readonly property int iconSizePx: scaled(22)
     readonly property int titleSizePx: scaled(34)
     readonly property int bodySizePx: scaled(16)
     readonly property int metaSizePx: scaled(14)
     readonly property real landscapeCardRatio: 1.6
+
+    // How far Android's own lists coast for a finger lifted at this speed:
+    // OverScroller travels 778 dp * (v / 2224)^1.736 for v in dp/s.
+    function flingDistancePx(velocity) {
+        return 778.35 * Math.pow(Math.max(50, Math.abs(velocity) / dpPx) / 2223.9, 1.7363) * dpPx
+    }
+    // The constant braking that covers that distance.
+    function flingDecelerationPx(velocity) {
+        const speed = Math.max(50 * dpPx, Math.abs(velocity))
+        return Math.round(speed * speed / (2 * flingDistancePx(speed)))
+    }
 
     function scaled(value) {
         return Math.max(1, Math.round(value * scale))

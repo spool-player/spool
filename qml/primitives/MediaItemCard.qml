@@ -16,6 +16,8 @@ Item {
     property color fallbackTint: "transparent"
     property bool focused: false
     property bool moving: false
+    // A finger resting on the card. The remote and the mouse have the outline.
+    property bool pressed: false
     property bool showSubtitle: true
     property bool emphasizedTitle: false
     property bool useSeriesPoster: false
@@ -107,6 +109,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: root.artHeight
+        opacity: root.pressed ? 0.65 : 1
         bordered: false
         imageUrl: root.imageSource()
         artworkEnabled: root.artworkEnabled

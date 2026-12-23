@@ -496,6 +496,10 @@ OverlayDialog {
             anchors.bottom: parent.bottom
             flickable: list
         }
+
+        TouchScroll {
+            view: list
+        }
     }
 
     SecondaryText {

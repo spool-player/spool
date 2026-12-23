@@ -1,9 +1,12 @@
 import QtQuick
+import "../theme"
 
 Item {
     id: root
 
     required property GridView view
+    // The cell under a resting finger, for it to show its press; -1 for none.
+    readonly property int pressedIndex: tap.showPressed ? tap.pressedIndex : -1
     signal activated(int index, int button)
     signal contextRequested(int index)
     signal contextGestureEnded
@@ -14,10 +17,10 @@ Item {
     height: view.height
     z: 3
 
-    TapHandler {
+    TouchTapHandler {
+        id: tap
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        gesturePolicy: TapHandler.DragThreshold
-        longPressThreshold: 0.52
+        longPressThreshold: Metrics.longPressSeconds
         property int pressedIndex: -1
         property bool pressedWhileMoving: false
         property bool held: false
@@ -32,7 +35,7 @@ Item {
                 root.contextGestureEnded()
             }
         }
-        onTapped: (eventPoint, button) => {
+        onActivated: (eventPoint, button) => {
             if (!held && !pressedWhileMoving && !root.view.moving && pressedIndex >= 0)
                 root.activated(pressedIndex, button)
         }

@@ -258,6 +258,10 @@ FocusScope {
             FastWheelHandler {
                 flickable: list
             }
+
+            TouchScroll {
+                view: list
+            }
         }
         GridLayout {
             Layout.fillWidth: true

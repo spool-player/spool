@@ -15,6 +15,9 @@ Item {
     property bool checked: false
     property bool section: false
     property bool highlighted: false
+    // The remote's and the mouse's selection. A finger points at nothing
+    // between touches, so it is shown its press instead.
+    readonly property bool selectionShown: highlighted && Metrics.keyboardFocusActive
     property bool actionable: true
     property bool pointerActivationEnabled: true
     property int labelElide: Text.ElideRight
@@ -84,8 +87,9 @@ Item {
         anchors.bottomMargin: Metrics.scaled(1)
         visible: !root.section
         radius: Theme.radiusSmall
-        color: root.highlighted ? Theme.focusedFill : hover.hovered && root.actionable ? Theme.bgHover : "transparent"
-        border.width: root.highlighted ? Theme.hoverBorderWidth : 0
+        color: root.selectionShown ? Theme.focusedFill : (hover.hovered && root.actionable) || tap.showPressed
+                                     ? Theme.bgHover : "transparent"
+        border.width: root.selectionShown ? Theme.hoverBorderWidth : 0
         border.color: Theme.accent
         antialiasing: true
     }
@@ -112,7 +116,7 @@ Item {
                 Layout.preferredHeight: width
                 name: root.iconName
                 iconSize: Metrics.scaled(root.compact ? 18 : 22)
-                iconColor: root.highlighted ? Theme.accent : root.actionable ? Theme.textSecondary : Theme.textMuted
+                iconColor: root.selectionShown ? Theme.accent : root.actionable ? Theme.textSecondary : Theme.textMuted
             }
 
             ColumnLayout {
@@ -125,7 +129,7 @@ Item {
                     text: root.label
                     color: root.actionable || root.highlighted ? Theme.textPrimary : Theme.textSecondary
                     font.pixelSize: root.compact ? Metrics.metaSizePx + 2 : Metrics.bodySizePx + Metrics.scaled(2)
-                    font.weight: root.highlighted ? Font.DemiBold : Font.Medium
+                    font.weight: root.selectionShown ? Font.DemiBold : Font.Medium
                     maximumLineCount: 1
                     elide: root.labelElide
                 }
@@ -173,7 +177,8 @@ Item {
                     width: parent.width - Metrics.scaled(4)
                     height: root.stepperPillHeight
                     radius: Theme.radiusSmall
-                    color: minusHover.hovered && root.stepperEnabled ? Theme.bgHover : Theme.bgPanel
+                    color: (minusHover.hovered || minusTap.showPressed) && root.stepperEnabled ? Theme.bgHover :
+                                                                                                 Theme.bgPanel
                     border.width: Theme.hoverBorderWidth
                     border.color: root.stepperEnabled ? Theme.borderStrong : Theme.border
                 }
@@ -185,10 +190,10 @@ Item {
                     font.pixelSize: root.compact ? Metrics.bodySizePx : Metrics.titleSizePx
                     font.weight: Font.DemiBold
                 }
-                TapHandler {
+                TouchTapHandler {
+                    id: minusTap
                     enabled: root.stepperEnabled
-                    gesturePolicy: TapHandler.DragThreshold
-                    onTapped: root.decreaseRequested()
+                    onActivated: root.decreaseRequested()
                 }
                 HoverHandler {
                     id: minusHover
@@ -279,7 +284,8 @@ Item {
                     width: parent.width - Metrics.scaled(4)
                     height: root.stepperPillHeight
                     radius: Theme.radiusSmall
-                    color: plusHover.hovered && root.stepperEnabled ? Theme.bgHover : Theme.bgPanel
+                    color: (plusHover.hovered || plusTap.showPressed) && root.stepperEnabled ? Theme.bgHover :
+                                                                                               Theme.bgPanel
                     border.width: Theme.hoverBorderWidth
                     border.color: root.stepperEnabled ? Theme.borderStrong : Theme.border
                 }
@@ -291,10 +297,10 @@ Item {
                     font.pixelSize: root.compact ? Metrics.bodySizePx : Metrics.titleSizePx
                     font.weight: Font.DemiBold
                 }
-                TapHandler {
+                TouchTapHandler {
+                    id: plusTap
                     enabled: root.stepperEnabled
-                    gesturePolicy: TapHandler.DragThreshold
-                    onTapped: root.increaseRequested()
+                    onActivated: root.increaseRequested()
                 }
                 HoverHandler {
                     id: plusHover
@@ -306,13 +312,15 @@ Item {
 
     HoverHandler {
         id: hover
-        enabled: root.actionable && !root.section
+        // Qt hovers whatever a finger lands on, which would leave the row
+        // selected after the finger has scrolled away.
+        enabled: root.actionable && !root.section && Metrics.keyboardFocusActive
         onHoveredChanged: if (hovered)
                               root.hovered()
     }
-    TapHandler {
+    TouchTapHandler {
+        id: tap
         enabled: root.pointerActivationEnabled && root.actionable && !root.section && !root.stepperVisible
-        gesturePolicy: TapHandler.DragThreshold
-        onTapped: root.activated()
+        onActivated: root.activated()
     }
 }

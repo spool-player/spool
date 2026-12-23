@@ -30,11 +30,14 @@ T.Control {
 
     background: Rectangle {
         radius: Theme.radiusMedium
-        color: root.kind === "blue" ? Qt.darker(Theme.paletteBlue, !root.enabled ? 2.8 : tap.pressed ? 1.25 : 1) :
-                                      !root.enabled ? Theme.bgPanel : root.kind === "primary" ? Theme.accent :
+        color: root.kind === "blue" ? Qt.darker(Theme.paletteBlue, !root.enabled ? 2.8 : tap.showPressed ? 1.25 : 1) :
+                                      !root.enabled ? Theme.bgPanel : root.kind === "primary" ? (tap.showPressed &&
+                                                                                                 !Metrics.keyboardFocusActive
+                                                                                                 ? Theme.accentDim :
+                                                                                                   Theme.accent) :
                                                                                                 root.kind === "danger"
                                                                                                 ? Theme.errorPanel :
-                                                                                                  tap.pressed
+                                                                                                  tap.showPressed
                                                                                                   ? Theme.bgRaised :
                                                                                                     root.kind
                                                                                                     === "flat"
@@ -115,10 +118,10 @@ T.Control {
         }
     }
 
-    TapHandler {
+    TouchTapHandler {
         id: tap
         enabled: root.enabled
-        onTapped: {
+        onActivated: {
             InputKeys.focus(root)
             root.clicked()
         }

@@ -49,12 +49,13 @@ T.Control {
 
     background: Rectangle {
         radius: Theme.radiusSmall
-        color: root.chromeless ? (tap.pressed ? Theme.bgHover : "transparent") : tap.pressed ? Theme.bgHover : root.railStyle
-                                                                                               && root.selected
-                                                                                               ? Theme.accentPanel :
-                                                                                                 root.selected
-                                                                                                 ? Theme.bgPanel :
-                                                                                                   "transparent"
+        color: root.chromeless ? (tap.showPressed ? Theme.bgHover : "transparent") : tap.showPressed ? Theme.bgHover :
+                                                                                                       root.railStyle
+                                                                                                       && root.selected
+                                                                                                       ? Theme.accentPanel :
+                                                                                                         root.selected
+                                                                                                         ? Theme.bgPanel :
+                                                                                                           "transparent"
         border.width: root.focusRingVisible ? Theme.focusBorderWidth : !root.chromeless && (root.selected || root.pointerHovered)
                                               ? Theme.hoverBorderWidth : 0
         border.color: root.focusRingVisible ? Theme.accent : root.selected ? Theme.accent : Theme.borderStrong
@@ -97,9 +98,9 @@ T.Control {
         }
     }
 
-    TapHandler {
+    TouchTapHandler {
         id: tap
-        onTapped: {
+        onActivated: {
             if (root.focusOnClick)
                 InputKeys.focus(root)
             root.clicked()

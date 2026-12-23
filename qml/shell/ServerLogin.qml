@@ -674,6 +674,10 @@ FocusScope {
                 visible: running
             }
         }
+
+        TouchScroll {
+            view: viewport
+        }
     }
     Loader {
         anchors.fill: parent

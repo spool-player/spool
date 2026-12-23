@@ -1735,6 +1735,7 @@ FocusScope {
                         useSeriesPoster: true
                         focused: Metrics.keyboardFocusActive && root.navigationFocusVisible && grid.activeFocus &&
                                  !root.barActive && gridDelegate.GridView.isCurrentItem
+                        pressed: gridPointer.pressedIndex === index
                         artworkVisible: true
                         // Buffered delegates must not enter the render queue:
                         // scrolling cancels old requests and loads the viewport
@@ -1873,7 +1874,15 @@ FocusScope {
                     }
                 }
 
+                pullable: true
+                PullToRefresh {
+                    view: grid
+                    busy: Browse.loadingMore
+                    onRequested: App.refreshLibrary()
+                }
+
                 GridPointerArea {
+                    id: gridPointer
                     view: grid
                     onActivated: (index, button) => root.activatePointerIndex(index, button)
                     onContextRequested: index => {

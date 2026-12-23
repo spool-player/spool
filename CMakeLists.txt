@@ -770,6 +770,7 @@ qt_add_qml_module(spool
         qml/primitives/MaterialIcon.qml
         qml/primitives/PopupMenuPanel.qml
         qml/primitives/PopupShield.qml
+        qml/primitives/PullToRefresh.qml
         qml/primitives/ProfileTile.qml
         qml/primitives/ProviderIcon.qml
         qml/primitives/SectionHeader.qml
@@ -784,6 +785,8 @@ qt_add_qml_module(spool
         qml/primitives/TechnicalDetailsBar.qml
         qml/primitives/TextFieldRow.qml
         qml/primitives/ToggleRow.qml
+        qml/primitives/TouchScroll.qml
+        qml/primitives/TouchTapHandler.qml
         qml/shell/AppShell.qml
         qml/shell/MiniPlayerBar.qml
         qml/shell/HdrUiLayer.qml
@@ -1590,6 +1593,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             startup-failure-dialog tests/qml/tst_StartupFailureDialog.qml
             nav-grid tests/qml/tst_NavGrid.qml
             grid-pointer-area tests/qml/tst_GridPointerArea.qml
+            touch-scroll tests/qml/tst_TouchScroll.qml
+            touch-tap tests/qml/tst_TouchTap.qml
             viewport-focus-recovery tests/qml/tst_ViewportFocusRecovery.qml
             hold-navigation-controller tests/qml/tst_HoldNavigationController.qml
             library-navigation tests/qml/tst_LibraryNavigation.qml
@@ -1657,6 +1662,8 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             FILES
                 tests/qml/tst_MediaItemCard.qml
                 tests/qml/tst_MediaRow.qml
+                tests/qml/tst_TouchScroll.qml
+                tests/qml/tst_TouchTap.qml
                 tests/qml/tst_RouteStack.qml
                 tests/qml/tst_HomeSearch.qml
                 tests/qml/SurfaceTestUtils.js
@@ -1720,7 +1727,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
             math(EXPR qml_source_index "${qml_index} + 1")
             list(GET SPOOL_QML_TESTS ${qml_index} qml_test_name)
             list(GET SPOOL_QML_TESTS ${qml_source_index} qml_test_source)
-            if(qml_test_name MATCHES "^(downloads-dialog|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
+            if(qml_test_name MATCHES "^(downloads-dialog|touch-scroll|touch-tap|route-stack|player-queue-panel|item-context-menu|collection-editor-page|media-info-overlay|top-bar|narrow-layout|search-page|subtitle-settings-panel|audio-filters-page|settings-sync-page|remote-control-page|provider-install-dialog|provider-shell|player-seek-bar-hover|player-chapters-panel|media-row|home-search|row-stack-view|extension-integration|provider-forms|server-login|toast-layer|artwork-integration|library-filters|live-tv-guide|library-scale-profile|option-picker-input|watch-history-page|mini-player-bar|player-up-next-overlay|player-skip-segment|source-menu|details-pages)$")
                 set(qml_input ":/qt/qml/Spool/${qml_test_source}")
             else()
                 set(qml_input "${CMAKE_CURRENT_SOURCE_DIR}/${qml_test_source}")
