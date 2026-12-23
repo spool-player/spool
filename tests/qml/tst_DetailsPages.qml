@@ -23,6 +23,7 @@ TestCase {
     property var personOpens: []
     property var detailOpens: []
     property var collectionOpens: []
+    property var menus: []
 
     QtObject {
         id: sources
@@ -128,6 +129,16 @@ TestCase {
         }
     }
 
+    // The listing behind the page, as the browse session's model.
+    QtObject {
+        id: listing
+        property var rows: []
+        readonly property int count: rows.length
+        function get(index) {
+            return rows[index]
+        }
+    }
+
     QtObject {
         id: browse
         property var items: null
@@ -192,7 +203,8 @@ TestCase {
                 "personImageTag": String(person && person.imageTag || "")
             }
         }
-        function openItemMenu() {
+        function openItemMenu(item, anchor, context) {
+            testCase.menus.push(context)
             return true
         }
         property var left: []
@@ -272,6 +284,10 @@ TestCase {
         personOpens = []
         detailOpens = []
         collectionOpens = []
+        menus = []
+        listing.rows = []
+        browse.items = null
+        browse.containerId = ""
         shellFixture.left = []
         router.kept = ({})
         seasonsModel.clear()
@@ -385,6 +401,72 @@ TestCase {
         const bar = findChild(page, "detailTechnicalBar")
         verify(bar)
         compare(bar.visible, data.shown)
+    }
+
+    function test_oneCopyInAPlaylistIsNotTakenForAnother() {
+        const copy = entry => {
+            return {
+                "movieId": "film",
+                "itemType": "Movie",
+                "title": "Film",
+                "playable": true,
+                "playlistItemId": entry
+            }
+        }
+        const menuPlace = () => {
+            menus = []
+            verify(page.longPress())
+            return [menus[0].containerId, menus[0].entryId]
+        }
+        const plays = () => {
+            testCase.plays = []
+            page.activatePrimary(false)
+            return testCase.plays
+        }
+        listing.rows = [copy("first"), copy("second")]
+        browse.items = listing
+        browse.containerId = "list"
+        openDetails(copy("second"))
+        shellFixture.routeArgs = RoutePolicy.detailsRouteAt(listing, 1, "movies", "libraryGrid", "libraryGrid", null,
+                                                            browse)
+
+        // The full details know the film, not its place in a list.
+        content.detailItem = {
+            "movieId": "film",
+            "itemType": "Movie",
+            "title": "Film",
+            "playable": true
+        }
+        compare(menuPlace(), ["list", "second"])
+        compare(plays(), [["playFromModel", 1, false]])
+
+        testCase.plays = []
+        listing.rows = [copy("first"), copy("second"),
+                        {
+                            "movieId": "film-4k",
+                            "itemType": "Movie",
+                            "playlistItemId": "third"
+                        }
+                ]
+        page.selectSource({
+                              "itemId": "film-4k"
+                          })
+        compare(testCase.plays, [["playFromModel", 2, false]], "another version chosen here has its own row")
+
+        listing.rows = [copy("first")]
+        compare(menuPlace(), ["", "second"], "a copy that has gone offers no removal, and never its twin's")
+        compare(plays(), [["playItemId", "film", false]])
+
+        // Same number of rows, so nothing announces that they are others.
+        listing.rows = [copy("first"), copy("second")]
+        compare(menuPlace(), ["list", "second"])
+        listing.rows = [copy("first"), copy("third")]
+        compare(menuPlace(), ["", "second"])
+
+        listing.rows = [copy("second")]
+        browse.containerId = "other-list"
+        compare(menuPlace(), ["", "second"], "another list on the shared grid is not the one it came from")
+        compare(plays(), [["playItemId", "film", false]])
     }
 
     function chipFilm() {

@@ -261,6 +261,18 @@ TestCase {
 
         calls = []
         open(twice, place)
+        list.rows = [film({
+                              movieId: "other"
+                          }), film({
+                                       movieId: "another"
+                                   }), film({
+                                                playlistItemId: "first"
+                                            })]
+        choose("play")
+        compare(calls, [["playItemId", "fixture-film", false]], "its twin in the same row is not played instead")
+
+        calls = []
+        open(twice, place)
         list.rows = []
         choose("play")
         compare(calls, [["playItemId", "fixture-film", false]])
@@ -281,6 +293,19 @@ TestCase {
         compare(menu.menuOptions[0].label, "Play")
         choose("play")
         compare(calls, [["playEpisodicContainer", "show", ""], ["playEpisodicContainer", "show", "season"]])
+
+        // They play whichever episode is next, so there is no beginning to
+        // play from; their details page offers none either.
+        for (const type of ["Series", "Season"]) {
+            open(film({
+                          itemType: type,
+                          seriesId: "show",
+                          resumeTicks: 36000000000
+                      }))
+            verify(option("play"), type)
+            verify(!option("playFromStart"), type)
+            menu.closeMenu()
+        }
     }
 
     function test_playAndQueueFollowWhatTheQueueTakes_data() {
@@ -344,8 +369,15 @@ TestCase {
         menu.closeMenu()
 
         open(item, place)
-        settle()
+        settle([
+                   {
+                       id: "playlist",
+                       label: "Add to playlist"
+                   }
+               ])
         compare(option("removeEntry").label, data.label)
+        compare(menu.menuOptions.slice(-3).map(entry => entry.label), ["Add to playlist", data.label, "Media info"],
+                "the one entry that cannot be undone sits apart from the common ones")
         choose("removeEntry")
         compare(calls, [["removeItem", "fixture-container", "fixture-film", data.entry]])
     }

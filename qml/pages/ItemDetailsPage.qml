@@ -21,7 +21,7 @@ FocusScope {
     readonly property var similarRow: detailRowsLoader.item ? detailRowsLoader.item.similarRow : null
     readonly property var seasonPickerList: seasonPickerPanel.menuList
     readonly property var sourcePickerList: sourcePickerPanel.menuList
-    readonly property var routeContext: RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse.items)
+    readonly property var routeContext: RoutePolicy.detailsContext(shell ? shell.routeArgs : ({}), Browse)
     readonly property var itemModel: routeContext.model
     readonly property int selectedIndex: routeContext.index
     readonly property var routeItem: routeContext.item
@@ -244,8 +244,14 @@ FocusScope {
     property var providerActions: []
     property string providerActionsStatus: ""
     property bool canEditCollection: false
-    readonly property string actionContainerId: itemModel === Browse.items ? String(Browse.containerId || "") : ""
-    readonly property string actionEntryId: String(routeItem.playlistItemId || "")
+    readonly property string actionEntryId: routeContext.entryId
+    // The list this title can be taken out of: the one it was opened from,
+    // while that still holds it. Looked up when it is needed, because rows can
+    // change without the list announcing it.
+    function actionContainer() {
+        return RoutePolicy.modelIndexForItemId(itemModel, routeItem.movieId, selectedIndex, actionEntryId) >= 0
+                ? routeContext.containerId : ""
+    }
     onOverflowOpenChanged: {
         if (overflowOpen)
             loadProviderActions()
@@ -262,7 +268,7 @@ FocusScope {
                                                                                                                          || ""))
         providerActions = []
         providerActionsStatus = "Loading provider actions…"
-        providerActionsRequest = Sources.requestItemActions(String(item.movieId || ""), typeText, actionContainerId,
+        providerActionsRequest = Sources.requestItemActions(String(item.movieId || ""), typeText, actionContainer(),
                                                             actionEntryId)
     }
     Connections {
@@ -1343,7 +1349,8 @@ FocusScope {
     }
 
     function playItem(itemId, fromStart) {
-        ItemActivation.playItem(App, itemId, itemModel, selectedIndex, fromStart)
+        const own = itemId === RoutePolicy.itemIdFor(routeItem)
+        ItemActivation.playItem(App, itemId, own ? actionEntryId : "", itemModel, selectedIndex, fromStart)
     }
 
     function playDetailContext(shuffled) {
@@ -1417,7 +1424,7 @@ FocusScope {
 
     function runProviderAction(actionId) {
         overflowOpen = false
-        Sources.runItemAction(actionId, String(item.movieId || ""), typeText, actionContainerId, actionEntryId)
+        Sources.runItemAction(actionId, String(item.movieId || ""), typeText, actionContainer(), actionEntryId)
     }
 
     function openCollectionEditor() {
@@ -1646,7 +1653,7 @@ FocusScope {
                                                                          "model": itemModel,
                                                                          "index": selectedIndex,
                                                                          "deferBackdropDismissal": true,
-                                                                         "containerId": actionContainerId,
+                                                                         "containerId": actionContainer(),
                                                                          "containerTitle": String(Browse.title || ""),
                                                                          "entryId": actionEntryId
                                                                      }) : false

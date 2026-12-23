@@ -5,6 +5,7 @@ import "../theme"
 import "../primitives"
 import "../primitives/ItemTypes.js" as ItemTypes
 import "ItemActivation.js" as ItemActivation
+import "RoutePolicy.js" as RoutePolicy
 
 FocusScope {
     id: root
@@ -27,8 +28,7 @@ FocusScope {
     readonly property string containerId: String(context && context.containerId || "")
     readonly property bool libraryContext: Boolean(context.library)
     property bool showingHiddenLibraries: false
-    readonly property string entryId: String(context && context.entryId || item && (item.playlistItemId || item.entryId)
-                                             || "")
+    readonly property string entryId: String(context && context.entryId || RoutePolicy.entryIdFor(item))
     readonly property string editorContainerId: itemType === "Playlist" || itemType === "BoxSet" ? itemId : containerId
     signal closed
     readonly property int windowWidth: root.Window.window ? root.Window.window.width : 1920
@@ -177,7 +177,8 @@ FocusScope {
             menuOptions = options
             return true
         }
-        if (ItemActivation.playKind(item)) {
+        const playKind = ItemActivation.playKind(item)
+        if (playKind) {
             const resumable = ItemTypes.canResume(item)
             options.push({
                              action: "play",
@@ -185,7 +186,8 @@ FocusScope {
                              label: resumable ? "Resume" : "Play",
                              checked: false
                          })
-            if (resumable)
+            // A show or season plays whichever episode is next.
+            if (resumable && playKind === "item")
                 options.push({
                                  action: "playFromStart",
                                  icon: "replay",
@@ -269,13 +271,6 @@ FocusScope {
                                  label: "Download…",
                                  checked: false
                              })
-            if ((inPlaylist || inCollection) && Sources.collectionEditingAvailable(containerId))
-                options.push({
-                                 action: "removeEntry",
-                                 icon: "remove_circle_outline",
-                                 label: inPlaylist ? "Remove from playlist" : "Remove from collection",
-                                 checked: false
-                             })
             if (editorContainerId && Sources.collectionEditingAvailable(editorContainerId))
                 options.push({
                                  action: "collectionEditor",
@@ -308,6 +303,14 @@ FocusScope {
                              action: "row:" + index,
                              icon: String(rowActions[index].icon || "more_horiz"),
                              label: String(rowActions[index].label || ""),
+                             checked: false
+                         })
+        // It cannot be undone, so it sits apart from the common entries.
+        if (actionable && (inPlaylist || inCollection) && Sources.collectionEditingAvailable(containerId))
+            options.push({
+                             action: "removeEntry",
+                             icon: "remove_circle_outline",
+                             label: inPlaylist ? "Remove from playlist" : "Remove from collection",
                              checked: false
                          })
         if (itemType !== "Series" && itemType !== "Season" && item && (item.movieId || item.id || item.title || item.displayTitle
@@ -420,7 +423,9 @@ FocusScope {
             return
         }
         if (action === "play" || action === "playFromStart") {
-            ItemActivation.play(item, App, context.model, Number(context.index || 0), action === "playFromStart")
+            ItemActivation.play(item, entryId, App, context.model, Number(context.index || 0), action
+                                === "playFromStart")
+
         } else if (action === "details") {
             shell.openDetailsAt(context.model, Number(context.index || 0), "resume", String(context.returnRoute
                                                                                             || "home"))

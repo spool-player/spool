@@ -703,14 +703,14 @@ KeyRouter {
     }
 
     function openDetailsRoute(request) {
-        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse.items, route), request
-                                  ? request.source : "", request ? request.focusIndex : 0)
+        return commitDetailsRoute(RoutePolicy.normalizeDetailsRoute(request, Browse, route), request ? request.source : "",
+                                  request ? request.focusIndex : 0)
     }
 
     function openDetailsAt(model, index, source, returnRoute, parent) {
         const nextModel = model || (Browse.items)
-        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent), source,
-                                  index)
+        return commitDetailsRoute(RoutePolicy.detailsRouteAt(nextModel, index, source, returnRoute, route, parent,
+                                                             Browse), source, index)
     }
 
     // Details pages remember, per account and item type, how much overview

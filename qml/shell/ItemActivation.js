@@ -119,22 +119,23 @@ function playKind(item) {
 
 // The list may have changed since the item was shown, so its row is found
 // again by ID; an item that has left the list is fetched and played alone.
-function playItem(app, itemId, model, index, fromStart) {
-    const row = RoutePolicy.modelIndexForItemId(model, itemId, index)
+// `entryId` tells one copy in a playlist from another.
+function playItem(app, itemId, entryId, model, index, fromStart) {
+    const row = RoutePolicy.modelIndexForItemId(model, itemId, index, entryId)
     if (row >= 0)
         app.playFromModel(model, row, fromStart === true)
     else
         app.playItemId(itemId, fromStart === true)
 }
 
-function play(item, app, model, index, fromStart) {
+function play(item, entryId, app, model, index, fromStart) {
     const kind = playKind(item)
     const itemId = RoutePolicy.itemIdFor(item)
     if (kind === "episodes") {
         const season = itemType(item) === "Season"
         app.playEpisodicContainer(season ? String(item.seriesId) : itemId, season ? itemId : "")
     } else if (kind === "item") {
-        playItem(app, itemId, model, index, fromStart)
+        playItem(app, itemId, entryId, model, index, fromStart)
     }
     return kind.length > 0
 }
