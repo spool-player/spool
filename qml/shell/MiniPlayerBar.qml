@@ -24,6 +24,7 @@ FocusScope {
     signal expandLocalRequested
     signal expandRemoteRequested
     signal toggleLocalRequested
+    signal skipLocalRequested(int seconds)
     signal stopLocalRequested
     signal moveFocusRequested(int key)
     signal contentRequested
@@ -45,6 +46,17 @@ FocusScope {
     readonly property var commands: snapshot.commands || []
     readonly property bool canToggle: localMinimized ? player.fileLoaded : remotePlaying && !remote.busy
                                                        && commands.indexOf(toggleAction) >= 0
+    readonly property bool canSeek: localMinimized ? player.fileLoaded && Boolean(player.seekable) : remotePlaying
+                                                     && commands.includes("seek") && Boolean(remote.positionTicks)
+    readonly property real progress: {
+        const duration = Number(localMinimized ? player.durationSeconds : remote.runtimeTicks)
+        const position = Number(localMinimized ? player.positionSeconds : remote.positionTicks)
+        return duration > 0 && position > 0 ? Math.min(1, position / duration) : 0
+    }
+    readonly property int buttonSize: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
+    // Leave room for the title even at large text scales. The expanded
+    // player always offers Stop, and errors always keep their dismiss button.
+    readonly property bool roomForStop: width >= 4 * buttonSize + Math.max(196, Metrics.scaled(196))
     readonly property bool canStop: localMinimized || (remotePlaying && !remote.busy && commands.indexOf("stop") >= 0)
     readonly property bool dismissProblem: remoteShown && problem.length > 0 && !remotePlaying
     readonly property string title: localMinimized ? (player.title || localItem.title || qsTr("Audio playback")) : (
@@ -93,6 +105,13 @@ FocusScope {
         }
     }
 
+    function skip(seconds) {
+        if (localMinimized)
+            skipLocalRequested(seconds)
+        else
+            remote.seekRelativeMs(seconds * 1000)
+    }
+
     function toggle() {
         if (localMinimized)
             toggleLocalRequested()
@@ -114,9 +133,13 @@ FocusScope {
     }
 
     function activate() {
-        if (toggleButton.activeFocus && toggleButton.enabled)
+        if (backButton.activeFocus && backButton.visible)
+            skip(-10)
+        else if (forwardButton.activeFocus && forwardButton.visible)
+            skip(10)
+        else if (toggleButton.activeFocus && toggleButton.enabled)
             toggle()
-        else if (stopButton.activeFocus && stopButton.enabled)
+        else if (stopButton.activeFocus && stopButton.visible && stopButton.enabled)
             stopOrClose()
         else
             expand()
@@ -132,7 +155,9 @@ FocusScope {
             return false
         if (phase === "press") {
             if (InputKeys.isHorizontal(key)) {
-                const buttons = [expandButton, toggleButton, stopButton].filter(button => button.enabled)
+                const buttons = [expandButton, backButton, toggleButton, forwardButton, stopButton].filter(button
+                                                                                                           => button.visible
+                                                                                                              && button.enabled)
                 const index = buttons.findIndex(button => button.activeFocus)
                 const step = key === Qt.Key_Right ? 1 : -1
                 InputKeys.focus(buttons[Math.max(0, Math.min(buttons.length - 1, index + step))])
@@ -151,8 +176,14 @@ FocusScope {
     Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 1
+        height: Metrics.scaled(3)
         color: Theme.border
+        Rectangle {
+            objectName: "miniPlayerProgress"
+            height: parent.height
+            width: parent.width * root.progress
+            color: Theme.accent
+        }
     }
 
     RowLayout {
@@ -191,7 +222,7 @@ FocusScope {
                     Layout.preferredWidth: Metrics.scaled(42)
                     Layout.preferredHeight: Layout.preferredWidth
                     Layout.alignment: Qt.AlignVCenter
-                    visible: expandButton.availableWidth >= Metrics.scaled(80)
+                    visible: expandButton.availableWidth >= Metrics.scaled(180)
                     artworkEnabled: root.visible
                     imageUrl: root.localMinimized ? Art.url(root.localItem, "poster") : root.snapshot.artwork || ""
                     fallbackIcon: root.localMinimized ? "music_note" : "play_arrow"
@@ -246,9 +277,20 @@ FocusScope {
         }
 
         IconButton {
+            id: backButton
+            objectName: "miniPlayerBack"
+            Layout.preferredWidth: root.buttonSize
+            Layout.preferredHeight: root.buttonSize
+            visible: root.canSeek
+            iconName: "fast_rewind"
+            accessibleName: qsTr("Back 10 seconds")
+            onClicked: root.skip(-10)
+        }
+
+        IconButton {
             id: toggleButton
             objectName: "miniPlayerToggle"
-            Layout.preferredWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
+            Layout.preferredWidth: root.buttonSize
             Layout.preferredHeight: Layout.preferredWidth
             enabled: root.canToggle
             iconName: root.paused ? "play_arrow" : "pause"
@@ -257,9 +299,21 @@ FocusScope {
         }
 
         IconButton {
+            id: forwardButton
+            objectName: "miniPlayerForward"
+            Layout.preferredWidth: root.buttonSize
+            Layout.preferredHeight: root.buttonSize
+            visible: root.canSeek
+            iconName: "fast_forward"
+            accessibleName: qsTr("Forward 10 seconds")
+            onClicked: root.skip(10)
+        }
+
+        IconButton {
             id: stopButton
+            visible: !root.canSeek || root.roomForStop
             objectName: "miniPlayerStop"
-            Layout.preferredWidth: Math.max(Metrics.touchTargetPx, Metrics.scaled(44))
+            Layout.preferredWidth: root.buttonSize
             Layout.preferredHeight: Layout.preferredWidth
             enabled: root.canStop || root.dismissProblem
             iconName: root.dismissProblem ? "close" : "stop"

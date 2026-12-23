@@ -1324,6 +1324,14 @@ KeyRouter {
                 }
                 onExpandRemoteRequested: root.pushRoute("remoteControl")
                 onToggleLocalRequested: videoSurface.togglePlayback()
+                onSkipLocalRequested: seconds => {
+                    if (ProviderCapabilities.groupPlayback && Group.enabled)
+                        Group.requestRelativeSeek(seconds)
+                    else if (seconds < 0)
+                        root.player.seekBack()
+                    else
+                        root.player.seekForward()
+                }
                 onStopLocalRequested: root.player.stopWithReason("mini-player-stop", true)
                 onMoveFocusRequested: key => {
                     if (key === Qt.Key_Down && root.navBarAtBottom)
