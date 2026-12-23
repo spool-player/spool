@@ -354,6 +354,8 @@ set(SPOOL_SHELL_SOURCES
     src/app/ShortcutRegistry.h
     src/app/LaunchParameters.cpp
     src/app/LaunchParameters.h
+    src/app/OpenRequests.cpp
+    src/app/OpenRequests.h
     src/app/UpdateManifest.cpp
     src/app/UpdateManifest.h
     src/app/AppController.cpp
@@ -509,6 +511,8 @@ target_sources(spool PRIVATE
     src/automation/LocalCommandServer.h
     src/automation/LocalControlProtocol.cpp
     src/automation/LocalControlProtocol.h
+    src/automation/OpenHandOff.cpp
+    src/automation/OpenHandOff.h
     src/automation/SceneQuery.cpp
     src/automation/SceneQuery.h
 )
@@ -1090,6 +1094,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
         group-playback-controller tests/app/GroupPlaybackControllerTest.cpp
         update-manifest tests/app/UpdateManifestTest.cpp
         launch-parameters tests/app/LaunchParametersTest.cpp
+        open-requests tests/app/OpenRequestsTest.cpp
         startup-database-failure tests/app/StartupDatabaseFailureTest.cpp
         artwork-url tests/app/ArtworkUrlTest.cpp
         trickplay tests/app/TrickplayTest.cpp
@@ -1350,6 +1355,7 @@ if(BUILD_TESTING AND NOT SPOOL_WEBOS)
     if(TARGET spoolet)
         target_sources(spool-tests PRIVATE tests/automation/LocalControlProtocolTest.cpp
             tests/automation/LocalControlAdmissionTest.cpp tests/automation/LocalCommandServerTest.cpp
+            tests/automation/OpenHandOffTest.cpp src/automation/OpenHandOff.cpp
             src/automation/LocalControlProtocol.cpp
             src/automation/LocalCommandServer.cpp src/automation/SceneQuery.cpp)
         add_dependencies(spool-tests spoolet)
